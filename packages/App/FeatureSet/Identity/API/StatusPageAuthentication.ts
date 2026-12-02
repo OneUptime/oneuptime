@@ -1,3 +1,4 @@
+import { PROJECT_SMTP_CONFIG_SEND_SELECT } from "Common/Server/Utils/Mail/ProjectSmtpConfigSelect";
 import crypto from "crypto";
 import CredentialGuard from "../Utils/CredentialGuard";
 import IdentityRateLimit, {
@@ -17,6 +18,11 @@ import NotAuthenticatedException from "Common/Types/Exception/NotAuthenticatedEx
 import { JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import HashedString from "Common/Types/HashedString";
+import NewPasswordRule from "Common/Server/Utils/NewPasswordRule";
+import {
+  INCOMPLETE_RESET_LINK_MESSAGE,
+  RESET_LINK_MESSAGES,
+} from "Common/Types/Accounts/SignInMessages";
 import ObjectID from "Common/Types/ObjectID";
 import DatabaseConfig from "Common/Server/DatabaseConfig";
 import { EncryptionSecret } from "Common/Server/EnvironmentConfig";
@@ -29,7 +35,9 @@ import StatusPagePrivateUserSessionService, {
   SessionMetadata as StatusPageSessionMetadata,
 } from "Common/Server/Services/StatusPagePrivateUserSessionService";
 import CookieUtil from "Common/Server/Utils/Cookie";
-import JSONWebToken from "Common/Server/Utils/JsonWebToken";
+import JSONWebToken, {
+  StatusPageSessionToSignOut,
+} from "Common/Server/Utils/JsonWebToken";
 import Express, {
   ExpressRequest,
   ExpressResponse,
@@ -59,10 +67,27 @@ import {
   STATUS_PAGE_MAGIC_LINK_INVALID_MESSAGE,
   STATUS_PAGE_MAGIC_LINK_LOGIN_ROUTE,
 } from "Common/Types/StatusPage/StatusPageMagicLink";
+import {
+  STATUS_PAGE_SESSION_REFRESH_TOKEN_EXPIRED_REASON,
+  STATUS_PAGE_SESSION_SIGNED_OUT_REASON,
+} from "Common/Types/AuditLog/AuditLogStatusPageSession";
+import { SignInMethod } from "Common/Types/UserSession/SessionSignIn";
+import {
+  STATUS_PAGE_SESSION_EXPIRED_MESSAGE,
+  STATUS_PAGE_SIGNED_OUT_MESSAGE,
+} from "Common/Types/StatusPage/StatusPageSignInMessages";
+import PasswordHash from "Common/Server/Utils/PasswordHash";
+import InvitationEmailWindow from "Common/Server/Utils/TeamMember/InvitationEmailWindow";
 
 const router: ExpressRouter = Express.getRouter();
 
 const ACCESS_TOKEN_EXPIRY_SECONDS: number = 15 * 60;
+
+/*
+ * Why a session a reader signed out of ended, as the session records it -
+ * and as the audit log reads it, a Sign Out (issue #6790).
+ */
+const SIGNED_OUT_REASON: string = STATUS_PAGE_SESSION_SIGNED_OUT_REASON;
 
 type MasterPasswordAuthInput = {
   req: ExpressRequest;
@@ -167,6 +192,8 @@ type FinalizeStatusPageLoginInput = {
   req: ExpressRequest;
   res: ExpressResponse;
   user: StatusPagePrivateUser;
+  // How the reader signed in: the audit log says it (issue #6790).
+  signInMethod: SignInMethod;
 };
 
 const finalizeStatusPageLogin: (data: FinalizeStatusPageLoginInput) => Promise<{
@@ -178,7 +205,7 @@ const finalizeStatusPageLogin: (data: FinalizeStatusPageLoginInput) => Promise<{
   sessionMetadata: StatusPageSessionMetadata;
   accessToken: string;
 }> => {
-  const { req, res, user } = data;
+  const { req, res, user, signInMethod } = data;
 
   if (!user.projectId) {
     throw new BadDataException(
@@ -200,6 +227,8 @@ const finalizeStatusPageLogin: (data: FinalizeStatusPageLoginInput) => Promise<{
       ipAddress: getClientIp(req),
       userAgent: headerValueToString(req.headers["user-agent"]),
       ...extractDeviceInfo(req),
+      signIn: { method: signInMethod },
+      requestOrigin: RequestOriginUtil.fromRequest(req),
     });
 
   const accessToken: string = CookieUtil.setStatusPagePrivateUserCookie({
@@ -211,6 +240,14 @@ const finalizeStatusPageLogin: (data: FinalizeStatusPageLoginInput) => Promise<{
     refreshTokenExpiresAt: sessionMetadata.refreshTokenExpiresAt,
     accessTokenExpiresInSeconds: ACCESS_TOKEN_EXPIRY_SECONDS,
   });
+
+  // The private user signed in: end any open invitation email window (#10259).
+  if (user.email) {
+    await InvitationEmailWindow.endForStatusPage({
+      statusPageId: user.statusPageId,
+      email: user.email,
+    });
+  }
 
   return {
     sessionMetadata,
@@ -225,33 +262,91 @@ router.post(
     res: ExpressResponse,
     next: NextFunction,
   ): Promise<void> => {
+    let statusPageId: ObjectID | null = null;
+
     try {
       if (!req.params["statuspageid"]) {
         throw new BadDataException("Status Page ID is required.");
       }
 
-      const statusPageId: ObjectID = new ObjectID(
-        req.params["statuspageid"].toString(),
-      );
+      statusPageId = new ObjectID(req.params["statuspageid"].toString());
 
       const refreshToken: string | undefined =
         CookieUtil.getRefreshTokenFromExpressRequest(req, statusPageId);
 
-      if (refreshToken) {
-        await StatusPagePrivateUserSessionService.revokeSessionByRefreshToken(
-          refreshToken,
-          {
-            reason: "User logged out",
-          },
-        );
+      const hasEndedSession: boolean = refreshToken
+        ? await StatusPagePrivateUserSessionService.revokeSessionByRefreshToken(
+            refreshToken,
+            {
+              reason: SIGNED_OUT_REASON,
+              requestOrigin: RequestOriginUtil.fromRequest(req),
+            },
+          )
+        : false;
+
+      /*
+       * The refresh token matched no live session: a renewal whose answer
+       * never reached the browser may have rotated it - the refresh token
+       * is rotated at every renewal and only the new one kept - and the
+       * session would stay signed in though its reader signed out
+       * (issue #8671). The page's sign-out cookie still names it
+       * (CookieUtil.setStatusPagePrivateUserCookie): signed for that and
+       * nothing else, sent only to this page's sign-out, read from the
+       * cookie only, and ending only that live session of that reader on
+       * this page.
+       */
+      if (!hasEndedSession) {
+        const sessionSignOutToken: string | undefined =
+          CookieUtil.getStatusPageSessionSignOutTokenFromExpressRequest(
+            req,
+            statusPageId,
+          );
+        let sessionToSignOut: StatusPageSessionToSignOut | null = null;
+
+        if (sessionSignOutToken) {
+          try {
+            sessionToSignOut =
+              JSONWebToken.decodeStatusPageSessionToSignOut(
+                sessionSignOutToken,
+              );
+          } catch {
+            // Not a sign-out cookie OneUptime signed, or one that ran out.
+            sessionToSignOut = null;
+          }
+        }
+
+        if (
+          sessionToSignOut &&
+          sessionToSignOut.statusPageId.toString() === statusPageId.toString()
+        ) {
+          await StatusPagePrivateUserSessionService.revokeLiveSessionOfPrivateUser(
+            {
+              statusPageId: sessionToSignOut.statusPageId,
+              statusPagePrivateUserId: sessionToSignOut.userId,
+              sessionId: sessionToSignOut.sessionId,
+            },
+            {
+              reason: SIGNED_OUT_REASON,
+              requestOrigin: RequestOriginUtil.fromRequest(req),
+            },
+          );
+        }
       }
 
-      CookieUtil.removeCookie(res, CookieUtil.getUserTokenKey(statusPageId));
-      CookieUtil.removeCookie(res, CookieUtil.getRefreshTokenKey(statusPageId));
-      CookieUtil.removeStatusPageMasterPasswordCookie(res, statusPageId);
+      CookieUtil.removeStatusPageSessionCookies(res, statusPageId);
 
       return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {
+      /*
+       * Ending the session failed - the database could not be reached, say.
+       * The browser is still left with none of the page's session cookies,
+       * so it holds no token of the session any more (issue #9508); the
+       * failure is still answered, and logged, as one.
+       */
+      if (statusPageId && !res.headersSent) {
+        CookieUtil.removeStatusPageSessionCookies(res, statusPageId);
+      }
+
       return next(err);
     }
   },
@@ -275,7 +370,7 @@ router.post(
       }
 
       if (typeof loginCode !== "string" || !ObjectID.isValidUUID(loginCode)) {
-        throw new BadDataException("A valid login code is required.");
+        throw new BadDataException("A valid sign-in code is required.");
       }
 
       const statusPageId: ObjectID = new ObjectID(statusPageIdParam);
@@ -295,7 +390,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Login code is invalid or expired."),
+          new BadDataException("Sign-in code is invalid or expired."),
         );
       }
 
@@ -327,7 +422,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Login code is invalid or expired."),
+          new BadDataException("Sign-in code is invalid or expired."),
         );
       }
 
@@ -349,7 +444,7 @@ router.post(
         return Response.sendErrorResponse(
           req,
           res,
-          new BadDataException("Login code is invalid or expired."),
+          new BadDataException("Sign-in code is invalid or expired."),
         );
       }
 
@@ -394,7 +489,7 @@ router.post(
           req,
           res,
           statusPageId,
-          message: "Refresh token missing. Please login again.",
+          message: STATUS_PAGE_SIGNED_OUT_MESSAGE,
         });
       }
 
@@ -413,7 +508,7 @@ router.post(
           req,
           res,
           statusPageId,
-          message: "Session expired. Please login again.",
+          message: STATUS_PAGE_SESSION_EXPIRED_MESSAGE,
         });
       }
 
@@ -426,7 +521,7 @@ router.post(
             sessionId: session.id,
             reason: "Status page mismatch",
           },
-          message: "Session expired. Please login again.",
+          message: STATUS_PAGE_SESSION_EXPIRED_MESSAGE,
         });
       }
 
@@ -440,9 +535,9 @@ router.post(
           statusPageId,
           revoke: {
             sessionId: session.id,
-            reason: "Refresh token expired",
+            reason: STATUS_PAGE_SESSION_REFRESH_TOKEN_EXPIRED_REASON,
           },
-          message: "Session expired. Please login again.",
+          message: STATUS_PAGE_SESSION_EXPIRED_MESSAGE,
         });
       }
 
@@ -455,7 +550,7 @@ router.post(
             sessionId: session.id,
             reason: "Session missing user",
           },
-          message: "Session expired. Please login again.",
+          message: STATUS_PAGE_SESSION_EXPIRED_MESSAGE,
         });
       }
 
@@ -505,7 +600,7 @@ router.post(
             sessionId: session.id,
             reason: SIGN_IN_NO_LONGER_ACCEPTED_REASON,
           },
-          message: "Session expired. Please login again.",
+          message: STATUS_PAGE_SESSION_EXPIRED_MESSAGE,
         });
       }
 
@@ -525,7 +620,7 @@ router.post(
           req,
           res,
           statusPageId,
-          message: "Session expired. Please login again.",
+          message: STATUS_PAGE_SESSION_EXPIRED_MESSAGE,
         });
       }
 
@@ -556,6 +651,26 @@ router.post(
   },
 );
 
+/*
+ * POST /status-page/forgot-password -- email a private user of a status page
+ * a link to choose a password.
+ *
+ * The answer is the same for every address: success, whether or not the
+ * address is a private user of the page, so asking says nothing about who
+ * may sign in to a private status page (#9274). It used to answer "No user
+ * is registered with ...". For the same reason the request is counted per
+ * caller and per address (PublicMessageRateLimit) before the address is
+ * looked up, so the sixth request in an hour is refused for every address
+ * alike, not only for the page's private users.
+ *
+ * Only a private user of the page is mailed: the reset link, for a day, which
+ * also sets a first password for one who has none yet (an invitation that was
+ * never used). An address that is not a private user gets nothing. The email
+ * is not awaited, so the answer does not wait on the mail server either way.
+ *
+ * What is refused before the count is a fact about the page, not the
+ * address: an unknown page, or one that signs its readers in by SSO only.
+ */
 router.post(
   "/forgot-password",
   async (
@@ -599,23 +714,7 @@ router.post(
             ...STATUS_PAGE_EMAIL_LOGO_SELECT,
             requireSsoForLogin: true,
             projectId: true,
-            smtpConfig: {
-              _id: true,
-              transportType: true,
-              hostname: true,
-              port: true,
-              username: true,
-              password: true,
-              fromEmail: true,
-              fromName: true,
-              secure: true,
-              authType: true,
-              clientId: true,
-              clientSecret: true,
-              tokenUrl: true,
-              scope: true,
-              oauthProviderType: true,
-            },
+            smtpConfig: PROJECT_SMTP_CONFIG_SEND_SELECT,
           },
         },
       );
@@ -637,6 +736,20 @@ router.post(
         statusPage.id!,
       );
 
+      /*
+       * Each request may email the address a reset link, so it is counted
+       * first, per caller and per address (PublicMessageRateLimit), and
+       * refused when either has had enough - before the token is replaced,
+       * so the link in the latest email still works. Counted before the
+       * address is looked up, whether or not it is a private user of the
+       * page, so a refusal says nothing about that either.
+       */
+      await PublicMessageRateLimit.assertMaySend({
+        req: req,
+        kind: PublicMessageKind.StatusPagePasswordReset,
+        contacts: [PublicMessageRateLimit.forEmail(user.email!)],
+      });
+
       const alreadySavedUser: StatusPagePrivateUser | null =
         await StatusPagePrivateUserService.findOneBy({
           query: {
@@ -654,18 +767,6 @@ router.post(
         });
 
       if (alreadySavedUser) {
-        /*
-         * Each request emails the address a reset link, so it is counted
-         * first, per caller and per address (PublicMessageRateLimit), and
-         * refused when either has had enough - before the token is replaced,
-         * so the link in the latest email still works.
-         */
-        await PublicMessageRateLimit.assertMaySend({
-          req: req,
-          kind: PublicMessageKind.StatusPagePasswordReset,
-          contacts: [PublicMessageRateLimit.forEmail(user.email!)],
-        });
-
         // A bearer secret: from the CSPRNG, never ObjectID's non-crypto fallback.
         const token: string = crypto.randomUUID();
         const hashedToken: string = await HashedString.hashValue(
@@ -724,13 +825,9 @@ router.post(
         ).catch((err: Error) => {
           logger.error(err, getLogAttributesFromRequest(req as RequestLike));
         });
-
-        return Response.sendEmptySuccessResponse(req, res);
       }
 
-      throw new BadDataException(
-        `No user is registered with ${user.email?.toString()}`,
-      );
+      return Response.sendEmptySuccessResponse(req, res);
     } catch (err) {
       // A reset refused for its rate limits says when to come back.
       PublicMessageRateLimit.setRetryAfterFor(res, err);
@@ -763,7 +860,11 @@ router.post(
        * password would silently reset the matched account's password to `undefined`.
        */
       CredentialGuard.assertAllPresent([
-        { value: user.resetPasswordToken, label: "Reset password token" },
+        {
+          value: user.resetPasswordToken,
+          label: "Reset password token",
+          message: INCOMPLETE_RESET_LINK_MESSAGE,
+        },
         { value: user.password, label: "Password" },
       ]);
 
@@ -796,18 +897,14 @@ router.post(
         });
 
       if (!alreadySavedUser) {
-        throw new BadDataException(
-          "Invalid link. Please go to forgot password page again and request a new link.",
-        );
+        throw new BadDataException(RESET_LINK_MESSAGES.invalid);
       }
 
       if (
         alreadySavedUser &&
         OneUptimeDate.hasExpired(alreadySavedUser.resetPasswordExpires!)
       ) {
-        throw new BadDataException(
-          "Expired link. Please go to forgot password page again and request a new link.",
-        );
+        throw new BadDataException(RESET_LINK_MESSAGES.expired);
       }
 
       const statusPage: StatusPage | null = await StatusPageService.findOneById(
@@ -824,23 +921,7 @@ router.post(
             ...STATUS_PAGE_EMAIL_LOGO_SELECT,
             requireSsoForLogin: true,
             projectId: true,
-            smtpConfig: {
-              _id: true,
-              transportType: true,
-              hostname: true,
-              port: true,
-              username: true,
-              password: true,
-              fromEmail: true,
-              fromName: true,
-              secure: true,
-              authType: true,
-              clientId: true,
-              clientSecret: true,
-              tokenUrl: true,
-              scope: true,
-              oauthProviderType: true,
-            },
+            smtpConfig: PROJECT_SMTP_CONFIG_SEND_SELECT,
           },
         },
       );
@@ -854,6 +935,15 @@ router.post(
           "Status Page supports authentication by SSO. You cannot use email and password for authentication.",
         );
       }
+
+      /*
+       * The one password rule (Types/Password), after the link and the page's
+       * single sign-on: a dead link is fixed by a new one, and a page that
+       * takes no password needs none. The write's hook asks again
+       * (StatusPagePrivateUserService); a reset used to store any password at
+       * all (#9123).
+       */
+      NewPasswordRule.assertMet(user.password);
 
       const statusPageName: string | undefined =
         statusPage.pageTitle || statusPage.name;
@@ -880,6 +970,14 @@ router.post(
           isRoot: true,
         },
       });
+
+      // Setting a password completes the invitation: end its email window (#10259).
+      if (alreadySavedUser.email) {
+        await InvitationEmailWindow.endForStatusPage({
+          statusPageId: statusPage.id!,
+          email: alreadySavedUser.email,
+        });
+      }
 
       const host: Hostname = await DatabaseConfig.getHost();
       const httpProtocol: Protocol = await DatabaseConfig.getHttpProtocol();
@@ -1011,23 +1109,7 @@ router.post(
             ...STATUS_PAGE_EMAIL_LOGO_SELECT,
             ...MAGIC_LINK_STATUS_PAGE_SELECT,
             projectId: true,
-            smtpConfig: {
-              _id: true,
-              transportType: true,
-              hostname: true,
-              port: true,
-              username: true,
-              password: true,
-              fromEmail: true,
-              fromName: true,
-              secure: true,
-              authType: true,
-              clientId: true,
-              clientSecret: true,
-              tokenUrl: true,
-              scope: true,
-              oauthProviderType: true,
-            },
+            smtpConfig: PROJECT_SMTP_CONFIG_SEND_SELECT,
           },
         },
       );
@@ -1096,7 +1178,7 @@ router.post(
         MailService.sendMail(
           {
             toEmail: privateUser.email,
-            subject: "Log in to " + statusPageName,
+            subject: "Sign in to " + statusPageName,
             isSubjectLiteral: true,
             templateType: EmailTemplateType.StatusPageMagicLink,
             vars: {
@@ -1212,6 +1294,7 @@ router.post(
         req,
         res,
         user,
+        signInMethod: SignInMethod.SignInLink,
       });
 
       // Who signed in - their id, address and page - and nothing else.
@@ -1309,19 +1392,31 @@ router.post(
           },
         });
 
-      const isPasswordValid: boolean = alreadySavedUser
-        ? await StatusPagePrivateUserService.verifyHashedColumnValue({
+      let isPasswordValid: boolean = false;
+
+      if (alreadySavedUser && alreadySavedUser.password) {
+        isPasswordValid =
+          await StatusPagePrivateUserService.verifyHashedColumnValue({
             item: alreadySavedUser,
             columnName: "password",
             plainValue: submittedPassword,
-          })
-        : false;
+          });
+      } else {
+        /*
+         * No private user of this page has the address, or theirs has no
+         * password yet: refused after as long as a password check takes,
+         * so how long the refusal takes does not say which addresses the
+         * page knows (#9745).
+         */
+        await PasswordHash.spendVerificationTime(submittedPassword);
+      }
 
       if (alreadySavedUser && isPasswordValid) {
         const { accessToken } = await finalizeStatusPageLogin({
           req,
           res,
           user: alreadySavedUser,
+          signInMethod: SignInMethod.Password,
         });
 
         const sanitizedUser: StatusPagePrivateUser | null =
@@ -1356,9 +1451,7 @@ router.post(
           },
         );
       }
-      throw new BadDataException(
-        "Invalid login: Email or password does not match.",
-      );
+      throw new BadDataException("Email or password does not match.");
     } catch (err) {
       return next(err);
     }

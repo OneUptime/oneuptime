@@ -1,10 +1,10 @@
 import NetworkSideMenu from "../../Components/Network/NetworkSideMenu";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import PageMap from "../../Utils/PageMap";
 import { RouteUtil } from "../../Utils/RouteMap";
 import { getNetworkDeviceBreadcrumbs } from "../NetworkDevice/Utils/Breadcrumbs";
 import { getNetworkSiteBreadcrumbs } from "../NetworkSite/Utils/Breadcrumbs";
 import Link from "Common/Types/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
 import Page from "Common/UI/Components/Page/Page";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, { FunctionComponent, ReactElement, Suspense } from "react";
@@ -13,6 +13,8 @@ import {
   DeveloperDocsChildPage,
   getDeveloperDocsChildPages,
 } from "../../Components/DeveloperDocs/DeveloperDocsPages";
+import ProductAboutButton from "../../Components/ProductOnboarding/ProductAboutButton";
+import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 
 const networkModelPageRoutes: Array<string> = [
   PageMap.NETWORK_DEVICE_VIEW,
@@ -27,6 +29,7 @@ const networkModelPageRoutes: Array<string> = [
   PageMap.NETWORK_DEVICE_VIEW_INCIDENTS,
   PageMap.NETWORK_DEVICE_VIEW_ALERTS,
   PageMap.NETWORK_DEVICE_VIEW_LOGS,
+  PageMap.NETWORK_DEVICE_VIEW_SECURITY_EVENTS,
   PageMap.NETWORK_DEVICE_VIEW_OWNERS,
   PageMap.NETWORK_DEVICE_VIEW_SETTINGS,
   PageMap.NETWORK_DEVICE_VIEW_DELETE,
@@ -37,6 +40,7 @@ const networkModelPageRoutes: Array<string> = [
   PageMap.NETWORK_SITE_VIEW_TRAFFIC,
   PageMap.NETWORK_SITE_VIEW_STATUS_TIMELINE,
   PageMap.NETWORK_SITE_VIEW_SCHEDULED_MAINTENANCE,
+  PageMap.NETWORK_SITE_VIEW_OWNERS,
   PageMap.NETWORK_SITE_VIEW_SETTINGS,
   PageMap.NETWORK_SITE_VIEW_DELETE,
   // A device's and a site's Developer pages (Terraform, API, CLI, AI Assistants).
@@ -64,7 +68,7 @@ const NetworkLayout: FunctionComponent = (): ReactElement => {
     ? getNetworkSiteBreadcrumbs(path)
     : getNetworkDeviceBreadcrumbs(path);
   const routeContent: ReactElement = (
-    <Suspense fallback={<PageLoader isVisible={true} />}>
+    <Suspense fallback={<PageSkeleton />}>
       <Outlet />
     </Suspense>
   );
@@ -83,6 +87,7 @@ const NetworkLayout: FunctionComponent = (): ReactElement => {
   return (
     <Page
       title={NETWORK_PAGE_TITLE}
+      titleRight={<ProductAboutButton product={ProductKey.Network} />}
       sideMenu={<NetworkSideMenu />}
       breadcrumbLinks={breadcrumbLinks}
     >

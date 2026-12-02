@@ -1,9 +1,11 @@
 import OverviewCustomFields from "../../../Components/CustomFields/OverviewCustomFields";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
 import DependencySuppressionWarning from "../../../Components/Monitor/DependencySuppressionWarning";
+import VMwareLegacySwapMonitorNotice from "../../../Components/Monitor/VMwareLegacySwapMonitorNotice";
 import MonitorActivityCard from "../../../Components/Monitor/Overview/MonitorActivityCard";
 import MonitorConnectionCard from "../../../Components/Monitor/Overview/MonitorConnectionCard";
 import MonitorLinkedResourcesCard from "../../../Components/Monitor/Overview/MonitorLinkedResourcesCard";
+import MonitorMetricsCard from "../../../Components/Monitor/MetricMonitor/MonitorMetricsCard";
 import MonitorManualGuideCard from "../../../Components/Monitor/Overview/MonitorManualGuideCard";
 import MonitorOpenWorkCard from "../../../Components/Monitor/Overview/MonitorOpenWorkCard";
 import MonitorOverviewDetailsCard from "../../../Components/Monitor/Overview/MonitorOverviewDetailsCard";
@@ -11,8 +13,11 @@ import MonitorOverviewHero from "../../../Components/Monitor/Overview/MonitorOve
 import {
   getTelemetryLastCheckedAt,
   getTelemetryLastCheckedLabel,
+  isMonitorScheduled,
   toPresentationInput,
 } from "../../../Components/Monitor/Overview/MonitorOverviewInput";
+import HeartbeatSweepSchedule from "Common/Utils/Monitor/HeartbeatSweepSchedule";
+import MonitorCheckScheduleUtil from "Common/Utils/Monitor/MonitorCheckScheduleUtil";
 import MonitorOverviewStatBar from "../../../Components/Monitor/Overview/MonitorOverviewStatBar";
 import {
   MonitorOpenWork,
@@ -20,10 +25,24 @@ import {
 } from "../../../Components/Monitor/Overview/MonitorOverviewTypes";
 import MonitorProbesCard from "../../../Components/Monitor/Overview/MonitorProbesCard";
 import MonitorResponseTimeCard from "../../../Components/Monitor/Overview/MonitorResponseTimeCard";
+import MonitorSeriesCard from "../../../Components/Monitor/Overview/MonitorSeriesCard";
 import MonitorSetupCard from "../../../Components/Monitor/Overview/MonitorSetupCard";
 import MonitorStatusChangesCard from "../../../Components/Monitor/Overview/MonitorStatusChangesCard";
 import MonitorTelemetryPreview from "../../../Components/Monitor/Overview/MonitorTelemetryPreview";
 import MonitorUptimeHistoryCard from "../../../Components/Monitor/Overview/MonitorUptimeHistoryCard";
+import MonitorWhoIsToldCard from "../../../Components/Monitor/Overview/MonitorWhoIsToldCard";
+import { getMonitorPageRoute } from "../../../Components/Monitor/Overview/MonitorOverviewLinks";
+import {
+  MonitorOverviewStatusReason,
+  getMonitorStatusReason,
+  isStatusExplained,
+} from "../../../Components/Monitor/Overview/MonitorStatusReasonView";
+import useMonitorStatusCause, {
+  MonitorStatusCause,
+} from "../../../Components/Monitor/Overview/useMonitorStatusCause";
+import PageMap from "../../../Utils/PageMap";
+import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
+import UsedByCard from "../../../Components/UsedBy/UsedByCard";
 import useMonitorOpenWork from "../../../Components/Monitor/Overview/useMonitorOpenWork";
 import useMonitorOverviewData, {
   MONITOR_OVERVIEW_NOT_FOUND_MESSAGE,
@@ -48,9 +67,14 @@ import IncomingEmailMonitorRequest from "Common/Types/Monitor/IncomingEmailMonit
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ProbeStatusMonitorUtil from "Common/Utils/Monitor/ProbeStatusMonitorUtil";
 import ObjectID from "Common/Types/ObjectID";
+import { UsedByRecordKind } from "Common/Types/UsedBy/UsedBy";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import { getMonitorTargetHosts } from "Common/Utils/SecurityCase/SecurityConnectionMatch";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import CardSections from "Common/UI/Components/Card/CardSections";
+import FoldedSection from "Common/UI/Components/FoldedSection/FoldedSection";
+import { foldedSectionItem } from "Common/UI/Components/FoldedSection/FoldedSectionItem";
+import IconProp from "Common/Types/Icon/IconProp";
 import Navigation from "Common/UI/Utils/Navigation";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -78,8 +102,9 @@ import { useOutletContext } from "react-router-dom";
  * Top to bottom: the dependency notice; the hero, which owns the state (run
  * state, status, what is checked and when, owners); the uptime and open-work
  * stat bar; then the house two-thirds / one-third grid. The main column
- * holds what the monitor measured (setup while it waits for data, 90 days of
- * uptime, response time, the latest summary, a telemetry preview, activity);
+ * holds what the monitor measured (setup while it waits for data, a metric
+ * monitor's metrics with its thresholds, 90 days of uptime, response time,
+ * the latest summary, a telemetry preview, activity);
  * the side column holds what is open, recent status changes, the family's
  * own card (probes, connection or the manual guide), the editable details
  * and custom fields.
@@ -160,6 +185,29 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
       presentationError = err instanceof Error ? err.message : "";
     }
   }
+
+  /*
+   * Why a status that is not operational holds (#9592): the current status
+   * event's root cause, read once per event - only while the hero leads
+   * with a status that needs explaining - and the probes behind it.
+   */
+  const currentStatusRow: MonitorStatusTimeline | undefined =
+    data.statusRows.value?.[0];
+  const isReasonWanted: boolean = Boolean(
+    presentation &&
+      presentationInput &&
+      isStatusExplained({
+        presentation: presentation,
+        currentStatus: presentationInput.currentStatus,
+      }) &&
+      currentStatusRow &&
+      !currentStatusRow.endsAt &&
+      currentStatusRow.monitorStatusId?.toString() ===
+        presentationInput.currentStatus?.id,
+  );
+  const statusCause: MonitorStatusCause = useMonitorStatusCause({
+    rowId: isReasonWanted ? currentStatusRow?._id?.toString() : undefined,
+  });
 
   /*
    * The uptime aggregate reloads every fifth poll, when the status changes
@@ -246,6 +294,30 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const monitorType: MonitorType = presentationInput.monitorType;
   const sections: MonitorOverviewSections = presentation.sections;
 
+  const statusReason: MonitorOverviewStatusReason | undefined =
+    (isReasonWanted &&
+      getMonitorStatusReason({
+        translator: translator,
+        presentation: presentation,
+        currentStatus: presentationInput.currentStatus,
+        statusSince: presentationInput.statusSince,
+        cause: statusCause,
+        probes: presentationInput.probes,
+        evaluation: data.evaluation.value,
+        monitorSteps: monitor.monitorSteps,
+        monitorType: monitorType,
+        now: now,
+        statusTimelineRoute: getMonitorPageRoute({
+          pageMap: PageMap.MONITOR_VIEW_STATUS_TIMELINE,
+          monitorId: modelId,
+        }),
+        checksRoute: getMonitorPageRoute({
+          pageMap: PageMap.MONITOR_VIEW_LOGS,
+          monitorId: modelId,
+        }),
+      })) ||
+    undefined;
+
   const probeData: MonitorOverviewProbeData | null = data.probes.value;
   const evaluation: MonitorEvaluationByProbe | null = data.evaluation.value;
   const probes: Array<Probe> = probeData?.attached.probes || [];
@@ -298,8 +370,24 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
         refreshToggle={`${data.statusChangeCount}|${data.manualRefreshCount}`}
       />
 
+      {/*
+       * A VMware monitor made to fire on any swapped memory, as VM Memory
+       * Swapping did before it read the swap-out rate (#11468): what it
+       * fires on, and the update.
+       */}
+      {monitorType === MonitorType.VMware ? (
+        <VMwareLegacySwapMonitorNotice
+          monitorId={modelId}
+          refreshToggle={`${data.manualRefreshCount}|${detailsSaveCount}`}
+          onUpdated={onDetailsSaved}
+        />
+      ) : (
+        <></>
+      )}
+
       <div className="mb-5">
         <MonitorOverviewHero
+          statusReason={statusReason}
           monitorId={modelId}
           monitorType={monitorType}
           presentation={presentation}
@@ -357,6 +445,34 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
             <></>
           )}
 
+          {/*
+           * A metric monitor's metrics, with the values it alerts at, are
+           * what its readers look for first (issue #5759). They are read
+           * again on Refresh and when the status changes, not on every
+           * poll.
+           */}
+          {sections.showMetricCharts ? (
+            <MonitorMetricsCard
+              monitorId={modelId}
+              monitorType={monitorType}
+              monitorSteps={monitor.monitorSteps}
+              refreshToken={data.statusChangeCount + data.manualRefreshCount}
+            />
+          ) : (
+            <></>
+          )}
+
+          {/*
+           * A grouped monitor's series, as its last check read them, with
+           * what is open for each (#10062). Draws nothing for a monitor that
+           * does not group: its checks read no series.
+           */}
+          <MonitorSeriesCard
+            monitorId={modelId}
+            evaluationSummary={evaluation?.latest?.summary}
+            refreshToken={`${data.pollCount}|${data.statusChangeCount}|${data.manualRefreshCount}`}
+          />
+
           {sections.showUptime ? (
             <MonitorUptimeHistoryCard
               summary={uptime.summary}
@@ -375,6 +491,7 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               monitorType={monitorType}
               metric={sections.responseTimeMetric}
               probes={probes}
+              monitorSteps={monitor.monitorSteps}
               responseTime={presentationInput.probes?.responseTime ?? null}
             />
           ) : (
@@ -422,6 +539,24 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
               incomingEmailMonitorHeartbeatCheckedAt={
                 monitor.incomingEmailMonitorHeartbeatCheckedAt
               }
+              /*
+               * The sweep stamps "status checked at" only every few
+               * minutes: while the stamp is as recent as a running sweep
+               * leaves it, the card says the schedule, as the hero does
+               * (HeartbeatSweepSchedule, issue #8123). Judged on the
+               * server's clock, which wrote the stamp.
+               */
+              isHeartbeatCheckOnSchedule={
+                isMonitorScheduled(monitor) &&
+                HeartbeatSweepSchedule.isStampOnSchedule({
+                  checkedAt: MonitorCheckScheduleUtil.parseDate(
+                    monitorType === MonitorType.IncomingEmail
+                      ? monitor.incomingEmailMonitorHeartbeatCheckedAt
+                      : monitor.incomingRequestMonitorHeartbeatCheckedAt,
+                  ),
+                  now: now,
+                })
+              }
               serverMonitorResponse={monitor.serverMonitorResponse}
               /*
                * The last check is the newest evaluation in the log when
@@ -462,80 +597,169 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           <MonitorOpenWorkCard monitorId={modelId} openWork={openWork} />
 
           {/*
-           * What Security Events found about the hosts it checks this
-           * week, for whoever may read it - only for a monitor that checks
-           * a host (a website, an API, a ping, a port, a certificate, a DNS
-           * name or a domain): a heartbeat or a script has nothing to be
-           * named by. Read again on a Refresh, not on every poll. Stacked,
-           * as every card of this one-third column is.
+           * "When this goes down": what happens when this monitor fails and
+           * who is told, with every break in the chain named (#6810). Read
+           * again when the monitor is edited or refreshed.
            */}
-          {getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? (
-            <ResourceSecurityCard
-              kind={SecurityConnectionKind.Monitor}
-              modelId={modelId}
-              refreshToken={data.manualRefreshCount}
-              headerLayout="stacked"
-            />
-          ) : (
-            <></>
-          )}
-
-          <MonitorStatusChangesCard
+          <MonitorWhoIsToldCard
             monitorId={modelId}
-            statusRows={data.statusRows}
+            refreshToken={`${detailsSaveCount}|${data.manualRefreshCount}`}
           />
 
-          {/* The family's own card: at most one of these three. */}
-          {sections.sideCard === "probes" ? (
-            <MonitorProbesCard
-              monitorId={modelId}
-              probes={data.probes}
-              summary={presentationInput.probes}
-              /*
-               * Row health comes from the summary. The card only asks
-               * whether a row's next check is still ahead, which is a
-               * question about the commit, not about when held results
-               * were read.
-               */
-              now={now}
-              minimumProbeAgreement={presentationInput.minimumProbeAgreement}
-            />
-          ) : (
-            <></>
-          )}
+          {/*
+           * Status & Checks: groups recent status changes with the family's
+           * own card (probes, connection, or manual guide) into one card so
+           * the narrow side column stays scannable (4 focused cards total).
+           */}
+          <div
+            className="mb-5"
+            data-testid="monitor-overview-status-checks-card"
+          >
+            <FoldedSection
+              title="Status & Checks"
+              icon={IconProp.Signal}
+              description="Recent status changes and how this monitor runs."
+              items={[
+                foldedSectionItem("Recent status changes"),
+                ...(sections.sideCard === "probes"
+                  ? [foldedSectionItem("Probes")]
+                  : sections.sideCard === "connection"
+                    ? [foldedSectionItem("Connection")]
+                    : sections.sideCard === "manual"
+                      ? [foldedSectionItem("Manual monitor")]
+                      : []),
+              ]}
+              defaultCollapsed={false}
+              isElevated={true}
+              isBodyFlush={true}
+            >
+              <CardSections>
+                <MonitorStatusChangesCard
+                  monitorId={modelId}
+                  statusRows={data.statusRows}
+                />
 
-          {sections.sideCard === "connection" &&
-          sections.connection !== null ? (
-            <MonitorConnectionCard
-              monitorId={modelId}
-              kind={sections.connection}
-              monitor={monitor}
-            />
-          ) : (
-            <></>
-          )}
+                {/* The family's own card: at most one of these three. */}
+                {sections.sideCard === "probes" ? (
+                  <MonitorProbesCard
+                    monitorId={modelId}
+                    probes={data.probes}
+                    summary={presentationInput.probes}
+                    /*
+                     * Row health comes from the summary. The card only asks
+                     * whether a row's next check is still ahead, which is a
+                     * question about the commit, not about when held results
+                     * were read.
+                     */
+                    now={now}
+                    minimumProbeAgreement={
+                      presentationInput.minimumProbeAgreement
+                    }
+                  />
+                ) : (
+                  <></>
+                )}
 
-          {sections.sideCard === "manual" ? (
-            <MonitorManualGuideCard monitorId={modelId} />
-          ) : (
-            <></>
-          )}
+                {sections.sideCard === "connection" &&
+                sections.connection !== null ? (
+                  <MonitorConnectionCard
+                    monitorId={modelId}
+                    kind={sections.connection}
+                    monitor={monitor}
+                  />
+                ) : (
+                  <></>
+                )}
 
-          <MonitorOverviewDetailsCard
-            monitorId={modelId}
-            refresher={data.manualRefreshCount % 2 === 1}
-            onSaveSuccess={onDetailsSaved}
-          />
+                {sections.sideCard === "manual" ? (
+                  <MonitorManualGuideCard monitorId={modelId} />
+                ) : (
+                  <></>
+                )}
+              </CardSections>
+            </FoldedSection>
+          </div>
 
-          <MonitorLinkedResourcesCard monitorId={modelId} />
+          {/*
+           * Details & Connections: consolidates monitor metadata, Used by,
+           * Security connections, Linked Resources, and Custom Fields into
+           * one collapsible card so secondary reference cards do not crowd
+           * out triage information.
+           */}
+          <div
+            className="mb-5"
+            data-testid="monitor-overview-details-connections-card"
+          >
+            <FoldedSection
+              title="Details & Connections"
+              icon={IconProp.Cog}
+              description="Monitor details, references, linked resources, and custom fields."
+              items={[
+                foldedSectionItem("Monitor Details"),
+                foldedSectionItem("Used by"),
+                ...(getMonitorTargetHosts(monitor.monitorSteps).length > 0
+                  ? [foldedSectionItem("Security")]
+                  : []),
+                foldedSectionItem("Linked Resources"),
+                foldedSectionItem("Custom Fields"),
+              ]}
+              defaultCollapsed={true}
+              isElevated={true}
+              isBodyFlush={true}
+            >
+              <CardSections>
+                <MonitorOverviewDetailsCard
+                  monitorId={modelId}
+                  refresher={data.manualRefreshCount % 2 === 1}
+                  onSaveSuccess={onDetailsSaved}
+                  monitorType={monitor?.monitorType}
+                  isMadeForDevice={Boolean(
+                    monitor?.autoProvisionedNetworkDeviceId,
+                  )}
+                />
 
-          <OverviewCustomFields
-            modelId={modelId}
-            modelType={Monitor}
-            customFieldType={MonitorCustomField}
-            resourceName="Monitor"
-            headerLayout="stacked"
-          />
+                {/*
+                 * "Used by" (#6813): the status pages, monitor groups, SLOs,
+                 * maintenance, monitors, workflows and dashboards that refer
+                 * to this monitor - beside who is told, the other half of what
+                 * it is connected to. Read again on Refresh.
+                 */}
+                <UsedByCard
+                  recordKind={UsedByRecordKind.Monitor}
+                  recordId={modelId}
+                  refreshToken={data.manualRefreshCount}
+                  headerLayout="stacked"
+                />
+
+                {/*
+                 * What Security Events found about the hosts it checks this
+                 * week, for whoever may read it - only for a monitor that
+                 * checks a host (a website, an API, a ping, a port, a
+                 * certificate, a DNS name or a domain).
+                 */}
+                {getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? (
+                  <ResourceSecurityCard
+                    kind={SecurityConnectionKind.Monitor}
+                    modelId={modelId}
+                    refreshToken={data.manualRefreshCount}
+                    headerLayout="stacked"
+                  />
+                ) : (
+                  <></>
+                )}
+
+                <MonitorLinkedResourcesCard monitorId={modelId} />
+
+                <OverviewCustomFields
+                  modelId={modelId}
+                  modelType={Monitor}
+                  customFieldType={MonitorCustomField}
+                  resourceName="Monitor"
+                  headerLayout="stacked"
+                />
+              </CardSections>
+            </FoldedSection>
+          </div>
         </div>
       </div>
     </Fragment>

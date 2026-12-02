@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#in-every-language
 import { describe, expect, test } from "@jest/globals";
 import {
   getDefaultContext,
@@ -48,10 +49,6 @@ const ALLOWED_IN_PAGES: Record<string, { count: number; why: string }> = {
   "Pages/OnCallDuty/IncomingCallPolicy/Logs.tsx": {
     count: 2,
     why: '"{m}m {s}s" call duration (units)',
-  },
-  "Pages/Rum/View/SessionReplaySettings.tsx": {
-    count: 1,
-    why: '"{n} GB" (unit)',
   },
   "Pages/Settings/Domains.tsx": { count: 1, why: '"TXT" (DNS record type)' },
   "Pages/Settings/LlmProviders.tsx": {

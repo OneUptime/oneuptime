@@ -1,6 +1,6 @@
 # Panoramica dei Runbook
 
-Un runbook è una procedura di risposta riutilizzabile: un elenco ordinato di passaggi manuali e automatici che esegui su un incidente, un avviso o un evento di manutenzione programmata. Trasforma il thread «e adesso che facciamo?» in una checklist che chiunque sia reperibile può seguire alle 3 di notte, con script, chiamate API e approvazioni già scritti. I runbook sono pensati per gli ingegneri reperibili che rispondono agli incidenti e per i team di piattaforma che automatizzano quella risposta.
+Un runbook è una procedura di risposta riutilizzabile: un elenco ordinato di passaggi manuali e automatici che esegui su un incidente, un avviso o un evento di manutenzione. Trasforma il thread «e adesso che facciamo?» in una checklist che chiunque sia reperibile può seguire alle 3 di notte, con script, chiamate API e approvazioni già scritti. I runbook sono pensati per gli ingegneri reperibili che rispondono agli incidenti e per i team di piattaforma che automatizzano quella risposta. Per scegliere tra un runbook, un flusso di lavoro, un playbook e una regola IA, vedi [Quale usare?](/docs/introduction/which-one#flussi-di-lavoro-runbook-playbook-o-regola-ia).
 
 :::cards
 - [Scrivere un runbook](/docs/runbooks/authoring): Creare un runbook e scriverne i passaggi.
@@ -40,11 +40,13 @@ I passaggi HTTP e IA vengono eseguiti sul Worker di OneUptime. I passaggi Bash, 
 
 ## Concetti chiave
 
+Le parole usate in tutto OneUptime sono nel [Glossario](/docs/introduction/glossary).
+
 | Termine | Significato |
 | --- | --- |
 | **Runbook** | Il modello. Una procedura con un nome, riutilizzabile, con un elenco ordinato di passaggi e un interruttore **Esegui questo runbook**. |
 | **Passaggio** | Un elemento di un runbook. Ha un tipo (Manual, JavaScript, HTTP request, Bash, SSH, kubectl o AI), un titolo, una descrizione e impostazioni specifiche del tipo. |
-| **Regola di runbook** | Una regola che collega automaticamente uno o più runbook agli incidenti, agli avvisi o agli eventi di manutenzione programmata che soddisfano le sue condizioni: i loro monitor, la gravità, le etichette, le etichette dei monitor, il titolo o la descrizione. |
+| **Regola di runbook** | Una regola che collega automaticamente uno o più runbook agli incidenti, agli avvisi o agli eventi di manutenzione che soddisfano le sue condizioni: i loro monitor, la gravità, le etichette, le etichette dei monitor, il titolo o la descrizione. |
 | **Esecuzione** | Un'esecuzione di un runbook. Viene creata quando scatta una regola, quando qualcuno fa clic su **Esegui Runbook** su un evento o quando qualcuno fa clic su **Esegui ora** sul runbook stesso. Contiene un'istantanea dei passaggi e lo stato e l'output di ciascuno. |
 | **Istantanea** | La copia congelata dei passaggi del runbook che vive su ogni esecuzione. Puoi modificare il runbook in seguito senza riscrivere la storia delle esecuzioni passate. |
 | **Runner** | Un piccolo agente che esegui su un host della tua infrastruttura. Esegue i passaggi JavaScript, Bash, SSH e kubectl che lo indicano. Detto anche agente di runbook. Un Runner globale, uno di quelli che OneUptime esegue per ogni progetto, esegue i passaggi JavaScript che non ne nominano nessuno, a meno che il progetto non abbia un Runner predefinito. |
@@ -72,7 +74,7 @@ Un runbook può combinarli tutti. La forza dei runbook sta nell'alternare verifi
 | Come | Dove | L'esecuzione è collegata a |
 | --- | --- | --- |
 | Una regola di runbook | **Incidenti**, **Avvisi** o **Manutenzione programmata** → **Regole** → **Regole di runbook** | Il nuovo incidente, avviso o evento |
-| **Esegui Runbook** | La pagina **Runbook** di un incidente, un avviso o un evento di manutenzione programmata | Quell'evento |
+| **Esegui Runbook** | La pagina **Runbook** di un incidente, un avviso o un evento di manutenzione | Quell'evento |
 | **Esegui ora** | La pagina **Panoramica** del runbook | Niente: un'esecuzione estemporanea |
 | Una regola IA | Vedi [AI SRE](/docs/ai/ai-sre) | L'incidente o l'avviso |
 | La pianificazione del runbook | La pagina **Trigger** del runbook, vedi [Trigger dei runbook](/docs/runbooks/triggers#eseguire-secondo-una-pianificazione) | Nulla: un'esecuzione non presidiata |
@@ -96,7 +98,7 @@ Runbook si trova in **Prodotti**, nel gruppo **Dashboard e automazione**.
 | Le **Impostazioni** di un runbook | Disattivare **Esegui questo runbook** senza eliminare il runbook. |
 | **Runbook → Esecuzioni** | Tutte le esecuzioni di tutti i runbook del progetto. |
 | **Runbook → Agenti di runbook** | Installare i [Runner](/docs/runbooks/agents) su cui girano i passaggi dei runbook. |
-| **Runbook → Impostazioni** | Gestire, in **Variabili globali**, le variabili che ogni runbook può [usare](/docs/runbooks/variables), e le **Regole del proprietario** e **Regole etichette** che aggiungono proprietari ed etichette ai nuovi runbook. |
+| **Runbook → Impostazioni** | Gestire, in **Variabili globali**, le variabili che ogni runbook può [usare](/docs/runbooks/variables), e le **Regole del proprietario** e **Regole etichette** che aggiungono proprietari ed etichette ai nuovi runbook. **Log di audit delle regole** elenca chi ha creato, modificato o eliminato queste regole e le regole di runbook di ogni prodotto, e quando. |
 | **Incidenti / Avvisi / Manutenzione programmata → Regole → Regole di runbook** | Creare le regole che avviano automaticamente i runbook. |
 | Un incidente, un avviso o un evento di manutenzione → **Runbook** | Vedere le esecuzioni collegate e fare clic su **Esegui Runbook** per avviarne una. |
 
@@ -105,11 +107,9 @@ Il menu laterale di un runbook raggruppa le sue pagine così. Solo **Base** è a
 | Sezione | Pagine |
 | --- | --- |
 | **Base** | **Panoramica**, **Passaggi** |
-| **Registri** | **Esecuzioni** |
-| **Proprietari** | **Proprietari** |
 | **Impostazioni** | **Trigger**, **Variabili**, **Impostazioni** |
-| **Sviluppatori** | **Terraform**, **API**, **CLI**, **Assistenti IA** |
-| **Avanzato** | **Registri di audit**, **Elimina runbook** |
+| **Sviluppatori** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistenti IA** |
+| **Avanzato** | **Esecuzioni**, **Proprietari**, **Log di audit**, **Elimina runbook** |
 
 ## Un esempio completo
 
@@ -167,6 +167,7 @@ L'esecuzione resta nella pagina **Runbook** dell'incidente. Quando scrivi il pos
 - Le **[politiche di reperibilità](/docs/on-call/schedules)** decidono chi viene chiamato. I runbook decidono cosa fa quella persona una volta sveglia.
 - Le **[connessioni all'area di lavoro](/docs/workspace-connections/slack)** come Slack e Microsoft Teams sono destinazioni naturali per i passaggi di richiesta HTTP che pubblicano aggiornamenti.
 - Le **[pagine di stato](/docs/status-pages/index)** vengono spesso aggiornate in un passaggio Manual di un runbook rivolto ai clienti.
+- **[OneUptime AI](/docs/ai/ai-sre#salvare-come-runbook-una-correzione-che-ha-funzionato)** scrive un runbook a partire da una propria correzione che ha funzionato: **Salva come runbook** su una correzione verificata salva i passaggi eseguiti in un runbook che resta disattivato finché non li rivedi.
 
 ## Prossimi passi
 

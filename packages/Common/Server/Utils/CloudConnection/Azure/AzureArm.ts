@@ -1,8 +1,14 @@
+import { AZURE_MAX_SPLIT_SERIES_PER_METRIC } from "../../../../Types/Cloud/CloudKeyMetrics";
 import Dictionary from "../../../../Types/Dictionary";
 import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
-import { DataSourceHttpResponse } from "../../DataSource/HttpFetch";
+import {
+  DataSourceHttpResponse,
+  getDataSourceHttpStatusError,
+} from "../../DataSource/HttpFetch";
+import LlmProviderError from "../../LlmObservability/LlmProviderError";
 import LlmProviderHttp, {
+  LlmProviderRequest,
   buildQueryString,
   readArray,
   readObject,
@@ -18,6 +24,8 @@ import {
   CloudReadBudgetSpent,
 } from "../CloudConnectorTypes";
 import { withCloudRetries } from "../CloudRetry";
+import { KqlText } from "./AzureKql";
+import { AzureRateLimit, readAzureRateLimit } from "./AzureRateLimit";
 
 /*
  * Azure Resource Manager and Azure Monitor, the calls an Azure cloud
@@ -35,7 +43,11 @@ import { withCloudRetries } from "../CloudRetry";
  *   GET {arm}{resource id}/providers/Microsoft.Insights/metrics
  *       ?api-version=2023-10-01&metricnames=a,b&timespan=start/end
  *       &interval=PT1M&aggregation=Average,Total
- *       -> per metric, its series' points
+ *       [&$filter=EntityName eq '*'&top=1000&ValidateDimensions=false]
+ *       -> per metric, its series' points - with the filter, one series
+ *          per value of the dimension (metadatavalues), up to `top` of
+ *          them; a metric Azure could not read says so in its errorCode
+ *          while the others are answered. There is no next page.
  *
  *   POST {arm}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01
  *       { subscriptions, query, options: { $top, $skipToken } }
@@ -44,6 +56,15 @@ import { withCloudRetries } from "../CloudRetry";
  *          resource with its tags and properties
  *   GET/POST anything else the inventory, the changes and the billing read,
  *       through get() and post() - always on the management host.
+ *   POST {arm}{scope}/providers/Microsoft.CostManagement/query
+ *       (queryCostManagement)
+ *       -> one page of a cost query, asked once - its caller paces it
+ *          against the tenant's quotas and asks again (AzureCostManagement)
+ *          - naming OneUptime as its client type.
+ *
+ * Every request reads its answer's status and headers itself: a throttled
+ * answer says how long to wait in them (AzureRateLimit), and the transport
+ * would have thrown them away.
  *
  *   GET https://{account}.blob.core.windows.net/... (getStorageText,
  *       getStorageBytes)
@@ -54,6 +75,11 @@ import { withCloudRetries } from "../CloudRetry";
  *   PATCH {arm}{resource id}?api-version=... (patch)
  *       -> one setting of one resource changed, for Data Security's
  *          response actions: only with the connection's opt-in write role.
+ *   DELETE {arm}{resource id}?api-version=... (delete), and
+ *   POST {arm}{resource id}/{action}?api-version=... (action)
+ *       -> a savings action (#11010): an idle disk, snapshot or public IP
+ *          deleted, a VM deallocated or started - only with the
+ *          connection's opt-in Savings actions role.
  *
  * Listing and metric definitions are free; Azure Monitor gives each
  * subscription its first million metric reads a month free.
@@ -64,6 +90,20 @@ export const AZURE_RESOURCES_API_VERSION: string = "2021-04-01";
 export const AZURE_METRIC_DEFINITIONS_API_VERSION: string = "2018-01-01";
 export const AZURE_METRICS_API_VERSION: string = "2023-10-01";
 export const AZURE_RESOURCE_GRAPH_API_VERSION: string = "2022-10-01";
+/*
+ * Azure Monitor's regional metrics data plane (metrics:getBatch): its
+ * hosts are <region>.metrics.monitor.azure.com, a token for it is asked
+ * for its own resource, and a batch holds 50 resources at most (Microsoft's
+ * "Migrate from the metrics API to the getBatch API").
+ */
+export const AZURE_METRICS_BATCH_API_VERSION: string = "2023-10-01";
+export const AZURE_METRICS_DATA_PLANE_SUFFIX: string =
+  "metrics.monitor.azure.com";
+export const AZURE_METRICS_DATA_PLANE_RESOURCE: string =
+  "https://metrics.monitor.azure.com";
+export const AZURE_METRICS_BATCH_MAX_RESOURCES: number = 50;
+// A Region's name as Resource Manager writes it ("southcentralus", "global").
+const AZURE_METRICS_BATCH_REGION_PATTERN: RegExp = /^[a-z0-9]{2,40}$/;
 export const AZURE_ACTIVITY_LOG_API_VERSION: string = "2015-04-01";
 // The fields of an Activity Log event read: never its claims or request.
 /*
@@ -113,6 +153,18 @@ export interface AzureMetricDefinition {
   primaryAggregationType: string;
   // ISO 8601 durations the metric is available at: PT1M, PT5M, PT1H...
   timeGrains: Array<string>;
+  /*
+   * What a resource's list of the metrics it publishes shows
+   * (CloudResourceMetrics): its name in words (name.localizedValue), its
+   * description (displayDescription), the aggregations it may be read with,
+   * and whether a call must split it by a dimension to read it at all.
+   */
+  displayName?: string | undefined;
+  description?: string | undefined;
+  supportedAggregationTypes?: Array<string> | undefined;
+  isDimensionRequired?: boolean | undefined;
+  // The dimensions it can be split by (#9808): each name, and its name in words.
+  dimensions?: Array<{ name: string; displayName: string }> | undefined;
 }
 
 export interface AzureMetricSeriesPoint {
@@ -120,11 +172,46 @@ export interface AzureMetricSeriesPoint {
   value: number;
 }
 
+export interface AzureMetricDimensionValue {
+  // As Azure Monitor answers it: lowercased ("entityname").
+  name: string;
+  value: string;
+}
+
 export interface AzureMetricSeries {
   metricName: string;
   unit: string;
   points: Array<AzureMetricSeriesPoint>;
+  /*
+   * The value of each dimension the read was split by ("entityname" =
+   * "orders"); none for a read split by nothing.
+   */
+  dimensions: Array<AzureMetricDimensionValue>;
 }
+
+// A metric of a call that Azure Monitor could not read, while it read the others.
+export interface AzureMetricFailure {
+  metricName: string;
+  code: string;
+  message: string;
+}
+
+// What one metrics call answered.
+export interface AzureMetricsAnswer {
+  series: Array<AzureMetricSeries>;
+  failures: Array<AzureMetricFailure>;
+  /*
+   * The metrics of a split read that came back with as many series as it
+   * asked for at most (`top`): the resource has more values of the
+   * dimension than were read.
+   */
+  capped: Array<string>;
+}
+
+// A dimension name a split read may name in its filter: letters and digits.
+const DIMENSION_NAME_PATTERN: RegExp = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+// A split read's order: an aggregation, its busiest first ("sum desc").
+const SPLIT_ORDER_PATTERN: RegExp = /^[a-z]+ desc$/;
 
 export interface AzureArmOptions {
   tenantId: string;
@@ -137,6 +224,46 @@ export interface AzureArmOptions {
   // Waits before asking a throttled request again (CloudRetry); setTimeout when absent.
   sleep?: ((milliseconds: number) => Promise<void>) | undefined;
 }
+
+/*
+ * An answer outside 2xx, as the transport would have thrown it ("Azure
+ * cost query failed with HTTP 429: ..."), with what its headers said of
+ * Azure's rate limits: the wait they asked for is its retryAfterSeconds too,
+ * which CloudRetry waits.
+ */
+export class AzureArmError extends LlmProviderError {
+  public rateLimit: AzureRateLimit;
+
+  public constructor(failure: LlmProviderError, rateLimit: AzureRateLimit) {
+    super({
+      message: failure.message,
+      kind: failure.kind,
+      statusCode: failure.statusCode,
+      retryAfterSeconds:
+        rateLimit.retryAfterMs !== undefined
+          ? rateLimit.retryAfterMs / 1000
+          : failure.retryAfterSeconds,
+      responseBody: failure.responseBody,
+    });
+    this.rateLimit = rateLimit;
+  }
+}
+
+// What a query answered: its JSON, and what its headers said of the limits.
+export interface AzureArmAnswer {
+  body: JSONObject;
+  rateLimit: AzureRateLimit;
+}
+
+/*
+ * What Cost Management is told the caller is (its ClientType request
+ * header). Microsoft's support says a caller that names none shares one
+ * pool of requests with every other caller that names none, which a busy
+ * minute anywhere spends ("x-ms-ratelimit-remaining-microsoft.
+ * costmanagement-clienttype-requests: DefaultQuota:0"). OneUptime, as its
+ * User-Agent says.
+ */
+export const AZURE_COST_CLIENT_TYPE: string = "OneUptime";
 
 export default class AzureArm {
   private options: AzureArmOptions;
@@ -157,6 +284,149 @@ export default class AzureArm {
 
   public getManagementBaseUrl(): string {
     return EntraTokenClient.getEndpoints(this.options.cloud).managementBaseUrl;
+  }
+
+  /*
+   * Whose rate limits the app's requests count against: its tenant's, in
+   * its cloud. Every connection of the tenant shares them (AzureCostPacer).
+   */
+  public getRateLimitKey(): string {
+    return `${this.options.cloud}|${this.options.tenantId.trim().toLowerCase()}`;
+  }
+
+  /*
+   * One request, its answer judged here rather than by the transport, which
+   * throws an answer outside 2xx away with its headers - where an Azure
+   * throttle says how long to wait (AzureRateLimit). So every request asks
+   * for every status (acceptAnyStatus), and one outside 2xx is thrown as the
+   * very error the transport's would have become, carrying what its headers
+   * said (AzureArmError). A transport that throws for the status anyway (a
+   * test's) is answered as before.
+   */
+  private async send(
+    request: LlmProviderRequest,
+  ): Promise<{ response: DataSourceHttpResponse; rateLimit: AzureRateLimit }> {
+    const response: DataSourceHttpResponse = await LlmProviderHttp.send({
+      ...request,
+      acceptAnyStatus: true,
+    });
+    const rateLimit: AzureRateLimit = readAzureRateLimit(response.headers);
+
+    if (response.statusCode >= 200 && response.statusCode < 300) {
+      return { response, rateLimit };
+    }
+
+    throw new AzureArmError(
+      LlmProviderError.from({
+        error: getDataSourceHttpStatusError(
+          response.statusCode,
+          response.bodyText || "",
+        ),
+        step: request.step,
+        providerTitle: request.providerTitle,
+        secretValues: request.secretValues,
+      }),
+      rateLimit,
+    );
+  }
+
+  // send(), answered as a JSON object.
+  private async requestJson(
+    request: LlmProviderRequest,
+  ): Promise<AzureArmAnswer> {
+    return AzureArm.readJsonAnswer(request, await this.send(request));
+  }
+
+  // An answer's JSON object, else LlmProviderHttp.requestJson's failure.
+  private static readJsonAnswer(
+    request: LlmProviderRequest,
+    sent: { response: DataSourceHttpResponse; rateLimit: AzureRateLimit },
+  ): AzureArmAnswer {
+    const json: unknown = sent.response.bodyJson;
+
+    if (!json || typeof json !== "object" || Array.isArray(json)) {
+      throw new LlmProviderError({
+        message: LlmProviderError.redact(
+          `${request.providerTitle} ${request.step} returned a response that is not a JSON object (HTTP ${sent.response.statusCode}).`,
+          request.secretValues,
+        ),
+        kind: LlmProviderError.kindFromStatus(sent.response.statusCode),
+        statusCode: sent.response.statusCode,
+      });
+    }
+
+    return { body: json as JSONObject, rateLimit: sent.rateLimit };
+  }
+
+  /*
+   * One Cost Management query (a POST of its body, or of its next page),
+   * asked once: whoever asks paces it and asks again (AzureCostManagement),
+   * from what the answer's headers say - handed back with its JSON, and on
+   * the AzureArmError a throttled answer is thrown as. Each request is one
+   * of the read's budget, and names OneUptime as its client type.
+   */
+  public async queryCostManagement(
+    url: string,
+    body: JSONObject,
+    step: string,
+  ): Promise<AzureArmAnswer> {
+    if (this.options.budget && !this.options.budget.take()) {
+      throw new CloudReadBudgetSpent();
+    }
+
+    const token: string = await this.tokens.getAccessToken(
+      this.getManagementBaseUrl(),
+    );
+    const request: LlmProviderRequest = {
+      transport: this.options.transport,
+      method: "POST",
+      url,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        ClientType: AZURE_COST_CLIENT_TYPE,
+      },
+      body: JSON.stringify(body),
+      timeoutInMs: this.options.requestTimeoutInMs,
+      step,
+      providerTitle: PROVIDER_TITLE,
+      secretValues: [this.options.clientSecret, token],
+    };
+
+    /*
+     * 204 No Content: the reference's "resource is not available" - no
+     * costs to give, which reads as an empty answer, not a failure.
+     */
+    const sent: {
+      response: DataSourceHttpResponse;
+      rateLimit: AzureRateLimit;
+    } = await this.send(request);
+
+    if (sent.response.statusCode === 204) {
+      return { body: {}, rateLimit: sent.rateLimit };
+    }
+
+    return AzureArm.readJsonAnswer(request, sent);
+  }
+
+  // Whether a URL is on the management host, where the token may go.
+  public isManagementUrl(url: string): boolean {
+    try {
+      return new URL(url).host === new URL(this.getManagementBaseUrl()).host;
+    } catch {
+      return false;
+    }
+  }
+
+  /*
+   * A token for one of the cloud's data planes - an Event Hubs namespace's
+   * own address, https://<namespace>.servicebus.windows.net - signed in as
+   * the app. The role the app holds there decides what it may do: Azure
+   * Event Hubs Data Receiver, read only.
+   */
+  public async getDataPlaneToken(resource: string): Promise<string> {
+    return await this.tokens.getAccessToken(resource);
   }
 
   // The suffix of the cloud's storage hosts: blob.<suffix>, queue.<suffix>.
@@ -236,21 +506,23 @@ export default class AzureArm {
           AZURE_STORAGE_RESOURCE,
         );
 
-        return await LlmProviderHttp.send({
-          transport: this.options.transport,
-          method: "GET",
-          url: data.url,
-          headers: {
-            ...(data.headers || {}),
-            Authorization: `Bearer ${token}`,
-            "x-ms-version": AZURE_STORAGE_SERVICE_VERSION,
-          },
-          timeoutInMs: this.options.requestTimeoutInMs,
-          keepBodyBytes: data.keepBodyBytes,
-          step: data.step,
-          providerTitle: PROVIDER_TITLE,
-          secretValues: [this.options.clientSecret, token],
-        });
+        return (
+          await this.send({
+            transport: this.options.transport,
+            method: "GET",
+            url: data.url,
+            headers: {
+              ...(data.headers || {}),
+              Authorization: `Bearer ${token}`,
+              "x-ms-version": AZURE_STORAGE_SERVICE_VERSION,
+            },
+            timeoutInMs: this.options.requestTimeoutInMs,
+            keepBodyBytes: data.keepBodyBytes,
+            step: data.step,
+            providerTitle: PROVIDER_TITLE,
+            secretValues: [this.options.clientSecret, token],
+          })
+        ).response;
       },
     });
   }
@@ -289,21 +561,23 @@ export default class AzureArm {
           this.getManagementBaseUrl(),
         );
 
-        return await LlmProviderHttp.requestJson({
-          transport: this.options.transport,
-          method: "POST",
-          url,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: "application/json",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(body),
-          timeoutInMs: this.options.requestTimeoutInMs,
-          step,
-          providerTitle: PROVIDER_TITLE,
-          secretValues: [this.options.clientSecret, token],
-        });
+        return (
+          await this.requestJson({
+            transport: this.options.transport,
+            method: "POST",
+            url,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(body),
+            timeoutInMs: this.options.requestTimeoutInMs,
+            step,
+            providerTitle: PROVIDER_TITLE,
+            secretValues: [this.options.clientSecret, token],
+          })
+        ).body;
       },
     });
   }
@@ -339,12 +613,62 @@ export default class AzureArm {
     return await this.write("PUT", url, body, step);
   }
 
-  private async write(
-    method: "PATCH" | "PUT",
-    url: string,
-    body: JSONObject,
-    step: string,
-  ): Promise<JSONObject> {
+  /*
+   * A PUT of a resource Azure changes only whole, written only while it is
+   * as it was read (#10348): the ETag the read answered goes in If-Match,
+   * and Azure answers 412 when someone wrote it since - for the caller to
+   * read it again and make its change on that, never to write it blind.
+   * Answers its status (202 while Front Door applies a WAF policy) and its
+   * JSON. A throttled try is asked again: its If-Match makes the second try
+   * the same as the first. Held to the management host as a PATCH is.
+   */
+  public async putIfMatch(data: {
+    url: string;
+    body: JSONObject;
+    etag: string;
+    step: string;
+  }): Promise<{ statusCode: number; body: JSONObject }> {
+    this.assertManagementUrl(data.url, data.step);
+
+    return await withCloudRetries({
+      sleep: this.options.sleep,
+      call: async (): Promise<{ statusCode: number; body: JSONObject }> => {
+        if (this.options.budget && !this.options.budget.take()) {
+          throw new CloudReadBudgetSpent();
+        }
+
+        const token: string = await this.tokens.getAccessToken(
+          this.getManagementBaseUrl(),
+        );
+
+        const response: DataSourceHttpResponse = (
+          await this.send({
+            transport: this.options.transport,
+            method: "PUT",
+            url: data.url,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+              "Content-Type": "application/json",
+              ...(data.etag ? { "If-Match": data.etag } : {}),
+            },
+            body: JSON.stringify(data.body),
+            timeoutInMs: this.options.requestTimeoutInMs,
+            step: data.step,
+            providerTitle: PROVIDER_TITLE,
+            secretValues: [this.options.clientSecret, token],
+          })
+        ).response;
+
+        return {
+          statusCode: response.statusCode,
+          body: readObject(response.bodyJson),
+        };
+      },
+    });
+  }
+
+  private assertManagementUrl(url: string, step: string): void {
     let host: string = "";
 
     try {
@@ -358,6 +682,15 @@ export default class AzureArm {
         `Azure ${step} must go to the connection's Resource Manager host.`,
       );
     }
+  }
+
+  private async write(
+    method: "PATCH" | "PUT",
+    url: string,
+    body: JSONObject,
+    step: string,
+  ): Promise<JSONObject> {
+    this.assertManagementUrl(url, step);
 
     // A setting set twice is set once: a throttled try is asked again.
     return await withCloudRetries({
@@ -371,21 +704,86 @@ export default class AzureArm {
           this.getManagementBaseUrl(),
         );
 
-        const response: DataSourceHttpResponse = await LlmProviderHttp.send({
-          transport: this.options.transport,
-          method,
-          url,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: "application/json",
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify(body),
-          timeoutInMs: this.options.requestTimeoutInMs,
-          step,
-          providerTitle: PROVIDER_TITLE,
-          secretValues: [this.options.clientSecret, token],
-        });
+        const response: DataSourceHttpResponse = (
+          await this.send({
+            transport: this.options.transport,
+            method,
+            url,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify(body),
+            timeoutInMs: this.options.requestTimeoutInMs,
+            step,
+            providerTitle: PROVIDER_TITLE,
+            secretValues: [this.options.clientSecret, token],
+          })
+        ).response;
+
+        return readObject(response.bodyJson);
+      },
+    });
+  }
+
+  /*
+   * A DELETE on the management host, signed in as the app: a resource
+   * removed for a savings action (#11010) - an unattached disk, an old
+   * snapshot, an idle public IP - which Azure lets the app make only once
+   * the connection's "Savings actions" setting has given it a role that
+   * may. Held to the management host as a PATCH is. Azure answers 200, 202
+   * while it deletes, or 204 when there was nothing to delete; the
+   * answer's JSON, or {} when it has none. Asked again when Azure says not
+   * now: deleting what is gone deletes nothing more.
+   */
+  public async delete(url: string, step: string): Promise<JSONObject> {
+    return await this.writeWithoutBody("DELETE", url, step);
+  }
+
+  /*
+   * A POST of no body on the management host: an action on a resource - a
+   * VM deallocated or started (#11010) - which Azure answers 202 while it
+   * does it. Held to the management host as a PATCH is. Asked again when
+   * Azure says not now: a VM deallocated twice is deallocated once.
+   */
+  public async action(url: string, step: string): Promise<JSONObject> {
+    return await this.writeWithoutBody("POST", url, step);
+  }
+
+  private async writeWithoutBody(
+    method: "POST" | "DELETE",
+    url: string,
+    step: string,
+  ): Promise<JSONObject> {
+    this.assertManagementUrl(url, step);
+
+    return await withCloudRetries({
+      sleep: this.options.sleep,
+      call: async (): Promise<JSONObject> => {
+        if (this.options.budget && !this.options.budget.take()) {
+          throw new CloudReadBudgetSpent();
+        }
+
+        const token: string = await this.tokens.getAccessToken(
+          this.getManagementBaseUrl(),
+        );
+
+        const response: DataSourceHttpResponse = (
+          await this.send({
+            transport: this.options.transport,
+            method,
+            url,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/json",
+            },
+            timeoutInMs: this.options.requestTimeoutInMs,
+            step,
+            providerTitle: PROVIDER_TITLE,
+            secretValues: [this.options.clientSecret, token],
+          })
+        ).response;
 
         return readObject(response.bodyJson);
       },
@@ -395,11 +793,23 @@ export default class AzureArm {
   /*
    * Every row of a Resource Graph query over the subscriptions, page by
    * page. `complete` is false when it stopped at RESOURCE_GRAPH_MAX_PAGES.
+   *
+   * The query is a KqlText, written with the `kql` tag (AzureKql), so
+   * every value in it is a literal of its own. The subscriptions are no
+   * part of its text: they go in the request's own `subscriptions`, each
+   * a GUID, checked before anything is sent.
    */
   public async queryResourceGraph(data: {
     subscriptionIds: Array<string>;
-    query: string;
+    query: KqlText;
   }): Promise<{ rows: Array<JSONObject>; complete: boolean }> {
+    const subscriptions: Array<string> = data.subscriptionIds.map(
+      (subscriptionId: string): string => {
+        EntraTokenClient.validateGuid(subscriptionId, "Each subscription");
+        return subscriptionId.trim();
+      },
+    );
+    const query: string = data.query.toString();
     const url: string = `${this.getManagementBaseUrl()}/providers/Microsoft.ResourceGraph/resources?${buildQueryString(
       [["api-version", AZURE_RESOURCE_GRAPH_API_VERSION]],
     )}`;
@@ -419,8 +829,8 @@ export default class AzureArm {
       const response: JSONObject = await this.post(
         url,
         {
-          subscriptions: data.subscriptionIds,
-          query: data.query,
+          subscriptions,
+          query,
           options,
         },
         "resource graph query",
@@ -476,29 +886,36 @@ export default class AzureArm {
     return await withCloudRetries({
       sleep: this.options.sleep,
       call: async (): Promise<JSONObject> => {
-        if (this.options.budget && !this.options.budget.take()) {
-          throw new CloudReadBudgetSpent();
-        }
-
-        const token: string = await this.tokens.getAccessToken(
-          this.getManagementBaseUrl(),
-        );
-
-        return await LlmProviderHttp.requestJson({
-          transport: this.options.transport,
-          method: "GET",
-          url,
-          headers: {
-            Authorization: `Bearer ${token}`,
-            Accept: "application/json",
-          },
-          timeoutInMs: this.options.requestTimeoutInMs,
-          step,
-          providerTitle: PROVIDER_TITLE,
-          secretValues: [this.options.clientSecret, token],
-        });
+        return await this.getOnce(url, step);
       },
     });
+  }
+
+  // One GET on the management host, signed in as the app: a request of the budget.
+  private async getOnce(url: string, step: string): Promise<JSONObject> {
+    if (this.options.budget && !this.options.budget.take()) {
+      throw new CloudReadBudgetSpent();
+    }
+
+    const token: string = await this.tokens.getAccessToken(
+      this.getManagementBaseUrl(),
+    );
+
+    return (
+      await this.requestJson({
+        transport: this.options.transport,
+        method: "GET",
+        url,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+        },
+        timeoutInMs: this.options.requestTimeoutInMs,
+        step,
+        providerTitle: PROVIDER_TITLE,
+        secretValues: [this.options.clientSecret, token],
+      })
+    ).body;
   }
 
   /*
@@ -623,6 +1040,32 @@ export default class AzureArm {
     return readArray(response["value"])
       .map((raw: unknown): AzureMetricDefinition => {
         const definition: JSONObject = readObject(raw);
+        const displayName: string = readText(
+          readObject(definition["name"])["localizedValue"],
+        );
+        const description: string = readText(definition["displayDescription"]);
+        const supported: Array<string> = readArray(
+          definition["supportedAggregationTypes"],
+        )
+          .map((aggregation: unknown): string => {
+            return readText(aggregation);
+          })
+          .filter((aggregation: string): boolean => {
+            return Boolean(aggregation) && aggregation !== "None";
+          });
+        const dimensions: Array<{ name: string; displayName: string }> =
+          readArray(definition["dimensions"])
+            .map((raw: unknown): { name: string; displayName: string } => {
+              const dimension: JSONObject = readObject(raw);
+
+              return {
+                name: readText(dimension["value"]),
+                displayName: readText(dimension["localizedValue"]),
+              };
+            })
+            .filter((dimension: { name: string }): boolean => {
+              return Boolean(dimension.name);
+            });
 
         return {
           name: readText(readObject(definition["name"])["value"]),
@@ -637,6 +1080,15 @@ export default class AzureArm {
             .filter((grain: string): boolean => {
               return Boolean(grain);
             }),
+          ...(displayName ? { displayName } : {}),
+          ...(description ? { description } : {}),
+          ...(supported.length > 0
+            ? { supportedAggregationTypes: supported }
+            : {}),
+          ...(definition["isDimensionRequired"] === true
+            ? { isDimensionRequired: true }
+            : {}),
+          ...(dimensions.length > 0 ? { dimensions } : {}),
         };
       })
       .filter((definition: AzureMetricDefinition): boolean => {
@@ -647,7 +1099,11 @@ export default class AzureArm {
   /*
    * The points of some metrics of one resource over [start, end), each read
    * with its own aggregation: one call whatever their number (Azure takes
-   * up to 20 metrics a call).
+   * up to 20 metrics a call). Split by a dimension (`splitBy`: a Service
+   * Bus namespace's EntityName), the same one call answers a series per
+   * value of it - each queue and topic - up to `top` per metric, in place
+   * of the resource's one total. ValidateDimensions=false: a metric
+   * without the dimension is answered whole rather than failing the call.
    */
   public async getMetrics(data: {
     resourceId: string;
@@ -655,8 +1111,27 @@ export default class AzureArm {
     interval: string;
     start: Date;
     end: Date;
-  }): Promise<Array<AzureMetricSeries>> {
+    splitBy?: string | undefined;
+    top?: number | undefined;
+    /*
+     * A split read's order, the busiest values first: the aggregation the
+     * `top` values are picked by ("sum desc"), for an added metric split by
+     * a dimension of its own (#9808).
+     */
+    orderBy?: string | undefined;
+  }): Promise<AzureMetricsAnswer> {
     AzureMonitorClient.assertResourceId(data.resourceId);
+
+    const splitBy: string = (data.splitBy || "").trim();
+
+    if (splitBy && !DIMENSION_NAME_PATTERN.test(splitBy)) {
+      throw new BadDataException(`Cannot split metrics by "${splitBy}".`);
+    }
+
+    const top: number =
+      data.top && Number.isInteger(data.top) && data.top > 0
+        ? data.top
+        : AZURE_MAX_SPLIT_SERIES_PER_METRIC;
 
     const aggregations: Array<string> = Array.from(
       new Set(
@@ -680,22 +1155,210 @@ export default class AzureArm {
         ["timespan", `${data.start.toISOString()}/${data.end.toISOString()}`],
         ["interval", data.interval],
         ["aggregation", aggregations.join(",")],
+        ...(splitBy
+          ? ([
+              ["$filter", `${splitBy} eq '*'`],
+              ["top", top],
+              ...(data.orderBy && SPLIT_ORDER_PATTERN.test(data.orderBy)
+                ? [["orderby", data.orderBy]]
+                : []),
+              ["ValidateDimensions", "false"],
+            ] as Array<[string, string | number]>)
+          : []),
       ],
     )}`;
 
-    const response: JSONObject = await this.get(url, "metrics request");
+    /*
+     * Asked once: whoever reads the metrics asks again, after Azure's own
+     * wait (AzureMetricCalls), and an answer of only some metrics is no
+     * failure to ask again whole.
+     */
+    const response: JSONObject = await this.getOnce(url, "metrics request");
     const aggregationOf: Dictionary<string> = {};
 
     for (const metric of data.metrics) {
       aggregationOf[metric.name.toLowerCase()] = metric.aggregation;
     }
 
-    return AzureArm.readMetricSeries(response, aggregationOf);
+    return {
+      series: AzureArm.readMetricSeries(response, aggregationOf),
+      failures: AzureArm.readMetricFailures(response),
+      capped: splitBy ? AzureArm.readCappedMetrics(response, top) : [],
+    };
   }
 
   /*
-   * Each metric's points, the value of its own aggregation. A point Azure
-   * has no value for (no data that minute) is left out.
+   * Whether a Region's metrics may be read in batches (getMetricsBatch):
+   * Azure Monitor's data plane answers getBatch in the public cloud, at a
+   * host of each Region's own. A global resource (a Front Door profile) and
+   * Azure Government's are read a resource at a time, as before: the few
+   * global ones a subscription has gain little from a batch.
+   */
+  public canBatchMetrics(region: string): boolean {
+    const name: string = region.trim().toLowerCase();
+
+    return (
+      this.options.cloud === "public" &&
+      name !== "global" &&
+      AZURE_METRICS_BATCH_REGION_PATTERN.test(name)
+    );
+  }
+
+  /*
+   * The same metrics of up to AZURE_METRICS_BATCH_MAX_RESOURCES resources at
+   * once - of one subscription, one Region and one type - from Azure
+   * Monitor's regional data plane (metrics:getBatch, which Microsoft
+   * recommends over a call per resource for a heavy reader: one request on
+   * Azure Monitor's own data plane, rather than a Resource Manager request
+   * per resource). Signed in for the data plane
+   * (https://metrics.monitor.azure.com), which takes Monitoring Reader on
+   * the subscription itself; the token goes to that Region's host alone.
+   * Each resource's answer, by its lowercased id: its series and the
+   * metrics Azure could not read of it, as getMetrics answers one. Split by
+   * a dimension (`splitBy`: a Container App's Requests by
+   * statusCodeCategory, #10837), each resource's answer has a series per
+   * value of it, up to `top` per resource - the batch API's filter, top and
+   * orderby, as Microsoft's reference for metrics:getBatch documents them.
+   * It has no ValidateDimensions: every metric of a split batch must have
+   * the dimension, so its caller asks only the metrics split by it.
+   * Asked once, as getMetrics is: its caller asks again (AzureMetricReads).
+   */
+  public async getMetricsBatch(data: {
+    subscriptionId: string;
+    region: string;
+    // The resources' type, which is the metrics' namespace.
+    namespace: string;
+    resourceIds: Array<string>;
+    metrics: Array<{ name: string; aggregation: string }>;
+    interval: string;
+    start: Date;
+    end: Date;
+    splitBy?: string | undefined;
+    top?: number | undefined;
+    orderBy?: string | undefined;
+  }): Promise<Map<string, AzureMetricsAnswer>> {
+    EntraTokenClient.validateGuid(data.subscriptionId, "Subscription ID");
+
+    const splitBy: string = (data.splitBy || "").trim();
+
+    if (splitBy && !DIMENSION_NAME_PATTERN.test(splitBy)) {
+      throw new BadDataException(`Cannot split metrics by "${splitBy}".`);
+    }
+
+    const top: number =
+      data.top && Number.isInteger(data.top) && data.top > 0
+        ? data.top
+        : AZURE_MAX_SPLIT_SERIES_PER_METRIC;
+
+    const region: string = data.region.trim().toLowerCase();
+
+    if (!this.canBatchMetrics(region)) {
+      throw new BadDataException(
+        `Azure Monitor's metrics cannot be read in batches in "${data.region}".`,
+      );
+    }
+
+    if (
+      data.resourceIds.length === 0 ||
+      data.resourceIds.length > AZURE_METRICS_BATCH_MAX_RESOURCES
+    ) {
+      throw new BadDataException(
+        `A metrics batch reads 1 to ${AZURE_METRICS_BATCH_MAX_RESOURCES} resources.`,
+      );
+    }
+
+    for (const resourceId of data.resourceIds) {
+      AzureMonitorClient.assertResourceId(resourceId);
+    }
+
+    if (this.options.budget && !this.options.budget.take()) {
+      throw new CloudReadBudgetSpent();
+    }
+
+    const aggregations: Array<string> = Array.from(
+      new Set(
+        data.metrics.map((metric: { aggregation: string }): string => {
+          return metric.aggregation;
+        }),
+      ),
+    );
+    const host: string = `${region}.${AZURE_METRICS_DATA_PLANE_SUFFIX}`;
+    const url: string = `https://${host}/subscriptions/${encodeURIComponent(
+      data.subscriptionId.trim(),
+    )}/metrics:getBatch?${buildQueryString([
+      ["starttime", data.start.toISOString()],
+      ["endtime", data.end.toISOString()],
+      ["interval", data.interval],
+      ["metricnamespace", data.namespace],
+      [
+        "metricnames",
+        data.metrics
+          .map((metric: { name: string }): string => {
+            return metric.name;
+          })
+          .join(","),
+      ],
+      ["aggregation", aggregations.join(",")],
+      ...(splitBy
+        ? ([
+            ["filter", `${splitBy} eq '*'`],
+            ["top", top],
+            ...(data.orderBy && SPLIT_ORDER_PATTERN.test(data.orderBy)
+              ? [["orderby", data.orderBy]]
+              : []),
+          ] as Array<[string, string | number]>)
+        : []),
+      ["api-version", AZURE_METRICS_BATCH_API_VERSION],
+    ])}`;
+    const token: string = await this.tokens.getAccessToken(
+      AZURE_METRICS_DATA_PLANE_RESOURCE,
+    );
+    const answer: AzureArmAnswer = await this.requestJson({
+      transport: this.options.transport,
+      method: "POST",
+      url,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      // The property's name is lower case, as the reference requires.
+      body: JSON.stringify({ resourceids: data.resourceIds }),
+      timeoutInMs: this.options.requestTimeoutInMs,
+      step: "metrics batch request",
+      providerTitle: PROVIDER_TITLE,
+      secretValues: [this.options.clientSecret, token],
+    });
+    const aggregationOf: Dictionary<string> = {};
+
+    for (const metric of data.metrics) {
+      aggregationOf[metric.name.toLowerCase()] = metric.aggregation;
+    }
+
+    const answers: Map<string, AzureMetricsAnswer> = new Map();
+
+    for (const raw of readArray(answer.body["values"])) {
+      const values: JSONObject = readObject(raw);
+      const resourceId: string = readText(values["resourceid"]).toLowerCase();
+
+      if (resourceId) {
+        answers.set(resourceId, {
+          series: AzureArm.readMetricSeries(values, aggregationOf),
+          failures: AzureArm.readMetricFailures(values),
+          capped: splitBy ? AzureArm.readCappedMetrics(values, top) : [],
+        });
+      }
+    }
+
+    return answers;
+  }
+
+  /*
+   * Each series' points, the value of its metric's own aggregation, with
+   * the dimension values that tell it apart: one series per element of a
+   * metric's timeseries (one, unsplit; one per queue or topic, split). A
+   * point Azure has no value for (no data that minute) is left out, and so
+   * is a series left without any.
    */
   public static readMetricSeries(
     response: JSONObject,
@@ -710,10 +1373,16 @@ export default class AzureArm {
       // average, total, maximum, minimum, count - lowercased in the answer.
       const field: string =
         aggregation.charAt(0).toLowerCase() + aggregation.slice(1);
-      const points: Array<AzureMetricSeriesPoint> = [];
+
+      if (!name) {
+        continue;
+      }
 
       for (const rawSeries of readArray(metric["timeseries"])) {
-        for (const rawPoint of readArray(readObject(rawSeries)["data"])) {
+        const timeseries: JSONObject = readObject(rawSeries);
+        const points: Array<AzureMetricSeriesPoint> = [];
+
+        for (const rawPoint of readArray(timeseries["data"])) {
           const point: JSONObject = readObject(rawPoint);
           const value: unknown = point[field];
           const time: number = Date.parse(readText(point["timeStamp"]));
@@ -726,17 +1395,86 @@ export default class AzureArm {
             points.push({ timeMs: time, value });
           }
         }
-      }
 
-      if (name && points.length > 0) {
+        if (points.length === 0) {
+          continue;
+        }
+
         series.push({
           metricName: name,
           unit: readText(metric["unit"]),
           points,
+          dimensions: AzureArm.readDimensionValues(timeseries),
         });
       }
     }
 
     return series;
+  }
+
+  // A series' dimension values, each name lowercased as Azure answers it.
+  private static readDimensionValues(
+    timeseries: JSONObject,
+  ): Array<AzureMetricDimensionValue> {
+    const dimensions: Array<AzureMetricDimensionValue> = [];
+
+    for (const raw of readArray(timeseries["metadatavalues"])) {
+      const metadata: JSONObject = readObject(raw);
+      const name: string = readText(readObject(metadata["name"])["value"])
+        .trim()
+        .toLowerCase();
+
+      if (name) {
+        dimensions.push({ name, value: readText(metadata["value"]) });
+      }
+    }
+
+    return dimensions;
+  }
+
+  /*
+   * The metrics Azure Monitor answered with an error of their own (an
+   * errorCode other than Success): the call's other metrics are answered.
+   */
+  public static readMetricFailures(
+    response: JSONObject,
+  ): Array<AzureMetricFailure> {
+    const failures: Array<AzureMetricFailure> = [];
+
+    for (const rawMetric of readArray(response["value"])) {
+      const metric: JSONObject = readObject(rawMetric);
+      const code: string = readText(metric["errorCode"]).trim();
+
+      if (!code || code.toLowerCase() === "success") {
+        continue;
+      }
+
+      failures.push({
+        metricName: readText(readObject(metric["name"])["value"]),
+        code,
+        message: readText(metric["errorMessage"]),
+      });
+    }
+
+    return failures;
+  }
+
+  // The metrics answered with `top` series or more: there were more to read.
+  public static readCappedMetrics(
+    response: JSONObject,
+    top: number,
+  ): Array<string> {
+    const capped: Array<string> = [];
+
+    for (const rawMetric of readArray(response["value"])) {
+      const metric: JSONObject = readObject(rawMetric);
+      const name: string = readText(readObject(metric["name"])["value"]);
+
+      if (name && readArray(metric["timeseries"]).length >= top) {
+        capped.push(name);
+      }
+    }
+
+    return capped;
   }
 }

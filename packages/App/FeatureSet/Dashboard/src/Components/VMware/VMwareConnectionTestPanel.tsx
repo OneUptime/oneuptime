@@ -34,6 +34,7 @@ import {
   getVMwareConnectionTestView,
   isVMwareConnectionTestSettled,
 } from "./VMwareProbeCollectionView";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * "Test connection": the address, account and certificate on the form,
@@ -55,23 +56,30 @@ export interface ComponentProps {
   dataTestId?: string | undefined;
 }
 
-const CertificateDetails: FunctionComponent<{
+/*
+ * The certificate an address presented, and "Trust this certificate". The
+ * hint says where to compare the fingerprint first: vCenter's by default,
+ * another product's (Xen Orchestra, an XCP-ng host) when it hands its own.
+ */
+export interface CertificateDetailsProps {
   certificate: VMwarePresentedCertificate;
   onTrust?: (() => void) | undefined;
-}> = (props: {
-  certificate: VMwarePresentedCertificate;
-  onTrust?: (() => void) | undefined;
-}): ReactElement => {
+  trustHint?: string | undefined;
+}
+
+const CertificateDetails: FunctionComponent<CertificateDetailsProps> = (
+  props: CertificateDetailsProps,
+): ReactElement => {
   const translator: Translator = useTranslator();
 
   const rows: Array<{ label: string; value: string }> = [
     {
       label: translator.translateText("Issued to") as string,
-      value: props.certificate.subject || "—",
+      value: props.certificate.subject,
     },
     {
       label: translator.translateText("Issued by") as string,
-      value: props.certificate.issuer || "—",
+      value: props.certificate.issuer,
     },
   ];
 
@@ -119,9 +127,11 @@ const CertificateDetails: FunctionComponent<{
             onClick={props.onTrust}
           />
           <span className="text-xs text-gray-500">
-            {translator.translateText(
-              "Check the fingerprint against vCenter's certificate first: in the vSphere Client, Administration > Certificates.",
-            )}
+            {props.trustHint
+              ? translator.translateText(props.trustHint)
+              : translator.translateText(
+                  "Check the fingerprint against vCenter's certificate first: in the vSphere Client, Administration > Certificates.",
+                )}
           </span>
         </div>
       ) : (
@@ -343,7 +353,9 @@ const VMwareConnectionTestPanel: FunctionComponent<ComponentProps> = (
           role="alert"
         >
           <Icon icon={IconProp.Alert} className="mt-0.5 h-4 w-4 flex-none" />
-          <span>{error}</span>
+          <span>
+            <ErrorInSentence message={error} showWhereToLook={true} />
+          </span>
         </div>
       ) : (
         <></>

@@ -27,6 +27,13 @@ import {
   LinkSpan,
   replaceLinkSpans,
 } from "./MarkdownLinkSpans";
+import {
+  MARKDOWN_IMAGE_WIDTH_ATTR,
+  ParsedMarkdownImageSize,
+  parseMarkdownImageSize,
+  parseMarkdownImageWidth,
+  withMarkdownImageSize,
+} from "../../../Utils/Markdown/MarkdownImageSize";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 
 const escapeAttr: (s: string) => string = (s: string): string => {
@@ -229,11 +236,18 @@ const renderInline: (raw: string, tokens?: Array<InlineToken>) => string = (
 
   // Images.
   s = replaceLinkSpans(s, findImageSpans(s), (image: LinkSpan): string => {
+    const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(
+      image.address,
+    );
     const titleAttr: string = image.title
       ? ` title="${escapeAttr(image.title)}"`
       : "";
+    const sizeAttrs: string =
+      parsedSize.width !== null
+        ? ` ${MARKDOWN_IMAGE_WIDTH_ATTR}="${parsedSize.width}" style="width: ${parsedSize.width}px;"`
+        : "";
     return stash(
-      `<img alt="${escapeAttr(image.words)}" src="${escapeAttr(image.address)}"${titleAttr}>`,
+      `<img alt="${escapeAttr(image.words)}" src="${escapeAttr(parsedSize.url)}"${titleAttr}${sizeAttrs}>`,
     );
   });
 
@@ -1456,11 +1470,15 @@ const serializeNode: (node: Node) => string = (node: Node): string => {
       return `[${label}](${href})`;
     }
     case "img": {
-      const alt: string = (el as HTMLImageElement).getAttribute("alt") || "";
-      const src: string = (el as HTMLImageElement).getAttribute("src") || "";
-      const title: string | null = (el as HTMLImageElement).getAttribute(
-        "title",
+      const imgEl: HTMLImageElement = el as HTMLImageElement;
+      const alt: string = imgEl.getAttribute("alt") || "";
+      const rawSrc: string = imgEl.getAttribute("src") || "";
+      const title: string | null = imgEl.getAttribute("title");
+      const width: number | null = parseMarkdownImageWidth(
+        imgEl.getAttribute(MARKDOWN_IMAGE_WIDTH_ATTR),
       );
+      const src: string =
+        width !== null ? withMarkdownImageSize(rawSrc, width) : rawSrc;
       return `![${alt}](${src}${title ? ` "${title}"` : ""})`;
     }
     case "table":

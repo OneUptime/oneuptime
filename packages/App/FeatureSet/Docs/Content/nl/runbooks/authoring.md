@@ -11,9 +11,9 @@ U schrijft een runbook als een geordende lijst stappen op de pagina **Stappen** 
 
 ## Voordat u begint
 
-- **Een rol die runbooks schrijft.** Project Owner, Project Admin en Runbook Admin maken runbooks en slaan de stappen op. Met gedetailleerde machtigingen hebt u **Create Runbook** en **Edit Runbook** nodig. Zie [Machtigingen](/docs/runbooks/configuration#machtigingen).
+- **Een rol die runbooks schrijft.** Projecteigenaar, Projectbeheerder en Runbookbeheerder maken runbooks en slaan de stappen op. Met gedetailleerde machtigingen hebt u **Create Runbook** en **Edit Runbook** nodig. Zie [Machtigingen](/docs/runbooks/configuration#machtigingen).
 - **Een Runner, voor Bash-, SSH- en kubectl-stappen.** Deze stappen lopen op een [Runner](/docs/runbooks/agents) in uw eigen infrastructuur, nooit op de OneUptime Worker. Installeer er eerst een. Een stap die geen Runner kiest, loopt op de [standaard-Runner van het project](/docs/runbooks/agents#de-standaard-runner-van-het-project), als u er een hebt ingesteld; anders loopt een JavaScript-stap op een [globale Runner](/docs/runbooks/agents#globale-runners).
-- **Een geheime variabele, voor SSH- en kubectl-stappen.** De sleutel, het wachtwoord of de kubeconfig waarmee een stap zich aanmeldt, is een geheime [runbookvariabele](/docs/runbooks/variables). Project Owner en Project Admin maken variabelen aan, en Runbook Admin kiest ze in de stappen die hij schrijft. Een kubectl-stap kan in plaats daarvan de eigen toegang van de Runner gebruiken.
+- **Een geheime variabele, voor SSH- en kubectl-stappen.** De sleutel, het wachtwoord of de kubeconfig waarmee een stap zich aanmeldt, is een geheime [runbookvariabele](/docs/runbooks/variables). Projecteigenaar en Projectbeheerder maken variabelen aan, en Runbookbeheerder kiest ze in de stappen die hij schrijft. Een kubectl-stap kan in plaats daarvan de eigen toegang van de Runner gebruiken.
 - **Een LLM-provider, voor AI-stappen.** Zie [LLM-providers](/docs/ai/llm-provider).
 
 ## Een runbook maken
@@ -37,7 +37,7 @@ Stappen lopen **op volgorde**. Sleep een stap aan de greep links in de kop om de
 
 ### De stappen opslaan
 
-Klik op **Stappen opslaan**. Tot u dat doet, toont de editor **Niet-opgeslagen wijzigingen**. Na het opslaan ziet u **Opgeslagen**, en is het runbook klaar om te [uitvoeren](/docs/runbooks/running).
+Klik op **Stappen opslaan**. Tot u dat doet, toont de editor **Niet-opgeslagen wijzigingen**. Na het opslaan ziet u **Opgeslagen**, en is het runbook klaar om te [uitvoeren](/docs/runbooks/running). Wie de stappen verlaat voordat ze zijn opgeslagen, krijgt eerst een vraag. Een link in het zijmenu, het kruimelpad of de bovenste balk, of de knoppen Terug en Vooruit van uw browser, openen **Verlaten zonder op te slaan?** met drie keuzes: **Wijzigingen opslaan** slaat de stappen op en gaat dan door naar de pagina die u opende, **Doorgaan met bewerken** blijft bij de stappen met uw wijzigingen, en **Wijzigingen verwerpen** gaat door zonder op te slaan. Het tabblad sluiten of opnieuw laden vraagt het via het eigen dialoogvenster van uw browser.
 :::
 
 ## Opbouw van een stap
@@ -64,7 +64,7 @@ Elke stap heeft deze velden. Een geautomatiseerde stap toont zijn **Titel** en d
 | [kubectl](#kubectl) | Een Runner | Een Runner, en een kubeconfig-variabele of de eigen toegang van de Runner |
 | [AI](#ai) | De OneUptime Worker | Een LLM-provider |
 
-In elke geautomatiseerde stap hieronder bevat **Meer velden** van de stap eerst zijn **Runner**, voor een stap die op een Runner loopt, dan **Goedkeuring vereisen** en **Doorgaan bij fout**, dan de eigen instellingen van de stap - de headers van een HTTP-aanroep, de poort, de wachtwoordzin van de sleutel en de hostsleutel van een SSH-stap, de provider en de contextschakelaars van een AI-stap - en als laatste de **Beschrijving** en de time-outs. Ingeklapt noemt het de Runner van de stap, zodat u ziet waar een stap loopt zonder hem te openen.
+In elke geautomatiseerde stap hieronder bevat **Meer velden** van de stap eerst zijn **Runner**, voor een stap die op een Runner loopt, dan **Goedkeuring vereisen** en **Doorgaan bij fout**, dan de eigen instellingen van de stap - de headers en certificaatinstellingen van een HTTP-aanroep, de poort, de wachtwoordzin van de sleutel en de hostsleutel van een SSH-stap, de provider en de contextschakelaars van een AI-stap - en als laatste de **Beschrijving** en de time-outs. Ingeklapt noemt het de Runner van de stap, zodat u ziet waar een stap loopt zonder hem te openen.
 
 ### Manual
 
@@ -101,6 +101,8 @@ Een uitgaande HTTP-aanroep, gedaan door de OneUptime Worker. Er is geen Runner n
 | **Methode** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` of `HEAD`. | `GET` |
 | **URL** | Het endpoint dat wordt aangeroepen. | Leeg |
 | **Headers (JSON)** | Onder **Meer velden**. Een JSON-object, zoals `{ "Authorization": "Bearer ..." }`. Headers die geen geldige JSON zijn, laten de stap mislukken. | Geen |
+| **Zelfondertekende certificaten toestaan** | Onder **Meer velden**. Staat deze aan, dan neemt de stap elk certificaat dat de server toont, zodat een zelfondertekend certificaat werkt, maar controleert hij noch de hostnaam noch de geldigheidsdatums, en kan iedereen op het netwerkpad het verzoek, geheimen inbegrepen, lezen en het antwoord wijzigen. | Uit |
+| **CA-certificaat** | Onder **Meer velden**, zolang **Zelfondertekende certificaten toestaan** uit staat. Het certificaat, in PEM, van de CA die het certificaat van de server heeft ondertekend, of dat van de server zelf als het zelfondertekend is, of één [runbookvariabele](/docs/runbooks/variables) die het bevat. De stap vertrouwt dan alleen dat certificaat, en controleert nog steeds de hostnaam en de geldigheidsdatums. | Geen |
 | **Body** | Getoond voor `POST`, `PUT`, `PATCH` en `DELETE`. Verzonden als JSON wanneer het als JSON te lezen is, anders als tekst. | Geen |
 | **Time-out van verzoek** | Hoe lang op het antwoord van het endpoint wordt gewacht voordat de stap mislukt. | 30 seconden |
 
@@ -114,6 +116,23 @@ Handig voor: een PagerDuty-incident openen, naar een Slack-webhook posten, de op
 > [!TIP]
 > Houd tokens uit de stap. Sla ze op als geheime [runbookvariabelen](/docs/runbooks/variables) en schrijf `{{global.variables.NAME}}` waar de waarde moet komen, in de URL, de headers of de body. OneUptime verstuurt het verzoek zelf, dus het vult ook geheimen in, en het antwoord dat de stap vastlegt toont `[REDACTED]` op hun plek. In JSON-headers of een JSON-body komt een waarde binnen zijn string, zodat een aanhalingsteken of regeleinde erin de JSON niet breekt.
 
+Een server waarvan het certificaat door hemzelf of door uw eigen CA is ondertekend, wordt geweigerd totdat de stap hem vertrouwt, en er wordt niets verzonden. De fout van de stap zegt wat u moet wijzigen: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Plak het certificaat dat het heeft ondertekend in **CA-certificaat**: dat van de CA, of dat van de server zelf als het zelfondertekend is. De stap controleert het certificaat van de server dan daartegen, hostnaam en geldigheidsdatums inbegrepen, zodat een server die zich alleen voordoet als de uwe nog steeds wordt geweigerd. Zet **Zelfondertekende certificaten toestaan** alleen aan als u er geen kunt plakken. Beide gelden alleen voor het verzoek van deze stap, nooit voor een andere stap, een ander verzoek van OneUptime of de verbinding met een uitgaande proxy.
+
+Als veel stappen diensten aanroepen die uw eigen CA heeft ondertekend, bewaar dan het certificaat ervan in een [runbookvariabele](/docs/runbooks/variables) en schrijf alleen `{{global.variables.INTERNAL_CA}}` in **CA-certificaat**. De stap leest de variabele bij elke uitvoering, dus als de CA verandert, wijzigt u de variabele één keer. Een gewone variabele is genoeg, want een certificaat is geen geheim; een geheime werkt ook, en wordt verborgen in wat de stap vastlegt. Een variabele die er niet is, of die geen certificaat bevat, laat de stap mislukken voordat er iets wordt verzonden, en de fout noemt de variabele. Zolang **Zelfondertekende certificaten toestaan** aan staat, leest de stap de variabele niet.
+
+> [!TIP]
+> Om in plaats daarvan uw eigen CA voor alle verzoeken tegelijk te vertrouwen, monitoren inbegrepen, stelt een zelf gehoste installatie `NODE_EXTRA_CA_CERTS` in op haar containers.
+
+Via de API en Terraform is de schakelaar `allowSelfSignedCertificates` in de configuratie van de stap, `true` of `false`, en het CA-certificaat haar `caCertificate`: de PEM als tekst, of één variabeleverwijzing alleen. Opslaan wordt geweigerd als `caCertificate` geen van beide is, of een privésleutel bevat.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 Een bashscript, uitgevoerd met `bash -c <script>` op een [runbook-agent](/docs/runbooks/agents) in uw eigen infrastructuur. Bash loopt nooit op de OneUptime Worker.
@@ -121,7 +140,7 @@ Een bashscript, uitgevoerd met `bash -c <script>` op een [runbook-agent](/docs/r
 | Veld | Wat het doet | Standaard |
 | --- | --- | --- |
 | **Runner** | Onder **Meer velden**. De Runner die de stap uitvoert. Alleen die Runner mag de taak oppakken. Globale Runners voeren alleen JavaScript-stappen uit. | De standaard-Runner van het project, als u er een hebt ingesteld |
-| **Bash-script** | Het script. De uitvoer (stdout en stderr) wordt tot 50 KB vastgelegd, en een exitcode anders dan nul laat de stap mislukken. | — |
+| **Bash-script** | Het script. De uitvoer (stdout en stderr) wordt tot 50 KB vastgelegd, en een exitcode anders dan nul laat de stap mislukken. Het draait met de omgeving van de Runner, zonder de eigen `ONEUPTIME_RUNNER_`-instellingen van de Runner, zijn sleutel inbegrepen; een sleutel die een script toch afdrukt, wordt opgeslagen als `[REDACTED]`. | — |
 | **Uitvoeringstime-out** | Hoe lang de Runner het script laat lopen voordat hij het met `SIGKILL` stopt. Verhoog dit voor stappen die terecht minuten duren. | 30 seconden |
 | **Time-out voor oppakken** | Hoe lang de Worker wacht tot de Runner de taak oppakt. | 2 minuten |
 
@@ -176,7 +195,7 @@ Voer kubectl-opdrachten uit op een cluster. Het script loopt met bash op de Runn
 | --- | --- |
 | **Runner** | Onder **Meer velden**. De Runner die kubectl uitvoert. Hij moet de API-server van het cluster kunnen bereiken. Een stap die er geen kiest, loopt op de standaard-Runner van het project. |
 | **Kubeconfig** | De geheime variabele die de kubeconfig van het cluster bevat, of **De eigen toegang van de Runner**: de eigen kubeconfig van de Runner, of zijn serviceaccount als hij in het cluster draait. De Runner schrijft een kubeconfig naar een bestand dat alleen hij kan lezen, en verwijdert het als het script eindigt. |
-| **Script** | De kubectl-opdrachten. De uitvoer wordt tot 50 KB vastgelegd, en een exitcode anders dan nul laat de stap mislukken. |
+| **Script** | De kubectl-opdrachten. De uitvoer wordt tot 50 KB vastgelegd, en een exitcode anders dan nul laat de stap mislukken. Net als het script van een Bash-stap draait het zonder de eigen `ONEUPTIME_RUNNER_`-instellingen van de Runner. |
 | **Uitvoeringstime-out** | Hoe lang de Runner het script laat lopen voordat hij het met `SIGKILL` stopt. Standaard 30 seconden. |
 | **Time-out voor oppakken** | Hoe lang de Worker wacht tot de Runner de taak oppakt. Standaard 2 minuten. |
 
@@ -198,7 +217,7 @@ Laat AI halverwege de uitvoering iets analyseren, samenvatten of beslissen. Het 
 | **Prompt** | Wat de AI moet doen. Bijvoorbeeld: "Bekijk de uitvoer van de vorige stappen en zeg of het veilig is om met het herstel door te gaan." |
 | **LLM-provider** | Optioneel. **Projectstandaard** gebruikt de standaardprovider van het project. Leg een provider vast wanneer de stap een bepaald model nodig heeft, zoals een zelf gehost model voor gegevens die uw netwerk niet mogen verlaten. Zie [LLM-providers](/docs/ai/llm-provider). |
 | **Context van vorige stap opnemen** | Als dit aan staat, ziet de AI alles over de stappen die vóór deze stap liepen: titel, type, status, uitvoer en foutmeldingen. Hij krijgt tot 4.000 tekens van de uitvoer van elke stap. |
-| **Triggercontext opnemen** | Als dit aan staat, ziet de AI wat de uitvoering startte: het gekoppelde incident, de waarschuwing of het geplande onderhoudsevenement (beschrijving, ernst, huidige status, getroffen monitoren, grondoorzaak, statustijdlijn en openbare notities), of wie het runbook met de hand startte. |
+| **Triggercontext opnemen** | Als dit aan staat, ziet de AI wat de uitvoering startte: het gekoppelde incident, de waarschuwing of de onderhoudsgebeurtenis (beschrijving, ernst, huidige status, getroffen monitoren, grondoorzaak, statustijdlijn en openbare notities), of wie het runbook met de hand startte. |
 
 Om een mens erbij te houden, zet u **Goedkeuring vereisen** aan op de stap na een AI-stap: de AI analyseert, iemand leest het antwoord, en de herstelstap loopt pas zodra die persoon hem goedkeurt.
 

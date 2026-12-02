@@ -18,6 +18,7 @@ import {
   within,
 } from "@testing-library/react";
 import * as React from "react";
+import { chooseDropdownOption, listDropdownOptions } from "../../DropdownPicks";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
@@ -195,6 +196,11 @@ import {
   translatorFor,
   word,
 } from "./TracesLanguageHarness";
+
+// A text query folds the page's spaces, a no-break one too: so does its matcher.
+const asQuery: (text: string) => string = (text: string): string => {
+  return text.replace(/\s+/g, " ").trim();
+};
 
 jest.setTimeout(180000);
 
@@ -502,7 +508,7 @@ const LIST_WORDS: Array<string> = [
   "Keep spaces together",
   "Filter by span status (unset = no error status set)",
   "Filter by span name (contains)",
-  "Duration in milliseconds (also <)",
+  "Duration in milliseconds (also >=, <, <=)",
   "Spans with / without exceptions",
   "Filter by status message (contains)",
   "Exclude — works with every filter above",
@@ -617,7 +623,9 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
     expect(
       screen.getByRole("button", { name: word(language, "Analytics") }),
     ).toBeInTheDocument();
-    expect(screen.getByText(word(language, "Spans over time"))).toBeVisible();
+    expect(
+      screen.getByText(asQuery(word(language, "Spans over time"))),
+    ).toBeVisible();
     expect(
       screen.getByPlaceholderText(
         word(
@@ -631,15 +639,11 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
   test("the chart names its measures and its statuses", async () => {
     await renderList(language);
 
-    const measure: HTMLSelectElement = screen.getByTitle(
-      word(language, "Chart metric"),
-    ) as HTMLSelectElement;
+    const measure: HTMLElement = screen.getByRole("combobox", {
+      name: asQuery(word(language, "Chart metric")),
+    });
 
-    expect(
-      Array.from(measure.options).map((option: HTMLOptionElement) => {
-        return option.text;
-      }),
-    ).toEqual(
+    expect(await listDropdownOptions(measure)).toEqual(
       ["Count", "Avg Response Time", "Median (P50)", "P95"].map(
         (english: string): string => {
           return word(language, english);
@@ -649,14 +653,17 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
 
     for (const status of SPAN_STATUS_PRESENTATIONS) {
       expect(
-        screen.getByTitle(word(language, status.description)),
+        screen.getByTitle(asQuery(word(language, status.description))),
       ).toHaveTextContent(word(language, status.displayLabel));
     }
 
-    fireEvent.change(measure, { target: { value: "avgDuration" } });
+    // The second choice: Avg Response Time.
+    chooseDropdownOption(measure, 1);
     await settle();
 
-    expect(screen.getByText(word(language, "Response time"))).toBeVisible();
+    expect(
+      screen.getByText(asQuery(word(language, "Response time"))),
+    ).toBeVisible();
   });
 
   test("the sidebar names each status and kind in the language's words, and a person's service as written", async () => {
@@ -674,7 +681,7 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
       "Internal",
     ]) {
       expect(
-        screen.getAllByText(word(language, english)).length,
+        screen.getAllByText(asQuery(word(language, english))).length,
       ).toBeGreaterThan(0);
     }
 
@@ -687,11 +694,11 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
     await renderList(language, { url: STATUS_AND_KIND_URL });
 
     expect(
-      screen.getAllByText(word(language, "Client")).length,
+      screen.getAllByText(asQuery(word(language, "Client"))).length,
     ).toBeGreaterThan(1);
-    expect(screen.getAllByText(word(language, "Error")).length).toBeGreaterThan(
-      1,
-    );
+    expect(
+      screen.getAllByText(asQuery(word(language, "Error"))).length,
+    ).toBeGreaterThan(1);
 
     const logs: HTMLElement = screen.getByRole("button", {
       name: word(language, "View logs for this scope"),
@@ -713,7 +720,7 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
           ].join(
             ["ja", "zh-CN", "zh-TW"].includes(language)
               ? "、"
-              : language === "fa"
+              : ["ar", "fa"].includes(language)
                 ? "، "
                 : ", ",
           ),
@@ -735,25 +742,37 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
         status: translatableTerm(statusOf("Error")),
       }),
     );
+    // The status, then what it means, joined by the language's own colon.
     expect(within(failed).getByRole("img")).toHaveAttribute(
       "title",
-      `${word(language, "Error")}: ${word(
-        language,
-        getSpanStatusPresentation(SpanStatus.Error).description,
-      )}`,
+      sentence(language, "{{label}}: {{identifier}}", {
+        label: translatableTerm("Error"),
+        identifier: translatableTerm(
+          getSpanStatusPresentation(SpanStatus.Error).description,
+        ),
+      }),
     );
-    expect(within(failed).getByText(word(language, "Server"))).toBeVisible();
-    expect(within(failed).getByText(word(language, "Error"))).toBeVisible();
+    expect(
+      within(failed).getByText(asQuery(word(language, "Server"))),
+    ).toBeVisible();
+    expect(
+      within(failed).getByText(asQuery(word(language, "Error"))),
+    ).toBeVisible();
     expect(within(failed).getByText("card declined")).toBeVisible();
     expect(within(failed).getByText("api-gateway")).toBeVisible();
+    // Its count in the reader's digits: "۵ دقیقه پیش" in Persian (#8455).
     expect(
       within(failed).getByText(
-        sentence(language, "{{count}}m ago", { count: 5 }),
+        asQuery(
+          sentence(language, "{{count}}m ago", {
+            count: translatorFor(language).formatNumber(5),
+          }),
+        ),
       ),
     ).toBeVisible();
     expect(
       within(failed).getByTitle(
-        sentence(language, "trace {{traceId}}", { traceId: TRACE_ID }),
+        asQuery(sentence(language, "trace {{traceId}}", { traceId: TRACE_ID })),
       ),
     ).toBeInTheDocument();
 
@@ -762,17 +781,25 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
       .closest("button") as HTMLElement;
 
     expect(
-      within(old).getByText(sentence(language, "{{count}}y ago", { count: 1 })),
+      within(old).getByText(
+        asQuery(
+          sentence(language, "{{count}}y ago", {
+            count: translatorFor(language).formatNumber(1),
+          }),
+        ),
+      ),
     ).toBeVisible();
-    expect(within(old).getByText(word(language, "Client"))).toBeVisible();
+    expect(
+      within(old).getByText(asQuery(word(language, "Client"))),
+    ).toBeVisible();
 
     // The span nothing names: its name and its service stand in.
     const nameless: HTMLElement = screen
-      .getByText(word(language, "(unnamed)"))
+      .getByText(asQuery(word(language, "(unnamed)")))
       .closest("button") as HTMLElement;
 
     expect(
-      within(nameless).getByText(word(language, "unknown service")),
+      within(nameless).getByText(asQuery(word(language, "unknown service"))),
     ).toBeVisible();
     expect(within(nameless).getByRole("img")).toHaveAttribute(
       "aria-label",
@@ -803,13 +830,15 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
     );
 
     expect(
-      within(empty).getByText(word(language, "No entry spans found")),
+      within(empty).getByText(asQuery(word(language, "No entry spans found"))),
     ).toBeVisible();
     expect(
       within(empty).getByText(
-        word(
-          language,
-          "Try adjusting filters or time range, or show every span, including database calls and internal steps.",
+        asQuery(
+          word(
+            language,
+            "Try adjusting filters or time range, or show every span, including database calls and internal steps.",
+          ),
         ),
       ),
     ).toBeVisible();
@@ -825,7 +854,7 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
     expect(
       within(
         await screen.findByTestId("traces-span-type-empty-state"),
-      ).getByText(word(language, "No root spans found")),
+      ).getByText(asQuery(word(language, "No root spans found"))),
     ).toBeVisible();
   });
 
@@ -844,23 +873,27 @@ describe.each(LANGUAGES)("the traces list in %s", (language: string) => {
 
     expect(
       screen.getByText(
-        sentence(
-          language,
-          "The chart and facet counts above are not narrowed by: {{filters}}. The list is.",
-          {
-            filters: [
-              translator.translateTemplate("attribute filter on {{key}}", {
-                key: "http.route",
-              }),
-              translator.translateTerm("session filter", { inSentence: true }),
-            ].join(
-              ["ja", "zh-CN", "zh-TW"].includes(language)
-                ? "、"
-                : language === "fa"
-                  ? "، "
-                  : ", ",
-            ),
-          },
+        asQuery(
+          sentence(
+            language,
+            "The chart and facet counts above are not narrowed by: {{filters}}. The list is.",
+            {
+              filters: [
+                translator.translateTemplate("attribute filter on {{key}}", {
+                  key: "http.route",
+                }),
+                translator.translateTerm("session filter", {
+                  inSentence: true,
+                }),
+              ].join(
+                ["ja", "zh-CN", "zh-TW"].includes(language)
+                  ? "、"
+                  : ["ar", "fa"].includes(language)
+                    ? "، "
+                    : ", ",
+              ),
+            },
+          ),
         ),
       ),
     ).toBeInTheDocument();

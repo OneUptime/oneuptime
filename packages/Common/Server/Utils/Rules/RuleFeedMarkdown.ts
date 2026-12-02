@@ -1,9 +1,15 @@
 import Team from "../../../Models/DatabaseModels/Team";
 import User from "../../../Models/DatabaseModels/User";
+import ObjectID from "../../../Types/ObjectID";
 import FeedMarkdown, {
   MarkdownText,
   mdText,
 } from "../../../Utils/Markdown/FeedMarkdown";
+import PendingInviteeProfiles, {
+  WithheldProfile,
+} from "../TeamMember/PendingInviteeProfiles";
+import FeedPersonNameRule from "../Feed/FeedPersonNameRule";
+import type { OwnerNotAdded } from "./OwnerRuleAssignment";
 
 /*
  * The words a rule engine writes into a feed when its rules did something.
@@ -76,15 +82,29 @@ export default class RuleFeedMarkdown {
   /**
    * The owners an owner rule assigned, one bullet each - "- 👤 Ada Lovelace",
    * "- 👥 Platform" - or "- (no named owners)" when none has a name.
+   * `withheld` is who of the users is only invited to the project
+   * (readOwnersList). Each is named as every feed entry names them
+   * (FeedPersonName): never by an address (#10668, #10669).
    */
   public static ownersList(data: {
     users: Array<User>;
     teams: Array<Team>;
+    withheld?: Map<string, WithheldProfile> | undefined;
   }): MarkdownText {
+    const withheld: Map<string, WithheldProfile> =
+      data.withheld || new Map<string, WithheldProfile>();
+
     return FeedMarkdown.bulletList(
       [
         ...data.users.map((user: User): MarkdownText => {
-          return mdText`👤 ${user.name?.toString() || user.email?.toString() || "Unknown User"}`;
+          return mdText`👤 ${
+            FeedPersonNameRule.getName({
+              userId: user.id,
+              name: user.name,
+              email: user.email,
+              withheld: withheld,
+            }) || "Unknown User"
+          }`;
         }),
         ...data.teams.map((team: Team): MarkdownText => {
           return mdText`👥 ${team.name?.toString() || "Unnamed Team"}`;
@@ -92,6 +112,126 @@ export default class RuleFeedMarkdown {
       ],
       { whenEmpty: "(no named owners)" },
     );
+  }
+
+  /*
+   * The owners a rule named that were not added (#9933), one bullet each,
+   * with why:
+   *
+   *   - 👤 Ada Lovelace, who is not a member of this project
+   *   - 👤 Ada from Payments, who has not accepted the invitation to this project yet
+   *   - 👤 Someone who has not accepted the invitation to this project yet
+   *   - 👥 A team that is not one of this project's teams (`<id>`)
+   *
+   * `users` are the skipped people, read as OneUptime; `withheld` who of
+   * them is only invited to the project (readWithheldProfilesInProject). A
+   * person is named as ownersList names an owner (FeedPersonName): someone
+   * only invited by the name typed for them - with none, the bullet says
+   * "Someone" - never by their account's own name or any address (#10668).
+   * Someone who left the project keeps the name the project knew. The rule
+   * itself says who it names, for whoever keeps it.
+   * A team that is not the project's is never named - its name is another
+   * project's - but its id is: the rule holds it, and it says which of the
+   * rule's teams to take out.
+   */
+  public static ownersNotAddedList(data: {
+    notAdded: Array<OwnerNotAdded>;
+    users: Array<User>;
+    withheld?: Map<string, WithheldProfile> | undefined;
+  }): MarkdownText {
+    const withheld: Map<string, WithheldProfile> =
+      data.withheld || new Map<string, WithheldProfile>();
+
+    const usersById: Map<string, User> = new Map<string, User>();
+
+    for (const user of data.users) {
+      const userId: string = user.id?.toString().toLowerCase() || "";
+
+      if (userId) {
+        usersById.set(userId, user);
+      }
+    }
+
+    // People first, then teams, as ownersList lists the owners added.
+    const ordered: Array<OwnerNotAdded> = [
+      ...data.notAdded.filter((owner: OwnerNotAdded): boolean => {
+        return owner.ownerColumn === "userId";
+      }),
+      ...data.notAdded.filter((owner: OwnerNotAdded): boolean => {
+        return owner.ownerColumn === "teamId";
+      }),
+    ];
+
+    return FeedMarkdown.bulletList(
+      ordered.map((owner: OwnerNotAdded): MarkdownText => {
+        if (owner.ownerColumn === "teamId") {
+          return mdText`👥 A team that is not one of this project's teams (${FeedMarkdown.code(
+            owner.id.toString(),
+          )})`;
+        }
+
+        const user: User | undefined = usersById.get(
+          owner.id.toString().toLowerCase(),
+        );
+
+        const invited: WithheldProfile | undefined =
+          PendingInviteeProfiles.getWithheldProfile({
+            userId: owner.id,
+            withheld: withheld,
+          });
+
+        if (invited) {
+          const typedName: string = FeedPersonNameRule.getDisplayName(
+            invited.inviteeName,
+          );
+
+          return typedName
+            ? mdText`👤 ${typedName}, who has not accepted the invitation to this project yet`
+            : mdText`👤 Someone who has not accepted the invitation to this project yet`;
+        }
+
+        const name: string =
+          FeedPersonNameRule.getName({
+            userId: owner.id,
+            name: user?.name,
+            email: user?.email,
+            withheld: withheld,
+          }) || "Unknown User";
+
+        return mdText`👤 ${name}, who is not a member of this project`;
+      }),
+    );
+  }
+
+  /*
+   * ownersList, for owners an engine read as OneUptime in `projectId`:
+   * someone only invited to the project is listed by the name typed for
+   * them, never by their account's own name, which it does not see until
+   * they join (#9823), or an address (FeedPersonName). One read for them
+   * all.
+   */
+  public static async readOwnersList(data: {
+    users: Array<User>;
+    teams: Array<Team>;
+    projectId: ObjectID;
+  }): Promise<MarkdownText> {
+    const withheld: Map<string, WithheldProfile> =
+      await PendingInviteeProfiles.readWithheldProfilesInProject({
+        userIds: data.users
+          .map((user: User): string => {
+            return user.id?.toString() || "";
+          })
+          .filter((userId: string): boolean => {
+            return Boolean(userId);
+          }),
+        projectId: data.projectId,
+      });
+
+    return RuleFeedMarkdown.ownersList({
+      users: data.users,
+      teams: data.teams,
+      withheld: withheld,
+    });
   }
 
   /**
@@ -109,5 +249,55 @@ export default class RuleFeedMarkdown {
         return data.namesInBold ? mdText`**${name}**` : FeedMarkdown.code(name);
       }),
     )}`;
+  }
+
+  /*
+   * What an on-call rule engine did with the policies its rules matched,
+   * under the line naming the rules (OnCallRulePageAs):
+   *
+   *   Attached the following on-call policy to the incident:
+   *   - Platform on-call
+   *
+   *   Paging the following on-call policy as observers - kept informed,
+   *   while the people responding stay on the incident:
+   *   - Oversight on-call
+   *
+   * Either part is left out when it names nothing. `recordNoun` is "incident",
+   * "alert" or "episode".
+   */
+  public static onCallRulePolicies(data: {
+    recordNoun: string;
+    attachedPolicyNames: Array<string>;
+    observerPolicyNames: Array<string>;
+  }): MarkdownText {
+    const parts: Array<MarkdownText> = [];
+
+    if (data.attachedPolicyNames.length > 0) {
+      parts.push(
+        mdText`Attached the following on-call ${
+          data.attachedPolicyNames.length === 1 ? "policy" : "policies"
+        } to the ${data.recordNoun}:\n${FeedMarkdown.bulletList(
+          data.attachedPolicyNames,
+        )}`,
+      );
+    }
+
+    if (data.observerPolicyNames.length > 0) {
+      parts.push(
+        mdText`Paging the following on-call ${
+          data.observerPolicyNames.length === 1 ? "policy" : "policies"
+        } as observers - kept informed, while the people responding stay on the ${
+          data.recordNoun
+        }:\n${FeedMarkdown.bulletList(data.observerPolicyNames)}`,
+      );
+    }
+
+    if (parts.length === 0) {
+      return mdText`Attached the following on-call policies to the ${
+        data.recordNoun
+      }:\n${FeedMarkdown.bulletList([], { whenEmpty: "(no named policies)" })}`;
+    }
+
+    return FeedMarkdown.join(parts, "\n\n");
   }
 }

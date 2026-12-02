@@ -25,6 +25,9 @@ import ChatActivityFeed, {
   describeLiveActivity,
   LiveActivity,
 } from "./ChatActivityFeed";
+import AskAiDocsResults from "./AskAiDocsResults";
+import AskAiPageButtons from "./AskAiPageButtons";
+import AskAiTestPageOffer from "./AskAiTestPageOffer";
 import SafeChatMarkdown from "./SafeChatMarkdown";
 import ToolApprovalCard, { ToolDecision } from "./ToolApprovalCard";
 import { getShownToolActions } from "./ToolActionWords";
@@ -416,7 +419,7 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
                     )
                   : undefined
               }
-              className={`flex-shrink-0 whitespace-nowrap text-gray-400 ${
+              className={`flex-shrink-0 whitespace-nowrap text-gray-500 ${
                 hasWork ? "px-1" : ""
               }`}
             >
@@ -518,7 +521,7 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
             {runStats ? (
               <p
                 data-testid="ai-chat-run-stats"
-                className="mt-1 text-[11px] leading-5 text-gray-400"
+                className="mt-1 text-xs leading-5 text-gray-500"
               >
                 {runStats}
               </p>
@@ -571,7 +574,28 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
           <></>
         )}
 
+        {message.contentInMarkdown ? (
+          <AskAiPageButtons
+            text={message.contentInMarkdown}
+            citations={message.citations || []}
+          />
+        ) : (
+          <></>
+        )}
+
         {widgets.length > 0 && <WidgetRenderer widgets={widgets} />}
+
+        {/*
+         * What an answer that set something up offers last (#6829): a test
+         * page, to the policy it made or to yourself - kept on the answer
+         * once sent, with what became of it (#7249).
+         */}
+        {widgets.length > 0 && (
+          <AskAiTestPageOffer
+            widgets={widgets}
+            messageId={message.id?.toString() || undefined}
+          />
+        )}
 
         {toolActions.length > 0 && (
           <ToolApprovalCard
@@ -590,8 +614,12 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
     );
   };
 
-  const renderMessage: (message: AIConversationMessage) => ReactElement = (
+  const renderMessage: (
     message: AIConversationMessage,
+    turnOf: { question: string; isLastTurn: boolean },
+  ) => ReactElement = (
+    message: AIConversationMessage,
+    turnOf: { question: string; isLastTurn: boolean },
   ): ReactElement => {
     const messageId: string = message.id?.toString() || "";
     const timestamp: string = message.createdAt
@@ -679,6 +707,19 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            {/*
+             * The question it could not answer, looked up in the docs
+             * (#7063): a limit reached or a provider down still leaves the
+             * person a page to read. Only under the latest answer, so an
+             * old conversation does not search again for each failure.
+             */}
+            {turnOf.isLastTurn && turnOf.question ? (
+              <div className="mt-3">
+                <AskAiDocsResults question={turnOf.question} />
+              </div>
+            ) : (
+              <></>
+            )}
           </div>
         </div>
       );
@@ -710,6 +751,11 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
     >
       {turns.map((turn: ChatTurn, index: number): ReactElement => {
         const isLastTurn: boolean = index === turns.length - 1;
+        // What the person asked in this turn, for an answer that failed.
+        const question: string =
+          turn.messages.find((message: AIConversationMessage): boolean => {
+            return message.role === AIChatMessageRole.User;
+          })?.contentInMarkdown || "";
 
         return (
           <div
@@ -723,7 +769,11 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
             }
             className="flex flex-col gap-4"
           >
-            {turn.messages.map(renderMessage)}
+            {turn.messages.map(
+              (message: AIConversationMessage): ReactElement => {
+                return renderMessage(message, { question, isLastTurn });
+              },
+            )}
             {isLastTurn && props.isWorking ? (
               <LiveLine events={props.runEvents || []} />
             ) : (

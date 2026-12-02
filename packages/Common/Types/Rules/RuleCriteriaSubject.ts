@@ -31,6 +31,7 @@ export enum RuleCriteriaSubject {
   ProxmoxClusters = "ProxmoxClusters",
   OpenStackClouds = "OpenStackClouds",
   VMwareVCenters = "VMwareVCenters",
+  XcpNgPools = "XcpNgPools",
   CephClusters = "CephClusters",
   CloudResources = "CloudResources",
   ServerlessFunctions = "ServerlessFunctions",
@@ -48,12 +49,25 @@ export enum RuleCriteriaSubject {
   StorageArrays = "StorageArrays",
   DataStores = "DataStores",
   DataAssets = "DataAssets",
+  DataPipelines = "DataPipelines",
   /*
    * No model's own: a page's (RULE_CRITERIA_SUBJECTS_NAMED_BY_A_PAGE). The
    * cloud owner and label rules are about cloud resources on Cloud's pages,
    * and about the environments apps run in on App Platforms' pages.
    */
   CloudEnvironments = "CloudEnvironments",
+  /*
+   * No model's own either: the AI rules of Data Security (an AI rule whose
+   * trigger is a Data Security issue) are about its issues, on Data
+   * Security → AI's table, which passes this subject (#10364).
+   */
+  DataSecurityIssues = "DataSecurityIssues",
+  /*
+   * Nor this one: the AI rules for savings (an AI rule whose trigger is a
+   * cloud saving) are about the savings OneUptime could make, on Cloud →
+   * Settings → Savings AI Rules, which passes this subject (#11010).
+   */
+  CloudSavings = "CloudSavings",
 }
 
 /*
@@ -62,15 +76,22 @@ export enum RuleCriteriaSubject {
  * resources - their model's records - on Cloud's rules pages, and about the
  * environments the apps on managed platforms run in on App Platforms', which
  * pass this subject to their tables (ruleCriteriaSubject), so their choice
- * reads "All cloud environments".
+ * reads "All cloud environments". And Data Security → AI's AI rules are
+ * about Data Security issues, which no rule model is: "All issues"; the AI
+ * rules for savings about savings: "All savings".
  */
 export const RULE_CRITERIA_SUBJECTS_NAMED_BY_A_PAGE: ReadonlyArray<RuleCriteriaSubject> =
-  [RuleCriteriaSubject.CloudEnvironments];
+  [
+    RuleCriteriaSubject.CloudEnvironments,
+    RuleCriteriaSubject.DataSecurityIssues,
+    RuleCriteriaSubject.CloudSavings,
+  ];
 
 /*
  * One table holds the rules for several kinds of record, so its records
  * are named by the page that lists them, not by the model: an AI rule
- * (AutoRemediationRule) is about incidents or alerts, a runbook rule about
+ * (AutoRemediationRule) is about incidents, alerts, a telemetry product's
+ * services or Data Security issues, a runbook rule about
  * incidents, alerts or scheduled maintenance events - whichever the
  * table's triggerEntityType says (the page passes ruleCriteriaSubject to
  * its ModelTable).
@@ -108,6 +129,7 @@ export const RULE_CRITERIA_SUBJECT_BY_MODEL: Readonly<
   DashboardOwnerRule: RuleCriteriaSubject.Dashboards,
   DataAssetLabelRule: RuleCriteriaSubject.DataAssets,
   DataAssetOwnerRule: RuleCriteriaSubject.DataAssets,
+  DataPipelineOwnerRule: RuleCriteriaSubject.DataPipelines,
   DataStoreLabelRule: RuleCriteriaSubject.DataStores,
   DataStoreOwnerRule: RuleCriteriaSubject.DataStores,
   DatabaseServerLabelRule: RuleCriteriaSubject.Databases,
@@ -141,6 +163,7 @@ export const RULE_CRITERIA_SUBJECT_BY_MODEL: Readonly<
   MonitorOwnerRule: RuleCriteriaSubject.Monitors,
   NetworkDeviceAutoImportRule: null,
   NetworkDeviceLabelRule: RuleCriteriaSubject.NetworkDevices,
+  NetworkDeviceNamingRule: RuleCriteriaSubject.NetworkDevices,
   NetworkDeviceOwnerRule: RuleCriteriaSubject.NetworkDevices,
   NetworkSiteAssignmentRule: null,
   OnCallDutyPolicyLabelRule: RuleCriteriaSubject.OnCallPolicies,
@@ -178,6 +201,8 @@ export const RULE_CRITERIA_SUBJECT_BY_MODEL: Readonly<
   VMwareVCenterOwnerRule: RuleCriteriaSubject.VMwareVCenters,
   WorkflowLabelRule: RuleCriteriaSubject.Workflows,
   WorkflowOwnerRule: RuleCriteriaSubject.Workflows,
+  XcpNgPoolLabelRule: RuleCriteriaSubject.XcpNgPools,
+  XcpNgPoolOwnerRule: RuleCriteriaSubject.XcpNgPools,
 };
 
 const SUBJECT_LOOKUP: Readonly<Record<string, RuleCriteriaSubject | null>> =

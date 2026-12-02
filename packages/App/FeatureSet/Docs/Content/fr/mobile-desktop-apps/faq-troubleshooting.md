@@ -34,19 +34,19 @@ Oui. Chaque téléphone ou tablette est un appareil push à part entière, avec 
 :::details Que puis-je faire dans l'application ?
 - **Home** : ce qui demande votre attention dans le projet : incidents et alertes actifs, dossiers de sécurité ouverts si votre rôle vous permet de les voir, moniteurs en difficulté et événements groupés.
 - **Monitors** : tous les moniteurs, filtrés par état, avec leurs détails.
-- **Inbox** : incidents et alertes, et les épisodes qui les regroupent. Ouvrez-en un pour choisir **Acknowledge**, **Resolve** ou **Add Note**. Si votre rôle vous permet de voir les dossiers de sécurité du projet, **Security** liste ceux qui sont ouverts : ouvrez-en un pour choisir **Approve** ou **Reject** sur une étape de playbook en attente d'approbation, prendre le dossier en charge avec **Assign to me** ou choisir **Close case**.
+- **Inbox** : incidents et alertes, et les épisodes qui les regroupent. Ouvrez-en un pour choisir **Acknowledge**, **Resolve** ou **Add Note**. Si votre rôle vous permet de voir les dossiers de sécurité du projet, **Security** liste ceux qui sont ouverts : ouvrez-en un pour choisir **Approve** ou **Reject** sur une étape de playbook en attente d'approbation, prendre le dossier en charge avec **Assign to me** ou choisir **Close case**. Une étape en attente d'approbation montre ce qu'elle va faire et les preuves qui la justifient, et **Undo** libère ce qu'un playbook a confiné.
 - **On-Call** : si vous êtes d'astreinte et jusqu'à quand, qui l'est aussi, les alertes qui vous ont été envoyées, et **Cover for me**, qui confie vos alertes à un collègue pour un temps.
-- **Settings** : vos projets et l'authentification unique, l'apparence, les alertes critiques et le son d'alarme, **Biometrics Login**, votre flux de calendrier d'astreinte, et **Log Out**.
+- **Settings** : vos projets et l'authentification unique, l'apparence, les alertes critiques et le son d'alarme, **Biometric Unlock**, votre flux de calendrier d'astreinte, et **Sign Out**.
 
 Tout le reste se trouve dans le tableau de bord.
 :::
 
 :::details Puis-je accuser réception d'une alerte depuis la notification ?
-Non. Touchez la notification : l'application ouvre l'incident, l'alerte, l'épisode ou le dossier de sécurité concerné, dans le bon projet, et vous en accusez réception là. Si l'application est verrouillée ou si vous êtes déconnecté, elle ouvre l'alerte dès que vous êtes connecté.
+Oui. Appuyez longuement sur la notification sur un iPhone, ou développez-la sur Android : une alerte d'astreinte propose **Acknowledge** et **Escalate**, une alerte qui vous tient seulement informé propose **I've seen it**, et une alerte de test propose **Acknowledge test page**. Chaque action ouvre l'application sur l'élément dès que le téléphone est déverrouillé et fait ce que fait le bouton de l'élément lui-même ; avant d'escalader, elle demande confirmation. Si vous touchez la notification elle-même, l'application ouvre l'incident, l'alerte, l'épisode ou le dossier de sécurité concerné, dans le bon projet. Si l'application est verrouillée ou si vous êtes déconnecté, elle ouvre l'alerte dès que vous êtes connecté.
 :::
 
 :::details Ma connexion est-elle sûre sur le téléphone ?
-L'application ne parle à votre OneUptime qu'en HTTPS. Votre connexion est gardée dans le stockage propre de l'application sur le téléphone, et **Log Out** la supprime et ferme aussi la session sur le serveur. Activez **Biometrics Login** pour que l'application demande votre visage, votre empreinte ou votre code à chaque démarrage.
+L'application ne parle à votre OneUptime qu'en HTTPS. Votre connexion est gardée dans le stockage propre de l'application sur le téléphone, et **Sign Out** la supprime et ferme aussi la session sur le serveur. Activez **Biometric Unlock** pour que l'application demande votre visage, votre empreinte ou votre code à chaque démarrage.
 :::
 
 :::details L'application fonctionne-t-elle hors ligne ?
@@ -109,7 +109,7 @@ L'application n'a pas pu joindre `https://<your-oneuptime>/api/status`. Vérifie
 :::
 
 :::details « No SSO configuration found for the email »
-Aucun des projets dont cet e-mail est membre n'a configuré l'authentification unique, ou l'e-mail n'a pas de compte sur ce OneUptime. Vérifiez l'e-mail, ou connectez-vous avec votre mot de passe. Les fournisseurs que votre administrateur a configurés pour toute l'installation sont listés avant le champ e-mail.
+Aucun projet de ce OneUptime ne propose encore l'authentification unique pour le domaine de cet e-mail : un Propriétaire du projet ou un Administrateur du projet ajoute le domaine au fournisseur SSO du projet, quel que soit le titulaire de l'e-mail. Vérifiez l'e-mail, ou connectez-vous avec votre mot de passe. Les fournisseurs que votre administrateur a configurés pour toute l'installation sont listés avant le champ e-mail.
 :::
 
 :::details Une clé de sécurité est votre seul second facteur
@@ -126,7 +126,7 @@ Les clés d'accès demandent une adresse de votre OneUptime qui commence par `ht
 - Vérifiez que le téléphone autorise les notifications de OneUptime On-Call, et que Ne pas déranger ou un mode de concentration ne les retient pas.
 - Dans **Paramètres utilisateur → Méthodes de notification**, onglet **Notifications push**, vérifiez que le téléphone est listé, et envoyez-lui une **Notification de test**.
 - S'il est marqué **Ne reçoit pas de notifications**, ouvrez l'application en étant connecté : voir [Quand un téléphone doit se réenregistrer](#quand-un-téléphone-doit-se-réenregistrer).
-- Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Règles d'astreinte** : elles décident quelles alertes atteignent quelle méthode.
+- Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Comment me joindre** : elles décident quelles alertes atteignent quelle méthode.
 - Sur un OneUptime auto-hébergé, vérifiez que le serveur joint son relais push : voir [Notifications push](/docs/self-hosted/push-notifications#accès-réseau).
 :::
 
@@ -135,7 +135,7 @@ Réglez l'utilisation de la batterie de l'application sur **Sans restriction** d
 :::
 
 :::details Les alertes critiques ne sonnent pas malgré le mode silencieux
-Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque sur ce téléphone. Vérifiez ensuite, sous **Paramètres utilisateur → Règles d'astreinte**, que la règle d'astreinte qui a envoyé l'alerte est réglée sur **Alerte critique**, et non sur **Standard**. Chaque téléphone a son propre interrupteur.
+Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque sur ce téléphone. Vérifiez ensuite, sous **Paramètres utilisateur → Comment me joindre**, que la règle d'astreinte qui a envoyé l'alerte est réglée sur **Alerte critique**, et non sur **Standard**. Chaque téléphone a son propre interrupteur.
 :::
 
 ### Application de bureau

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { OPENSTACK_CAPACITY_FORECAST_WARNING_DAYS } from "Common/Types/OpenStack/OpenStackHealthRules";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -25,8 +26,9 @@ import {
 } from "Common/Types/OpenStack/OpenStackCapacitySnapshot";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import Link from "Common/UI/Components/Link/Link";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Navigation from "Common/UI/Utils/Navigation";
 import TableColumnsToCsv from "Common/UI/Utils/TableColumnsToCsv";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -55,14 +57,24 @@ import {
   formatOpenStackCapacityAmount,
   formatOpenStackRatio,
   formatOpenStackRatioRange,
+  getOpenStackCapacityAllocatedTitle,
   getOpenStackCapacityCsv,
   getOpenStackCapacityResourceTitle,
   getOpenStackCapacityView,
 } from "../Utils/OpenStackCapacityView";
+import { formatOpenStackPercent } from "../Utils/OpenStackFigures";
 import { getOpenStackHostGroupId } from "../Utils/OpenStackPartFacts";
 import { OpenStackResourceKind } from "Common/Types/OpenStack/OpenStackResourceKind";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
+import { joinList } from "Common/UI/Utils/ListSeparator";
+import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  ReadingDirection,
+  getReadingDirection,
+  setApartInSentence,
+} from "Common/Types/ReadingDirection";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * CAN WE FIT THIS?
@@ -119,28 +131,62 @@ function zoneTitle(name: string, translator: Translator): string {
   return name || translator.translateText(ZONE_NO_NAME) || ZONE_NO_NAME;
 }
 
+/*
+ * "۴۸۰ GiB / ۱٫۰ TiB": each amount reads its own way, so a size keeps its
+ * number before its unit on a page read from the right, and the pair reads
+ * the page's way, what is used first (issue #7191).
+ */
+export function formatOpenStackCapacityPair(data: {
+  used: string;
+  total: string;
+  language: string;
+}): string {
+  const direction: ReadingDirection = getReadingDirection(data.language);
+  return `${setApartInSentence(data.used, direction)} / ${setApartInSentence(
+    data.total,
+    direction,
+  )}`;
+}
+
 function AllocatedCell(props: {
   resource: OpenStackCapacityResource | null;
 }): ReactElement {
   const { resource } = props;
 
   if (!resource) {
-    return <span className="text-gray-400">-</span>;
+    return <TableEmptyValue />;
   }
 
+  /*
+   * Each amount reads its own way ("۶٫۰ TiB", its number first on a page
+   * read from the right) and the cell the page's way (issue #7191). A
+   * narrow column breaks the line between the cell's parts - "674 GiB",
+   * "/ 762 GiB", "(88%)" - never inside one, where it left a unit alone on
+   * the line under its number.
+   */
   return (
-    <span>
-      {formatOpenStackCapacityAmount(resource.resourceClass, resource.used)}{" "}
-      <span className="text-gray-400">
-        /{" "}
-        {formatOpenStackCapacityAmount(
+    <span data-testid="openstack-capacity-allocated">
+      <IsolatedText
+        text={formatOpenStackCapacityAmount(
           resource.resourceClass,
-          resource.capacity,
+          resource.used,
         )}
+        className="whitespace-nowrap"
+        dataTestId="openstack-capacity-allocated-used"
+      />{" "}
+      <span className="whitespace-nowrap text-gray-500">
+        /{" "}
+        <IsolatedText
+          text={formatOpenStackCapacityAmount(
+            resource.resourceClass,
+            resource.capacity,
+          )}
+          dataTestId="openstack-capacity-allocated-total"
+        />
       </span>
       {resource.percent !== null ? (
-        <span className="ms-1 text-gray-500">
-          ({Math.round(resource.percent)}%)
+        <span className="ms-1 whitespace-nowrap text-gray-500">
+          ({formatOpenStackPercent(resource.percent)})
         </span>
       ) : (
         <></>
@@ -177,17 +223,18 @@ const ShortageRow: FunctionComponent<{
         (shortage.fitsIfOnePool || 0) > 0
           ? translator.translateTemplate(
               "No host has room for one, though {{count}} would fit if what is free were on one host. What is free is too spread out.",
-              { count: String(shortage.fitsIfOnePool) },
+              { count: translator.formatNumber(shortage.fitsIfOnePool || 0) },
             )
           : translator.translateTemplate(
               "No host has room for one, and {{resource}} is what ran out.",
-              { resource: resource || "-" },
+              { resource: resource || EMPTY_VALUE_MARK },
             );
       break;
     case "headroom-gone":
       route = routes.getZoneRoute(
         getOpenStackHostGroupId(shortage.regionName, shortage.name),
       );
+      // Each value set apart: "۶۴ GiB" reads with its number first in a Persian sentence.
       sentence = translator.translateTemplate(
         "Couldn't lose its largest host and still fit what runs on it: {{amount}} short of {{resource}}.",
         {
@@ -195,14 +242,15 @@ const ShortageRow: FunctionComponent<{
             shortage.resourceClass || "",
             shortage.shortBy || 0,
           ),
-          resource: resource || "-",
+          resource: resource || EMPTY_VALUE_MARK,
         },
+        { setsValuesApart: true },
       );
       break;
     case "full":
       sentence = translator.translateTemplate(
         "{{resource}}: nothing left to allocate.",
-        { resource: resource || "-" },
+        { resource: resource || EMPTY_VALUE_MARK },
       );
       break;
     case "fills-up":
@@ -213,19 +261,20 @@ const ShortageRow: FunctionComponent<{
             "{{resource}}: full in about {{count}} days, at this week's growth.",
         },
         Math.max(1, Math.round(shortage.days)),
-        { resource: resource || "-" },
+        { resource: resource || EMPTY_VALUE_MARK },
       );
       break;
     default:
       sentence = translator.translateTemplate(
         "Placement holds {{vcpus}} vCPUs and {{memory}} more than its instances explain.",
         {
-          vcpus: String(Math.max(0, shortage.vcpuExcess || 0)),
+          vcpus: translator.formatNumber(Math.max(0, shortage.vcpuExcess || 0)),
           memory: formatOpenStackCapacityAmount(
             "MEMORY_MB",
             Math.max(0, shortage.memoryMbExcess || 0),
           ),
         },
+        { setsValuesApart: true },
       );
       break;
   }
@@ -301,9 +350,8 @@ const ZonesTable: FunctionComponent<{
               return (
                 <th key={name} className={CELL_CLASS_NAME}>
                   {translator.translateText(
-                    getOpenStackCapacityResourceTitle(name),
-                  )}{" "}
-                  {translator.translateText("allocated")}
+                    getOpenStackCapacityAllocatedTitle(name),
+                  )}
                 </th>
               );
             })}
@@ -342,7 +390,7 @@ const ZonesTable: FunctionComponent<{
                       )}
                       className={LINK_CLASS_NAME}
                     >
-                      <bdi>{zone.name}</bdi>
+                      <bdi className="whitespace-nowrap">{zone.name}</bdi>
                     </Link>
                   ) : (
                     zoneTitle(zone.name, translator)
@@ -356,14 +404,18 @@ const ZonesTable: FunctionComponent<{
                   )}
                 </td>
                 <td className={WIDE_CELL_CLASS_NAME}>
-                  {zone.hostCount.toLocaleString()}
+                  {zone.hostCount.toLocaleString(getReaderNumberLocale())}
                   {zone.lostHostCount + zone.disabledHostCount > 0 ? (
                     <div className="text-xs text-amber-700">
                       {translator.translateTemplate(
                         "{{lost}} lost, {{disabled}} disabled",
                         {
-                          lost: String(zone.lostHostCount),
-                          disabled: String(zone.disabledHostCount),
+                          lost: zone.lostHostCount.toLocaleString(
+                            getReaderNumberLocale(),
+                          ),
+                          disabled: zone.disabledHostCount.toLocaleString(
+                            getReaderNumberLocale(),
+                          ),
                         },
                       )}
                     </div>
@@ -387,9 +439,11 @@ const ZonesTable: FunctionComponent<{
                   );
                 })}
                 <td className={WIDE_CELL_CLASS_NAME}>
-                  {soonest
-                    ? getOpenStackForecastText(soonest.forecast, translator)
-                    : "-"}
+                  {soonest ? (
+                    getOpenStackForecastText(soonest.forecast, translator)
+                  ) : (
+                    <TableEmptyValue />
+                  )}
                 </td>
                 <td
                   className={`${CELL_CLASS_NAME} ${HEADROOM_TONES[zone.headroom.state] || ""}`}
@@ -488,9 +542,11 @@ const FlavorsTable: FunctionComponent<{
                     >
                       {flavor.isAtLeast
                         ? translator.translateTemplate("At least {{count}}", {
-                            count: flavor.fits.toLocaleString(),
+                            count: flavor.fits.toLocaleString(
+                              getReaderNumberLocale(),
+                            ),
                           })
-                        : flavor.fits.toLocaleString()}
+                        : flavor.fits.toLocaleString(getReaderNumberLocale())}
                     </span>
                     {flavor.isTooLargeForEveryHost ? (
                       <div className="text-xs text-gray-500">
@@ -509,7 +565,11 @@ const FlavorsTable: FunctionComponent<{
                       >
                         {translator.translateTemplate(
                           "{{count}} if it were one pool",
-                          { count: flavor.fitsIfOnePool.toLocaleString() },
+                          {
+                            count: flavor.fitsIfOnePool.toLocaleString(
+                              getReaderNumberLocale(),
+                            ),
+                          },
                         )}
                       </div>
                     ) : (
@@ -517,18 +577,23 @@ const FlavorsTable: FunctionComponent<{
                     )}
                   </td>
                   <td className={WIDE_CELL_CLASS_NAME}>
-                    {flavor.hostsWithRoom.toLocaleString()}
+                    {flavor.hostsWithRoom.toLocaleString(
+                      getReaderNumberLocale(),
+                    )}
                   </td>
                   <td className={WIDE_CELL_CLASS_NAME}>
-                    {Object.keys(flavor.byZone)
-                      .sort()
-                      .map((zone: string): string => {
-                        return `${zoneTitle(zone, translator)} ${flavor.byZone[zone]!.toLocaleString()}`;
-                      })
-                      .join(", ")}
+                    {joinList(
+                      Object.keys(flavor.byZone)
+                        .sort()
+                        .map((zone: string): string => {
+                          return `${zoneTitle(zone, translator)} ${flavor.byZone[zone]!.toLocaleString(getReaderNumberLocale())}`;
+                        }),
+                    )}
                   </td>
                   <td className={WIDE_CELL_CLASS_NAME}>
-                    {flavor.instanceCount.toLocaleString()}
+                    {flavor.instanceCount.toLocaleString(
+                      getReaderNumberLocale(),
+                    )}
                   </td>
                   <td
                     className={WIDE_CELL_CLASS_NAME}
@@ -700,11 +765,13 @@ const OvercommitTable: FunctionComponent<{
                     {Math.round(row.reading.busiestPercent)}%
                   </td>
                   <td className={CELL_CLASS_NAME}>
-                    {row.reading.ratioAtLine === null
-                      ? "-"
-                      : formatOpenStackRatio(
-                          Math.round(row.reading.ratioAtLine * 10) / 10,
-                        )}
+                    {row.reading.ratioAtLine === null ? (
+                      <TableEmptyValue />
+                    ) : (
+                      formatOpenStackRatio(
+                        Math.round(row.reading.ratioAtLine * 10) / 10,
+                      )
+                    )}
                   </td>
                 </tr>
               );
@@ -775,7 +842,9 @@ const AggregatesTable: FunctionComponent<{
                     </Link>
                   </td>
                   <td className={WIDE_CELL_CLASS_NAME}>
-                    {aggregate.hostCount.toLocaleString()}
+                    {aggregate.hostCount.toLocaleString(
+                      getReaderNumberLocale(),
+                    )}
                   </td>
                   <td className={CELL_CLASS_NAME}>
                     <AllocatedCell resource={vcpu} />
@@ -857,7 +926,7 @@ const BareMetalClassesTable: FunctionComponent<{
                     )}
                   </td>
                   <td className={CELL_CLASS_NAME}>
-                    {row.nodeCount.toLocaleString()}
+                    {row.nodeCount.toLocaleString(getReaderNumberLocale())}
                   </td>
                   <td
                     className={
@@ -866,13 +935,13 @@ const BareMetalClassesTable: FunctionComponent<{
                         : CELL_CLASS_NAME
                     }
                   >
-                    {row.free.toLocaleString()}
+                    {row.free.toLocaleString(getReaderNumberLocale())}
                   </td>
                   <td className={CELL_CLASS_NAME}>
-                    {row.used.toLocaleString()}
+                    {row.used.toLocaleString(getReaderNumberLocale())}
                   </td>
                   <td className={CELL_CLASS_NAME}>
-                    {row.heldBack.toLocaleString()}
+                    {row.heldBack.toLocaleString(getReaderNumberLocale())}
                   </td>
                 </tr>
               );
@@ -898,7 +967,7 @@ const OpenStackCloudCapacity: FunctionComponent<
     }, [modelId.toString()]);
 
   if (read.isLoading && !read.data) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (read.error && !read.data) {
@@ -1001,7 +1070,9 @@ const OpenStackCloudCapacity: FunctionComponent<
               ? translator.translateTemplate(
                   "Room for {{count}} {{flavor}}, and 0 {{none}}.",
                   {
-                    count: headline.hasRoom.fits.toLocaleString(),
+                    count: headline.hasRoom.fits.toLocaleString(
+                      getReaderNumberLocale(),
+                    ),
                     flavor: headline.hasRoom.name,
                     none: headline.noRoom.name,
                   },
@@ -1010,7 +1081,9 @@ const OpenStackCloudCapacity: FunctionComponent<
                 ? translator.translateTemplate(
                     "Room for {{count}} {{flavor}}.",
                     {
-                      count: headline.hasRoom.fits.toLocaleString(),
+                      count: headline.hasRoom.fits.toLocaleString(
+                        getReaderNumberLocale(),
+                      ),
                       flavor: headline.hasRoom.name,
                     },
                   )
@@ -1065,16 +1138,17 @@ const OpenStackCloudCapacity: FunctionComponent<
             },
             notCounted.length + snapshot.hostsNotCountedLeftOut,
           )}{" "}
-          {notCounted
-            .slice(0, 5)
-            .map((host: OpenStackCapacityHostNotCounted): string => {
-              return `${host.name} (${
-                host.state === "lost"
-                  ? translator.translateText("lost")
-                  : translator.translateText("disabled")
-              })`;
-            })
-            .join(", ")}
+          {joinList(
+            notCounted
+              .slice(0, 5)
+              .map((host: OpenStackCapacityHostNotCounted): string => {
+                return `${host.name} (${
+                  host.state === "lost"
+                    ? translator.translateText("lost")
+                    : translator.translateText("disabled")
+                })`;
+              }),
+          )}
         </OpenStackPartNotice>
       ) : (
         <></>
@@ -1095,8 +1169,14 @@ const OpenStackCloudCapacity: FunctionComponent<
                 title={TILE_TITLES[name] || name}
                 icon={IconProp.ChartBar}
                 iconColor="blue"
-                value={`${Math.round(resource.percent ?? 0)}%`}
-                sublabel={`${formatOpenStackCapacityAmount(name, resource.used)} / ${formatOpenStackCapacityAmount(name, resource.capacity)}`}
+                value={formatOpenStackPercent(resource.percent ?? 0, {
+                  language: translator.language,
+                })}
+                sublabel={formatOpenStackCapacityPair({
+                  used: formatOpenStackCapacityAmount(name, resource.used),
+                  total: formatOpenStackCapacityAmount(name, resource.capacity),
+                  language: translator.language,
+                })}
                 percent={resource.percent}
                 description={translator.translateText(
                   "What Placement has promised, of what it will promise on hosts that can take instances: (total - reserved) x allocation ratio. This is allocation, not load: an idle instance holds all of it.",
@@ -1140,7 +1220,11 @@ const OpenStackCloudCapacity: FunctionComponent<
           title={translationKey("What is short")}
           description={translator.translateTemplate(
             "Soonest first. What is at the alert templates' line, under {{days}} days, is in red. All of it is allocation: what has been promised, not what is busy.",
-            { days: String(OPENSTACK_CAPACITY_FORECAST_WARNING_DAYS) },
+            {
+              days: OPENSTACK_CAPACITY_FORECAST_WARNING_DAYS.toLocaleString(
+                getReaderNumberLocale(),
+              ),
+            },
           )}
         >
           {shortages.length > 0 ? (
@@ -1159,7 +1243,7 @@ const OpenStackCloudCapacity: FunctionComponent<
             </ul>
           ) : (
             <p
-              className="py-2 text-sm text-gray-600"
+              className="text-sm text-gray-600"
               data-testid="openstack-capacity-nothing-short"
             >
               {translator.translateText(
@@ -1197,7 +1281,7 @@ const OpenStackCloudCapacity: FunctionComponent<
               routes={routes}
             />
           ) : (
-            <p className="py-2 text-sm text-gray-600">
+            <p className="text-sm text-gray-600">
               {translator.translateText("No flavors have been reported yet.")}
             </p>
           )}
@@ -1293,7 +1377,7 @@ const OpenStackCloudCapacity: FunctionComponent<
               <OvercommitTable zones={view.zones} />
             ) : (
               <p
-                className="py-2 text-sm text-gray-600"
+                className="text-sm text-gray-600"
                 data-testid="openstack-capacity-no-real-usage"
               >
                 {translator.translateText(
@@ -1331,13 +1415,16 @@ const OpenStackCloudCapacity: FunctionComponent<
                         {translator.translateTemplate(
                           "{{vcpus}} vCPUs and {{memory}} more than its {{count}} instances explain",
                           {
-                            vcpus: String(Math.max(0, row.vcpuExcess)),
+                            vcpus: translator.formatNumber(
+                              Math.max(0, row.vcpuExcess),
+                            ),
                             memory: formatOpenStackCapacityAmount(
                               "MEMORY_MB",
                               Math.max(0, row.memoryMbExcess),
                             ),
-                            count: String(row.instanceCount),
+                            count: translator.formatNumber(row.instanceCount),
                           },
+                          { setsValuesApart: true },
                         )}
                       </span>
                     </li>

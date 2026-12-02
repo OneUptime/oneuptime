@@ -1,6 +1,6 @@
 # API pública
 
-Cada página de estado responde a un pequeño conjunto de endpoints JSON de solo lectura: su vista general, un resumen, su disponibilidad, sus incidentes, episodios, eventos de mantenimiento programado y anuncios. Son los endpoints que carga la propia página de estado, así que devuelven exactamente lo que ve un visitante, y una página pública no necesita clave de API. Úsalos para mostrar tu estado en tu propia aplicación, en un chatbot o en una pantalla mural.
+Cada página de estado responde a un pequeño conjunto de endpoints JSON de solo lectura: su vista general, un resumen, su disponibilidad, sus incidentes, episodios, eventos de mantenimiento y anuncios. Son los endpoints que carga la propia página de estado, así que devuelven exactamente lo que ve un visitante, y una página pública no necesita clave de API. Úsalos para mostrar tu estado en tu propia aplicación, en un chatbot o en una pantalla mural.
 
 :::cards
 - [Endpoints](#endpoints): Un endpoint para cada cosa que muestra la página.
@@ -57,8 +57,8 @@ Donde una ruta de abajo diga `{statusPageIdOrDomain}`, puedes enviar el ID de la
 | `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Un incidente. |
 | `/episodes/{statusPageIdOrDomain}` | `POST` | Los episodios de incidentes que lista la página. |
 | `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Un episodio. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Los eventos de mantenimiento programado que lista la página, con sus notas públicas y cambios de estado. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Un evento de mantenimiento programado. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Los eventos de mantenimiento que lista la página, con sus notas públicas y cambios de estado. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Un evento de mantenimiento. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Los anuncios que lista la página. |
 | `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Un anuncio. |
 
@@ -70,9 +70,13 @@ Los endpoints siguen los propios ajustes de la página, en la tarjeta **Lo que m
 
 **Qué incidentes devuelve una página.** El endpoint de incidentes devuelve los incidentes de los monitores de la página, menos los limitados a otras páginas de estado, y menos cada incidente no limitado a esta página si la página solo muestra los incidentes limitados a ella (consulta [Una página de estado por audiencia](/docs/status-pages/one-status-page-per-audience)). A qué páginas está limitado un incidente nunca forma parte de la respuesta.
 
+**Cómo organiza una página sus incidentes.** La vista general y las listas de incidentes y de episodios indican el modo de la página en `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, o `None` en la vista general de una página que no muestra ni incidentes ni episodios. Mientras la página muestra tanto incidentes como episodios, cada episodio de `episodes` y `activeEpisodes` incluye `incidents`: aquellos de sus incidentes que muestra la página, del más reciente al más antiguo, cada uno con su `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` y `monitors`. Un incidente leído por su ID incluye entonces `partOfEpisodes`: cada episodio del que forma parte, con su `_id` y su `title`. En el modo agrupado por episodio, con **Mostrar incidentes agrupados por episodio** activado, la página dibuja un episodio como una sola tarjeta y deja sus incidentes fuera de las tarjetas de incidentes, y un episodio del que la página no muestra ningún incidente se queda fuera de las listas; `incidents` y `activeIncidents` siguen conteniendo todos los incidentes que muestra la página, así que quien ignore los episodios no se pierde ninguno. Siempre que un incidente o un episodio nombra sus `monitors`, son solo los de la página.
+
 ## Leer la vista general
 
 La vista general es una sola solicitud para toda la página. Son los mismos datos que dibuja la página de estado, y tienen como mucho 15 segundos de antigüedad.
+
+Los días de las barras de disponibilidad son días UTC salvo que indique una zona horaria: añada `?timezone=Asia/Shanghai` a un `GET`, o envíe `{"timezone": "Asia/Shanghai"}` como cuerpo de un `POST`, y `uptimeDailyAggregate` y `monitorGroupUptimeDailyAggregate` se dividen en los días de esa zona, como pide la página de estado para cada visitante. Una zona que el servidor no conoce es UTC, y ambos dicen en su `timezone` en qué zona se dividieron.
 
 :::tabs
 @tab curl
@@ -111,7 +115,7 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 ```
 :::
 
-El estado global es el peor estado actual de los monitores y grupos de monitores de la página, el que tiene la prioridad más alta. Un estado de monitor tiene este aspecto:
+El estado global es el peor estado actual de los monitores y grupos de monitores de la página, el que tiene la prioridad más alta. Los recursos que la página muestra como **No monitoreado**, listados en `notMonitoredResourceIds`, quedan fuera. Un estado de monitor tiene este aspecto:
 
 ```json
 {
@@ -127,23 +131,27 @@ El estado global es el peor estado actual de los monitores y grupos de monitores
 
 | Clave | Qué contiene |
 | --- | ------------- |
-| `overallStatus` | El estado global de la página, un estado de monitor como el de arriba. Una página sin nada recibe el estado del proyecto con la prioridad más baja. |
+| `overallStatus` | El estado global de la página, un estado de monitor como el de arriba. Una página sin nada recibe el estado del proyecto con la prioridad más baja, y una página que muestra todos sus recursos como **No monitoreado** recibe `null`. |
 | `statusPage` | Los ajustes públicos de la página: su título, descripción, marca y lo que muestra. |
 | `statusPageResources` | Cada recurso: su nombre visible, descripción, grupo, monitor o grupo de monitores, y opciones de visualización. |
 | `resourceGroups` | Los grupos, con `parentStatusPageGroupId` para los grupos anidados. |
 | `monitorStatuses` | Cada estado de monitor del proyecto, de la prioridad más baja a la más alta. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | El estado actual de cada grupo de monitores de la página y los monitores que contiene. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de qué se dibujan las barras de disponibilidad, y las reglas de color de las barras de la página. |
+| `notMonitoredResourceIds` | Los ID de los recursos que la página muestra como **No monitoreado**: un monitor con el monitoreo desactivado, o un grupo de monitores cuyos monitores lo tienen todos desactivado. También incluye los recursos de `notMonitoredYetResourceIds`. No deciden ningún estado, y un grupo así no tiene entrada en `monitorGroupCurrentStatuses`. |
+| `notMonitoredYetResourceIds` | Los ID de los recursos que la página muestra como **Aún no monitoreado**: un monitor que nada ha comprobado todavía, aún en el estado operativo en el que empieza todo monitor, o un grupo de monitores en el que todavía no se ha comprobado ningún monitor. |
+| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | A partir de qué se dibujan las barras de disponibilidad, y las reglas de color de las barras de la página. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Los incidentes sin resolver que muestra la página, sus notas públicas y cambios de estado, y los estados de incidente del proyecto. |
 | `timelineIncidents` | Los incidentes dentro de la ventana de las barras de disponibilidad, incluidos los resueltos, para las descripciones emergentes de las barras. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Lo mismo para los episodios de incidentes. |
-| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | Los eventos de mantenimiento programado que están por llegar o en curso, sus notas públicas y cambios de estado. |
-| `timelineScheduledMaintenanceEvents` | Los eventos de mantenimiento programado dentro de la ventana de las barras de disponibilidad que ya han empezado, en curso o pasados, para las descripciones emergentes de las barras y el diálogo de cada día: los que muestra la página y que incluyen alguno de sus monitores, cada uno solo con los monitores de la página. |
+| `timelineEpisodes` | En una página que muestra episodios pero no incidentes, lo que listan en su lugar las descripciones emergentes de las barras de disponibilidad y el diálogo de cada día: cada episodio detrás de un incidente dentro de la ventana de las barras y, de cada uno de sus incidentes que la página mostraría por separado, solo su `declaredAt` y los `monitors` de la página. Vacío en cualquier otra página. |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Lo mismo para los episodios de incidentes. Cada episodio incluye `monitors`, los monitores de la página afectados por sus incidentes mostrados, y, mientras la página muestra también incidentes, `incidents`. |
+| `incidentListMode` | Cómo organiza la página sus incidentes y episodios: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` o `None`. |
+| `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | Los eventos de mantenimiento que están por llegar o en curso, sus notas públicas y cambios de estado. |
+| `timelineScheduledMaintenanceEvents` | Los eventos de mantenimiento dentro de la ventana de las barras de disponibilidad que ya han empezado, en curso o pasados, para las descripciones emergentes de las barras y el diálogo de cada día: los que muestra la página y que incluyen alguno de sus monitores, cada uno solo con los monitores de la página. |
 | `activeAnnouncements` | Los anuncios que se muestran ahora: empezados y sin terminar. |
 
 ## Leer el resumen
 
-El resumen es la vista general reducida a lo que una herramienta de monitoreo pregunta a una página: el estado de cada recurso, y si le afecta un evento de mantenimiento programado en curso. Sigue siendo pequeño por mucho historial que muestre la página, y es lo que lee el [monitor de página de estado externa](/docs/monitor/external-status-page-monitor#páginas-de-estado-de-oneuptime) de otro OneUptime. Sale de la misma caché que la vista general, tras las mismas reglas de acceso.
+El resumen es la vista general reducida a lo que una herramienta de monitoreo pregunta a una página: el estado de cada recurso, y si le afecta un evento de mantenimiento en curso. Sigue siendo pequeño por mucho historial que muestre la página, y es lo que lee el [monitor de página de estado externa](/docs/monitor/external-status-page-monitor#páginas-de-estado-de-oneuptime) de otro OneUptime. Sale de la misma caché que la vista general, tras las mismas reglas de acceso.
 
 ```bash
 curl https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
@@ -168,6 +176,7 @@ La respuesta:
         "color": "#2ab57d",
         "isOperational": true
       },
+      "isMonitored": true,
       "isUnderMaintenance": true
     }
   ],
@@ -188,12 +197,12 @@ La respuesta:
 
 | Clave | En el resumen |
 | --- | -------------- |
-| `overallStatus` | El estado general de la página, como lo muestra su banner: `name`, `color` e `isOperational`. |
-| `resources` | Cada recurso que muestra la página, en su orden: su `name` en la página, su `groupName` con los grupos que tiene encima, su `currentStatus`, e `isUnderMaintenance`. |
-| `activeIncidents` | Los incidentes sin resolver que muestra la página, cada uno con los `affectedResourceIds` de los recursos a los que afecta. |
-| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | Los eventos de mantenimiento programado en curso y por venir, cada uno con sus `affectedResourceIds`. |
+| `overallStatus` | El estado general de la página, como lo muestra su banner: `name`, `color` e `isOperational`. `null` cuando la página muestra todos sus recursos como **No monitoreado**. |
+| `resources` | Cada recurso que muestra la página, en su orden: su `name` en la página, su `groupName` con los grupos que tiene encima, su `currentStatus`, `isMonitored` e `isUnderMaintenance`. |
+| `activeIncidents` | Los incidentes sin resolver que muestra la página, cada uno con los `affectedResourceIds` de los recursos a los que afecta. En una página que muestra episodios pero no incidentes, sus episodios activos, que su vista general enumera como sus incidentes activos. |
+| `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | Los eventos de mantenimiento en curso y por venir, cada uno con sus `affectedResourceIds`. |
 
-El `currentStatus` de un recurso es `null` cuando la página no lo muestra. `isUnderMaintenance` es `true` mientras un evento en curso nombra uno de los monitores del recurso, o un monitor de su grupo de monitores, sea cual sea el estado de esos monitores.
+El `currentStatus` de un recurso es `null` cuando la página no lo muestra, y cuando `isMonitored` es `false`: nada comprueba el recurso, porque el monitoreo de su monitor está desactivado o todos los monitores de su grupo de monitores lo tienen desactivado, así que la página lo muestra como **No monitoreado**, o nada lo ha comprobado todavía, así que la página lo muestra como **Aún no monitoreado**. `isUnderMaintenance` es `true` mientras un evento en curso nombra uno de los monitores del recurso, o un monitor de su grupo de monitores, sea cual sea el estado de esos monitores.
 
 ## Disponibilidad en un intervalo de fechas
 
@@ -276,7 +285,8 @@ La respuesta:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "groupUptimes": [
@@ -301,7 +311,8 @@ La respuesta:
             "color": { "_type": "Color", "value": "#2ab57d" },
             "isOperationalState": true,
             "priority": 1
-          }
+          },
+          "isMonitored": true
         }
       ],
       "statusPageGroupName": "Web",
@@ -311,7 +322,8 @@ La respuesta:
         "color": { "_type": "Color", "value": "#2ab57d" },
         "isOperationalState": true,
         "priority": 1
-      }
+      },
+      "isMonitored": true
     }
   ],
   "startDate": "2026-09-01T00:00:00.000Z",
@@ -325,6 +337,7 @@ La respuesta:
 | `groupUptimes` | Una entrada por grupo. `uptimePercent` y `currentStatus` de un grupo cubren cada recurso por debajo de él, incluidos los grupos anidados; su `statusPageResourceUptimes` solo lista los recursos que están directamente en él. Reconstruye el árbol con `parentStatusPageGroupId`. |
 | `uptimePercent` | Redondeado a la precisión propia del recurso o del grupo. `null` cuando el recurso o el grupo no muestra un porcentaje de disponibilidad. |
 | `currentStatus` | `null` cuando el recurso o el grupo no muestra su estado actual. |
+| `isMonitored` | `false` cuando la página muestra el recurso como **No monitoreado**, y para un grupo cuando ocurre con todos los recursos que tiene debajo. Su `currentStatus` es entonces `null`. |
 
 El tiempo cuenta como inactividad cuando su estado de monitor es uno de los estados de **Cuenta como tiempo de inactividad** de la página.
 
@@ -338,7 +351,7 @@ Los endpoints de lista responden a `GET` además de a `POST`; los de un solo ele
 # The incidents the page lists
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
-# One scheduled maintenance event
+# One maintenance event
 curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
@@ -374,9 +387,9 @@ for incident in incidents:
 
 | Endpoint | Claves de la respuesta |
 | -------- | -------------------- |
-| Incidentes | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| Episodios | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup` |
-| Eventos de mantenimiento programado | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
+| Incidentes | `incidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| Episodios | `episodes`, `episodePublicNotes`, `episodeStateTimelines`, `incidentStates`, `statusPageResources`, `monitorsInGroup`, `incidentListMode` |
+| Eventos de mantenimiento | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates`, `statusPageResources`, `monitorsInGroup` |
 | Anuncios | `announcements`, `statusPageResources`, `monitorsInGroup` |
 
 Una solicitud de un solo elemento responde con las mismas claves, que contienen ese único registro.
@@ -398,9 +411,9 @@ Un error responde con un código de estado y un cuerpo JSON que explica el motiv
 
 ## Otras formas de leer una página de estado
 
-- **RSS.** Cada página de estado sirve `/rss`, un feed de sus incidentes, anuncios y eventos de mantenimiento programado, cada uno con la fecha que le da la página. Consulta [La insignia incrustable y el feed RSS](/docs/status-pages/index#la-insignia-incrustable-y-el-feed-rss).
+- **RSS.** Cada página de estado sirve `/rss`, un feed de sus incidentes y episodios, anuncios y eventos de mantenimiento, cada uno con la fecha que le da la página, y con sus incidentes organizados como los organiza la página. Consulta [La insignia incrustable y el feed RSS](/docs/status-pages/index#la-insignia-incrustable-y-el-feed-rss).
 - **llms.txt.** Junto a `/rss`, cada página de estado sirve `/llms.txt`, que dirige a los agentes de IA al feed RSS y al JSON de la vista general.
-- **MCP.** Los agentes de IA pueden leer la página a través del servidor MCP de OneUptime en `https://oneuptime.com/mcp`, sin clave de API, pasando el ID o el dominio de la página como `statusPageIdOrDomain`. Está activado de forma predeterminada; desactívalo con **Habilitar servidor MCP** en **IA → MCP**, en el menú lateral de la página. Consulta [Servidor MCP](/docs/ai/mcp-server).
+- **MCP.** Los agentes de IA pueden leer la página a través del servidor MCP de OneUptime en `https://oneuptime.com/mcp`, sin clave de API, pasando el ID o el dominio de la página como `statusPageIdOrDomain`. Está activado de forma predeterminada; desactívalo con **Habilitar servidor MCP** en **Avanzado → Uso compartido e informes** (en la pestaña **MCP**), en el menú lateral de la página. Consulta [Servidor MCP](/docs/ai/mcp-server).
 - **La API REST.** Para crear o cambiar páginas de estado, recursos, suscriptores y anuncios, usa la [API de OneUptime](/docs/api-reference/api-reference) con una clave de API.
 
 ## Próximos pasos

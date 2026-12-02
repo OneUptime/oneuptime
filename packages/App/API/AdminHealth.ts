@@ -4,6 +4,7 @@ import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import {
   AppVersion,
   ClickhouseDatabase as ClickhouseDatabaseName,
+  DisableUpdateCheck,
   GitSha,
   Host,
 } from "Common/Server/EnvironmentConfig";
@@ -32,6 +33,33 @@ import { JSONArray, JSONObject } from "Common/Types/JSON";
 import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
 import InstanceHealthLog from "Common/Models/DatabaseModels/InstanceHealthLog";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import Redis from "Common/Server/Infrastructure/Redis";
+import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthorization";
+import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
+import { getClickhouseDiskSnapshots } from "Common/Server/Utils/AnalyticsDatabase/ClickhouseCapacity";
+import CustomDomainServerReadiness from "Common/Server/Utils/CustomDomain/CustomDomainServerReadiness";
+import ServerSetupChecklist from "Common/Server/Utils/ServerSetup/ServerSetupChecklist";
+import BackupScriptRuns from "Common/Server/Utils/ServerSetup/BackupScriptRuns";
+import ServerProducts from "Common/Server/Utils/ServerProducts/ServerProducts";
+import { ServerProductsAnswer } from "Common/Types/Product/ServerProductsAnswer";
+import {
+  BackupScriptCheckIn,
+  BackupScriptRun,
+  readBackupScriptCheckIn,
+} from "Common/Types/Backup/BackupScriptRun";
+import BadDataException from "Common/Types/Exception/BadDataException";
+import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
+import ObjectID from "Common/Types/ObjectID";
+import VersionUtil from "Common/Utils/VersionUtil";
+import InstallationHealthUtil, {
+  InstallationHealthAnswer,
+  InstallationHealthFacts,
+  InstallationHealthProbeBehind,
+} from "Common/Types/InstallationHealth/InstallationHealth";
+import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
+import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
+import { ProbeWorkRefusals } from "Common/Types/Probe/ProbeWorkRefusals";
+import { ServerSetupChecklistAnswer } from "Common/Types/ServerSetup/ServerSetupChecklist";
 import {
   ClickhouseJsonResult,
   getClickhouseDiagnostics,
@@ -91,6 +119,73 @@ function parseMigrationTimestamp(name: string): number | null {
  */
 function distinctNames(names: Array<string>): Array<string> {
   return Array.from(new Set(names));
+}
+
+// An executed row of DataMigrations, as the status card reads it.
+export interface AppliedDataMigrationRow {
+  name: string;
+  executedAt: string | null;
+}
+
+/*
+ * The build's own data migrations among the executed rows of DataMigrations:
+ * how many are applied, which are pending (in run order) and the latest one
+ * run. Only names the build ships count. Other rows - a migration a later
+ * build renamed, or a job's done marker such as
+ * ClearStoredLogScreenshots:<table> (StoredLogScreenshots, issue #6942) -
+ * are no migration of this build, so they never make the server look ahead
+ * of what it ships, nor stand in for the latest migration.
+ */
+export function readAppliedDataMigrations(data: {
+  definedNames: Array<string>;
+  rows: Array<AppliedDataMigrationRow>;
+}): {
+  totalApplied: number;
+  pending: Array<string>;
+  lastExecuted: AppliedDataMigrationRow | null;
+} {
+  const defined: Set<string> = new Set(data.definedNames);
+
+  const applied: Array<AppliedDataMigrationRow> = data.rows.filter(
+    (row: AppliedDataMigrationRow): boolean => {
+      return defined.has(row.name);
+    },
+  );
+
+  const appliedNames: Set<string> = new Set(
+    applied.map((row: AppliedDataMigrationRow): string => {
+      return row.name;
+    }),
+  );
+
+  // Keep run order so the first pending migration is the one blocking the chain.
+  const pending: Array<string> = data.definedNames.filter(
+    (name: string): boolean => {
+      return !appliedNames.has(name);
+    },
+  );
+
+  // Most-recently executed migration (executedAt may be null on very old rows).
+  const lastExecuted: AppliedDataMigrationRow | null =
+    applied
+      .filter((row: AppliedDataMigrationRow): boolean => {
+        return Boolean(row.executedAt);
+      })
+      .sort(
+        (a: AppliedDataMigrationRow, b: AppliedDataMigrationRow): number => {
+          return (
+            new Date(a.executedAt as string).getTime() -
+            new Date(b.executedAt as string).getTime()
+          );
+        },
+      )
+      .pop() || null;
+
+  return {
+    totalApplied: appliedNames.size,
+    pending: pending,
+    lastExecuted: lastExecuted,
+  };
 }
 
 // Most-recent failed attempts we surface per migration runner.
@@ -300,50 +395,25 @@ async function getDataMigrationStatus(): Promise<JSONObject> {
       return result;
     }
 
-    const rows: Array<{ name: string; executedAt: string | null }> =
-      await dataSource.query(
-        'SELECT name, "executedAt" FROM "DataMigrations" WHERE executed = true',
-      );
+    const rows: Array<AppliedDataMigrationRow> = await dataSource.query(
+      'SELECT name, "executedAt" FROM "DataMigrations" WHERE executed = true',
+    );
 
     result["connected"] = true;
-    result["totalApplied"] = rows.length;
 
-    const appliedNames: Set<string> = new Set(
-      rows.map((row: { name: string }): string => {
-        return row.name;
-      }),
-    );
+    const status: ReturnType<typeof readAppliedDataMigrations> =
+      readAppliedDataMigrations({ definedNames: definedNames, rows: rows });
 
-    // Keep run order so the first pending migration is the one blocking the chain.
-    const pending: Array<string> = definedNames.filter(
-      (name: string): boolean => {
-        return !appliedNames.has(name);
-      },
-    );
+    result["totalApplied"] = status.totalApplied;
+
+    const pending: Array<string> = status.pending;
 
     result["pendingMigrations"] = pending;
     result["totalPending"] = pending.length;
     result["isUpToDate"] = pending.length === 0;
     result["nextPendingMigration"] = pending[0] || null;
 
-    // Most-recently executed migration (executedAt may be null on very old rows).
-    const lastExecuted: { name: string; executedAt: string | null } | null =
-      rows
-        .filter((row: { executedAt: string | null }): boolean => {
-          return Boolean(row.executedAt);
-        })
-        .sort(
-          (
-            a: { executedAt: string | null },
-            b: { executedAt: string | null },
-          ): number => {
-            return (
-              new Date(a.executedAt as string).getTime() -
-              new Date(b.executedAt as string).getTime()
-            );
-          },
-        )
-        .pop() || null;
+    const lastExecuted: AppliedDataMigrationRow | null = status.lastExecuted;
 
     if (lastExecuted) {
       result["lastExecutedMigration"] = {
@@ -588,6 +658,16 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
   "DATABASE_CONNECTION_MAX_LIFETIME_MS",
   "DATABASE_IDLE_SESSION_TIMEOUT_MS",
   "DATABASE_SLOW_QUERY_LOG_THRESHOLD_MS",
+  /*
+   * How the pool is shared, the first thing to check when sign-ins time out
+   * while jobs or probes are busy, or when probes are answered busy (issue
+   * #7920), and the Test Monitor lane's own (#10819), the first thing to
+   * check when Test Monitor runs time out. Small integers, set only when the
+   * defaults were overridden.
+   */
+  "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
+  "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
+  "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
   "CLICKHOUSE_HOST",
   "CLICKHOUSE_PORT",
   "CLICKHOUSE_DATABASE",
@@ -909,6 +989,436 @@ router.get(
             };
           },
         ),
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+/*
+ * ---------------------------------------------------------------------------
+ * What is wrong with this installation (#6826)
+ *
+ * /api/admin/health/doctor answers the findings of
+ * Common/Types/InstallationHealth: the datastores, the migrations,
+ * ClickHouse's disks, the queues, the global probes that are behind, the
+ * version and the server setup checklist, worst first, each with its fix. Every edition: a self-hoster
+ * who cannot tell why their server is broken needs the answer, not an
+ * upsell.
+ *
+ * GET is read by the Admin Dashboard's OneUptime Health overview, with a
+ * master admin's session or the master API key. POST is read by
+ * `npm run doctor` on a Docker Compose host and by
+ * HelmChart/Public/diagnose.sh inside the app pod, with the cluster key
+ * (ONEUPTIME_SECRET) that the host's config.env and the pod already hold, so
+ * neither needs an API key set up first. Like every route that takes the
+ * cluster key, the POST is handed ClusterKeyAuthorization's check by the
+ * router, and the key is never read here (Common's ClusterKeyGuard). The
+ * answer is read-only and carries yes/no answers and fixes, never a
+ * setting's value.
+ * ---------------------------------------------------------------------------
+ */
+
+// Each fact's reader, so the tests can answer them without a datastore.
+export interface InstallationHealthReaders {
+  isPostgresConnected: () => Promise<boolean>;
+  isClickhouseConnected: () => Promise<boolean>;
+  isValkeyConnected: () => Promise<boolean>;
+  migrations: () => Promise<JSONObject>;
+  clickhouseDisks: () => Promise<InstallationHealthFacts["clickhouseDisks"]>;
+  queues: () => Promise<JSONArray>;
+  latestVersion: () => Promise<string | null>;
+  serverSetup: () => Promise<ServerSetupChecklistAnswer>;
+  // Which products the server switches off (#7481): what Settings > Products reads.
+  serverProducts: () => Promise<ServerProductsAnswer>;
+  /*
+   * The global probes that are behind (#9488, #9499): what Health > Global
+   * Probes reads.
+   */
+  globalProbesBehind: () => Promise<Array<InstallationHealthProbeBehind>>;
+  /*
+   * The App replicas in an episode of refusing the probes their work
+   * (#11323), from the view every replica writes to Valkey; null when it
+   * could not be read.
+   */
+  probeWorkRefusals: () => Promise<ProbeWorkRefusals | null>;
+}
+
+/*
+ * The connected global probes that are behind - their monitors checked, or
+ * their network devices polled, later than their interval (#9488, #9499) -
+ * by what Probe:UpdateBehind keeps on each (Types/Probe/ProbeBehind). The
+ * master admins' notifications read the same (Common's GlobalProbesBehind).
+ */
+export async function readGlobalProbesBehind(): Promise<
+  Array<InstallationHealthProbeBehind>
+> {
+  return await GlobalProbesBehind.read();
+}
+
+/*
+ * Each datastore is asked through the connection this process already holds
+ * (no connection: it does not answer), as the support bundle's probes do.
+ */
+const DEFAULT_INSTALLATION_HEALTH_READERS: InstallationHealthReaders = {
+  isPostgresConnected: async (): Promise<boolean> => {
+    const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+      PostgresAppInstance.getDataSource();
+
+    if (!dataSource) {
+      return false;
+    }
+
+    await dataSource.query("SELECT 1");
+    return true;
+  },
+  isClickhouseConnected: async (): Promise<boolean> => {
+    const client: ReturnType<typeof ClickhouseAppInstance.getDataSource> =
+      ClickhouseAppInstance.getDataSource();
+
+    if (!client) {
+      return false;
+    }
+
+    return (await client.ping()).success;
+  },
+  isValkeyConnected: async (): Promise<boolean> => {
+    const client: ReturnType<typeof Redis.getClient> = Redis.getClient();
+
+    if (!client) {
+      return false;
+    }
+
+    return (await client.ping()) === "PONG";
+  },
+  migrations: (): Promise<JSONObject> => {
+    return getMigrationStatus();
+  },
+  clickhouseDisks: async (): Promise<
+    InstallationHealthFacts["clickhouseDisks"]
+  > => {
+    return (await getClickhouseDiskSnapshots()).map(
+      (disk: {
+        host: string;
+        diskName: string;
+        freeInBytes: number;
+        totalInBytes: number;
+      }): InstallationHealthFacts["clickhouseDisks"][number] => {
+        return {
+          name: [disk.host, disk.diskName].filter(Boolean).join(" "),
+          freeInBytes: disk.freeInBytes,
+          totalInBytes: disk.totalInBytes,
+        };
+      },
+    );
+  },
+  queues: (): Promise<JSONArray> => {
+    return getQueueStats();
+  },
+  latestVersion: async (): Promise<string | null> => {
+    const config: GlobalConfig | null = await GlobalConfigService.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: { latestReleaseVersion: true },
+      props: { isRoot: true },
+    });
+
+    return config?.latestReleaseVersion || null;
+  },
+  serverSetup: (): Promise<ServerSetupChecklistAnswer> => {
+    return ServerSetupChecklist.getAnswer();
+  },
+  serverProducts: (): Promise<ServerProductsAnswer> => {
+    return ServerProducts.getAnswer();
+  },
+  globalProbesBehind: (): Promise<Array<InstallationHealthProbeBehind>> => {
+    return readGlobalProbesBehind();
+  },
+  probeWorkRefusals: (): Promise<ProbeWorkRefusals | null> => {
+    return ProbeSchedulingFleetMetrics.readWorkRefusals();
+  },
+};
+
+// A reader that fails answers its fallback: one datastore down must not hide the rest.
+async function readOr<T>(
+  read: () => Promise<T>,
+  fallback: T,
+  what: string,
+): Promise<T> {
+  try {
+    return await read();
+  } catch (err) {
+    logger.error(`AdminHealth: could not read ${what} for the doctor`);
+    logger.error(err);
+    return fallback;
+  }
+}
+
+/*
+ * The latest failed attempt of a migration that is still pending, from one
+ * runner's status (getPostgresMigrationStatus / getDataMigrationStatus).
+ */
+export function getPendingMigrationFailure(
+  status: JSONObject | undefined,
+): { name: string; reason: string; at: string | null } | null {
+  if (!status) {
+    return null;
+  }
+
+  const pending: Set<string> = new Set(
+    (Array.isArray(status["pendingMigrations"])
+      ? (status["pendingMigrations"] as Array<unknown>)
+      : []
+    ).map((name: unknown): string => {
+      return String(name);
+    }),
+  );
+  const failures: Array<unknown> = Array.isArray(status["recentFailures"])
+    ? (status["recentFailures"] as Array<unknown>)
+    : [];
+
+  for (const failure of failures) {
+    const row: JSONObject = (failure || {}) as JSONObject;
+    const name: string = String(row["migrationName"] || "");
+
+    if (name && pending.has(name)) {
+      return {
+        name: name,
+        reason:
+          String(row["errorMessage"] || "").trim() || "no error was recorded",
+        at: typeof row["attemptedAt"] === "string" ? row["attemptedAt"] : null,
+      };
+    }
+  }
+
+  return null;
+}
+
+export async function getInstallationHealthFacts(
+  readers: InstallationHealthReaders = DEFAULT_INSTALLATION_HEALTH_READERS,
+): Promise<InstallationHealthFacts> {
+  const [isPostgresConnected, isClickhouseConnected, isValkeyConnected] =
+    await Promise.all([
+      readOr(readers.isPostgresConnected, false, "PostgreSQL"),
+      readOr(readers.isClickhouseConnected, false, "ClickHouse"),
+      readOr(readers.isValkeyConnected, false, "Valkey"),
+    ]);
+
+  const [
+    migrations,
+    clickhouseDisks,
+    queues,
+    latestVersion,
+    serverSetup,
+    serverProducts,
+    globalProbesBehind,
+    probeWorkRefusals,
+  ] = await Promise.all([
+    isPostgresConnected
+      ? readOr<JSONObject | null>(readers.migrations, null, "migrations")
+      : Promise.resolve(null),
+    isClickhouseConnected
+      ? readOr(readers.clickhouseDisks, [], "ClickHouse's disks")
+      : Promise.resolve([]),
+    isValkeyConnected
+      ? readOr<JSONArray>(readers.queues, [], "the queues")
+      : Promise.resolve([] as JSONArray),
+    isPostgresConnected
+      ? readOr<string | null>(readers.latestVersion, null, "the version")
+      : Promise.resolve(null),
+    isPostgresConnected
+      ? readOr<ServerSetupChecklistAnswer | null>(
+          readers.serverSetup,
+          null,
+          "the server setup checklist",
+        )
+      : Promise.resolve(null),
+    // What an admin saved is in PostgreSQL.
+    isPostgresConnected
+      ? readOr<ServerProductsAnswer | null>(
+          readers.serverProducts,
+          null,
+          "the products switched off on this server",
+        )
+      : Promise.resolve(null),
+    isPostgresConnected
+      ? readOr<Array<InstallationHealthProbeBehind> | null>(
+          readers.globalProbesBehind,
+          null,
+          "whether the global probes are behind",
+        )
+      : Promise.resolve(null),
+    // Every replica writes its view in Valkey.
+    isValkeyConnected
+      ? readOr<ProbeWorkRefusals | null>(
+          readers.probeWorkRefusals,
+          null,
+          "whether the App replicas hand the probes their work",
+        )
+      : Promise.resolve(null),
+  ]);
+
+  const postgresMigrations: JSONObject | undefined = migrations?.[
+    "postgres"
+  ] as JSONObject | undefined;
+  const dataMigrations: JSONObject | undefined = migrations?.[
+    "dataMigrations"
+  ] as JSONObject | undefined;
+  const pendingOf: (status: JSONObject | undefined) => number = (
+    status: JSONObject | undefined,
+  ): number => {
+    return status && status["connected"] === true
+      ? toNumberOrNull(status["totalPending"]) || 0
+      : 0;
+  };
+
+  return {
+    isPostgresConnected: isPostgresConnected,
+    isClickhouseConnected: isClickhouseConnected,
+    isValkeyConnected: isValkeyConnected,
+    migrations: migrations
+      ? {
+          pending: pendingOf(postgresMigrations) + pendingOf(dataMigrations),
+          failure:
+            getPendingMigrationFailure(postgresMigrations) ||
+            getPendingMigrationFailure(dataMigrations),
+        }
+      : null,
+    clickhouseDisks: clickhouseDisks,
+    queues: queues
+      .map((queue: unknown): { name: string; waiting: number } => {
+        const row: JSONObject = (queue || {}) as JSONObject;
+
+        return {
+          name: String(row["name"] || ""),
+          waiting: toNumberOrNull(row["waiting"]) || 0,
+        };
+      })
+      .filter((queue: { name: string }): boolean => {
+        return Boolean(queue.name);
+      }),
+    globalProbesBehind: globalProbesBehind,
+    probeWorkRefusals: probeWorkRefusals,
+    version: {
+      current: AppVersion,
+      latest: latestVersion,
+      isUpdateAvailable: VersionUtil.isUpdateAvailable({
+        currentVersion: AppVersion,
+        latestVersion: latestVersion,
+      }),
+      isUpdateCheckDisabled: DisableUpdateCheck,
+    },
+    serverSetup: serverSetup,
+    serverProducts: serverProducts,
+  };
+}
+
+type InstallationHealthHandler = (
+  req: ExpressRequest,
+  res: ExpressResponse,
+  next: NextFunction,
+) => Promise<void>;
+
+/*
+ * Both routes answer the same findings. Only the doctor's answer carries the
+ * address proof: the doctor asks HOST for it from outside the containers, to
+ * tell this OneUptime from another server at that address.
+ */
+const answerInstallationHealth: (options: {
+  withAddressProof: boolean;
+}) => InstallationHealthHandler = (options: {
+  withAddressProof: boolean;
+}): InstallationHealthHandler => {
+  return async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const answer: InstallationHealthAnswer = InstallationHealthUtil.getAnswer(
+        {
+          facts: await getInstallationHealthFacts(),
+          addressProof: options.withAddressProof
+            ? CustomDomainServerReadiness.createProof()
+            : null,
+          checkedAt: OneUptimeDate.getCurrentDate().toISOString(),
+        },
+      );
+
+      return Response.sendJsonObjectResponse(
+        req,
+        res,
+        JSON.parse(JSON.stringify(answer)) as JSONObject,
+      );
+    } catch (err) {
+      return next(err);
+    }
+  };
+};
+
+// The Admin Dashboard's "What needs attention" card.
+router.get(
+  "/doctor",
+  MasterAdminAuthorization.isAuthorizedMasterAdminOrMasterApiKeyMiddleware,
+  answerInstallationHealth({ withAddressProof: false }),
+);
+
+// `npm run doctor` and HelmChart/Public/diagnose.sh, with the cluster key.
+router.post(
+  "/doctor",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  answerInstallationHealth({ withAddressProof: true }),
+);
+
+/*
+ * ---------------------------------------------------------------------------
+ * `npm run backup` says it ran (#7026)
+ *
+ * backup.sh, on the Docker Compose server, tells the server how each run
+ * went - { succeeded, sizeInBytes } - through Scripts/Install/
+ * BackupScriptRun.js, which presents the cluster key from that server's
+ * config.env to its own ingress, as `npm run doctor` does: the setup
+ * checklist's Backups item is then measured, not the admin's word.
+ *
+ * The cluster key only: only the server's operator holds it, so neither a
+ * project's member, an outsider nor a session of any kind can mark a server
+ * as backed up (the router hands the route ClusterKeyAuthorization's check,
+ * which refuses a missing, wrong or shipped key, and the key in a URL). The
+ * server keeps when it was told, whether it succeeded and the dump's size
+ * (GlobalConfig.backupScriptLastRun), and nothing else the body holds.
+ *
+ * An older server answers the newer script with a 404, which the script
+ * says and lets the backup be; an older script never calls it, and the
+ * checklist reads as before.
+ * ---------------------------------------------------------------------------
+ */
+router.post(
+  "/backup-run",
+  ClusterKeyAuthorization.isAuthorizedServiceMiddleware,
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const checkIn: BackupScriptCheckIn | null = readBackupScriptCheckIn(
+        req.body,
+      );
+
+      if (!checkIn) {
+        throw new BadDataException(
+          "Say how the backup went: succeeded, true or false, and the size of the dump in bytes.",
+        );
+      }
+
+      const run: BackupScriptRun = await BackupScriptRuns.record({
+        checkIn: checkIn,
+      });
+
+      return Response.sendJsonObjectResponse(req, res, {
+        recorded: true,
+        at: run.at,
+        succeeded: run.succeeded,
       });
     } catch (err) {
       return next(err);

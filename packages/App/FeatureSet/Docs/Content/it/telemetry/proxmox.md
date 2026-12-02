@@ -48,7 +48,7 @@ I modelli **HA Resource in Error State**, **Guest Down**, **Guest Not Backed Up*
 
 ### Dove eseguire l'agent
 
-L'agent interroga l'API di Proxmox VE in rete, quindi non deve risiedere su un nodo del cluster, e non dovrebbe: eseguilo su una macchina che sopravvive al guasto di un nodo (una piccola VM di monitoraggio su hardware separato, un host di gestione), oppure punta `PVE_HOST` a un IP virtuale o a un nome DNS round-robin invece che all'indirizzo di un singolo nodo. Se il target API dell'agent è il nodo appena caduto, il tuo monitoraggio cade con esso. `PVE_NODES` è diverso: elenca ogni nodo al suo indirizzo, mai un IP virtuale (vedi [Cosa raccoglie l'agent](#cosa-raccoglie-lagent)). L'unica eccezione è la pipeline opzionale dei log di journald, che deve girare su un nodo Proxmox VE (vedi [Inviare i log dei servizi Proxmox](#opzionale-inviare-i-log-dei-servizi-proxmox)).
+L'agent interroga l'API di Proxmox VE in rete, quindi non deve risiedere su un nodo del cluster, e non dovrebbe: eseguilo su una macchina che sopravvive al guasto di un nodo (una piccola VM di monitoraggio su hardware separato, un host di gestione o una VM che Proxmox HA riavvia su un altro nodo). Legge il cluster da `PVE_HOST` e, quando quel nodo cade, dal nodo successivo in `PVE_NODES`, quindi non ha bisogno di un IP virtuale (vedi [Quando un nodo cade](#quando-un-nodo-cade)). `PVE_NODES` elenca ogni nodo al suo indirizzo, mai un IP virtuale (vedi [Cosa raccoglie l'agent](#cosa-raccoglie-lagent)). L'unica eccezione è la pipeline opzionale dei log di journald, che deve girare su un nodo Proxmox VE (vedi [Inviare i log dei servizi Proxmox](#opzionale-inviare-i-log-dei-servizi-proxmox)).
 
 ## Installa l'agent
 
@@ -105,13 +105,17 @@ Crea un file `.env` accanto a essi. Contiene il secret del token, quindi mantien
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 PROXMOX_CLUSTER_NAME=my-proxmox-cluster
 PVE_HOST=192.168.1.10
 PVE_NODES=[192.168.1.10,192.168.1.11,192.168.1.12]
 PVE_API_TOKEN_ID=monitoring@pam!oneuptime
 PVE_API_TOKEN_SECRET=your-token-secret
 COMPOSE_PROFILES=pve-exporter
+PROXMOX_AGENT_CONTAINER_NAME=oneuptime-proxmox-agent
+PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME=oneuptime-pve-api-failover
+PROXMOX_PVE_EXPORTER_CONTAINER_NAME=oneuptime-pve-exporter
+PROXMOX_AI_AGENT_CONTAINER_NAME=oneuptime-proxmox-ai-agent
 ```
 
 `PVE_NODES` elenca ogni nodo al suo indirizzo, tra parentesi quadre, e `COMPOSE_PROFILES=pve-exporter` avvia anche l'exporter incluso. Avvia l'agent:
@@ -134,7 +138,7 @@ docker compose ps
 docker logs -f oneuptime-proxmox-agent
 ```
 
-`docker compose ps` elenca il collector (`oneuptime-proxmox-agent`), l'exporter incluso (`oneuptime-pve-exporter`, a meno che tu non usi il tuo) e l'agente IA (`oneuptime-proxmox-ai-agent`). I log del collector dovrebbero mostrare questa riga una volta avviato:
+`docker compose ps` elenca il collector (`oneuptime-proxmox-agent`), il failover dei nodi (`oneuptime-pve-api-failover`), l'exporter incluso (`oneuptime-pve-exporter`, a meno che tu non usi il tuo) e l'agente IA (`oneuptime-proxmox-ai-agent`). I log del collector dovrebbero mostrare questa riga una volta avviato:
 
 ```text
 Everything is ready. Begin running and processing data.
@@ -152,19 +156,23 @@ Lo script di installazione le scrive in `/opt/oneuptime-proxmox-agent/.env`; un'
 | Variabile | Obbligatoria | Descrizione |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | Sì | Il tuo URL di OneUptime, come `https://oneuptime.com` o la tua istanza self-hosted. Usa `http://` e la sua porta se l'istanza usa solo HTTP. |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
+| `ONEUPTIME_INGESTION_KEY` | Sì | La chiave di acquisizione da **Impostazioni del progetto → Telemetria e APM → Chiavi di acquisizione**. |
 | `PROXMOX_CLUSTER_NAME` | Sì | Il nome del cluster in OneUptime, applicato a ogni metrica come attributo di risorsa `proxmox.cluster.name`. Mantienilo stabile: cambiarlo in seguito registra un secondo cluster. Il valore predefinito è `proxmox-cluster`. |
-| `PVE_HOST` | Sì | L'host dell'API di Proxmox VE da cui l'exporter legge il cluster e che l'agente IA interroga: qualsiasi nodo, o un IP virtuale che passa dall'uno all'altro, come `192.168.1.10`. |
-| `PVE_NODES` | In un cluster | L'indirizzo API di ogni nodo, separato da virgole tra parentesi quadre, come `[192.168.1.10,192.168.1.11,192.168.1.12]`. L'exporter legge l'avvio al boot, la replica e la sottoscrizione solo per il nodo che interroga, quindi ogni nodo viene interrogato a turno. Per impostazione predefinita solo `PVE_HOST`, che basta per un singolo nodo. |
+| `PVE_HOST` | Sì | Il nodo dalla cui API di Proxmox VE l'exporter legge il cluster e che l'agente IA interroga, come `192.168.1.10`. Finché la sua API non risponde, entrambi usano il nodo successivo in `PVE_NODES` che risponde. |
+| `PVE_NODES` | In un cluster | L'indirizzo API di ogni nodo, separato da virgole tra parentesi quadre, come `[192.168.1.10,192.168.1.11,192.168.1.12]`. L'exporter legge l'avvio al boot, la replica e la sottoscrizione solo per il nodo che interroga, quindi ogni nodo viene interrogato a turno, e l'agent legge il cluster dal successivo di essi quando `PVE_HOST` cade. Per impostazione predefinita solo `PVE_HOST`, che basta per un singolo nodo. |
 | `PVE_EXPORTER_URL` | No | L'indirizzo (`host:port`, senza schema) di prometheus-pve-exporter. Il valore predefinito è l'exporter incluso, `pve-exporter:9221`. |
 | `PVE_API_TOKEN_ID` | Exporter incluso o agente IA | L'ID completo del token API di Proxmox, come `monitoring@pam!oneuptime`. L'agente IA legge l'API con esso, a meno che non abbia un token proprio (`ONEUPTIME_AI_PVE_API_TOKEN_ID` / `ONEUPTIME_AI_PVE_API_TOKEN_SECRET`). |
 | `PVE_API_TOKEN_SECRET` | Exporter incluso o agente IA | Il secret del token API di Proxmox. |
 | `PVE_VERIFY_SSL` | No | Verifica il certificato TLS dell'API di Proxmox (l'exporter e l'agente IA). Il valore predefinito è `false`, perché Proxmox viene fornito con certificati autofirmati. |
 | `COMPOSE_PROFILES` | No | Impostalo su `pve-exporter` per avviare il container dell'exporter incluso. |
+| `PROXMOX_AGENT_CONTAINER_NAME` | No | Il nome del container del collector. Il valore predefinito è `oneuptime-proxmox-agent`. L'agent di un secondo cluster sulla stessa macchina ha bisogno di nomi propri: vedi [Monitorare più cluster](#monitorare-più-cluster). Lo script di installazione dà ai container di un nuovo agent il nome della sua cartella, a meno che tu non li imposti, e li mantiene quando esegui di nuovo lo script. |
+| `PROXMOX_PVE_API_FAILOVER_CONTAINER_NAME` | No | Il nome del container del sidecar di failover dell'API. Il valore predefinito è `oneuptime-pve-api-failover` e, per un secondo agent, un nome accanto a quello del suo collector, come `oneuptime-pve-api-failover-cluster2`. |
+| `PROXMOX_PVE_EXPORTER_CONTAINER_NAME` | No | Il nome del container dell'exporter incluso. Il valore predefinito è `oneuptime-pve-exporter` e, per un secondo agent, un nome accanto a quello del suo collector, come `oneuptime-pve-exporter-cluster2`. |
+| `PROXMOX_AI_AGENT_CONTAINER_NAME` | No | Il nome del container dell'agente IA. Il valore predefinito è `oneuptime-proxmox-ai-agent` e, per un secondo agent, un nome accanto a quello del suo collector, come `oneuptime-proxmox-ai-agent-cluster2`. |
 
 ## Cosa raccoglie l'agent
 
-Il collector raccoglie l'exporter ogni 30 secondi: i suoi collector di cluster una volta, su `PVE_HOST`, e i suoi collector di nodo una volta per ogni nodo in `PVE_NODES`. Qualsiasi nodo risponde ai collector di cluster, tra cui `backup-info`, attivo per impostazione predefinita, per l'intero cluster. I collector di nodo (`config`, per l'avvio al boot, e `replication`) leggono solo il nodo che l'exporter interroga, quindi un nodo che manca in `PVE_NODES` non invia né i flag di avvio al boot dei suoi guest, di cui **Guest Down** ha bisogno, né i suoi job di replica. Ogni serie porta un'etichetta `id` che identifica la risorsa: `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>` o `storage/<node>/<storage>`.
+Il collector raccoglie l'exporter ogni 30 secondi: i suoi collector di cluster una volta, su `PVE_HOST` (o sul nodo da cui legge il cluster mentre `PVE_HOST` è giù), e i suoi collector di nodo una volta per ogni nodo in `PVE_NODES`. Qualsiasi nodo risponde ai collector di cluster, tra cui `backup-info`, attivo per impostazione predefinita, per l'intero cluster. I collector di nodo (`config`, per l'avvio al boot, e `replication`) leggono solo il nodo che l'exporter interroga, quindi un nodo che manca in `PVE_NODES` non invia né i flag di avvio al boot dei suoi guest, di cui **Guest Down** ha bisogno, né i suoi job di replica. Ogni serie porta un'etichetta `id` che identifica la risorsa: `node/<name>`, `qemu/<vmid>`, `lxc/<vmid>` o `storage/<node>/<storage>`.
 
 | Categoria | Metriche |
 | --- | --- |
@@ -186,6 +194,12 @@ I criteri dei monitor e i filtri sugli attributi confrontano per uguaglianza, no
 | `pve.id` | Tutto ciò che segue il primo `/` di `id` (`pve1`, `100`, `pve1/local`) | `100` |
 
 L'etichetta `id` originale viene mantenuta così com'è.
+
+## Quando un nodo cade
+
+L'agent legge l'intero cluster tramite l'API di un solo nodo: quella di `PVE_HOST`, finché risponde. Ogni 15 secondi il suo container `oneuptime-pve-api-failover` controlla quel nodo e, quando la sua API smette di rispondere, il collector legge il cluster dal nodo successivo in `PVE_NODES` che risponde, finché `PVE_HOST` non risponde di nuovo. Con il token API in `.env` salta anche un nodo che risponde ma è isolato dalla parte del cluster che ha il quorum: dal suo punto di vista tutti gli altri nodi risulterebbero giù. L'[agente IA](#agente-ia) fa lo stesso per ognuna delle sue chiamate. Così, quando un nodo si guasta, **Node Offline** scatta per esso e il resto del cluster continua a inviare dati, senza alcun IP virtuale da configurare. `docker logs oneuptime-pve-api-failover` dice da quale nodo viene letto il cluster, e perché.
+
+Ciò che non può coprire è la macchina su cui gira l'agent: se cade, l'intero cluster smette di inviare dati e scatta **Cluster Stopped Reporting**. Esegui l'agent fuori dal cluster, o in una VM che Proxmox HA riavvia su un altro nodo (`ha-manager add vm:<vmid>`, su storage condiviso), ed esegui un solo agent per cluster: ogni agent legge l'intero cluster, quindi un secondo agent riporta ogni risorsa due volte.
 
 ## Invia le notifiche di Proxmox VE
 
@@ -227,7 +241,7 @@ pvesh delete /cluster/notifications/endpoints/webhook/oneuptime
 
 ## Opzionale — Inviare i log dei servizi Proxmox
 
-Per impostazione predefinita l'agent invia solo metriche, quindi la pagina **Registri** del cluster resta vuota. I servizi di Proxmox VE scrivono i log nel journal di systemd con otto unità: `pveproxy`, `pvedaemon`, `pve-firewall`, `pve-ha-crm`, `pve-ha-lrm`, `pvescheduler`, `pvestatd` e `qmeventd`. Il `otel-collector-config.yaml` incluso contiene un receiver `journald` commentato proprio per queste unità, collegato a una pipeline `logs` commentata che applica `proxmox.cluster.name`, così i log finiscono sul tuo cluster.
+Per impostazione predefinita l'agent invia solo metriche, quindi la pagina **Log** del cluster resta vuota. I servizi di Proxmox VE scrivono i log nel journal di systemd con otto unità: `pveproxy`, `pvedaemon`, `pve-firewall`, `pve-ha-crm`, `pve-ha-lrm`, `pvescheduler`, `pvestatd` e `qmeventd`. Il `otel-collector-config.yaml` incluso contiene un receiver `journald` commentato proprio per queste unità, collegato a una pipeline `logs` commentata che applica `proxmox.cluster.name`, così i log finiscono sul tuo cluster.
 
 :::steps
 ### Esegui l'agent su un nodo
@@ -248,7 +262,7 @@ Togli il commento al receiver `journald` e alla pipeline `logs` in `otel-collect
 L'immagine standard `otel/opentelemetry-collector-contrib` è costruita `FROM scratch`: non ha `journalctl`, che il receiver journald esegue, e gira come un utente che non può leggere il journal. Costruisci questo wrapper e punta a esso `image:` in `docker-compose.yml`:
 
 ```dockerfile title="Dockerfile"
-FROM otel/opentelemetry-collector-contrib:0.161.0 AS otelcol
+FROM otel/opentelemetry-collector-contrib:0.165.0 AS otelcol
 FROM debian:stable-slim
 RUN apt-get update \
     && apt-get install -y --no-install-recommends systemd \
@@ -330,6 +344,18 @@ Se ti servono, esegui invece l'agent e rimuovi il server delle metriche: eseguir
 
 I risultati dei backup, i nodi isolati e le repliche fallite arrivano comunque a OneUptime: [invia le notifiche di Proxmox VE](#invia-le-notifiche-di-proxmox-ve), che funzionano anche con il push nativo.
 
+## Monitorare più cluster
+
+Un agent legge un cluster. Per monitorarne diversi dalla stessa macchina, installa ciascuno nella propria cartella, con il proprio `.env` e nomi di container propri, perché due container non possono condividere un nome:
+
+```bash
+INSTALL_DIR=/opt/oneuptime-proxmox-agent-cluster2 bash install.sh
+```
+
+Lo script dà ai container dell'agent nomi ricavati dalla cartella: `oneuptime-proxmox-agent-cluster2`, `oneuptime-pve-api-failover-cluster2`, `oneuptime-pve-exporter-cluster2` e `oneuptime-proxmox-ai-agent-cluster2`. Per sceglierli tu, imposta `PROXMOX_AGENT_CONTAINER_NAME`, e gli altri della tabella qui sopra, quando lo esegui. Lo script salva i nomi nel `.env` di quell'agent, quindi i nomi restano quando esegui di nuovo lo script per aggiornare l'agent, e un agent di cui hai modificato una volta il `container_name` in `docker-compose.yml` mantiene quel nome. Dai a ogni cartella un nome proprio: Docker Compose dà a un progetto il nome della sua sola cartella, quindi lo script rifiuta una cartella che si chiama come un'altra in cui gira già un agent altrove. Con Docker Compose, imposta invece i nomi nel `.env` di ciascun agent.
+
+L'unità systemd presuppone `/opt/oneuptime-proxmox-agent`: per un'altra cartella, salvala con un altro nome, come `oneuptime-proxmox-agent-cluster2.service`, e cambia il suo `WorkingDirectory`. Passa la cartella allo script di diagnostica con `-d`.
+
 ## Eseguire come servizio systemd
 
 Per avviare l'agent insieme alla macchina e riavviarlo quando si blocca, installa la sua unità systemd. Presuppone che l'agent si trovi in `/opt/oneuptime-proxmox-agent`, dove lo mette lo script di installazione:
@@ -344,7 +370,7 @@ sudo systemctl enable --now oneuptime-proxmox-agent
 
 L'agent riporta come sua **Versione dell'agente** la versione del collector fissata dai suoi file. Quando è più vecchia della versione fissata da questa release di OneUptime, compare un segnale di avviso accanto a essa nella **Panoramica** del cluster. Selezionalo per vedere questi comandi. Un agent installato prima che i suoi file riportassero una versione non ne mostra nessuna finché non viene aggiornato in questo modo.
 
-L'immagine del collector è fissata in `docker-compose.yml` e la sua configurazione è un file accanto, quindi scaricare le immagini da solo non porta avanti l'agent. Esegui di nuovo `install.sh`: riutilizza ogni valore del tuo `.env` esistente (non viene chiesto nulla di nuovo), aggiorna `docker-compose.yml` e `otel-collector-config.yaml` (un file che hai modificato viene conservato come `<file>.bak.<timestamp>`), scarica le immagini e ricrea l'agent così che il collector legga la sua nuova configurazione. Un `.env` precedente a `PVE_NODES` continua a leggere solo `PVE_HOST`, e lo script indica i nodi da aggiungere.
+L'immagine del collector è fissata in `docker-compose.yml` e la sua configurazione è un file accanto, quindi scaricare le immagini da solo non porta avanti l'agent. Esegui di nuovo `install.sh`: riutilizza ogni valore del tuo `.env` esistente (non viene chiesto nulla di nuovo), aggiorna `docker-compose.yml` e `otel-collector-config.yaml` (un file che hai modificato viene conservato come `<file>.bak.<timestamp>`), scarica le immagini e ricrea l'agent così che il collector legga la sua nuova configurazione. Un `.env` precedente a `PVE_NODES` continua a leggere solo `PVE_HOST`, e lo script indica i nodi da aggiungere. Un agent installato fuori da `/opt/oneuptime-proxmox-agent` ha bisogno della sua cartella, `INSTALL_DIR=<folder> bash install.sh`, e mantiene i suoi nomi di container.
 
 ```bash
 curl -fsSL https://oneuptime.com/install/proxmox-agent -o install.sh
@@ -379,7 +405,7 @@ Il `docker-compose.yml` dell'agent esegue anche l'**Agente IA Proxmox**, `oneupt
 - Come l'exporter, non verifica il certificato autofirmato dell'API a meno che tu non imposti `PVE_VERIFY_SSL=true` o punti `PVE_CA_FILE` alla CA del cluster (`/etc/pve/pve-root-ca.pem`, montata nel container).
 - Gira come UID 1000 senza capability e con un file system radice in sola lettura, e non legge mai `/access`, non apre mai una console e non modifica mai la configurazione. Elimina il servizio `oneuptime-proxmox-ai-agent` da `docker-compose.yml` se non usi OneUptime AI.
 
-Cosa può eseguire, come funzionano le correzioni e come risolverne i problemi: [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents#cluster-proxmox). Il README dell'agent riporta i comandi `pveum` esatti per un token per le correzioni.
+Cosa può eseguire, come funzionano le correzioni e come risolverne i problemi: [Agenti IA per l'infrastruttura](/docs/ai/infrastructure-ai-agents#cluster-proxmox). Il README dell'agent riporta i comandi `pveum` esatti per un token per le correzioni.
 
 ## Risoluzione dei problemi
 
@@ -402,6 +428,10 @@ Termina con un verdetto che indica la causa più probabile.
 
 :::details L'exporter restituisce errori 401 o 595
 Il token API è errato o non ha i permessi necessari. Controlla il formato dell'ID del token (`user@realm!tokenname`), il secret e che il ruolo **PVEAuditor** sia sul percorso `/` per il token e per il suo utente. I log dell'exporter stesso mostrano la risposta dell'API: `docker logs oneuptime-pve-exporter`.
+:::
+
+:::details Il cluster mostra "API non leggibile"
+L'agente è in esecuzione, ma non legge il cluster dall'API di Proxmox VE da almeno 15 minuti, quindi il cluster mostra **API non leggibile** invece di **Connesso**: il nodo da cui legge è fuori servizio e nessun altro nodo in `PVE_NODES` risponde, il token API è stato revocato o ha perso il ruolo **PVEAuditor**, oppure la macchina dell'agente non raggiunge la porta `8006` di nessun nodo. Le sue pagine mantengono quanto ha letto per ultimo. Lo script diagnostico qui sopra verifica ciascuna di queste cause, e `docker logs oneuptime-pve-api-failover` indica da quale nodo legge l'agente e perché ha scartato gli altri.
 :::
 
 :::details Solo metriche dei nodi, nessuna metrica dei guest
@@ -427,7 +457,7 @@ Il push nativo non invia lo stato HA, l'avvio al boot, la copertura dei backup n
 :::details I risultati dei backup non compaiono mai
 1. Controlla la versione di Proxmox VE: le destinazioni webhook richiedono la 8.3 o successiva (`pveversion`).
 2. Controlla che la destinazione e il suo matcher esistano: `pvesh get /cluster/notifications/endpoints/webhook` e `pvesh get /cluster/notifications/matchers` elencano entrambi `oneuptime`.
-3. Invia una notifica di prova con `pvesh create /cluster/notifications/targets/oneuptime/test`. Compare nella pagina **Registri** del cluster entro un minuto; se non compare, la chiave o l'URL nella destinazione sono errati.
+3. Invia una notifica di prova con `pvesh create /cluster/notifications/targets/oneuptime/test`. Compare nella pagina **Log** del cluster entro un minuto; se non compare, la chiave o l'URL nella destinazione sono errati.
 4. Controlla il nome del cluster nei secret della destinazione: un nome che OneUptime non conosce registra un secondo cluster.
 :::
 
@@ -436,6 +466,6 @@ Il push nativo non invia lo stato HA, l'avvio al boot, la copertura dei backup n
 :::cards
 - [Monitor Proxmox](/docs/monitor/proxmox-monitor): Ricevere avvisi su nodi, guest, storage, HA, backup e replica.
 - [Agent Ceph](/docs/telemetry/ceph): Monitorare lo storage Ceph sotto il tuo cluster Proxmox.
-- [Infrastructure AI Agents](/docs/ai/infrastructure-ai-agents): Cosa può eseguire l'agente IA Proxmox e come funzionano le correzioni.
+- [Agenti IA per l'infrastruttura](/docs/ai/infrastructure-ai-agents): Cosa può eseguire l'agente IA Proxmox e come funzionano le correzioni.
 - [Collector OpenTelemetry sull'host](/docs/telemetry/host-otel-collector): La vista a livello di sistema operativo di ogni nodo.
 :::

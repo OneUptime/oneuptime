@@ -1,4 +1,5 @@
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -8,6 +9,7 @@ import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import BasicFormModal from "Common/UI/Components/FormModal/BasicFormModal";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
+import Toast from "Common/UI/Utils/Toast";
 import Modal from "Common/UI/Components/Modal/Modal";
 import { NOTIFICATION_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
@@ -33,6 +35,8 @@ import {
 } from "./IncomingCallPhoneNumberLock";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 
 // Available phone number from search
 interface AvailablePhoneNumber {
@@ -118,8 +122,6 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
     useState<IncomingCallPolicyPhoneNumber | null>(null);
   const [showPurchaseConfirmModal, setShowPurchaseConfirmModal] =
     useState<boolean>(false);
-  const [showSuccessModal, setShowSuccessModal] = useState<boolean>(false);
-  const [successMessage, setSuccessMessage] = useState<string>("");
 
   const [error, setError] = useState<string>("");
   const [isLoading, setIsLoading] = useState<boolean>(false);
@@ -236,13 +238,17 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
       setAvailableNumbers([]);
       setSelectedNumber(null);
       closeConfigureModal();
-      setSuccessMessage(
+      Toast.success(
         translator.translateTemplate(
           "Phone number {{phoneNumber}} has been reserved and configured for this policy.",
-          { phoneNumber: selectedNumber.phoneNumber },
+          {
+            phoneNumber: phoneNumberInLine(
+              selectedNumber.phoneNumber,
+              translator.language,
+            ),
+          },
         ),
       );
-      setShowSuccessModal(true);
 
       props.onPhoneNumbersChanged?.();
     } catch (err) {
@@ -288,17 +294,21 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
       const releasedPhoneNumber: string =
         getIncomingCallPolicyPhoneNumberText(selectedPhoneNumber);
       setPhoneNumberToRelease(null);
-      setSuccessMessage(
+      Toast.success(
         releasedPhoneNumber
           ? translator.translateTemplate(
               "{{phoneNumber}} has been released back to Twilio.",
-              { phoneNumber: releasedPhoneNumber },
+              {
+                phoneNumber: phoneNumberInLine(
+                  releasedPhoneNumber,
+                  translator.language,
+                ),
+              },
             )
           : (translator.translateText(
               "The phone number has been released back to Twilio.",
             ) as string),
       );
-      setShowSuccessModal(true);
       props.onPhoneNumbersChanged?.();
     } catch (err) {
       setError(API.getFriendlyMessage(err));
@@ -378,13 +388,17 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
       setOwnedNumbers([]);
       setSelectedOwnedNumber(null);
       closeConfigureModal();
-      setSuccessMessage(
+      Toast.success(
         translator.translateTemplate(
           "Phone number {{phoneNumber}} has been assigned and configured for this policy.",
-          { phoneNumber: selectedOwnedNumber.phoneNumber },
+          {
+            phoneNumber: phoneNumberInLine(
+              selectedOwnedNumber.phoneNumber,
+              translator.language,
+            ),
+          },
         ),
       );
-      setShowSuccessModal(true);
 
       props.onPhoneNumbersChanged?.();
     } catch (err) {
@@ -458,8 +472,14 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
                       {translator.translateText("Phone Number")}
                     </p>
                     <p className="text-lg font-semibold text-green-700 break-all">
-                      {phoneNumberText ||
-                        translator.translateText("Unknown phone number")}
+                      {phoneNumberText ? (
+                        <PhoneNumberText
+                          phoneNumber={phoneNumberText}
+                          dataTestId="incoming-call-policy-phone-number-value"
+                        />
+                      ) : (
+                        translator.translateText("Unknown phone number")
+                      )}
                     </p>
                     {phoneNumber.countryCode ? (
                       <p className="text-xs text-gray-500">
@@ -474,7 +494,7 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
                 </div>
                 <div className="ml-auto shrink-0">
                   <Button
-                    title="Release"
+                    title="Release Number"
                     buttonStyle={ButtonStyleType.DANGER_OUTLINE}
                     icon={IconProp.Trash}
                     disabled={releaseLock.isLocked}
@@ -537,61 +557,65 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
       return (
         <div className="space-y-4">
           {/* Use Existing Option */}
-          <div
-            className="border-2 border-gray-200 rounded-lg p-5 cursor-pointer hover:border-blue-500 hover:bg-blue-50 transition-all"
+          <button
+            type="button"
+            data-testid="phone-number-configure-existing"
+            className="block w-full border-2 border-gray-200 rounded-lg p-5 text-left cursor-pointer hover:border-blue-500 hover:bg-blue-50 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
             onClick={() => {
               setConfigureStep("existing");
               fetchOwnedNumbers();
             }}
           >
-            <div className="flex items-center space-x-4">
-              <div className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center flex-shrink-0">
+            <span className="flex items-center space-x-4">
+              <span className="w-12 h-12 bg-blue-100 rounded-full flex items-center justify-center flex-shrink-0">
                 <Icon icon={IconProp.List} className="h-6 w-6 text-blue-600" />
-              </div>
-              <div className="flex-1">
-                <h4 className="text-lg font-semibold text-gray-900">
+              </span>
+              <span className="block flex-1">
+                <span className="block text-lg font-semibold text-gray-900">
                   {translator.translateText("Use Existing Phone Number")}
-                </h4>
-                <p className="text-sm text-gray-500 mt-1">
+                </span>
+                <span className="block text-sm text-gray-500 mt-1">
                   {translator.translateText(
                     "Select a phone number you already own in your Twilio account",
                   )}
-                </p>
-              </div>
+                </span>
+              </span>
               <Icon
                 icon={IconProp.ChevronRight}
                 className="h-5 w-5 text-gray-400"
               />
-            </div>
-          </div>
+            </span>
+          </button>
 
           {/* Buy New Option */}
-          <div
-            className="border-2 border-gray-200 rounded-lg p-5 cursor-pointer hover:border-green-500 hover:bg-green-50 transition-all"
+          <button
+            type="button"
+            data-testid="phone-number-configure-buy"
+            className="block w-full border-2 border-gray-200 rounded-lg p-5 text-left cursor-pointer hover:border-green-500 hover:bg-green-50 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
             onClick={() => {
               setConfigureStep("buy");
             }}
           >
-            <div className="flex items-center space-x-4">
-              <div className="w-12 h-12 bg-green-100 rounded-full flex items-center justify-center flex-shrink-0">
+            <span className="flex items-center space-x-4">
+              <span className="w-12 h-12 bg-green-100 rounded-full flex items-center justify-center flex-shrink-0">
                 <Icon icon={IconProp.Add} className="h-6 w-6 text-green-600" />
-              </div>
-              <div className="flex-1">
-                <h4 className="text-lg font-semibold text-gray-900">
+              </span>
+              <span className="block flex-1">
+                <span className="block text-lg font-semibold text-gray-900">
                   {translator.translateText("Reserve New Phone Number")}
-                </h4>
-                <p className="text-sm text-gray-500 mt-1">
+                </span>
+                <span className="block text-sm text-gray-500 mt-1">
                   {translator.translateText(
                     "Search and reserve a new phone number from Twilio",
                   )}
-                </p>
-              </div>
+                </span>
+              </span>
               <Icon
                 icon={IconProp.ChevronRight}
                 className="h-5 w-5 text-gray-400"
               />
-            </div>
-          </div>
+            </span>
+          </button>
         </div>
       );
     }
@@ -613,7 +637,7 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
 
           {isLoadingOwned ? (
             <div className="py-8">
-              <ComponentLoader />
+              <TableSkeleton rows={3} />
             </div>
           ) : ownedNumbers.length === 0 ? (
             <div className="py-8 text-center">
@@ -659,11 +683,17 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
                     className="flex items-center justify-between p-4 bg-white border rounded-lg hover:bg-gray-50"
                   >
                     <div>
+                      {/*
+                       * The name Twilio gives the number - the number
+                       * written out, "(415) 555-0100", unless someone
+                       * named it - and the number, each read the way it
+                       * is written in every language (PhoneNumberText).
+                       */}
                       <p className="font-medium text-gray-900">
-                        {number.friendlyName}
+                        <PhoneNumberText phoneNumber={number.friendlyName} />
                       </p>
                       <p className="text-sm text-gray-500">
-                        {number.phoneNumber}
+                        <PhoneNumberText phoneNumber={number.phoneNumber} />
                       </p>
                       {isInUse && (
                         <p className="text-xs text-yellow-600 mt-1">
@@ -774,7 +804,9 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
                       >
                         <div>
                           <p className="font-medium text-gray-900">
-                            {number.friendlyName}
+                            <PhoneNumberText
+                              phoneNumber={number.friendlyName}
+                            />
                           </p>
                           <p className="text-sm text-gray-500">
                             {number.locality && `${number.locality}, `}
@@ -949,10 +981,12 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
                 ? translator.translateTemplate(
                     "Are you sure you want to release {{phoneNumber}}? This action will return the number to Twilio and it may not be available to reserve again.",
                     {
-                      phoneNumber:
+                      phoneNumber: phoneNumberInLine(
                         getIncomingCallPolicyPhoneNumberText(
                           phoneNumberToRelease,
                         ),
+                        translator.language,
+                      ),
                     },
                   )
                 : "Are you sure you want to release this phone number? This action will return the number to Twilio and it may not be available to reserve again."
@@ -978,7 +1012,12 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
             title="Confirm Reservation"
             description={translator.translateTemplate(
               "Are you sure you want to reserve {{phoneNumber}}? This will be charged to your Twilio account.",
-              { phoneNumber: selectedNumber.friendlyName },
+              {
+                phoneNumber: phoneNumberInLine(
+                  selectedNumber.friendlyName,
+                  translator.language,
+                ),
+              },
             )}
             error={error}
             submitButtonText="Reserve"
@@ -1003,11 +1042,21 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
               selectedOwnedNumber.voiceUrl
                 ? translator.translateTemplate(
                     "Use {{phoneNumber}} for this policy? Its current webhook will be pointed at OneUptime.",
-                    { phoneNumber: selectedOwnedNumber.friendlyName },
+                    {
+                      phoneNumber: phoneNumberInLine(
+                        selectedOwnedNumber.friendlyName,
+                        translator.language,
+                      ),
+                    },
                   )
                 : translator.translateTemplate(
                     "Are you sure you want to use {{phoneNumber}} for this policy? The webhook will be configured automatically.",
-                    { phoneNumber: selectedOwnedNumber.friendlyName },
+                    {
+                      phoneNumber: phoneNumberInLine(
+                        selectedOwnedNumber.friendlyName,
+                        translator.language,
+                      ),
+                    },
                   )
             }
             error={error}
@@ -1020,22 +1069,6 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
             }}
             isLoading={isLoading}
             onSubmit={assignExistingNumber}
-          />
-        ) : (
-          <></>
-        )}
-
-        {/* Success Modal */}
-        {showSuccessModal ? (
-          <ConfirmModal
-            title="Success"
-            description={successMessage}
-            submitButtonText="Close"
-            submitButtonType={ButtonStyleType.NORMAL}
-            onSubmit={() => {
-              setShowSuccessModal(false);
-              setSuccessMessage("");
-            }}
           />
         ) : (
           <></>
@@ -1107,7 +1140,7 @@ const PhoneNumberPurchase: FunctionComponent<PhoneNumberPurchaseProps> = (
           },
         ]}
       >
-        <div className="p-6">{renderPhoneNumbers()}</div>
+        {renderPhoneNumbers()}
       </Card>
       {renderModals()}
     </>

@@ -1,6 +1,6 @@
 # Connect a Database
 
-Data Observability reads each database with a login that only reads its catalog: which tables and views it holds, their columns, rows and size, and when they changed. This page gives the least each engine needs, and how to keep the connection string inside your network with a probe.
+Data Observability reads each database with a login that only reads its catalog: which tables and views it holds, their columns, rows and size, and when they changed. This page gives the least each engine needs, how to keep the connection string inside your network with a probe or the Database Agent you already run, and how to change, remove or delete a database later.
 
 ## Before you begin
 
@@ -13,12 +13,21 @@ On **Data Observability > Databases**, choose **Connect a Database**, then:
 
 - **OneUptime connects**: paste a connection string. It is stored encrypted, used only by OneUptime's workers, and never shown again.
 - **A probe in my network connects**: pick one of your probes and name the environment variable on the probe that holds the connection string, such as `ORDERS_DB_URL`. The connection string never leaves your network. See [Custom Probes](/docs/probe/custom-probe).
+- **My Database Agent connects**: pick the database server whose [Database Agent](/docs/telemetry/databases) already runs beside it, and name the database on it to read. The agent reads it with logins of its own environment, so no login is saved in OneUptime. See [Through a Database Agent](#through-a-database-agent).
 
 A database already connected for Data Security is watched too, with nothing to connect, and so is every BigQuery dataset your [cloud connection](/docs/telemetry/cloud-accounts) found.
 
 ## Databases you could connect
 
 **Databases You Could Connect**, under **Databases**, lists what your project already knows of and nobody has connected: databases your traces talk to, ones in your cloud accounts, and ones Database Monitoring watches. **Connect** starts the form from what is known of each, with a connection string to fill in. **Dismiss** keeps one from coming back. Nothing is read until you connect it.
+
+## Through a Database Agent
+
+A Database Agent already reaches its database server and sends its metrics. It can read that server's PostgreSQL, MySQL and MariaDB databases for Data Observability too, once its owner turns it on: add `ONEUPTIME_DATA_OBSERVABILITY=true` to the agent's `.env` and run `docker compose up -d`. Until then, the agent is listed with **Data Observability off**, and a database connected through it says what to do.
+
+OneUptime tells the agent which database to read and which checks are due, each as its type and the table and columns it reads. It never sends a statement or a login. The agent builds every statement itself, from the same fixed shapes OneUptime's own collectors use, and runs each in a read-only transaction with a 30-second limit. It runs a check only when every table and column it names is in the catalog it has just read, binds every value the check compares with, and sends back one number per check, never a row. **Custom SQL** and **Failing Rows** checks run only where the agent's owner sets `ONEUPTIME_DATA_OBSERVABILITY_ALLOW_CUSTOM_SQL=true`; elsewhere they say so, and every other check runs.
+
+The agent reads the catalog with `ONEUPTIME_DATA_OBSERVABILITY_DATABASE_USERNAME`, or the collector's login, and runs checks with `ONEUPTIME_DATA_OBSERVABILITY_CHECKS_USERNAME`, or the catalog's login: give each only what the tabs below list for it. The agent's README lists every variable.
 
 ## A read-only login, per engine
 
@@ -134,6 +143,22 @@ db.createUser({
 ```
 
 MongoDB is read over its own driver: `mongodb+srv://oneuptime_reader:...@cluster0.example.mongodb.net/`, or `mongodb://` with a replica set's hosts. A database in the path is the only one watched; without one, every database the login may read is watched, and `{ role: "read", db: "orders" }` in place of `readAnyDatabase` limits it to one. Each collection's documents, size and writes come from `$collStats`, and when it last took a document from its newest `_id`. Its fields come from its validator's JSON schema, or else from the names and types of the fields of its 100 newest documents, worked out in the database so no value leaves it. Documents are read on a secondary where there is one, and a custom check is an aggregation pipeline, as JSON.
+@tab Microsoft Dataverse
+OneUptime signs in to the environment as an app. Register one in Microsoft Entra ID and give it a client secret. Then add it to the environment as an application user: in the Power Platform admin center, open the environment, then **Settings** > **Users + permissions** > **Application users** > **New app user**. Give it a security role that may read the tables you watch.
+
+Connect with JSON:
+
+```json
+{ "environmentUrl": "https://contoso.crm.dynamics.com", "tenantId": "72f988bf-86f1-41af-91ab-2d7cd011db47", "clientId": "11111111-2222-3333-4444-555555555555", "clientSecret": "..." }
+```
+
+Or with a Dataverse connection string, as its SDKs take it: `AuthType=ClientSecret;Url=https://contoso.crm.dynamics.com;ClientId=...;ClientSecret=...`. Leave the tenant out and the environment says which one it is in.
+
+An environment holds hundreds of tables of its own, so only these are watched: the core business tables (`account`, `contact`, `lead`, `opportunity`, `quote`, `salesorder`, `invoice`, `product`, `incident`, `email`, `phonecall`, `appointment`, `task` and `annotation`) and your own custom tables. The tables of Microsoft's apps, whose names start with `msdyn_`, `adx_` or another `ms` prefix, are left out. Name any other table by its logical name to watch it too: `"tables": ["msdyn_workorder", "systemuser"]`.
+
+Every five minutes the Web API gives each table's definition, its rows and its newest `modifiedon`, which is when it last changed. The rows come from the count Dataverse takes once a day, so they lag by up to a day. The columns are read once an hour. Each collection makes two requests, and one more per watched table, against the app's limit of 6,000 requests in five minutes. A request Dataverse fails for a moment, or asks to wait a few seconds for, is sent again, twice at most; when it asks to wait longer, the rest of the reads wait for the next collection. A table Dataverse cannot read is left out on its own, with Dataverse's own error code and message, and skipped until its next try: an hour later, then two hours, then four, up to a day. The database's page lists the skipped tables under **Skipped Tables**. **Collect Now** asks them all again at once, and so does a change to the environment's tables or to the app that reads them. Exclude a table to stop reading it.
+
+Checks run as read-only SQL on the environment's TDS endpoint, on port 1433 or 5558, signed in as the same app. It is on unless an admin turned it off. Where user level access control for it is on, the app's role needs the **Allow user to access TDS endpoint** privilege. Its SQL has no regular expressions, no `WITH` and no sample, so a check there reads every row.
 :::
 
 ## What is read, and how often
@@ -144,7 +169,19 @@ MongoDB is read over its own driver: `mongodb+srv://oneuptime_reader:...@cluster
 | Checks | Every 15 minutes, hour, 6 hours or day, as each says |
 | Lineage and last reads from query history | Once an hour, back to the last read |
 
-Every statement runs read-only, with a statement and lock timeout where the engine has them. The connection string is never logged and is taken out of every error. A statistic the login may not read is left out with a warning on the database, never a failed collection. Connections to private addresses are refused on OneUptime Cloud: use a probe.
+Every statement runs read-only, with a statement and lock timeout where the engine has them. A request that Snowflake, Databricks, BigQuery, Athena, ClickHouse or Dataverse turns away or fails for a moment, with a 429, a 503 or its own answer that it is too busy, is sent again, twice at most and within a minute of waiting per collection, and never in a way that could run a statement twice. The connection string is never logged and is taken out of every error. A statistic the login may not read is left out with a warning on the database, never a failed collection. Connections to private addresses are refused on OneUptime Cloud: use a probe.
+
+## Manage a database
+
+Each database has a **Settings** page: choose **Settings** on its row under **Databases**, or in its menu.
+
+- **Edit Details** renames it. Data Security shows the same name.
+- **Change Connection** gives it a new login, another probe, or a Database Agent. A saved connection string is never shown again: leave the field empty to keep it. Moving a database to a Database Agent deletes its saved connection string, unless Data Security samples the database's content with it.
+- **Stop Watching**, on its **Overview**, stops reading it for a while and keeps its tables and their history. **Watch Again** starts again.
+- **Remove from Data Observability** stops reading it and forgets its tables, their checks and their history. Data Security keeps the database, its connection and what its scans found, and it is offered again under **Databases You Could Connect**.
+- **Delete Database** deletes it from OneUptime, with what Data Observability and Data Security keep of it. The confirmation lists what goes first.
+
+A database here is also Data Security's data store. While Data Security relies on it (it found the database, someone added it there, or it holds findings, issues, scans, owners or a record of processing of it), only someone who may delete Data Security's data stores can delete it, and only someone who may edit them can change the connection Data Security samples content with. Settings says so where its button is. Monitors that watch a database are kept when it goes: delete them in **Monitors**.
 
 ## Read replicas
 
@@ -158,10 +195,14 @@ Each path then shows under **Tables**: its newest object is when it last changed
 
 ## Troubleshooting
 
-- **The database shows Failed.** Its message says why: a host OneUptime cannot reach, a login refused, a TLS mode the server does not accept. For a database inside your network, connect it through a probe.
+- **The database shows Database Agent not ready.** The agent cannot read it now, and the database's page says why: its server has no Database Agent connected, or the agent is off for Data Observability (`ONEUPTIME_DATA_OBSERVABILITY=true` turns it on), not heard from, too old (run its `install.sh` again), or on a server that is not PostgreSQL or MySQL.
+- **The database shows Failed.** Its message says why: a host OneUptime cannot reach, a login refused, a TLS mode the server does not accept. For a database inside your network, connect it through a probe. For Snowflake, Databricks, BigQuery, Athena, ClickHouse and Dataverse, it names what was being read, the service's own error code and message, and the request or query ID its support can trace, where it gives one. **Collect Now** tries again at once, and the page shows how it went.
 - **Tables show no last change.** The login cannot read the engine's statistics: grant what your engine's tab lists, or wait for a table's rows to change twice.
 - **A table is missing.** It is in a schema the login cannot use, or it is excluded on the database. Grant `USAGE` on its schema, or remove the exclusion.
 - **A MySQL table has no columns.** The login needs `REFERENCES`, as above: it shows a table's columns without giving any read of its rows.
+- **A Dataverse environment says it refused the app.** Add the app to the environment as an application user, with a security role that may read the tables, as on the Microsoft Dataverse tab.
+- **A Dataverse table is skipped.** Dataverse could not read it, and **Skipped Tables** on the database's page says why, in Dataverse's own words. If the app's security role may not read the table, give it read access, then choose **Collect Now**: every skipped table is asked again at once.
+- **A Dataverse table is missing.** Only the core business tables and your own custom tables are watched. Name it in `tables`, by its logical name.
 
 ## Next steps
 

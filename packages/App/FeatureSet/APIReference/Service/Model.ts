@@ -4,7 +4,10 @@ import CodeExampleGenerator, {
 } from "../Utils/CodeExampleGenerator";
 import ResourceUtil, { ModelDocumentation } from "../Utils/Resources";
 import DataTypeUtil, { DataTypeDocumentation } from "../Utils/DataTypes";
-import { buildRenderContext } from "../Utils/RenderContext";
+import {
+  ReferencePageRenderContext,
+  buildPageRenderContext,
+} from "../Utils/RenderContext";
 import PageNotFoundServiceHandler from "./PageNotFound";
 import { AppApiRoute } from "Common/ServiceRoute";
 import BaseModel, {
@@ -18,8 +21,9 @@ import {
   TableColumnMetadata,
 } from "Common/Types/Database/TableColumn";
 import TableColumnType from "Common/Types/Database/TableColumnType";
+import { ModelSchema } from "Common/Utils/Schema/ModelSchema";
 import Dictionary from "Common/Types/Dictionary";
-import { JSONObject, JSONValue } from "Common/Types/JSON";
+import { JSONObject, JSONValue, ObjectType } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import Permission, {
   PermissionHelper,
@@ -31,6 +35,7 @@ import LocalFile from "Common/Server/Utils/LocalFile";
 import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
 import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
 import { getColumnsRequiredOnCreate } from "Common/Utils/DeveloperDocs/TerraformSchema";
+import { getModelEndpoints } from "../Utils/ModelEndpoints";
 
 interface ExampleObjects {
   simpleSelectExample: JSONObject;
@@ -53,6 +58,42 @@ interface ApiCodeExamples {
   aggregate?: CodeExamples;
 }
 
+const WIRE_ENVELOPE_TYPE_BY_COLUMN: Record<string, ObjectType> = {
+  [TableColumnType.Date]: ObjectType.DateTime,
+  [TableColumnType.Color]: ObjectType.Color,
+  [TableColumnType.Email]: ObjectType.Email,
+  [TableColumnType.Phone]: ObjectType.Phone,
+  [TableColumnType.Name]: ObjectType.Name,
+  [TableColumnType.Domain]: ObjectType.Domain,
+  [TableColumnType.Version]: ObjectType.Version,
+  [TableColumnType.IP]: ObjectType.IP,
+  [TableColumnType.Port]: ObjectType.Port,
+};
+
+// Format an example value into the exact JSON wire shape the API returns/accepts.
+export function formatExampleValueForColumn(
+  columnType: string | undefined,
+  rawExampleValue: JSONValue,
+): JSONValue {
+  if (
+    rawExampleValue !== null &&
+    typeof rawExampleValue === "object" &&
+    !Array.isArray(rawExampleValue) &&
+    "_type" in rawExampleValue
+  ) {
+    return rawExampleValue;
+  }
+
+  if (columnType && columnType in WIRE_ENVELOPE_TYPE_BY_COLUMN) {
+    return {
+      _type: WIRE_ENVELOPE_TYPE_BY_COLUMN[columnType]!,
+      value: rawExampleValue,
+    };
+  }
+
+  return rawExampleValue;
+}
+
 // Helper function to get a default example value based on column type
 function getDefaultExampleForType(
   columnType: string | undefined,
@@ -66,6 +107,9 @@ function getDefaultExampleForType(
   }
   if (typeStr.includes("boolean") || typeStr.includes("bool")) {
     return true;
+  }
+  if (typeStr === "port") {
+    return 8080;
   }
   if (
     typeStr.includes("number") ||
@@ -89,6 +133,15 @@ function getDefaultExampleForType(
   if (typeStr.includes("color")) {
     return "#3498db";
   }
+  if (typeStr === "domain") {
+    return "example.com";
+  }
+  if (typeStr === "version") {
+    return "1.0.0";
+  }
+  if (typeStr === "ip") {
+    return "192.168.1.1";
+  }
   if (
     typeStr.includes("markdown") ||
     typeStr.includes("longtext") ||
@@ -107,9 +160,10 @@ function getDefaultExampleForType(
 }
 
 // Helper function to generate example objects from column metadata
-function generateExampleObjects(
+export function generateExampleObjects(
   tableColumns: Dictionary<TableColumnMetadata>,
   exampleObjectID: string,
+  requiredOnCreate?: ReadonlySet<string>,
 ): ExampleObjects {
   const simpleSelectExample: JSONObject = {};
   const simpleQueryExample: JSONObject = {};
@@ -120,9 +174,37 @@ function generateExampleObjects(
     _id: exampleObjectID,
   };
 
-  // Sort columns: prioritize fields with examples, then required, then alphabetically
+  const isRequiredOnCreate: (key: string) => boolean = (
+    key: string,
+  ): boolean => {
+    if (requiredOnCreate) {
+      return requiredOnCreate.has(key);
+    }
+
+    return Boolean(
+      (tableColumns[key] as unknown as JSONObject | undefined)?.[
+        "requiredOnCreate"
+      ],
+    );
+  };
+
+  /*
+   * Sort columns: requiredOnCreate first so create examples always include
+   * every required field, then fields with examples, then database-required,
+   * then alphabetically.
+   */
   const sortedColumnKeys: Array<string> = Object.keys(tableColumns).sort(
     (a: string, b: string) => {
+      const aRequiredOnCreate: boolean = isRequiredOnCreate(a);
+      const bRequiredOnCreate: boolean = isRequiredOnCreate(b);
+
+      if (aRequiredOnCreate && !bRequiredOnCreate) {
+        return -1;
+      }
+      if (!aRequiredOnCreate && bRequiredOnCreate) {
+        return 1;
+      }
+
       const aHasExample: boolean = tableColumns[a]?.example !== undefined;
       const bHasExample: boolean = tableColumns[b]?.example !== undefined;
       const aRequired: boolean = tableColumns[a]?.required || false;
@@ -160,11 +242,15 @@ function generateExampleObjects(
       column as unknown as JSONObject
     )["permissions"] as ColumnAccessControl | undefined;
 
-    // Get the example value - use defined example or generate a default
-    const exampleValue: JSONValue =
+    // Get the example value in the wire format the API actually accepts and returns.
+    const rawExampleValue: JSONValue =
       column.example !== undefined
         ? (column.example as JSONValue)
         : getDefaultExampleForType(column.type?.toString(), column.title);
+    const exampleValue: JSONValue = formatExampleValueForColumn(
+      column.type?.toString(),
+      rawExampleValue,
+    );
 
     /*
      * Add to select example (limit to 5 fields for readability)
@@ -180,12 +266,19 @@ function generateExampleObjects(
       selectCount++;
     }
 
-    // Add to create example (only fields with create permission)
+    /*
+     * Add to create example (only fields with create permission). Always
+     * include every requiredOnCreate field so the copy-pasteable create
+     * payload is valid, plus optional fields up to 5 total. What only
+     * OneUptime writes is no field of a request (ModelSchema
+     * .isWrittenOnlyByOneUptime): a create drops it, an update is refused
+     * for it (#10053).
+     */
     if (
-      createCount < 5 &&
+      (isRequiredOnCreate(key) || createCount < 5) &&
       accessControl?.create &&
       accessControl.create.length > 0 &&
-      !column.computed
+      !ModelSchema.isWrittenOnlyByOneUptime(column)
     ) {
       simpleCreateExample[key] = exampleValue;
       createCount++;
@@ -196,7 +289,7 @@ function generateExampleObjects(
       updateCount < 3 &&
       accessControl?.update &&
       accessControl.update.length > 0 &&
-      !column.computed
+      !ModelSchema.isWrittenOnlyByOneUptime(column)
     ) {
       simpleUpdateExample[key] = exampleValue;
       updateCount++;
@@ -222,8 +315,8 @@ function generateExampleObjects(
     }
   }
 
-  // Add sort example - sort by createdAt descending if available
-  simpleSortExample["createdAt"] = -1;
+  // Add sort example - sort by createdAt descending using the documented SortOrder string
+  simpleSortExample["createdAt"] = SortOrder.Descending;
 
   // Generate list response with 3 sample items
   const simpleListResponseExample: Array<JSONObject> = [
@@ -569,7 +662,7 @@ export default class ServiceHandler {
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
-    const ctx: ReturnType<typeof buildRenderContext> = buildRenderContext(req);
+    const ctx: ReferencePageRenderContext = await buildPageRenderContext(req);
     let pageTitle: string = "";
     let pageDescription: string = "";
     let page: string | undefined = req.params["page"];
@@ -637,7 +730,9 @@ export default class ServiceHandler {
 
     /*
      * Required means a create must send it (requiredOnCreate), and a
-     * declared default is shown beside the column.
+     * declared default is shown beside the column. Read only means only
+     * OneUptime writes it - the id and the dates, who created the record and
+     * who last modified it (#10527) - as the spec marks it readOnly.
      */
     const requiredOnCreate: Set<string> =
       getColumnsRequiredOnCreateForDocumentation(model, isAnalytics);
@@ -648,13 +743,12 @@ export default class ServiceHandler {
       if (column) {
         (column as any).requiredOnCreate = requiredOnCreate.has(key);
         (column as any).documentedDefault = getDocumentedDefaultValue(column);
+        (column as any).readOnly = ModelSchema.isWrittenOnlyByOneUptime(column);
       }
     }
 
     // Remove unnecessary columns
     delete tableColumns["deletedAt"];
-    delete tableColumns["deletedByUserId"];
-    delete tableColumns["deletedByUser"];
     delete tableColumns["version"];
 
     // For columns with a modelType (Entity/EntityArray), resolve the related model's documentation path
@@ -852,7 +946,11 @@ export default class ServiceHandler {
 
     // Generate dynamic example objects from column metadata
     const exampleObjects: ExampleObjects = {
-      ...generateExampleObjects(tableColumns, exampleObjectID),
+      ...generateExampleObjects(
+        tableColumns,
+        exampleObjectID,
+        requiredOnCreate,
+      ),
       ...(isAnalytics
         ? getTelemetryListExamples(model as AnalyticsBaseModel)
         : {}),
@@ -884,6 +982,13 @@ export default class ServiceHandler {
 
     pageData["codeExamples"] = codeExamples;
     pageData["showAggregate"] = isAnalytics;
+
+    // The routes the resource answers beside its own operations (#9038).
+    pageData["moreEndpoints"] = getModelEndpoints({
+      crudApiPath: currentResource.model.crudApiPath?.toString() || "",
+      apiPath: apiPath,
+      exampleObjectID: exampleObjectID,
+    });
 
     // Check if the current resource is a master admin API
     pageData["isMasterAdminApiDocs"] =

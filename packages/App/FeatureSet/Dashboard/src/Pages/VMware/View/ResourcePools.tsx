@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import ResourceTable, {
@@ -17,10 +18,12 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { VMWARE_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/VMwareMetricDescriptions";
 import { getVMwareResourcePoolMemoryTone } from "../../../Components/VMware/VMwareResourceColumns";
+import { useVMwareHealthRuleBook } from "../Utils/VMwareHealthRulesStore";
+import { VMwareHealthRuleBook } from "Common/Types/VMware/VMwareHealthRuleOverrides";
 
 /*
  * Resource pools are list-only (no detail page): the receiver reports a
@@ -31,6 +34,7 @@ const VMwareVCenterResourcePools: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
+  const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
   const [resources, setResources] = useState<Array<InfrastructureResource>>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -65,7 +69,7 @@ const VMwareVCenterResourcePools: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   const readNumber: (
@@ -103,7 +107,10 @@ const VMwareVCenterResourcePools: FunctionComponent<
           title: "Inventory Path",
           key: "resourcePoolPath",
           getValue: (resource: InfrastructureResource): string => {
-            return resource.additionalAttributes["resourcePoolPath"] || "-";
+            return (
+              resource.additionalAttributes["resourcePoolPath"] ||
+              EMPTY_VALUE_MARK
+            );
           },
         },
         {
@@ -134,8 +141,13 @@ const VMwareVCenterResourcePools: FunctionComponent<
           key: "memoryBalloonedBytes",
           description:
             VMWARE_METRIC_DESCRIPTIONS.resourcePoolListBalloonedSwapped,
-          // Amber once the host swaps the pool's memory, as Needs attention.
-          getTone: getVMwareResourcePoolMemoryTone,
+          /*
+           * Amber while the host swaps the pool's memory out, as Needs
+           * attention says - not for memory left from earlier (#11157).
+           */
+          getTone: (resource: InfrastructureResource) => {
+            return getVMwareResourcePoolMemoryTone(resource, rules);
+          },
           getValue: (resource: InfrastructureResource): string => {
             const ballooned: number | null = readNumber(
               resource,
@@ -146,7 +158,7 @@ const VMwareVCenterResourcePools: FunctionComponent<
               "memorySwappedBytes",
             );
             if (ballooned === null && swapped === null) {
-              return "-";
+              return EMPTY_VALUE_MARK;
             }
             return `${formatBytes(ballooned ?? 0)} / ${formatBytes(swapped ?? 0)}`;
           },

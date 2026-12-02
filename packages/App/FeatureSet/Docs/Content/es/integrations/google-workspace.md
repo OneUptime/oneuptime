@@ -23,7 +23,7 @@ Cada minuto, OneUptime sondea cada conexión habilitada cuyo intervalo de sondeo
 
 ## Antes de empezar
 
-- En OneUptime, el rol Project Owner, Project Admin o Security Admin. Los roles Security Member y Security Viewer pueden ver las conexiones y su historial de ejecuciones, pero no cambiarlas.
+- En OneUptime, el rol Propietario del proyecto, Administrador del proyecto o Administrador de seguridad. Los roles Miembro de seguridad y Visor de seguridad pueden ver las conexiones y su historial de ejecuciones, pero no cambiarlas.
 - Un superadministrador de Google Workspace, para permitir la delegación de todo el dominio, y un administrador como el que actúa la cuenta de servicio, con el privilegio Reports. Un superadministrador lo tiene.
 - Un proyecto de Google Cloud en el que puedas crear una cuenta de servicio y activar la Admin SDK API.
 - Para la actividad de Drive, una edición con el registro de auditoría de Drive, como Business Standard, Business Plus, Enterprise o Education.
@@ -45,10 +45,11 @@ La conexión inicia sesión con la clave de una cuenta de servicio y la [delegac
 1. En la [consola de administración de Google](https://admin.google.com), como superadministrador, abre **Security → Access and data control → API controls → Manage domain-wide delegation** y selecciona **Add new**.
 2. Introduce el **Unique ID** de la cuenta de servicio como **Client ID**, y `https://www.googleapis.com/auth/admin.reports.audit.readonly` como **OAuth scope**. Selecciona **Authorize**. Google puede tardar unos minutos en aplicarlo.
 3. Para que los playbooks puedan suspender, reactivar y cerrar la sesión de usuarios (consulta [Contención](/docs/telemetry/security-cases#contención)), añade `https://www.googleapis.com/auth/admin.directory.user` y `https://www.googleapis.com/auth/admin.directory.user.security` a los ámbitos del mismo cliente, separados por comas. El administrador como el que actúa la conexión debe entonces gestionar a esos usuarios.
+4. Para que un [caso de seguridad](/docs/telemetry/security-cases#cómo-comprueba-oneuptime-un-paso) compruebe que una cuenta que un ataque añadió a un grupo se sacó de él, añade `https://www.googleapis.com/auth/admin.directory.group.member.readonly` de la misma forma. Este ámbito solo lee los miembros de un grupo, para un administrador que pueda leer grupos. Sin él, el caso nombra cada uno de esos cambios para que lo confirmes, y dice qué ámbito añadir, con un enlace al formulario de esta conexión en **Eventos de seguridad → Conexiones** para quien pueda cambiarla. **Probar conexión** indica, en **Read groups for security cases**, si el ámbito está presente antes de que un caso lo necesite.
 
 ### Añadir la conexión en OneUptime
 
-Abre **Productos → Eventos de seguridad → Conexiones** (`/dashboard/{projectId}/security-events/connections`), haz clic en **Añadir conexión**, elige **Google Workspace** en **Identidad** y haz clic en **Siguiente**. Introduce el **Administrator email**, haz clic en **Siguiente** y pega el contenido del archivo de clave en **JSON de la cuenta de servicio**. En el paso **Sondeo**, activa **Actividad de Drive** para leer también Drive.
+Abre **Productos → Eventos de seguridad → Conexiones** (`/dashboard/{projectId}/security-events/connections`), haz clic en **Añadir conexión**, elige **Google Workspace** en **Identidad** y haz clic en **Siguiente**. Introduce el **Correo del administrador**, haz clic en **Siguiente** y pega el contenido del archivo de clave en **JSON de la cuenta de servicio**. En el paso **Sondeo**, activa **Actividad de Drive** para leer también Drive.
 
 ### Probarla antes de guardar
 
@@ -57,7 +58,7 @@ Haz clic en **Probar esta configuración** en **Probar antes de guardar**. La pr
 
 | Ajuste | Qué introducir |
 | --- | --- |
-| **Administrator email** | La dirección del administrador como el que actúa la cuenta de servicio, como `admin@example.com`. Debe tener el privilegio Reports. |
+| **Correo del administrador** | La dirección del administrador como el que actúa la cuenta de servicio, como `admin@example.com`. Debe tener el privilegio Reports. |
 | **Actividad de Drive** | Opcional, desactivado por defecto. Activado, cada sondeo lee también lo que se comparte y se descarga en Drive. |
 | **JSON de la cuenta de servicio** | El archivo de clave entero, que contiene `client_email` y `private_key`. Se cifra, la API nunca lo devuelve y no se vuelve a mostrar. Sustitúyelo con **Actualizar credenciales** en la conexión. |
 
@@ -103,7 +104,7 @@ Cambiar el **Intervalo de sondeo (minutos)** no cambia nada de esto: decide cada
 Haz clic en **Diagnósticos** en una conexión para ver sus ejecuciones recientes y trabajar con ella a mano. Quien puede cambiar la conexión puede iniciar estas acciones; quien puede verla puede leer el historial.
 
 - **Ejecutar ahora** inicia un sondeo de inmediato, con el cursor habitual, incluso cuando la conexión no está **Habilitado**.
-- **Preview audit events** lee un intervalo de tiempo de hasta 7 días y no importa nada.
+- **Vista previa de eventos de auditoría** lee un intervalo de tiempo de hasta 7 días y no importa nada.
 - **Importar este intervalo de tiempo** importa un intervalo de hasta 7 días, después de que lo confirmes, sin mover el cursor. Las actividades ya importadas se omiten. Google conserva 6 meses de registros de auditoría.
 - **Copiar diagnósticos** en una ejecución copia su informe para soporte. Nunca incluye credenciales.
 
@@ -117,6 +118,7 @@ Haz clic en **Diagnósticos** en una conexión para ver sus ejecuciones reciente
 | **Authenticate with Google** | Google deja que la cuenta de servicio actúe como el administrador: la delegación de todo el dominio está configurada. |
 | **Read the audit logs** | Se pueden leer los registros de inicio de sesión y de administración de las últimas 24 horas. |
 | **Read Drive activity** | Solo con la opción activada: se puede leer el registro de Drive. |
+| **Read groups for security cases** | Google deja que la cuenta de servicio lea los miembros de un grupo como el administrador, con `https://www.googleapis.com/auth/admin.directory.group.member.readonly`: es con lo que un caso de seguridad comprueba un cambio en un grupo. Sin el ámbito es un aviso que nombra el ámbito que hay que añadir, ya que el sondeo funciona sin él. |
 | **Activities available to import** | Cuántas actividades de inicio de sesión y de administración hay en las últimas 24 horas, como mucho 1.000 de cada una, así que `1000+` significa más. Ninguna es un aviso. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | El lado del propio OneUptime: un proceso toma los trabajos de la cola Worker, el trabajo de sondeo se ejecuta cada minuto y el almacén de eventos de seguridad responde. |
 | **Sondeo programado** | Para una conexión guardada: el sondeo está activado, ninguna ejecución está atascada esperando a un worker y los sondeos se ejecutan a tiempo. |
@@ -129,7 +131,7 @@ El **Último error** de la conexión guarda el mensaje de error completo, con la
 
 :::details Último error dice `token request failed`
 - `unauthorized_client`: la cuenta de servicio no tiene delegación de todo el dominio para el ámbito. Añade su **Unique ID** con `https://www.googleapis.com/auth/admin.reports.audit.readonly` en **Manage domain-wide delegation**.
-- `invalid_grant` con `Invalid email or User ID`: el **Administrator email** no es un usuario de este Google Workspace.
+- `invalid_grant` con `Invalid email or User ID`: el **Correo del administrador** no es un usuario de este Google Workspace.
 - `invalid_grant` con `Invalid JWT Signature`: la clave se eliminó o se desactivó. Crea una clave nueva y guárdala con **Actualizar credenciales**.
 :::
 

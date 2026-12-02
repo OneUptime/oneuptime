@@ -11,9 +11,9 @@ Du skriver et runbook som en ordnet liste af trin på dets side **Trin**. Denne 
 
 ## Før du går i gang
 
-- **En rolle, der skriver runbooks.** Project Owner, Project Admin og Runbook Admin opretter runbooks og gemmer deres trin. Med detaljerede tilladelser skal du have **Create Runbook** og **Edit Runbook**. Se [Tilladelser](/docs/runbooks/configuration#tilladelser).
+- **En rolle, der skriver runbooks.** Projektejer, Projektadministrator og Runbook-administrator opretter runbooks og gemmer deres trin. Med detaljerede tilladelser skal du have **Create Runbook** og **Edit Runbook**. Se [Tilladelser](/docs/runbooks/configuration#tilladelser).
 - **En Runner, til Bash-, SSH- og kubectl-trin.** Disse trin kører på en [Runner](/docs/runbooks/agents) i din egen infrastruktur, aldrig på OneUptime Worker. Installer en først. Et trin, der ikke vælger nogen Runner, kører på [projektets standard-Runner](/docs/runbooks/agents#projektets-standard-runner), hvis du har angivet en; ellers kører et JavaScript-trin på en [global Runner](/docs/runbooks/agents#globale-runnere).
-- **En hemmelig variabel, til SSH- og kubectl-trin.** Den nøgle, adgangskode eller kubeconfig, som et trin logger ind med, er en hemmelig [runbook-variabel](/docs/runbooks/variables). Project Owner og Project Admin opretter variabler, og Runbook Admin vælger dem i de trin, den skriver. Et kubectl-trin kan i stedet bruge Runnerens egen adgang.
+- **En hemmelig variabel, til SSH- og kubectl-trin.** Den nøgle, adgangskode eller kubeconfig, som et trin logger ind med, er en hemmelig [runbook-variabel](/docs/runbooks/variables). Projektejer og Projektadministrator opretter variabler, og Runbook-administrator vælger dem i de trin, den skriver. Et kubectl-trin kan i stedet bruge Runnerens egen adgang.
 - **En LLM-udbyder, til AI-trin.** Se [LLM-udbydere](/docs/ai/llm-provider).
 
 ## Opret et runbook
@@ -37,7 +37,7 @@ Trin kører **i rækkefølge**. Du ændrer rækkefølgen ved at trække et trin 
 
 ### Gem trinnene
 
-Klik på **Gem trin**. Indtil du gør det, viser editoren **Ikke-gemte ændringer**. Når de er gemt, ser du **Gemt**, og runbooket er klar til at [køre](/docs/runbooks/running).
+Klik på **Gem trin**. Indtil du gør det, viser editoren **Ikke-gemte ændringer**. Når de er gemt, ser du **Gemt**, og runbooket er klar til at [køre](/docs/runbooks/running). At forlade trinnene, før du har gemt, spørger først. Et link i sidemenuen, brødkrummestien eller topbjælken, eller browserens Tilbage- og Frem-knapper, åbner **Forlad uden at gemme?** med tre valg: **Gem ændringer** gemmer trinnene og fortsætter derefter til den side, du var ved at åbne, **Fortsæt med at redigere** bliver ved trinnene med dine ændringer, og **Kassér ændringer** fortsætter uden at gemme. Lukker eller genindlæser du fanen, spørger browseren med sin egen dialog.
 :::
 
 ## Et trins opbygning
@@ -64,7 +64,7 @@ Hvert trin har disse felter. Et automatiseret trin viser sin **Titel** og indsti
 | [kubectl](#kubectl) | En Runner | En Runner og en kubeconfig-variabel eller Runnerens egen adgang |
 | [AI](#ai) | OneUptime Worker | En LLM-udbyder |
 
-I hvert automatiseret trin nedenfor rummer trinnets **Flere felter** først dets **Runner**, for et trin, der kører på en, derefter **Kræv godkendelse** og **Fortsæt ved fejl**, derefter trinnets egne indstillinger - et HTTP-kalds headers, et SSH-trins port, nøglens adgangsfrase og værtsnøgle, et AI-trins udbyder og kontekstkontakter - og til sidst **Beskrivelse** og timeouts. Sammenfoldet nævner det trinnets Runner, så du kan se, hvor et trin kører, uden at åbne det.
+I hvert automatiseret trin nedenfor rummer trinnets **Flere felter** først dets **Runner**, for et trin, der kører på en, derefter **Kræv godkendelse** og **Fortsæt ved fejl**, derefter trinnets egne indstillinger - et HTTP-kalds headers og certifikatindstillinger, et SSH-trins port, nøglens adgangsfrase og værtsnøgle, et AI-trins udbyder og kontekstkontakter - og til sidst **Beskrivelse** og timeouts. Sammenfoldet nævner det trinnets Runner, så du kan se, hvor et trin kører, uden at åbne det.
 
 ### Manual
 
@@ -101,6 +101,8 @@ Et udgående HTTP-kald, foretaget af OneUptime Worker. Der kræves ingen Runner.
 | **Metode** | `GET`, `POST`, `PUT`, `PATCH`, `DELETE` eller `HEAD`. | `GET` |
 | **URL** | Det endpoint, der skal kaldes. | Tom |
 | **Headere (JSON)** | Under **Flere felter**. Et JSON-objekt, f.eks. `{ "Authorization": "Bearer ..." }`. Headers, der ikke er gyldig JSON, får trinnet til at fejle. | Ingen |
+| **Tillad selvsignerede certifikater** | Under **Flere felter**. Når den er slået til, tager trinnet ethvert certifikat, serveren viser, så et selvsigneret virker, men det kontrollerer hverken værtsnavnet eller gyldighedsdatoerne, og alle på netværksstien kan læse anmodningen, hemmeligheder inklusive, og ændre svaret. | Fra |
+| **CA-certifikat** | Under **Flere felter**, så længe **Tillad selvsignerede certifikater** er slået fra. Certifikatet, i PEM, fra den CA, der har signeret serverens certifikat, eller serverens eget, når det er selvsigneret, eller én [runbook-variabel](/docs/runbooks/variables), der indeholder det. Trinnet stoler så kun på det certifikat og kontrollerer stadig værtsnavnet og gyldighedsdatoerne. | Intet |
 | **Brødtekst** | Vises for `POST`, `PUT`, `PATCH` og `DELETE`. Sendes som JSON, når den kan læses som JSON, og ellers som tekst. | Ingen |
 | **Timeout for anmodning** | Hvor længe der ventes på endpointets svar, før trinnet fejler. | 30 sekunder |
 
@@ -114,6 +116,23 @@ Nyttigt til: at åbne en PagerDuty-hændelse, sende til en Slack-webhook, kalde 
 > [!TIP]
 > Hold tokens ude af trinnet. Gem dem som hemmelige [runbook-variabler](/docs/runbooks/variables), og skriv `{{global.variables.NAME}}`, hvor værdien skal stå, i URL'en, headerne eller body'en. OneUptime sender selv anmodningen, så det indsætter også hemmeligheder, og det svar, trinnet registrerer, viser `[REDACTED]` i stedet. I JSON-headere eller en JSON-body sættes en værdi ind i sin streng, så et anførselstegn eller et linjeskift i den ikke ødelægger JSON'en.
 
+En server, hvis certifikat den selv har signeret, eller som din egen CA har signeret, afvises, indtil trinnet stoler på den, og intet sendes. Trinnets fejl siger, hvad der skal ændres: "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." Indsæt det certifikat, der har signeret det, i **CA-certifikat**: CA'ens, eller serverens eget, når det er selvsigneret. Trinnet kontrollerer så serverens certifikat mod det, værtsnavn og gyldighedsdatoer inklusive, så en server, der kun udgiver sig for at være din, stadig afvises. Slå kun **Tillad selvsignerede certifikater** til, når du ikke kan indsætte et. Begge gælder kun for dette trins anmodning, aldrig for et andet trin, en anden anmodning fra OneUptime eller forbindelsen til en udgående proxy.
+
+Når mange trin kalder tjenester, som din egen CA har signeret, så gem dens certifikat i en [runbook-variabel](/docs/runbooks/variables), og skriv kun `{{global.variables.INTERNAL_CA}}` i **CA-certifikat**. Trinnet læser variablen, hver gang det kører, så når CA'en skifter, ændrer du variablen én gang. En almindelig variabel er nok, da et certifikat ikke er en hemmelighed; en hemmelig virker også og skjules i det, trinnet registrerer. En variabel, der ikke findes, eller som ikke indeholder et certifikat, får trinnet til at fejle, før noget sendes, og fejlen nævner variablen. Så længe **Tillad selvsignerede certifikater** er slået til, læser trinnet ikke variablen.
+
+> [!TIP]
+> For i stedet at stole på din egen CA i alle anmodninger på én gang, monitorer inklusive, sætter en selvhostet installation `NODE_EXTRA_CA_CERTS` på sine containere.
+
+Gennem API'et og Terraform er kontakten trinkonfigurationens `allowSelfSignedCertificates`, `true` eller `false`, og CA-certifikatet er dens `caCertificate`: PEM'en som tekst eller én variabelreference alene. En gemning afvises, når `caCertificate` er ingen af delene eller indeholder en privat nøgle.
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 Et bash-script, der køres med `bash -c <script>` på en [runbook-agent](/docs/runbooks/agents) i din egen infrastruktur. Bash kører aldrig på OneUptime Worker.
@@ -121,7 +140,7 @@ Et bash-script, der køres med `bash -c <script>` på en [runbook-agent](/docs/r
 | Felt | Hvad det gør | Standard |
 | --- | --- | --- |
 | **Runner** | Under **Flere felter**. Den Runner, der kører trinnet. Kun den Runner må overtage jobbet. Globale Runnere kører kun JavaScript-trin. | Projektets standard-Runner, hvis du har angivet en |
-| **Bash-script** | Scriptet. Output (stdout og stderr) registreres op til 50 KB, og en exitkode forskellig fra nul får trinnet til at fejle. | — |
+| **Bash-script** | Scriptet. Output (stdout og stderr) registreres op til 50 KB, og en exitkode forskellig fra nul får trinnet til at fejle. Det kører med Runnerens miljø, uden Runnerens egne `ONEUPTIME_RUNNER_`-indstillinger, dens nøgle iblandt; en nøgle, som et script alligevel udskriver, gemmes som `[REDACTED]`. | — |
 | **Timeout for kørsel** | Hvor længe Runneren lader scriptet køre, før den dræber det med `SIGKILL`. Hæv den for trin, der med god grund tager minutter. | 30 sekunder |
 | **Timeout for overtagelse** | Hvor længe Workeren venter på, at Runneren overtager jobbet. | 2 minutter |
 
@@ -176,7 +195,7 @@ Kør kubectl-kommandoer mod en klynge. Scriptet kører med bash på Runneren, so
 | --- | --- |
 | **Runner** | Under **Flere felter**. Den Runner, der kører kubectl. Den skal kunne nå klyngens API-server. Et trin, der ikke vælger nogen, kører på projektets standard-Runner. |
 | **Kubeconfig** | Den hemmelige variabel, der indeholder klyngens kubeconfig, eller **Runnerens egen adgang**: Runnerens egen kubeconfig eller dens tjenestekonto, når den kører i klyngen. Runneren skriver en kubeconfig til en fil, som kun den kan læse, og fjerner den, når scriptet slutter. |
-| **Script** | kubectl-kommandoerne. Output gemmes op til 50 KB, og en exitkode, der ikke er nul, får trinnet til at fejle. |
+| **Script** | kubectl-kommandoerne. Output gemmes op til 50 KB, og en exitkode, der ikke er nul, får trinnet til at fejle. Ligesom et Bash-trins script kører det uden Runnerens egne `ONEUPTIME_RUNNER_`-indstillinger. |
 | **Timeout for kørsel** | Hvor længe Runneren lader scriptet køre, før den stopper det med `SIGKILL`. Standard 30 sekunder. |
 | **Timeout for overtagelse** | Hvor længe Workeren venter på, at Runneren overtager jobbet. Standard 2 minutter. |
 
@@ -198,7 +217,7 @@ Bed AI om at analysere, opsummere eller beslutte noget midt i kørslen. Svaret b
 | **Prompt** | Hvad AI'en skal gøre. For eksempel: "Gennemgå outputtet fra de foregående trin, og sig, om det er sikkert at fortsætte med afhjælpningen." |
 | **LLM-udbyder** | Valgfri. **Projektstandard** bruger projektets standardudbyder. Fastlæg en udbyder, når trinnet har brug for en bestemt model, f.eks. en selvhostet model til data, der ikke må forlade dit netværk. Se [LLM-udbydere](/docs/ai/llm-provider). |
 | **Medtag kontekst fra forrige trin** | Når den er slået til, ser AI'en alt om de trin, der kørte før dette: titel, type, status, output og fejlmeddelelser. Den får op til 4.000 tegn af hvert trins output. |
-| **Medtag udløserkontekst** | Når den er slået til, ser AI'en, hvad der startede kørslen: den tilknyttede hændelse, advarsel eller planlagte vedligeholdelsesbegivenhed (beskrivelse, alvorlighed, nuværende tilstand, berørte monitorer, grundårsag, tilstandstidslinje og offentlige noter), eller hvem der kørte runbooket manuelt. |
+| **Medtag udløserkontekst** | Når den er slået til, ser AI'en, hvad der startede kørslen: den tilknyttede hændelse, advarsel eller vedligeholdelseshændelse (beskrivelse, alvorlighed, nuværende tilstand, berørte monitorer, grundårsag, tilstandstidslinje og offentlige noter), eller hvem der kørte runbooket manuelt. |
 
 For at holde et menneske med i løkken slår du **Kræv godkendelse** til på trinnet efter et AI-trin: AI'en analyserer, en person læser svaret, og det afhjælpende trin kører først, når personen godkender det.
 

@@ -1183,7 +1183,7 @@ export const TELEMETRY_AI_LOGS_SHOWING: PluralTemplate = {
 };
 
 export const TELEMETRY_AI_LOGS_COULD_NOT_LOAD: string = translationKey(
-  "Could not load the AI logs: {{error}}",
+  "Could not load the AI activity: {{error}}",
 );
 
 // The data-testids of the section's parts.

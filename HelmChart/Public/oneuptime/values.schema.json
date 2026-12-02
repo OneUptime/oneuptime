@@ -28,7 +28,7 @@
         },
         "host": {
             "type": "string",
-            "description": "Domain name or IP where OneUptime server is hosted"
+            "description": "Domain name or IP where OneUptime server is hosted, without http://, with :port when people open it on one. An IPv6 address goes in brackets, quoted in a values file: \"[2001:db8::1]\" or \"[2001:db8::1]:8080\". A domain name has the letters a to z, digits, hyphens and dots only."
         },
         "httpProtocol": {
             "type": "string",
@@ -208,6 +208,14 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": "integer",
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": "integer",
+                    "minimum": 0
                 }
             },
             "additionalProperties": false
@@ -218,7 +226,7 @@
                 "enabled": {
                     "type": "boolean"
                 },
-                "ipAdddressPool": {
+                "ipAddressPool": {
                     "type": "object",
                     "properties": {
                         "enabled": {
@@ -235,6 +243,115 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "ipAdddressPool": {
+                    "type": "object",
+                    "description": "Deprecated alias for metalLb.ipAddressPool (kept for backwards compatibility).",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "addresses": {
+                            "type": [
+                                "array",
+                                "null"
+                            ],
+                            "items": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "ingress": {
+            "type": "object",
+            "description": "Optional Kubernetes networking.k8s.io/v1 Ingress fronting the OneUptime gateway or app Service.",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "className": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "annotations": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "hosts": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "host": {
+                                "type": "string"
+                            },
+                            "paths": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "path": {
+                                            "type": "string"
+                                        },
+                                        "pathType": {
+                                            "type": "string",
+                                            "enum": [
+                                                "Prefix",
+                                                "Exact",
+                                                "ImplementationSpecific"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "tls": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "secretName": {
+                                "type": "string"
+                            },
+                            "hosts": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                }
+                            }
+                        },
+                        "additionalProperties": false
+                    }
+                },
+                "serviceName": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "servicePort": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ]
                 }
             },
             "additionalProperties": false
@@ -311,6 +428,9 @@
                 },
                 "listenOptions": {
                     "type": "string"
+                },
+                "http2": {
+                    "type": "boolean"
                 },
                 "ingestAccessLog": {
                     "type": "string"
@@ -476,6 +596,27 @@
                         "array",
                         "null"
                     ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -517,6 +658,24 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -565,6 +724,16 @@
                             },
                             "additionalProperties": false
                         },
+                        "shmVolume": {
+                            "type": "object",
+                            "properties": {
+                                "sizeLimit": {
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": false,
+                            "description": "Shared memory (/dev/shm) emptyDir volume configuration for PostgreSQL."
+                        },
                         "nodeSelector": {
                             "type": "object"
                         },
@@ -591,6 +760,31 @@
                         },
                         "containerSecurityContext": {
                             "type": "object"
+                        },
+                        "startupProbe": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "initialDelaySeconds": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                },
+                                "periodSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "timeoutSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "failureThreshold": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -675,6 +869,18 @@
                                 },
                                 "online": {
                                     "type": "boolean"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "readReplica": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": [
+                                        "boolean",
+                                        "null"
+                                    ]
                                 }
                             },
                             "additionalProperties": false
@@ -861,6 +1067,13 @@
                                 },
                                 "affinity": {
                                     "type": "object"
+                                },
+                                "terminationGracePeriodSeconds": {
+                                    "type": [
+                                        "integer",
+                                        "null"
+                                    ],
+                                    "minimum": 0
                                 }
                             },
                             "additionalProperties": false
@@ -870,6 +1083,351 @@
                             "properties": {
                                 "nodes": {
                                     "type": "array"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "terminationGracePeriodSeconds": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0
+                        },
+                        "readReplica": {
+                            "type": "object",
+                            "properties": {
+                                "host": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "port": {
+                                    "type": [
+                                        "string",
+                                        "integer",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "podDisruptionBudget": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": [
+                                        "boolean",
+                                        "null"
+                                    ]
+                                },
+                                "minAvailable": {
+                                    "type": [
+                                        "integer",
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "maxUnavailable": {
+                                    "type": [
+                                        "integer",
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "startupProbe": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "initialDelaySeconds": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                },
+                                "periodSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "timeoutSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "failureThreshold": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "livenessProbe": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "initialDelaySeconds": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                },
+                                "periodSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "timeoutSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "failureThreshold": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "readinessProbe": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "initialDelaySeconds": {
+                                    "type": "integer",
+                                    "minimum": 0
+                                },
+                                "periodSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "timeoutSeconds": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                },
+                                "failureThreshold": {
+                                    "type": "integer",
+                                    "minimum": 1
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "storage": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "s3",
+                                        "gcs",
+                                        "azure"
+                                    ]
+                                },
+                                "diskName": {
+                                    "type": "string"
+                                },
+                                "policyName": {
+                                    "type": "string"
+                                },
+                                "moveFactor": {
+                                    "type": [
+                                        "string",
+                                        "number"
+                                    ]
+                                },
+                                "setAsDefaultPolicy": {
+                                    "type": "boolean"
+                                },
+                                "cache": {
+                                    "type": "object",
+                                    "properties": {
+                                        "enabled": {
+                                            "type": "boolean"
+                                        },
+                                        "path": {
+                                            "type": "string"
+                                        },
+                                        "maxSize": {
+                                            "type": "string"
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "s3": {
+                                    "type": "object",
+                                    "properties": {
+                                        "endpoint": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "useEnvironmentCredentials": {
+                                            "type": "boolean"
+                                        },
+                                        "accessKeyId": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "secretAccessKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "existingSecret": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "accessKeyIdKey": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "secretAccessKeyKey": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "gcs": {
+                                    "type": "object",
+                                    "properties": {
+                                        "endpoint": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "useEnvironmentCredentials": {
+                                            "type": "boolean"
+                                        },
+                                        "accessKeyId": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "secretAccessKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "existingSecret": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "accessKeyIdKey": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "secretAccessKeyKey": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "azure": {
+                                    "type": "object",
+                                    "properties": {
+                                        "storageAccountUrl": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "containerName": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "useWorkloadIdentity": {
+                                            "type": "boolean"
+                                        },
+                                        "accountName": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "accountKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "connectionString": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "existingSecret": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "accountNameKey": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "accountKeyKey": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                },
+                                                "connectionStringKey": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ]
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        }
+                                    },
+                                    "additionalProperties": false
                                 }
                             },
                             "additionalProperties": false
@@ -1034,6 +1592,231 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "tieredStorage": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "type": {
+                            "type": "string",
+                            "enum": [
+                                "s3",
+                                "gcs",
+                                "azure"
+                            ]
+                        },
+                        "diskName": {
+                            "type": "string"
+                        },
+                        "policyName": {
+                            "type": "string"
+                        },
+                        "moveFactor": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        },
+                        "setAsDefaultPolicy": {
+                            "type": "boolean"
+                        },
+                        "cache": {
+                            "type": "object",
+                            "properties": {
+                                "enabled": {
+                                    "type": "boolean"
+                                },
+                                "path": {
+                                    "type": "string"
+                                },
+                                "maxSize": {
+                                    "type": "string"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "s3": {
+                            "type": "object",
+                            "properties": {
+                                "endpoint": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "useEnvironmentCredentials": {
+                                    "type": "boolean"
+                                },
+                                "accessKeyId": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "secretAccessKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "existingSecret": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "accessKeyIdKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "secretAccessKeyKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "gcs": {
+                            "type": "object",
+                            "properties": {
+                                "endpoint": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "useEnvironmentCredentials": {
+                                    "type": "boolean"
+                                },
+                                "accessKeyId": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "secretAccessKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "existingSecret": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "accessKeyIdKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "secretAccessKeyKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "azure": {
+                            "type": "object",
+                            "properties": {
+                                "storageAccountUrl": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "containerName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "useWorkloadIdentity": {
+                                    "type": "boolean"
+                                },
+                                "accountName": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "accountKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "connectionString": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "existingSecret": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "accountNameKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "accountKeyKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        },
+                                        "connectionStringKey": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ]
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -1122,6 +1905,24 @@
                         "array",
                         "null"
                     ]
+                },
+                "containerSecurityContext": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "waitForPostgres": {
+                    "type": "object",
+                    "properties": {
+                        "resources": {
+                            "type": [
+                                "object",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -1281,6 +2082,20 @@
                         "array",
                         "null"
                     ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
                 }
             },
             "additionalProperties": false
@@ -1408,6 +2223,13 @@
                         },
                         "containerSecurityContext": {
                             "type": "object"
+                        },
+                        "terminationGracePeriodSeconds": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0
                         }
                     },
                     "additionalProperties": false
@@ -1457,6 +2279,32 @@
                 "commonConfiguration": {
                     "type": "string"
                 },
+                "maxmemory": {
+                    "type": [
+                        "string",
+                        "integer",
+                        "null"
+                    ],
+                    "description": "The memory Valkey may use for data, as valkey.conf takes it (\"3gb\", \"512mb\", a number of bytes) or as a Kubernetes quantity (\"3Gi\"). Reaching it, Valkey refuses writes (maxmemory-policy noeviction). Empty: maxmemoryPercentOfMemoryLimit of master.resources.limits.memory."
+                },
+                "maxmemoryPercentOfMemoryLimit": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "The share of master.resources.limits.memory that maxmemory is derived from when maxmemory is empty. Empty: 75, or 60 with persistence on, leaving headroom for fragmentation, client buffers and the append-only file rewrite's fork."
+                },
+                "ioThreads": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 128,
+                    "description": "Optional number of Valkey I/O threads for network socket reads/writes on multi-core nodes. Empty or 1 keeps single-threaded I/O."
+                },
                 "ipFamily": {
                     "type": [
                         "string",
@@ -1469,6 +2317,31 @@
                         "null"
                     ],
                     "description": "Also publish the cache Service under its pre-13.0.0 name, <release>-redis-master, selecting the same pods. Keeps app pods that have not yet rolled onto the new spec resolving during a `helm upgrade` across the rename. Safe to set to false once every workload has rolled."
+                },
+                "startupProbe": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "initialDelaySeconds": {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        "periodSeconds": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "timeoutSeconds": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "failureThreshold": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false,
@@ -1600,6 +2473,13 @@
                         },
                         "containerSecurityContext": {
                             "type": "object"
+                        },
+                        "terminationGracePeriodSeconds": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0
                         }
                     },
                     "additionalProperties": false
@@ -1649,6 +2529,32 @@
                 "commonConfiguration": {
                     "type": "string"
                 },
+                "maxmemory": {
+                    "type": [
+                        "string",
+                        "integer",
+                        "null"
+                    ],
+                    "description": "The memory Valkey may use for data, as valkey.conf takes it (\"3gb\", \"512mb\", a number of bytes) or as a Kubernetes quantity (\"3Gi\"). Reaching it, Valkey refuses writes (maxmemory-policy noeviction). Empty: maxmemoryPercentOfMemoryLimit of master.resources.limits.memory."
+                },
+                "maxmemoryPercentOfMemoryLimit": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 100,
+                    "description": "The share of master.resources.limits.memory that maxmemory is derived from when maxmemory is empty. Empty: 75, or 60 with persistence on, leaving headroom for fragmentation, client buffers and the append-only file rewrite's fork."
+                },
+                "ioThreads": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1,
+                    "maximum": 128,
+                    "description": "Optional number of Valkey I/O threads for network socket reads/writes on multi-core nodes. Empty or 1 keeps single-threaded I/O."
+                },
                 "ipFamily": {
                     "type": [
                         "string",
@@ -1661,6 +2567,31 @@
                         "null"
                     ],
                     "description": "Also publish the cache Service under its pre-13.0.0 name, <release>-redis-master, selecting the same pods. Keeps app pods that have not yet rolled onto the new spec resolving during a `helm upgrade` across the rename. Safe to set to false once every workload has rolled."
+                },
+                "startupProbe": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "initialDelaySeconds": {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        "periodSeconds": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "timeoutSeconds": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "failureThreshold": {
+                            "type": "integer",
+                            "minimum": 1
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false,
@@ -1698,43 +2629,43 @@
                     "type": "string"
                 },
                 "overrides": {
-                  "type": "object",
-                  "description": "Image references that replace the ones the chart builds, by image (app, nginx, probe, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, kubectl): a full reference, or {registry, repository, tag | digest}.",
-                  "additionalProperties": {
-                    "oneOf": [
-                      {
-                        "type": [
-                          "string",
-                          "null"
+                    "type": "object",
+                    "description": "Image references that replace the ones the chart builds, by image (app, nginx, probe, runner, home, test, postgres, clickhouse, clickhouseKeeper, valkey, pgbouncer, vllm, clamav, kubectl): a full reference, or {registry, repository, tag | digest}.",
+                    "additionalProperties": {
+                        "oneOf": [
+                            {
+                                "type": [
+                                    "string",
+                                    "null"
+                                ]
+                            },
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "registry": {
+                                        "type": "string"
+                                    },
+                                    "repository": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    "tag": {
+                                        "type": [
+                                            "string",
+                                            "number"
+                                        ]
+                                    },
+                                    "digest": {
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "repository"
+                                ],
+                                "additionalProperties": false
+                            }
                         ]
-                      },
-                      {
-                        "type": "object",
-                        "properties": {
-                          "registry": {
-                            "type": "string"
-                          },
-                          "repository": {
-                            "type": "string",
-                            "minLength": 1
-                          },
-                          "tag": {
-                            "type": [
-                              "string",
-                              "number"
-                            ]
-                          },
-                          "digest": {
-                            "type": "string"
-                          }
-                        },
-                        "required": [
-                          "repository"
-                        ],
-                        "additionalProperties": false
-                      }
-                    ]
-                  }
+                    }
                 }
             },
             "additionalProperties": false
@@ -2135,6 +3066,390 @@
             },
             "additionalProperties": false
         },
+        "twilio": {
+            "type": "object",
+            "properties": {
+                "accountSid": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "authToken": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "usedFor": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "calls-and-sms",
+                        "sms-only",
+                        "calls-only"
+                    ]
+                },
+                "primaryPhoneNumber": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "secondaryPhoneNumbers": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "smsPhoneNumbers": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "existingSecret": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "authTokenKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "callVoice": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "Polly.Joanna-Neural",
+                        "Polly.Matthew-Neural",
+                        "Polly.Amy-Neural",
+                        "Polly.Brian-Neural",
+                        "Google.en-US-Neural2-F",
+                        "Google.en-US-Neural2-J"
+                    ]
+                },
+                "letProjectsChooseCallVoice": {
+                    "type": [
+                        "boolean",
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        true,
+                        false,
+                        "true",
+                        "false"
+                    ]
+                }
+            },
+            "additionalProperties": false
+        },
+        "email": {
+            "type": "object",
+            "properties": {
+                "serverType": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        null,
+                        "",
+                        "custom-smtp",
+                        "sendgrid",
+                        "amazon-ses",
+                        "mailgun",
+                        "postmark",
+                        "resend"
+                    ]
+                },
+                "fromEmail": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "fromName": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "smtp": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "transport": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                null,
+                                "",
+                                "smtp",
+                                "microsoft-graph"
+                            ]
+                        },
+                        "host": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer",
+                                "null"
+                            ]
+                        },
+                        "requireTls": {
+                            "type": [
+                                "boolean",
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "authType": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                null,
+                                "",
+                                "username-and-password",
+                                "oauth",
+                                "none"
+                            ]
+                        },
+                        "username": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "password": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "oauth": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "providerType": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "enum": [
+                                        null,
+                                        "",
+                                        "client-credentials",
+                                        "jwt-bearer"
+                                    ]
+                                },
+                                "clientId": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "clientSecret": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "tokenUrl": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "scope": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "sendgrid": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "apiKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "amazonSes": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "authenticationType": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                null,
+                                "",
+                                "access-key",
+                                "server-iam-role"
+                            ]
+                        },
+                        "accessKeyId": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "secretAccessKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "region": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "mailgun": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "apiKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "domain": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "region": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "enum": [
+                                null,
+                                "",
+                                "us",
+                                "eu"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "postmark": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "serverToken": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "resend": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "apiKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "existingSecret": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "key": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
         "incidents": {
             "type": "object",
             "properties": {
@@ -2158,6 +3473,88 @@
             "properties": {
                 "disableIngestion": {
                     "type": "boolean"
+                },
+                "projectQueueLimit": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Batches of one signal a project may have waiting in the telemetry queue before more of that signal are answered 429 with a Retry-After. 0 turns it off."
+                },
+                "valkeyMemoryLimitPercent": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100,
+                    "description": "Share of Valkey's maxmemory above which every project's bulk telemetry is answered 429 with a Retry-After. 0 turns it off."
+                }
+            },
+            "additionalProperties": false
+        },
+        "incomingRequests": {
+            "type": "object",
+            "description": "What a grouped Incoming Request monitor keeps waiting to be evaluated, and how many requests one job evaluates. The app refuses a value outside these bounds too, and uses its default.",
+            "properties": {
+                "maxPendingRequestsPerMonitor": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 100000,
+                    "description": "Requests one monitor keeps waiting. Past it, the oldest waiting are skipped."
+                },
+                "maxPendingMegabytesPerMonitor": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 512,
+                    "description": "Megabytes of requests one monitor keeps waiting. Past it, the oldest waiting are skipped."
+                },
+                "maxRequestsPerJob": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000,
+                    "description": "Requests one job evaluates before the monitor's job is queued again, behind every job already waiting."
+                }
+            },
+            "additionalProperties": false
+        },
+        "products": {
+            "type": "object",
+            "properties": {
+                "onThisServer": {
+                    "type": "string"
+                }
+            },
+            "additionalProperties": false
+        },
+        "helpAndSupport": {
+            "type": "object",
+            "description": "Where this server sends its people for help (Admin Dashboard > Settings > Help and Support), set while nothing is saved on that page yet.",
+            "properties": {
+                "supportEmail": {
+                    "type": "string"
+                },
+                "chat": {
+                    "type": "string"
+                },
+                "requestDemo": {
+                    "type": [
+                        "string",
+                        "boolean"
+                    ]
+                },
+                "giveFeedback": {
+                    "type": "string"
+                },
+                "helpLink": {
+                    "type": "string"
+                },
+                "gitHub": {
+                    "type": [
+                        "string",
+                        "boolean"
+                    ]
+                },
+                "mobileApp": {
+                    "type": "string"
+                },
+                "inviteMessage": {
+                    "type": "string"
                 }
             },
             "additionalProperties": false
@@ -2421,7 +3818,7 @@
                         },
                         "allowPrivateNetworkMonitors": {
                             "type": "boolean",
-                            "description": "Let API, Website, External Status Page and Custom JavaScript Code monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes are global probes, so this applies to monitors from every project on the instance. Loopback, link-local and cloud metadata addresses stay blocked. Ignored, with a startup warning, when billing.enabled is true."
+                            "description": "Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes are global probes, so this applies to monitors from every project on the instance. Loopback, link-local and cloud metadata addresses stay blocked. Ignored, with a startup warning, when billing.enabled is true."
                         },
                         "syntheticMonitorScriptTimeoutInMs": {
                             "type": "integer",
@@ -2546,6 +3943,129 @@
                                         }
                                     },
                                     "additionalProperties": false
+                                },
+                                "behavior": {
+                                    "type": [
+                                        "object",
+                                        "null"
+                                    ],
+                                    "properties": {
+                                        "scaleUp": {
+                                            "type": "object",
+                                            "properties": {
+                                                "stabilizationWindowSeconds": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ],
+                                                    "minimum": 0
+                                                },
+                                                "selectPolicy": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ],
+                                                    "enum": [
+                                                        "Max",
+                                                        "Min",
+                                                        "Disabled",
+                                                        null
+                                                    ]
+                                                },
+                                                "policies": {
+                                                    "type": [
+                                                        "array",
+                                                        "null"
+                                                    ],
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "type": {
+                                                                "type": "string",
+                                                                "enum": [
+                                                                    "Percent",
+                                                                    "Pods"
+                                                                ]
+                                                            },
+                                                            "value": {
+                                                                "type": "integer",
+                                                                "minimum": 1
+                                                            },
+                                                            "periodSeconds": {
+                                                                "type": "integer",
+                                                                "minimum": 1
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "type",
+                                                            "value",
+                                                            "periodSeconds"
+                                                        ],
+                                                        "additionalProperties": false
+                                                    }
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        },
+                                        "scaleDown": {
+                                            "type": "object",
+                                            "properties": {
+                                                "stabilizationWindowSeconds": {
+                                                    "type": [
+                                                        "integer",
+                                                        "null"
+                                                    ],
+                                                    "minimum": 0
+                                                },
+                                                "selectPolicy": {
+                                                    "type": [
+                                                        "string",
+                                                        "null"
+                                                    ],
+                                                    "enum": [
+                                                        "Max",
+                                                        "Min",
+                                                        "Disabled",
+                                                        null
+                                                    ]
+                                                },
+                                                "policies": {
+                                                    "type": [
+                                                        "array",
+                                                        "null"
+                                                    ],
+                                                    "items": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "type": {
+                                                                "type": "string",
+                                                                "enum": [
+                                                                    "Percent",
+                                                                    "Pods"
+                                                                ]
+                                                            },
+                                                            "value": {
+                                                                "type": "integer",
+                                                                "minimum": 1
+                                                            },
+                                                            "periodSeconds": {
+                                                                "type": "integer",
+                                                                "minimum": 1
+                                                            }
+                                                        },
+                                                        "required": [
+                                                            "type",
+                                                            "value",
+                                                            "periodSeconds"
+                                                        ],
+                                                        "additionalProperties": false
+                                                    }
+                                                }
+                                            },
+                                            "additionalProperties": false
+                                        }
+                                    },
+                                    "additionalProperties": false
                                 }
                             },
                             "additionalProperties": false
@@ -2654,6 +4174,27 @@
                                 "array",
                                 "null"
                             ]
+                        },
+                        "terminationGracePeriodSeconds": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0
+                        },
+                        "preStopSleepSeconds": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 0
+                        },
+                        "nodeMaxHeapMb": {
+                            "type": [
+                                "integer",
+                                "null"
+                            ],
+                            "minimum": 1
                         }
                     },
                     "additionalProperties": false
@@ -2773,7 +4314,21 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Headers OneUptime's own telemetry is exported with: name=value, several separated by ';', or by ',' with percent-encoded values as in OTEL_EXPORTER_OTLP_HEADERS. A value may hold '='."
+                },
+                "metricsTemporality": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "",
+                        "cumulative",
+                        "delta",
+                        null
+                    ],
+                    "description": "How OneUptime's own metrics are sent (OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE): empty or cumulative for running totals, the OpenTelemetry default; delta for what happened since the last point, which a OneUptime project reads exactly."
                 },
                 "kubernetesClusterName": {
                     "type": [
@@ -2785,6 +4340,10 @@
                 "captureAiMessageContent": {
                     "type": "boolean",
                     "description": "Record the prompts and answers of OneUptime AI's own calls in this telemetry (OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT). Off by default: they hold incident details, logs and private Ask AI chats."
+                },
+                "skipAgentPodLogs": {
+                    "type": "boolean",
+                    "description": "While this exporter sends OneUptime's telemetry, annotate the pods that run OneUptime's code oneuptime.com/pod-logs: \"false\", so the OneUptime Kubernetes agent does not send their logs a second time. On by default."
                 }
             },
             "additionalProperties": false
@@ -2944,6 +4503,24 @@
                         "null"
                     ]
                 },
+                "existingSecret": {
+                    "type": "object",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "accountKeyKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "email": {
                     "type": [
                         "string",
@@ -3002,7 +4579,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The password of your own PostgreSQL. Read from a file (--set-file), it is stored without the line ending the file ends with, and otherwise exactly as written."
                 },
                 "existingSecret": {
                     "type": "object",
@@ -3054,6 +4632,25 @@
                         }
                     },
                     "additionalProperties": false
+                },
+                "readReplica": {
+                    "type": "object",
+                    "properties": {
+                        "host": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -3083,7 +4680,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "Deprecated alias of externalValkey.password, stored the same way."
                 },
                 "ipFamily": {
                     "type": [
@@ -3138,6 +4736,64 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "sentinelMode": {
+                            "type": "boolean"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "sentinel": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "nodes": {
+                            "oneOf": [
+                                {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
+                        },
+                        "masterName": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "password": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3171,7 +4827,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The password of your own cache. Read from a file (--set-file), it is stored without the line ending the file ends with, and otherwise exactly as written."
                 },
                 "ipFamily": {
                     "type": [
@@ -3226,6 +4883,64 @@
                                 "string",
                                 "null"
                             ]
+                        },
+                        "sentinelMode": {
+                            "type": "boolean"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "sentinel": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "nodes": {
+                            "oneOf": [
+                                {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    }
+                                },
+                                {
+                                    "type": "string"
+                                },
+                                {
+                                    "type": "null"
+                                }
+                            ]
+                        },
+                        "masterName": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "password": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3268,7 +4983,8 @@
                     "type": [
                         "string",
                         "null"
-                    ]
+                    ],
+                    "description": "The password of your own ClickHouse. Read from a file (--set-file), it is stored without the line ending the file ends with, and otherwise exactly as written."
                 },
                 "existingSecret": {
                     "type": "object",
@@ -3317,6 +5033,55 @@
                                 "string",
                                 "null"
                             ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "readReplica": {
+                    "type": "object",
+                    "properties": {
+                        "host": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "port": {
+                            "type": [
+                                "string",
+                                "integer",
+                                "null"
+                            ]
+                        },
+                        "username": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "password": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "existingSecret": {
+                            "type": "object",
+                            "properties": {
+                                "name": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                },
+                                "passwordKey": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ]
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -3383,6 +5148,10 @@
                 },
                 "failureThreshold": {
                     "type": "integer"
+                },
+                "timeoutSeconds": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -3401,6 +5170,10 @@
                 },
                 "initialDelaySeconds": {
                     "type": "integer"
+                },
+                "failureThreshold": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -3419,6 +5192,10 @@
                 },
                 "timeoutSeconds": {
                     "type": "integer"
+                },
+                "failureThreshold": {
+                    "type": "integer",
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -3547,6 +5324,27 @@
                         "array",
                         "null"
                     ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -3647,6 +5445,27 @@
                     "type": "integer"
                 },
                 "databaseMaxOpenConnections": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "databaseMaxQueueJobConnections": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "probeSchedulingMaxConcurrentRequests": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "probeSchedulingMaxConcurrentMonitorTestRequests": {
                     "type": [
                         "integer",
                         "null"
@@ -3822,6 +5641,10 @@
                         "cooldownPeriod": {
                             "type": "integer"
                         },
+                        "probeSchedulingQueueDepthThreshold": {
+                            "type": "integer",
+                            "minimum": 0
+                        },
                         "fallback": {
                             "type": "object",
                             "properties": {
@@ -3830,6 +5653,129 @@
                                 },
                                 "replicas": {
                                     "type": "integer"
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
                                 }
                             },
                             "additionalProperties": false
@@ -3854,6 +5800,47 @@
                         "array",
                         "null"
                     ]
+                },
+                "role": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "",
+                        "all",
+                        "ingest",
+                        "telemetry-writer",
+                        "status-page",
+                        null
+                    ]
+                },
+                "enabledFeatures": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -4070,6 +6057,129 @@
                                 }
                             },
                             "additionalProperties": false
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -4091,6 +6201,27 @@
                         "array",
                         "null"
                     ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -4236,6 +6367,129 @@
                                 }
                             },
                             "additionalProperties": false
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
@@ -4325,6 +6579,27 @@
                         "array",
                         "null"
                     ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
                 }
             },
             "additionalProperties": false
@@ -4961,6 +7236,129 @@
                 },
                 "install": {
                     "type": "boolean"
+                },
+                "behavior": {
+                    "type": [
+                        "object",
+                        "null"
+                    ],
+                    "properties": {
+                        "scaleUp": {
+                            "type": "object",
+                            "properties": {
+                                "stabilizationWindowSeconds": {
+                                    "type": [
+                                        "integer",
+                                        "null"
+                                    ],
+                                    "minimum": 0
+                                },
+                                "selectPolicy": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "enum": [
+                                        "Max",
+                                        "Min",
+                                        "Disabled",
+                                        null
+                                    ]
+                                },
+                                "policies": {
+                                    "type": [
+                                        "array",
+                                        "null"
+                                    ],
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "type": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "Percent",
+                                                    "Pods"
+                                                ]
+                                            },
+                                            "value": {
+                                                "type": "integer",
+                                                "minimum": 1
+                                            },
+                                            "periodSeconds": {
+                                                "type": "integer",
+                                                "minimum": 1
+                                            }
+                                        },
+                                        "required": [
+                                            "type",
+                                            "value",
+                                            "periodSeconds"
+                                        ],
+                                        "additionalProperties": false
+                                    }
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "scaleDown": {
+                            "type": "object",
+                            "properties": {
+                                "stabilizationWindowSeconds": {
+                                    "type": [
+                                        "integer",
+                                        "null"
+                                    ],
+                                    "minimum": 0
+                                },
+                                "selectPolicy": {
+                                    "type": [
+                                        "string",
+                                        "null"
+                                    ],
+                                    "enum": [
+                                        "Max",
+                                        "Min",
+                                        "Disabled",
+                                        null
+                                    ]
+                                },
+                                "policies": {
+                                    "type": [
+                                        "array",
+                                        "null"
+                                    ],
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "type": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "Percent",
+                                                    "Pods"
+                                                ]
+                                            },
+                                            "value": {
+                                                "type": "integer",
+                                                "minimum": 1
+                                            },
+                                            "periodSeconds": {
+                                                "type": "integer",
+                                                "minimum": 1
+                                            }
+                                        },
+                                        "required": [
+                                            "type",
+                                            "value",
+                                            "periodSeconds"
+                                        ],
+                                        "additionalProperties": false
+                                    }
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": true
@@ -4997,6 +7395,9 @@
                 "concurrency": {
                     "type": "integer",
                     "minimum": 1
+                },
+                "codeFixGitHubOnly": {
+                    "type": "boolean"
                 },
                 "disableTelemetryCollection": {
                     "type": "boolean"
@@ -5117,9 +7518,237 @@
                                 }
                             },
                             "additionalProperties": false
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
                         }
                     },
                     "additionalProperties": false
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "podDisruptionBudget": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minAvailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "maxUnavailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        },
+        "clamav": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "host": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "port": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                },
+                "image": {
+                    "type": "object",
+                    "properties": {
+                        "repository": {
+                            "type": "string"
+                        },
+                        "tag": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        },
+                        "pullPolicy": {
+                            "type": "string"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "resources": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "nodeSelector": {
+                    "type": "object"
+                },
+                "affinity": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "tolerations": {
+                    "type": [
+                        "array",
+                        "null"
+                    ],
+                    "items": {
+                        "type": "object"
+                    }
+                },
+                "podSecurityContext": {
+                    "type": "object"
+                },
+                "containerSecurityContext": {
+                    "type": "object"
                 }
             },
             "additionalProperties": false
@@ -5566,6 +8195,386 @@
             "properties": {
                 "enabled": {
                     "type": "boolean"
+                }
+            },
+            "additionalProperties": false
+        },
+        "scale": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "enum": [
+                "",
+                "small",
+                "medium",
+                "large",
+                "petabyte",
+                null
+            ],
+            "description": "One-flag sizing profile (small, medium, large, petabyte) deriving coherent replicas, resources, tier splitting, PgBouncer pool math, PostgreSQL memory parameters, ClickHouse caches, PDBs, and HPA defaults."
+        },
+        "ingest": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": [
+                        "boolean",
+                        "null"
+                    ]
+                },
+                "replicaCount": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "role": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "enum": [
+                        "",
+                        "all",
+                        "ingest",
+                        "telemetry-writer",
+                        "status-page",
+                        null
+                    ]
+                },
+                "enabledFeatures": {
+                    "type": [
+                        "string",
+                        "null"
+                    ]
+                },
+                "databaseMaxOpenConnections": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "disableTelemetryCollection": {
+                    "type": "boolean"
+                },
+                "enableProfiling": {
+                    "type": "boolean"
+                },
+                "disableAutoscaler": {
+                    "type": "boolean"
+                },
+                "autoscaling": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minReplicas": {
+                            "type": "integer"
+                        },
+                        "maxReplicas": {
+                            "type": "integer"
+                        },
+                        "targetCPUUtilizationPercentage": {
+                            "type": "integer"
+                        },
+                        "targetMemoryUtilizationPercentage": {
+                            "type": "integer"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "podDisruptionBudget": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minAvailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "maxUnavailable": {
+                            "type": [
+                                "integer",
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "ports": {
+                    "type": "object",
+                    "properties": {
+                        "http": {
+                            "type": "integer"
+                        },
+                        "grpc": {
+                            "type": "integer"
+                        },
+                        "mqtt": {
+                            "type": "integer"
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "service": {
+                    "type": "object",
+                    "properties": {
+                        "type": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "resources": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "terminationGracePeriodSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "preStopSleepSeconds": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 0
+                },
+                "nodeMaxHeapMb": {
+                    "type": [
+                        "integer",
+                        "null"
+                    ],
+                    "minimum": 1
+                },
+                "nodeSelector": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "podSecurityContext": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "hostAliases": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "affinity": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "topologySpreadConstraints": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "containerSecurityContext": {
+                    "type": [
+                        "object",
+                        "null"
+                    ]
+                },
+                "extraEnv": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "extraVolumes": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "extraVolumeMounts": {
+                    "type": [
+                        "array",
+                        "null"
+                    ]
+                },
+                "keda": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "minReplicas": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "maxReplicas": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "targetCPUUtilizationPercentage": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 100
+                        },
+                        "targetMemoryUtilizationPercentage": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 100
+                        },
+                        "pollingInterval": {
+                            "type": "integer",
+                            "minimum": 1
+                        },
+                        "cooldownPeriod": {
+                            "type": "integer",
+                            "minimum": 0
+                        },
+                        "behavior": {
+                            "type": [
+                                "object",
+                                "null"
+                            ],
+                            "properties": {
+                                "scaleUp": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                },
+                                "scaleDown": {
+                                    "type": "object",
+                                    "properties": {
+                                        "stabilizationWindowSeconds": {
+                                            "type": [
+                                                "integer",
+                                                "null"
+                                            ],
+                                            "minimum": 0
+                                        },
+                                        "selectPolicy": {
+                                            "type": [
+                                                "string",
+                                                "null"
+                                            ],
+                                            "enum": [
+                                                "Max",
+                                                "Min",
+                                                "Disabled",
+                                                null
+                                            ]
+                                        },
+                                        "policies": {
+                                            "type": [
+                                                "array",
+                                                "null"
+                                            ],
+                                            "items": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "type": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "Percent",
+                                                            "Pods"
+                                                        ]
+                                                    },
+                                                    "value": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    },
+                                                    "periodSeconds": {
+                                                        "type": "integer",
+                                                        "minimum": 1
+                                                    }
+                                                },
+                                                "required": [
+                                                    "type",
+                                                    "value",
+                                                    "periodSeconds"
+                                                ],
+                                                "additionalProperties": false
+                                            }
+                                        }
+                                    },
+                                    "additionalProperties": false
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false

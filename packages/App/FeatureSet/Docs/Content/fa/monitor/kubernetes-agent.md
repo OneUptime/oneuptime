@@ -2,6 +2,9 @@
 
 عامل Kubernetes در OneUptime یک چارت Helm است که متریک‌ها، رویدادها و لاگ‌های پاد خوشه شما، ترِیس‌های برنامه که با eBPF گرفته می‌شوند، و متریک‌های سیستم‌عامل هر گره را جمع می‌کند و به OneUptime می‌فرستد. یک `helm install` آن را سر جایش می‌گذارد، بی‌آنکه کد برنامه‌هایتان تغییر کند. [مانیتورهای Kubernetes](/docs/monitor/kubernetes-monitor) بر پایه آنچه می‌فرستد هشدار می‌دهند.
 
+> [!NOTE]
+> این صفحه و عامل Kubernetes هر دو همان Helm chart عامل Kubernetes وان‌آپتایم را نصب می‌کنند. از این صفحه برای نصب سریع و مرحله‌به‌مرحله با Helm و پیش‌تنظیم پلتفرم خود استفاده کنید، یا برای مرجع کامل اصلی (همه گزینه‌ها، افزونه Amazon EKS، OpenShift و عامل هوش مصنوعی Kubernetes) به [عامل Kubernetes](/docs/telemetry/kubernetes-agent) بروید.
+
 :::cards
 - [نصب عامل](#نصب-عامل): چهار گام با Helm.
 - [برگزیدن پیش‌تنظیم](#برگزیدن-پیشتنظیم): خوشه‌های استاندارد، GKE Autopilot، EKS Fargate یا OpenShift.
@@ -30,8 +33,9 @@ flowchart LR
 | --- | --- | --- | --- |
 | گردآورنده خوشه | Deployment | متریک‌های خوشه، رویدادهای Kubernetes و مشخصات کامل پادها، گره‌ها و بارهای کاری، از API در Kubernetes. | بله |
 | گردآورنده گره | DaemonSet | لاگ‌های پاد از `/var/log/pods`، متریک‌های kubelet و cAdvisor، و متریک‌های سیستم‌عامل گره. | بله |
-| ابزارگذاری eBPF (OBI) | DaemonSet | ترِیس‌ها و متریک‌های درخواست HTTP، gRPC، SQL و Redis از هر پاد، و نقشه سرویس. | بله |
-| عامل AI در Kubernetes | Deployment | به OneUptime AI اجازه می‌دهد هنگام بررسی یک حادثه یا هشدار روی این خوشه، `kubectl` فقط‌خواندنی اجرا کند. | بله |
+| ابزارگذاری eBPF (OBI) | DaemonSet | ترِیس‌ها و متریک‌های درخواست HTTP، gRPC، SQL و Redis از هر پاد، و نقشه سرویس. | خیر |
+| عامل AI در Kubernetes | Deployment | به OneUptime AI اجازه می‌دهد هنگام بررسی یک حادثه یا هشدار روی این خوشه، `kubectl` فقط‌خواندنی اجرا کند. | خیر |
+| موتور و پرسشگر هزینه | Deployments | اینکه هر namespace و بار کاری چقدر هزینه دارد: OpenCost، Prometheus کوچکی که لازم دارد، و عامل هزینه که حاصل محاسبه آن‌ها را می‌فرستد. | بله، جز با پیش‌تنظیم‌های `gke-autopilot` و `eks-fargate` |
 | دنبال‌کننده لاگ | Deployment | لاگ‌های پاد از راه API در Kubernetes، جایی که گردآورنده گره نمی‌تواند آن‌ها را بخواند. | با پیش‌تنظیم‌های `gke-autopilot`، `eks-fargate` و `openshift-restricted` |
 | پروفایلر eBPF | DaemonSet | نمودارهای شعله‌ای پیوسته CPU از هر فرایند. | خیر |
 | kube-state-metrics | Deployment | فازهای پاد، دلیل‌های انتظار کانتینر و سهمیه‌های منابع. | خیر |
@@ -40,7 +44,7 @@ flowchart LR
 
 ## پیش از شروع
 
-- **یک کلید دریافت داده.** آن را در OneUptime زیر **تنظیمات پروژه → تله‌متری و APM → کلیدهای دریافت داده** بسازید. عامل آن را به‌صورت سرآیند `x-oneuptime-token` می‌فرستد، پس کلید API پروژه اینجا کار نمی‌کند.
+- **یک کلید دریافت داده.** آن را در OneUptime زیر **تنظیمات پروژه ← تله‌متری و APM ← کلیدهای دریافت داده** بسازید. عامل آن را به‌صورت سرآیند `x-oneuptime-token` می‌فرستد، پس کلید API پروژه اینجا کار نمی‌کند.
 - **Helm 3** و دسترسی `kubectl` به خوشه. ارتقاها از `--reset-then-reuse-values` استفاده می‌کنند که به Helm 3.14 یا بالاتر نیاز دارد.
 - **یک نام برای خوشه**، یکتا در پروژه شما. چارت بدون آن نصب نمی‌شود: دو خوشه با یک نام به‌صورت یک خوشه نشان داده می‌شوند.
 - **HTTPS خروجی** از خوشه به URL در OneUptime شما.
@@ -64,7 +68,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=<A_UNIQUE_NAME_FOR_THIS_CLUSTER>
 ```
 
@@ -80,7 +84,7 @@ kubectl get pods -n oneuptime-agent
 
 ### یافتن خوشه در OneUptime
 
-**محصولات → زیرساخت → Kubernetes → همه خوشه‌ها** را باز کنید. خوشه در چند دقیقه با نام خودش پدیدار می‌شود، و گره‌ها، پادها و بارهای کاری‌اش پر می‌شوند.
+**محصولات ← زیرساخت ← Kubernetes ← همه خوشه‌ها** را باز کنید. خوشه در چند دقیقه با نام خودش پدیدار می‌شود، و گره‌ها، پادها و بارهای کاری‌اش پر می‌شوند.
 :::
 
 ## برگزیدن پیش‌تنظیم
@@ -107,7 +111,7 @@ GKE Autopilot و EKS Fargate پادهای privileged را هم رد می‌کن�
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod
 ```
 @tab GKE Autopilot
@@ -115,7 +119,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-gke-autopilot \
   --set preset=gke-autopilot
 ```
@@ -124,7 +128,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-eks-fargate \
   --set preset=eks-fargate
 ```
@@ -133,7 +137,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod-openshift \
   --set preset=openshift
 ```
@@ -150,7 +154,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
   --create-namespace \
   --set oneuptime.url=https://oneuptime.com \
-  --set oneuptime.apiKey=<YOUR_API_KEY> \
+  --set oneuptime.ingestionKey=<YOUR_INGESTION_KEY> \
   --set clusterName=prod \
   --set oneuptime.labels.team=payments \
   --set oneuptime.labels.env=production \
@@ -162,7 +166,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```yaml title="values.yaml"
 oneuptime:
   url: https://oneuptime.com
-  apiKey: <YOUR_API_KEY>
+  ingestionKey: <YOUR_INGESTION_KEY>
   labels:
     team: payments
     env: production
@@ -211,7 +215,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 چارت [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) را روی هر گره اجرا می‌کند. OBI برنامه‌های eBPF را در هسته Linux بارگذاری می‌کند و ترافیک شبکه هر پاد را زیر نظر می‌گیرد، پس می‌تواند فراخوانی‌های HTTP و HTTPS، gRPC، و SQL و Redis را بدون هیچ تغییری در برنامه‌هایتان بازسازی کند: نه SDK، نه sidecar. آن‌ها را به‌صورت ترِیس و متریک درخواست به OneUptime می‌فرستد.
 
-سرویس‌های شما در یکی دو دقیقه زیر **محصولات → ترِیس‌ها** و روی نقشه سرویس پدیدار می‌شوند، با `k8s.cluster.name` برابر نام خوشه، پس می‌توانید بر پایه خوشه فیلتر کنید.
+سرویس‌های شما در یکی دو دقیقه زیر **محصولات ← ترِیس‌ها** و روی نقشه سرویس پدیدار می‌شوند، با `k8s.cluster.name` برابر نام خوشه، پس می‌توانید بر پایه خوشه فیلتر کنید.
 
 ### چه وقت eBPF را خاموش کنید
 
@@ -231,7 +235,7 @@ OBI چند نوع سیگنال می‌فرستد. هر کدام را می‌تو
 | `ebpf.features.spanMetrics` | روشن | متریک‌های اسپن: فراخوانی‌ها و مدت زمان به ازای هر سرویس، مسیر یا عملیات، نوع اسپن و وضعیت – `traces.span.metrics.calls` و `traces.span.metrics.duration` (ثانیه). |
 | `ebpf.features.serviceGraph` | روشن | نرخ و تأخیر هر فراخوانی از یک سرویس به سرویس دیگر، که نقشه سرویس را می‌کشند. |
 | `ebpf.features.networkMetrics` | روشن | بایت‌ها و بسته‌ها میان هر جفت پاد، روی TCP و UDP، با نام‌های Kubernetes آن‌ها. هر جفت پادی را که با هم حرف می‌زنند نشان می‌دهد، حتی روی پروتکل‌هایی که OBI نمی‌تواند بخواند. |
-| `ebpf.features.networkInterZoneMetrics` | خاموش | همین، میان zoneها. شمار سری‌ها را دو برابر می‌کند: فقط اگر بر پایه zone زمان‌بندی می‌کنید روشنش کنید. |
+| `ebpf.features.networkInterZoneMetrics` | خاموش | همین، میان زُن‌ها. شمار سری‌ها را دو برابر می‌کند: فقط اگر بر پایه زُن زمان‌بندی می‌کنید روشنش کنید. |
 | `ebpf.features.tcpStats` | روشن | آمار TCP به ازای هر گره: زمان‌های رفت و برگشت، اتصال‌های ناموفق و ارسال‌های دوباره. |
 
 ### پیوند دادن ترِیس‌ها میان سرویس‌ها
@@ -314,7 +318,7 @@ ebpf:
 
 | گزینه | پیش‌فرض | چه می‌کند |
 | --- | --- | --- |
-| `ebpf.enabled` | `true` | DaemonSet مربوط به eBPF را اجرا می‌کند. `false` آن را کنار می‌گذارد. |
+| `ebpf.enabled` | `false` | DaemonSet مربوط به eBPF را اجرا می‌کند. `false` آن را کنار می‌گذارد. |
 | `ebpf.image.tag` | `v0.14.0` | ایمیج OBI. OBI هنوز پیش از نسخه ۱٫۰ است: نسخه‌ای را که آزموده‌اید سنجاق کنید، و پیش از جابه‌جا کردنش دوباره بیازمایید. |
 | `ebpf.autoTargetExe` | `*` | الگوهای glob فایل‌های اجرایی که باید ابزارگذاری شوند، جداشده با ویرگول. برای ابزارگذاری runtimeهای کمتر آن را تنگ کنید، مانند `*/python,*/java`. |
 | `ebpf.excludeExePaths` | پوسته‌ها، لوله‌کشی خوشه، sidecarهای service mesh، عامل‌های CNI، مرورگرها، ClickHouse، گردآورنده‌ها و خود OBI | الگوهای glob فایل‌های اجرایی که باید نادیده گرفته شوند، جداشده با ویرگول. یک glob گسترده باینری‌های خود شما را هم نادیده می‌گیرد. |
@@ -331,7 +335,7 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 ## پروفایل‌گیری پیوسته CPU
 
-[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) هم می‌تواند روی هر گره اجرا شود، به‌صورت ایمیج `otel/opentelemetry-collector-ebpf-profiler`. این پروفایلر ۱۹ بار در ثانیه از آنچه هر فرایند اجرا می‌کند نمونه می‌گیرد، در Go، Java، .NET، Python، Ruby، Node.js، PHP، Perl، C، C++ و Rust، و پروفایل‌ها را به OneUptime می‌فرستد. آن‌ها زیر **محصولات → پروفایل‌های کارایی**، و به‌صورت نمودار شعله‌ای روی هر اسپن ترِیس، پدیدار می‌شوند.
+[OpenTelemetry eBPF Profiler](https://github.com/open-telemetry/opentelemetry-ebpf-profiler) هم می‌تواند روی هر گره اجرا شود، به‌صورت ایمیج `otel/opentelemetry-collector-ebpf-profiler`. این پروفایلر ۱۹ بار در ثانیه از آنچه هر فرایند اجرا می‌کند نمونه می‌گیرد، در Go، Java، .NET، Python، Ruby، Node.js، PHP، Perl، C، C++ و Rust، و پروفایل‌ها را به OneUptime می‌فرستد. آن‌ها زیر **محصولات ← پروفایل‌ها**، و به‌صورت نمودار شعله‌ای روی هر اسپن ترِیس، پدیدار می‌شوند.
 
 **پروفایل‌گیری به‌طور پیش‌فرض خاموش است:** به ازای هر گره CPU و حافظه بیشتری از ابزارگذاری eBPF مصرف می‌کند. آن را با `--set profiling.enabled=true` روشن کنید.
 
@@ -354,21 +358,21 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | --- | --- | --- |
 | `hostMetrics.enabled` | روشن | متریک‌های سیستم‌عامل هر گره از `/proc` و `/sys`: صف‌های I/O دیسک، inodeهای سیستم فایل، خطاهای رابط شبکه، صفحه‌بندی و میانگین بار. در گردآورنده گره اجرا می‌شود، بدون پاد اضافه. |
 | `kubeletstats.utilizationMetrics.enabled` | روشن | CPU و حافظه کانتینر و پاد به‌صورت درصدی از request و limit آن‌ها، که قالب‌های Pod CPU Saturating Container Limit و Pod Memory Saturating Container Limit می‌خوانند. کانتینری بدون limit (یا request) هیچ‌یک از این سری‌ها را ندارد، و پاد فقط وقتی دارد که همه کانتینرهایش داشته باشند. |
-| `kubeletstats.volumeMetrics.enabled` | روشن | فضای آزاد و کل هر PVC (`k8s.volume.available`، `k8s.volume.capacity`)، برای نمودارها و مانیتورهای متریک خودتان: هیچ قالب داخلی آن‌ها را نمی‌خواند. یک سری به ازای هر PVC در هر پاد. |
+| `kubeletstats.volumeMetrics.enabled` | روشن | فضای آزاد و کل هر PVC (`k8s.volume.available`، `k8s.volume.capacity`)، با نام Claim آن: مصرف، فضای آزاد و ظرفیت در صفحه‌های Persistent Volume Claimها، و آن‌چه قالب PVC Almost Full می‌خواند. Claimی که ۸۰٪ یا بیشتر پر باشد، زیر **نیاز به توجه** خوشه فهرست می‌شود. چند سری برای هر Volume و هر Pod، برای Volumeهایی که داده نگه می‌دارند (Claimها، emptyDirها، hostPathها): Volumeهای configMap، secret، downwardAPI و توکن service account یک Pod روی همان گره کنار گذاشته می‌شوند. |
 | `cadvisor.enabled` | روشن | throttling در CPU و کشته شدن‌های OOM از `/metrics/cadvisor` هر kubelet: `container_cpu_cfs_throttled_seconds_total`، `container_cpu_cfs_periods_total` و `container_oom_events_total`، و هیچ چیز دیگر. |
 | `kubeStateMetrics.enabled` | خاموش | فازهای پاد (Pending، Terminating)، پادهایی که زمان‌بندی نمی‌شوند، دلیل‌های انتظار کانتینر (CrashLoopBackOff، ImagePullBackOff) و مصرف سهمیه منابع، از kube-state-metrics. `kubeStateMetrics.mode: bundled` (پیش‌فرض) یک kube-state-metrics کوچک برایتان اجرا می‌کند؛ `external` نمونه‌ای را که خودتان اجرا می‌کنید، در `kubeStateMetrics.endpoint`، می‌خواند. |
 | `auditLogs.enabled` | خاموش | لاگ ممیزی Kubernetes، `/var/log/kubernetes/audit.log`: هر درخواست به API، از سوی چه کسی، روی چه چیزی. فقط خوشه‌های خودمدیریت: خوشه‌های مدیریت‌شده (EKS، GKE، AKS، DOKS) آن را به ارائه‌دهنده ابر می‌فرستند. |
 | `csi.enabled` | خاموش | متریک‌های درایورهای ذخیره‌سازی CSI، از پادهایی با برچسب `app=csi-driver` یا `app.kubernetes.io/component=csi-driver`: زمان‌های attach و detach حجم، شکست‌های تأمین، IOPS. |
 | `coreDns.enabled` | خاموش | متریک‌های CoreDNS روی `:9153/metrics`: نرخ پرس‌وجو، تأخیر، برخوردهای حافظه نهان و خطاها. |
-| `controlPlane.enabled` | خاموش | سرور API در نشانی‌اش درون خوشه، و etcd، زمان‌بند و controller manager در نقطه‌های پایانی‌ای که فهرست می‌کنید ([روشن کردن پایش Control Plane](/docs/telemetry/kubernetes-agent#روشن-کردن-پایش-control-plane)). فقط خوشه‌های خودمدیریت: خوشه‌های مدیریت‌شده آن‌ها را در دسترس نمی‌گذارند. |
-| `cost.enabled` | خاموش | هزینه هر بار کاری. [مشاهده‌پذیری هزینه Kubernetes](/docs/telemetry/kubernetes-cost) را ببینید. |
+| `controlPlane.enabled` | خاموش | سرور API در نشانی‌اش درون خوشه، و etcd، زمان‌بند و controller manager در نقطه‌های پایانی‌ای که فهرست می‌کنید ([روشن کردن پایش صفحه کنترل](/docs/telemetry/kubernetes-agent#روشن-کردن-پایش-صفحه-کنترل)). فقط خوشه‌های خودمدیریت: خوشه‌های مدیریت‌شده آن‌ها را در دسترس نمی‌گذارند. |
+| `cost.enabled` | `false` | هزینه هر namespace و بار کاری، با ظرفیت بیکار و کارایی، همچنین به‌صورت متریک‌هایی برای هشدار: روشن، جز با پیش‌تنظیم‌های `gke-autopilot` و `eks-fargate`؛ `false` آن را خاموش می‌کند. [مشاهده‌پذیری هزینه Kubernetes](/docs/telemetry/kubernetes-cost) را ببینید. |
 
 ## گزینه‌های رایج
 
 | گزینه | پیش‌فرض | چه می‌کند |
 | --- | --- | --- |
 | `oneuptime.url` | (الزامی) | URL در OneUptime شما. |
-| `oneuptime.apiKey` | (الزامی) | کلید دریافت داده، از **تنظیمات پروژه → تله‌متری و APM → کلیدهای دریافت داده**. به‌صورت سرآیند `x-oneuptime-token` فرستاده می‌شود؛ کلید API پروژه کار نمی‌کند. |
+| `oneuptime.ingestionKey` | (الزامی) | کلید دریافت داده، از **تنظیمات پروژه ← تله‌متری و APM ← کلیدهای دریافت داده**. به‌صورت سرآیند `x-oneuptime-token` فرستاده می‌شود؛ کلید API پروژه کار نمی‌کند. نام مستعار قدیمی: `oneuptime.apiKey`. |
 | `clusterName` | (الزامی) | نام خوشه، یکتا در پروژه. هر رکورد آن را به‌صورت `k8s.cluster.name` با خود دارد. |
 | `preset` | (خالی: `standard`) | `standard`، `gke-autopilot`، `eks-fargate`، `openshift` یا `openshift-restricted`. [برگزیدن پیش‌تنظیم](#برگزیدن-پیشتنظیم) را ببینید. |
 | `oneuptime.labels` | `{}` | برچسب‌هایی برای هر رکورد از این عامل. [برچسب زدن به خوشه](#برچسب-زدن-به-خوشه) را ببینید. |
@@ -380,12 +384,13 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 | `logs.mode` | (از `preset`) | `daemonset`، `api` یا `disabled`. بر پیش‌تنظیم مقدم است. |
 | `logs.windowsPods.enabled` | `false` | پادهای روی گره‌های Windows را هم دنبال می‌کند. [خوشه‌های با سیستم‌عامل‌های مختلف](#خوشههای-با-سیستمعاملهای-مختلف-استخرهای-گره-windows) را ببینید. |
 | `logs.api.replicas` | `1` | شمار replicaهای دنبال‌کننده لاگ، در حالت `api`. |
-| `ebpf.enabled` | `true` | ترِیس‌ها و متریک‌های درخواست eBPF. [ترِیس‌های برنامه با eBPF](#ترِیسهای-برنامه-با-ebpf) را ببینید. |
+| `logs.extraOperators` | `[]` | عملگرهای کالکتور خودتان، برای قالب لاگی که عامل نمی‌خواند، در حالت `daemonset`. [خواندن قالب لاگ خودتان](/docs/telemetry/kubernetes-agent#خواندن-قالب-لاگ-خودتان) را ببینید. |
+| `ebpf.enabled` | `false` | ترِیس‌ها و متریک‌های درخواست eBPF. [ترِیس‌های برنامه با eBPF](#ترِیسهای-برنامه-با-ebpf) را ببینید. |
 | `profiling.enabled` | `false` | نمودارهای شعله‌ای CPU. [پروفایل‌گیری پیوسته CPU](#پروفایلگیری-پیوسته-cpu) را ببینید. |
 | `kubeStateMetrics.enabled` | `false` | وضعیت خوشه از kube-state-metrics. |
-| `aiAgent.enabled` | `true` | عامل AI در Kubernetes. برای اینکه چه کارهایی می‌تواند بکند، [عامل هوش مصنوعی Kubernetes](/docs/telemetry/kubernetes-agent#عامل-هوش-مصنوعی-kubernetes) را ببینید. |
+| `aiAgent.enabled` | `false` | عامل AI در Kubernetes. برای اینکه چه کارهایی می‌تواند بکند، [عامل هوش مصنوعی Kubernetes](/docs/telemetry/kubernetes-agent#عامل-هوش-مصنوعی-kubernetes) را ببینید. |
 
-[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/master/HelmChart/Public/kubernetes-agent/values.yaml) در چارت هر گزینه را فهرست و توضیح می‌دهد، و [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پالایش، نمونه‌برداری و پایین نگه داشتن حجم داده را پوشش می‌دهد.
+[`values.yaml`](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Public/kubernetes-agent/values.yaml) در چارت هر گزینه را فهرست و توضیح می‌دهد، و [عامل Kubernetes](/docs/telemetry/kubernetes-agent) پالایش، نمونه‌برداری و پایین نگه داشتن حجم داده را پوشش می‌دهد.
 
 ## ارتقا
 

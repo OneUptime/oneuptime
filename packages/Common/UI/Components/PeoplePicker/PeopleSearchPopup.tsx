@@ -3,8 +3,19 @@ import ObjectID from "../../../Types/ObjectID";
 import { AnchoredFieldPopup } from "../../Types/UseAnchoredFieldPopup";
 import API from "../../Utils/API/API";
 import ProjectUtil from "../../Utils/Project";
+import {
+  SharedNameMark,
+  SharedNameOption,
+  getSharedNameMarks,
+  getSharedNameOptionKey,
+} from "../../Utils/SharedNameOptions";
+import { createTranslator } from "../../Utils/TranslateTemplate";
 import useTranslateValue from "../../Utils/Translation";
 import DROPDOWN_MENU_Z_INDEX from "../Dropdown/DropdownMenuZIndex";
+import {
+  SharedNameDetail,
+  SharedNamePill,
+} from "../Dropdown/SharedNameOptionLines";
 import Icon from "../Icon/Icon";
 import PeopleAvatar from "./PeopleAvatar";
 import {
@@ -32,6 +43,7 @@ import React, {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
 
 /*
  * The search list behind "Add owner": one search box, and every kind the
@@ -121,8 +133,21 @@ export interface ComponentProps {
   searchPlaceholder?: string | undefined;
   // What the list says when there is nothing to pick at all.
   emptyText?: string | undefined;
+  /*
+   * People only from these teams - their accepted members - and a line
+   * above the list, in the reader's words already, saying why
+   * (PeoplePickerFieldConfig.onlyMembersOfTeamIds and searchHint).
+   */
+  onlyMembersOfTeamIds?: Array<string> | undefined;
+  searchHint?: string | undefined;
   // The dialog's name, e.g. "Add owner".
   ariaLabel: string;
+  /*
+   * The aria label is in the reader's words already: a sentence the page
+   * builds around a value, or a front end's own keyed text. Said as given,
+   * never looked up again (#7790). Left unset, it is English, looked up here.
+   */
+  isAriaLabelTranslated?: boolean | undefined;
 }
 
 interface RowGroup {
@@ -135,6 +160,10 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
   const { translateString } = useTranslateValue();
+  // The dialog's name, and its list's.
+  const ariaLabel: string = props.isAriaLabelTranslated
+    ? props.ariaLabel
+    : translateString(props.ariaLabel) || props.ariaLabel;
   const { popup } = props;
   const isOpen: boolean = popup.isPopupOpen;
 
@@ -155,6 +184,11 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
   const listboxId: string = `${baseId}-listbox`;
 
   const kindsSignature: string = props.kinds.join(",");
+
+  // The teams the list keeps its people to, as a key: none when it keeps to none.
+  const teamsSignature: string = props.onlyMembersOfTeamIds
+    ? `teams:${props.onlyMembersOfTeamIds.join(",")}`
+    : "";
 
   // How many records the list leaves out, whatever is searched.
   const excludedCount: number = props.excludedKeys?.size || 0;
@@ -242,6 +276,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
              * offers as many as it would without them.
              */
             limit: PEOPLE_PICKER_SEARCH_LIMIT + hiddenCount,
+            onlyMembersOfTeamIds: props.onlyMembersOfTeamIds,
           });
         },
       ),
@@ -274,7 +309,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
     return () => {
       isCancelled = true;
     };
-  }, [isOpen, debouncedSearch, kindsSignature, excludedCount]);
+  }, [isOpen, debouncedSearch, kindsSignature, excludedCount, teamsSignature]);
 
   const groups: Array<RowGroup> = useMemo((): Array<RowGroup> => {
     return props.kinds
@@ -316,6 +351,21 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
       return group.rows;
     });
   }, [groups]);
+
+  /*
+   * Teams, schedules or policies of the list that share a name (#10064):
+   * each with its list's pill and what sets it apart. By the record, so a
+   * schedule listed both as itself and as its next in rotation is no twin
+   * of itself.
+   */
+  const sharedNameMarks: Map<string, SharedNameMark> = useMemo(() => {
+    return getSharedNameMarks(
+      visibleRows.map((row: PeoplePickerOption): SharedNameOption => {
+        return { value: row.id, label: row.name, sharedName: row.sharedName };
+      }),
+      createTranslator(translateString, undefined, { drawsOnPage: true }),
+    );
+  }, [visibleRows, translateString]);
 
   const clampedActiveIndex: number =
     visibleRows.length === 0
@@ -436,7 +486,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
       id={popup.popupId}
       data-testid="people-search-popup"
       role="dialog"
-      aria-label={translateString(props.ariaLabel) || props.ariaLabel}
+      aria-label={ariaLabel}
       tabIndex={-1}
       className="fixed flex flex-col overflow-hidden rounded-lg bg-white shadow-xl ring-1 ring-gray-200"
       style={{
@@ -489,10 +539,27 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
         </div>
       </div>
 
+      {/*
+       * Why the list offers whom it does - only the people of some teams -
+       * above it, where whoever looks for somebody missing reads it first.
+       */}
+      {props.searchHint ? (
+        <p
+          data-testid="people-search-hint"
+          className="flex flex-shrink-0 items-start gap-2 border-b border-gray-100 px-3 py-2 text-xs leading-5 text-gray-600"
+        >
+          <Icon
+            icon={IconProp.Info}
+            className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-gray-400"
+          />
+          <span>{props.searchHint}</span>
+        </p>
+      ) : null}
+
       <div
         id={listboxId}
         role="listbox"
-        aria-label={translateString(props.ariaLabel) || props.ariaLabel}
+        aria-label={ariaLabel}
         aria-multiselectable={
           props.selectionMode === "toggle" ? true : undefined
         }
@@ -515,7 +582,9 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
               icon={IconProp.Alert}
               className="mt-0.5 h-4 w-4 flex-shrink-0"
             />
-            <span>{loadError}</span>
+            <span>
+              <ErrorInSentence message={loadError} showWhereToLook={true} />
+            </span>
           </div>
         )}
 
@@ -546,7 +615,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
             >
               <div
                 id={headingId}
-                className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-gray-400"
+                className="px-3 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
               >
                 {translateString(group.definition.groupTitle) ||
                   group.definition.groupTitle}
@@ -573,6 +642,10 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
                     (kindSubtitle
                       ? translateString(kindSubtitle) || kindSubtitle
                       : undefined);
+                  const sharedNameMark: SharedNameMark | undefined =
+                    row.sharedName
+                      ? sharedNameMarks.get(getSharedNameOptionKey(row.id))
+                      : undefined;
 
                   return (
                     <div
@@ -609,16 +682,45 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
                           hasProfilePicture: row.hasProfilePicture,
                         }}
                       />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-gray-900">
-                          {row.name}
-                        </div>
-                        {subtitle && (
-                          <div className="truncate text-xs text-gray-500">
-                            {subtitle}
+                      {sharedNameMark ? (
+                        /*
+                         * One of records that share a name: the pill its
+                         * list draws, and what sets this one apart in place
+                         * of what kind of record it is - the heading says
+                         * that (#10064).
+                         */
+                        <div className="min-w-0 flex-1">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <div className="min-w-0 truncate text-sm font-medium text-gray-900">
+                              {row.name}
+                            </div>
+                            <SharedNamePill mark={sharedNameMark} />
                           </div>
-                        )}
-                      </div>
+                          {sharedNameMark.detail ? (
+                            <SharedNameDetail
+                              mark={sharedNameMark}
+                              className="block truncate text-xs text-gray-500"
+                            />
+                          ) : (
+                            subtitle && (
+                              <div className="truncate text-xs text-gray-500">
+                                {subtitle}
+                              </div>
+                            )
+                          )}
+                        </div>
+                      ) : (
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-sm font-medium text-gray-900">
+                            {row.name}
+                          </div>
+                          {subtitle && (
+                            <div className="truncate text-xs text-gray-500">
+                              {subtitle}
+                            </div>
+                          )}
+                        </div>
+                      )}
                       {isPending ? (
                         <Icon
                           icon={IconProp.Spinner}
@@ -673,7 +775,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
               >
                 <div
                   id={headingId}
-                  className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-400"
+                  className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-gray-500"
                 >
                   <Icon
                     icon={IconProp.Lock}
@@ -756,7 +858,9 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
                 icon={IconProp.Alert}
                 className="mt-0.5 h-3.5 w-3.5 flex-shrink-0"
               />
-              <span>{pickError}</span>
+              <span>
+                <ErrorInSentence message={pickError} showWhereToLook={true} />
+              </span>
             </div>
           )}
         </div>

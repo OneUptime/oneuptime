@@ -45,6 +45,17 @@ import {
   ProductionReviewTrigger,
   ProductionReviewWhere,
 } from "../../../Types/CodeRepository/ProductionReview";
+import {
+  ProductionReviewLeakJSON,
+  ProductionReviewSensitiveDataUtil,
+  SensitiveDataAiNoteCode,
+  SensitiveDataLeakKind,
+  SensitiveDataSink,
+} from "../../../Types/CodeRepository/ProductionReviewSensitiveData";
+import DataSensitivity from "../../../Types/DataSecurity/DataSensitivity";
+import { DataStoreExposure } from "../../../Types/DataSecurity/DataStorePosture";
+import { TelemetryLeakFixOwnerKind } from "../../../Types/DataSecurity/TelemetryLeakFix";
+import SecuritySeverity from "../../../Types/SecuritySeverity";
 import Link from "../../../Types/Link";
 import Navigation from "../../../UI/Utils/Navigation";
 import { createTranslator } from "../../../UI/Utils/TranslateTemplate";
@@ -130,6 +141,14 @@ import { getCodeBreadcrumbs } from "../../../../App/FeatureSet/Dashboard/src/Uti
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
 import { RouteUtil } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import ObjectID from "../../../Types/ObjectID";
+import { refuseRequestsTo } from "../../Helpers/RealNetworkRequests";
+
+/*
+ * Reads the page makes that these tests leave unanswered: refused at
+ * once, as the network refused them, and taken as reads it could not
+ * make (Tests/Helpers/RealNetworkRequests.ts).
+ */
+refuseRequestsTo(["/code-repository/*/get-item"]);
 
 const REPOSITORY_ID: string = "6c7d8e9f-0a1b-4c2d-9e3f-4a5b6c7d8e9f";
 const TASK_ID: string = "7d8e9f0a-1b2c-4d3e-8f4a-5b6c7d8e9f0a";
@@ -965,6 +984,497 @@ describe("the review: what production shows of the changed code", () => {
   });
 });
 
+describe("the Sensitive data section (#10376)", () => {
+  beforeEach(() => {
+    goTo(`/dashboard/${PROJECT_ID}/code/tasks/${TASK_ID}`);
+  });
+
+  function leak(
+    change: Partial<ProductionReviewLeakJSON> = {},
+  ): ProductionReviewLeakJSON {
+    return {
+      key: "email-key",
+      kind: SensitiveDataLeakKind.Telemetry,
+      checkId: "sensitive-data-in-telemetry",
+      sink: SensitiveDataSink.Log,
+      path: "services/checkout/src/signup.ts",
+      line: 11,
+      subject: "email",
+      where: "logger.info",
+      dataTypeIds: ["email-address"],
+      dataTypeNames: ["Email address"],
+      sensitivity: DataSensitivity.Confidential,
+      severity: SecuritySeverity.High,
+      isBlocking: false,
+      failsCheck: false,
+      text: "Writes an email address to a log: `email`, in `logger.info`.",
+      fix: "Leave `email` out, or write a hash of it when you need to tell values apart.",
+      isAiWorded: false,
+      suggestion: {
+        startLine: 11,
+        endLine: 11,
+        original: ['  logger.info("signup", { email });'],
+        replacement: ['  logger.info("signup");'],
+        isByAi: false,
+      },
+      ...change,
+    };
+  }
+
+  function bucket(): ProductionReviewLeakJSON {
+    return leak({
+      key: "bucket-key",
+      kind: SensitiveDataLeakKind.Infrastructure,
+      checkId: "public-read",
+      sink: undefined,
+      path: "infra/s3.tf",
+      line: 3,
+      subject: "acl",
+      where: "aws_s3_bucket.exports",
+      dataTypeIds: [],
+      dataTypeNames: [],
+      severity: SecuritySeverity.Critical,
+      isBlocking: true,
+      failsCheck: true,
+      text: "Sets `acl` to `public-read` on `aws_s3_bucket.exports` in Terraform, which makes the store readable by anyone on the internet.",
+      fix: "Set `acl` to `private`.",
+      suggestion: undefined,
+      production: {
+        store: {
+          dataStoreId: "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b",
+          name: "acme-card-exports",
+          sensitivity: DataSensitivity.Restricted,
+          dataTypeNames: ["Card number"],
+        },
+      },
+    });
+  }
+
+  test("comes first: each point by the check it is the early form of, where it is, whether it fails, the fix and the change", () => {
+    const review: HTMLElement = drawReview(
+      report({
+        sensitiveData: {
+          points: [bucket(), leak()],
+          moreCount: 0,
+          droppedCount: 0,
+          isFailOn: true,
+          isAiRead: false,
+        },
+      }),
+    );
+    const section: HTMLElement = screen.getByTestId(
+      "production-review-sensitive-data",
+    );
+
+    expect(review.firstElementChild).toBe(section);
+    expect(section).toHaveTextContent("Sensitive data in these changes");
+
+    const points: Array<HTMLElement> = within(section).getAllByTestId(
+      "production-review-sensitive-data-point",
+    );
+
+    expect(points).toHaveLength(2);
+    expect(points[0]).toHaveTextContent("Anyone on the internet can read it");
+    expect(points[0]).toHaveAttribute("data-fails-check", "true");
+    expect(
+      within(points[0]!).getByTestId(
+        "production-review-sensitive-data-fails-check",
+      ),
+    ).toHaveTextContent("Fails the check");
+    expect(points[1]).toHaveTextContent(
+      "Sensitive data is reaching your telemetry",
+    );
+    expect(points[1]).toHaveAttribute("data-fails-check", "false");
+    expect(points[1]).toHaveTextContent(
+      "services/checkout/src/signup.ts, line 11",
+    );
+    expect(points[1]).toHaveTextContent("Email address");
+    // Its words, its names of code drawn as code.
+    expect(
+      within(points[1]!).getAllByText("logger.info", { selector: "code" }),
+    ).toHaveLength(2);
+    expect(points[1]).toHaveTextContent("Fix Leave email out");
+
+    const change: HTMLElement = within(points[1]!).getByTestId(
+      "production-review-suggestion",
+    );
+
+    expect(change).toHaveTextContent("Suggested change");
+    expect(change).toHaveTextContent('- logger.info("signup", { email });');
+    expect(change).toHaveTextContent('+ logger.info("signup");');
+    expect(
+      within(section).getByTestId("production-review-sensitive-data-notes"),
+    ).toHaveTextContent("Found and worded by OneUptime's own rules.");
+  });
+
+  test("what production knows, for a reader of Data Security: where it was held, the scrub rule, the store", () => {
+    drawReview(
+      report({
+        sensitiveData: {
+          points: [
+            leak({
+              production: {
+                heldBefore: [
+                  {
+                    serviceId: SERVICE_ID,
+                    serviceName: "checkout-api",
+                    storeKind: "Logs",
+                    location: "attributes.user.email",
+                    dataTypeName: "Email address",
+                    lastSeenAt: minutesAgo(60),
+                  },
+                ],
+                maskedAtIngestBy: "Mask checkout emails",
+              },
+            }),
+            bucket(),
+          ],
+          moreCount: 0,
+          droppedCount: 0,
+          isFailOn: true,
+          isAiRead: true,
+        },
+      }),
+    );
+
+    const known: Array<HTMLElement> = screen.getAllByTestId(
+      "production-review-sensitive-data-production",
+    );
+
+    expect(known[0]).toHaveTextContent("Production has held this before");
+    expect(known[0]).toHaveTextContent("checkout-api");
+    expect(known[0]).toHaveTextContent("attributes.user.email");
+    expect(known[0]).toHaveTextContent(
+      "Masked at ingest by Mask checkout emails, but written by the code.",
+    );
+    expect(known[1]).toHaveTextContent(
+      "It is the store acme-card-exports, which holds Restricted data.",
+    );
+    expect(
+      within(known[1]!).getByRole("link", { name: "acme-card-exports" }),
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining("8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1b"),
+    );
+    expect(
+      screen.getByTestId("production-review-sensitive-data-notes"),
+    ).toHaveTextContent(
+      "Found by OneUptime's rules, and worded by OneUptime AI.",
+    );
+  });
+
+  /*
+   * A web or mobile app's code (#11395): where its RUM application's
+   * session replays held the data, linked to the application's page - a
+   * service's place to the service's.
+   */
+  test("a front end's place: its RUM application's session replays, linked to the application's page, beside a service's", () => {
+    const rumApplicationId: string = "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f";
+
+    drawReview(
+      report({
+        sensitiveData: {
+          points: [
+            leak({
+              path: "web/src/checkout/payment.js",
+              production: {
+                heldBefore: [
+                  {
+                    serviceId: rumApplicationId,
+                    serviceName: "storefront-web",
+                    ownerKind: TelemetryLeakFixOwnerKind.RumApplication,
+                    storeKind: "Session Replays",
+                    location: "logs.attributes.user.email",
+                    dataTypeName: "Email address",
+                    lastSeenAt: minutesAgo(30),
+                  },
+                  {
+                    serviceId: SERVICE_ID,
+                    serviceName: "checkout-api",
+                    storeKind: "Logs",
+                    location: "attributes.user.email",
+                    dataTypeName: "Email address",
+                    lastSeenAt: minutesAgo(60),
+                  },
+                ],
+              },
+            }),
+          ],
+          moreCount: 0,
+          droppedCount: 0,
+          isFailOn: false,
+          isAiRead: false,
+        },
+      }),
+    );
+
+    const known: HTMLElement = screen.getByTestId(
+      "production-review-sensitive-data-production",
+    );
+
+    expect(known).toHaveTextContent("Production has held this before");
+    expect(known).toHaveTextContent("Session Replays");
+    expect(known).toHaveTextContent("logs.attributes.user.email");
+    expect(
+      within(known).getByRole("link", { name: "storefront-web" }),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/rum/${rumApplicationId}`,
+    );
+    expect(
+      within(known).getByRole("link", { name: "checkout-api" }),
+    ).toHaveAttribute("href", `/dashboard/${PROJECT_ID}/service/${SERVICE_ID}`);
+  });
+
+  test("a point without what production knows - a reader who may not read Data Security - shows none of it", () => {
+    drawReview(
+      report({
+        sensitiveData: {
+          points: [leak()],
+          moreCount: 2,
+          droppedCount: 1,
+          isFailOn: false,
+          isAiRead: true,
+          aiNote: SensitiveDataAiNoteCode.DailyLimit,
+        },
+      }),
+    );
+
+    expect(
+      screen.queryByTestId("production-review-sensitive-data-production"),
+    ).toBeNull();
+
+    const notes: HTMLElement = screen.getByTestId(
+      "production-review-sensitive-data-notes",
+    );
+
+    expect(notes).toHaveTextContent(
+      "2 more points the rules found are not listed.",
+    );
+    expect(notes).toHaveTextContent(
+      "OneUptime AI read 1 more point as no leak, and left it out.",
+    );
+    expect(notes).toHaveTextContent(
+      "OneUptime AI already read this pull request, or this repository, as often as it may today.",
+    );
+  });
+
+  test("no point: no section", () => {
+    drawReview(report());
+
+    expect(screen.queryByTestId("production-review-sensitive-data")).toBeNull();
+  });
+
+  /*
+   * What Data Security knows of a migration's table (#10779), for a reader
+   * of Data Security: the store the table is in, what of it the new column
+   * inherits, the columns that already hold the same data, and how many
+   * more stores hold a table of that name.
+   */
+  function column(
+    change: Partial<ProductionReviewLeakJSON> = {},
+  ): ProductionReviewLeakJSON {
+    return leak({
+      key: "column-key",
+      kind: SensitiveDataLeakKind.Migration,
+      checkId: "new-personal-data-column",
+      sink: undefined,
+      path: "db/migrations/20261124_add_customer_ssn.sql",
+      line: 1,
+      subject: "customer_ssn",
+      where: "customers",
+      dataTypeIds: ["us-ssn"],
+      dataTypeNames: ["US Social Security number"],
+      sensitivity: DataSensitivity.Restricted,
+      text: "Adds the column `customer_ssn` to `customers`, whose name says it holds a US Social Security number.",
+      fix: "Store it only if you must, encrypted or tokenized.",
+      suggestion: undefined,
+      production: {
+        store: {
+          dataStoreId: "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1c",
+          name: "orders-db",
+          sensitivity: DataSensitivity.Restricted,
+          dataTypeNames: ["US Social Security number"],
+          exposure: DataStoreExposure.InternetReachable,
+          isNotEncryptedAtRest: true,
+        },
+        table: {
+          name: "public.customers",
+          dataTypeNames: ["US Social Security number", "Email address"],
+          sameData: [
+            {
+              location: "public.customers.ssn_last4",
+              dataTypeName: "US Social Security number",
+              lastSeenAt: minutesAgo(120),
+            },
+          ],
+          otherStoreCount: 2,
+        },
+      },
+      ...change,
+    });
+  }
+
+  function sectionOf(points: Array<ProductionReviewLeakJSON>): {
+    points: Array<ProductionReviewLeakJSON>;
+    moreCount: number;
+    droppedCount: number;
+    isFailOn: boolean;
+    isAiRead: boolean;
+  } {
+    return {
+      points,
+      moreCount: 0,
+      droppedCount: 0,
+      isFailOn: false,
+      isAiRead: false,
+    };
+  }
+
+  test("a migration's table: the store it is in, what the column inherits, the column that holds the same data (#10779)", () => {
+    drawReview(report({ sensitiveData: sectionOf([column()]) }));
+
+    const table: HTMLElement = screen.getByTestId(
+      "production-review-sensitive-data-table",
+    );
+
+    expect(table).toHaveTextContent(
+      "The table public.customers is in the store orders-db, which holds Restricted data.",
+    );
+    expect(
+      within(table).getByRole("link", { name: "orders-db" }),
+    ).toHaveAttribute(
+      "href",
+      expect.stringContaining("8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1c"),
+    );
+    expect(
+      within(table).getByTestId("production-review-sensitive-data-exposure"),
+    ).toHaveTextContent(
+      "That store accepts connections from the internet, and the new column would be in it.",
+    );
+    expect(
+      within(table).getByTestId(
+        "production-review-sensitive-data-not-encrypted",
+      ),
+    ).toHaveTextContent(
+      "That store is not encrypted at rest, so the new column would not be either.",
+    );
+
+    const same: HTMLElement = within(table).getByTestId(
+      "production-review-sensitive-data-same-data",
+    );
+
+    expect(same).toHaveTextContent("The table already holds the same data");
+    expect(same).toHaveTextContent("public.customers.ssn_last4");
+    expect(same).toHaveTextContent("US Social Security number");
+    expect(
+      within(table).getByTestId(
+        "production-review-sensitive-data-other-stores",
+      ),
+    ).toHaveTextContent(
+      "2 more stores of the project hold a table of this name.",
+    );
+    // A migration's store is where its table is, never "It is the store".
+    expect(table).not.toHaveTextContent("It is the store");
+  });
+
+  test("a table with other data than the new column's: what its columns hold, and nothing it does not know", () => {
+    drawReview(
+      report({
+        sensitiveData: sectionOf([
+          column({
+            production: {
+              store: {
+                dataStoreId: "8e9f0a1b-2c3d-4e4f-9a5b-6c7d8e9f0a1c",
+                name: "orders-db",
+                sensitivity: DataSensitivity.Confidential,
+                dataTypeNames: [],
+              },
+              table: {
+                name: "public.customers",
+                dataTypeNames: ["Email address", "Phone number"],
+                sameData: [],
+                otherStoreCount: 1,
+              },
+            },
+          }),
+        ]),
+      }),
+    );
+
+    const table: HTMLElement = screen.getByTestId(
+      "production-review-sensitive-data-table",
+    );
+
+    expect(table).toHaveTextContent("Data Security found Email address");
+    expect(table).toHaveTextContent("Phone number");
+    expect(table).toHaveTextContent("in its columns.");
+    expect(table).toHaveTextContent(
+      "1 more store of the project holds a table of this name.",
+    );
+    expect(
+      screen.queryByTestId("production-review-sensitive-data-exposure"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("production-review-sensitive-data-not-encrypted"),
+    ).toBeNull();
+    expect(
+      screen.queryByTestId("production-review-sensitive-data-same-data"),
+    ).toBeNull();
+  });
+
+  test.each([
+    [
+      DataStoreExposure.Public,
+      "Anyone on the internet can read that store, so they could read the new column too.",
+    ],
+    [
+      DataStoreExposure.OtherAccounts,
+      "Accounts outside yours can reach that store, so they could reach the new column too.",
+    ],
+  ])(
+    "a store %s says so in its words",
+    (exposure: DataStoreExposure, words: string) => {
+      drawReview(
+        report({
+          sensitiveData: sectionOf([
+            column({
+              production: {
+                ...column().production,
+                store: { ...column().production!.store!, exposure },
+              },
+            }),
+          ]),
+        }),
+      );
+
+      expect(
+        screen.getByTestId("production-review-sensitive-data-exposure"),
+      ).toHaveTextContent(words);
+    },
+  );
+
+  test("a reader who may not read Data Security: the migration's point as the diff says it, none of its table", () => {
+    drawReview(
+      report({
+        sensitiveData: ProductionReviewSensitiveDataUtil.withoutProduction(
+          sectionOf([column()]),
+        ),
+      }),
+    );
+
+    expect(
+      screen.getByTestId("production-review-sensitive-data-point"),
+    ).toHaveTextContent("Adds the column customer_ssn to customers");
+    expect(
+      screen.queryByTestId("production-review-sensitive-data-table"),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("production-review-sensitive-data"),
+    ).not.toHaveTextContent("orders-db");
+  });
+});
+
 describe("a review's page", () => {
   beforeEach(() => {
     goTo(`/dashboard/${PROJECT_ID}/code/tasks/${TASK_ID}`);
@@ -1304,7 +1814,7 @@ describe("a review's page", () => {
     drawTask(taskAnswer({ canAsk: false }));
     expect(screen.queryByTestId("production-review-again")).toBeNull();
     expect(screen.getByTestId("production-review-read-only")).toHaveTextContent(
-      "You can read this review. Reviewing it again takes permission to edit the repository - ask a project admin for it.",
+      "You can read this review. Reviewing it again takes permission to edit the repository - ask a Project Admin for it.",
     );
 
     cleanup();
@@ -1334,7 +1844,7 @@ describe("a review's page", () => {
   test("a refused Review again says why, at the top", () => {
     drawTask(taskAnswer(), {
       actionError:
-        "Reviewing a pull request again takes permission to edit its repository - ask a project admin for it.",
+        "Reviewing a pull request again takes permission to edit its repository - ask a Project Admin for it.",
     });
 
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -1412,7 +1922,7 @@ describe("the task's page draws a production review as a review, not a conversat
     getTaskMock.mockResolvedValue(taskAnswer() as never);
     reviewAgainMock.mockRejectedValue(
       new Error(
-        "Reviewing a pull request again takes permission to edit its repository - ask a project admin for it.",
+        "Reviewing a pull request again takes permission to edit its repository - ask a Project Admin for it.",
       ) as never,
     );
 

@@ -10,6 +10,7 @@ import DashboardHostListComponent from "Common/Types/Dashboard/DashboardComponen
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import {
@@ -36,7 +37,6 @@ import PageMap from "../../../Utils/PageMap";
 import AppLink from "../../AppLink/AppLink";
 import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
-import OneUptimeDate from "Common/Types/Date";
 import {
   getDashboardDateTime,
   getDashboardDateTimeLabel,
@@ -46,6 +46,10 @@ import DashboardModelQueryInterpolation, {
 } from "Common/Utils/Dashboard/ModelQueryVariableInterpolation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
+import DashboardWidgetLine from "./DashboardWidgetLine";
+import { formatHostCpuMemory, formatHostLastSeen } from "./HostListFigures";
+import HostOperatingSystem from "Common/Utils/Host/HostOperatingSystem";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardHostListComponent;
@@ -70,44 +74,6 @@ const ATTRIBUTE_TO_COLUMN: AttributeToColumnMap = {
   "resource.host.name": "name",
   "resource.host.id": "hostIdentifier",
 };
-
-function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) {
-    return "—";
-  }
-  const units: Array<string> = ["B", "KB", "MB", "GB", "TB"];
-  let i: number = 0;
-  let value: number = bytes;
-  while (value >= 1024 && i < units.length - 1) {
-    value /= 1024;
-    i++;
-  }
-  return `${value.toFixed(value >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
-}
-
-function formatRelative(date: Date | undefined | null): string {
-  if (!date) {
-    return "—";
-  }
-  const now: Date = OneUptimeDate.getCurrentDate();
-  const diffSeconds: number = Math.max(
-    0,
-    Math.floor((now.getTime() - date.getTime()) / 1000),
-  );
-  if (diffSeconds < 60) {
-    return `${diffSeconds}s ago`;
-  }
-  const diffMinutes: number = Math.floor(diffSeconds / 60);
-  if (diffMinutes < 60) {
-    return `${diffMinutes}m ago`;
-  }
-  const diffHours: number = Math.floor(diffMinutes / 60);
-  if (diffHours < 24) {
-    return `${diffHours}h ago`;
-  }
-  const diffDays: number = Math.floor(diffHours / 24);
-  return `${diffDays}d ago`;
-}
 
 const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -148,8 +114,13 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
     }
 
     try {
+      /*
+       * Archived hosts are left out, as Infrastructure → Hosts leaves them out: archiving
+       * one there takes it off this list too (issue #11257).
+       */
       const baseQuery: Record<string, unknown> = {
         projectId: projectId,
+        isArchived: false,
       };
 
       if (statusFilter === "connected") {
@@ -224,11 +195,11 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
   const honeycombTiles: Array<HoneycombTile> = hosts.map(
     (host: Host): HoneycombTile => {
       const id: string = (host._id as string) || "";
-      const name: string = (host.name as string) || "Unnamed";
+      const name: string = (host.name as string) || getUnnamedText(translator);
       const status: string =
         (host.otelCollectorStatus as string) || "disconnected";
       const isConnected: boolean = status === "connected";
-      const osType: string = (host.osType as string) || "—";
+      const osType: string | undefined = host.osType as string;
       const osVersion: string = (host.osVersion as string) || "";
       const cpuCores: number | undefined = host.cpuCores as number | undefined;
       const totalMemory: number | undefined = host.totalMemoryBytes as
@@ -242,10 +213,12 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
           })
         : undefined;
 
-      const cpuMem: string =
-        cpuCores || totalMemory
-          ? `${cpuCores ? `${cpuCores}c` : "—"} / ${formatBytes(totalMemory || 0)}`
-          : "—";
+      // The cores and the memory, and when it was last seen, in the reader's words (#7519).
+      const cpuMem: string = formatHostCpuMemory(
+        cpuCores,
+        totalMemory,
+        translator,
+      );
 
       return {
         id: id || name,
@@ -257,12 +230,16 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
           details: [
             {
               label: "OS",
-              value: `${osType}${osVersion ? ` ${osVersion}` : ""}`,
+              // "Android Version 14 (...)" rather than "android Android Version 14 (...)" (#9804).
+              value: HostOperatingSystem.describe({ osType, osVersion }) || "",
             },
             { label: "CPU / Mem", value: cpuMem },
-            { label: "Last Seen", value: formatRelative(lastSeenAt) },
+            {
+              label: "Last Seen",
+              value: formatHostLastSeen(lastSeenAt, translator),
+            },
             /*
-             * formatRelative buckets to whole days, so "2d ago" covers a
+             * formatHostLastSeen buckets to whole days, so "2d ago" covers a
              * 24-hour spread. The tooltip is itself a hover surface and has
              * nowhere to hang a title, so the exact instant gets its own row.
              */
@@ -275,11 +252,11 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
 
   const rows: Array<ReactElement> = hosts.map((host: Host) => {
     const id: string = (host._id as string) || "";
-    const name: string = (host.name as string) || "Unnamed";
+    const name: string = (host.name as string) || getUnnamedText(translator);
     const status: string =
       (host.otelCollectorStatus as string) || "disconnected";
     const isConnected: boolean = status === "connected";
-    const osType: string = (host.osType as string) || "—";
+    const osType: string | undefined = host.osType as string;
     const osVersion: string = (host.osVersion as string) || "";
     const cpuCores: number | undefined = host.cpuCores as number | undefined;
     const totalMemory: number | undefined = host.totalMemoryBytes as
@@ -292,24 +269,28 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
       { modelId: new ObjectID(id) },
     );
 
-    const cpuMem: string =
-      cpuCores || totalMemory
-        ? `${cpuCores ? `${cpuCores}c` : "—"} / ${formatBytes(totalMemory || 0)}`
-        : "—";
+    const cpuMem: string = formatHostCpuMemory(
+      cpuCores,
+      totalMemory,
+      translator,
+    );
 
     return (
       <tr
         key={id}
         className="hover:bg-gray-50/50 transition-colors duration-100 group"
       >
-        <td className="px-3 py-2 text-xs text-gray-700 truncate">
+        <ResourceListNameCell
+          name={name}
+          className="px-3 py-2 text-xs text-gray-700 truncate"
+        >
           <AppLink
             to={route}
             className="hover:underline text-gray-700 group-hover:text-blue-600"
           >
             {name}
           </AppLink>
-        </td>
+        </ResourceListNameCell>
         <td className="px-3 py-2">
           <span
             className="inline-flex items-center gap-1.5 text-xs font-medium"
@@ -334,19 +315,26 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
             </span>
           </span>
         </td>
-        <td className="px-3 py-2 text-xs text-gray-500 truncate">
-          {osType}
-          {osVersion ? ` ${osVersion}` : ""}
-        </td>
-        <td className="px-3 py-2 text-xs text-gray-600 tabular-nums truncate">
-          {cpuMem}
-        </td>
+        <ResourceListNameCell
+          name={HostOperatingSystem.describe({ osType, osVersion })}
+          className="px-3 py-2 text-xs text-gray-500 truncate"
+        />
+        {/*
+         * Read the way its words are written: a cell that reads left to
+         * right ("— / 64.0 GB") on an Arabic or Persian board is cut at its
+         * own end, where it cut away the core count at its start.
+         */}
+        <DashboardWidgetLine
+          as="td"
+          text={cpuMem}
+          className="px-3 py-2 text-xs text-gray-600 tabular-nums truncate"
+        />
         {/* The column has no room for the instant; hover gives it up. */}
         <td
           className="px-3 py-2 text-xs text-gray-500 tabular-nums truncate"
           title={getDashboardDateTime(lastSeenAt).title}
         >
-          {formatRelative(lastSeenAt)}
+          {formatHostLastSeen(lastSeenAt, translator)}
         </td>
       </tr>
     );
@@ -355,7 +343,10 @@ const DashboardHostListComponentElement: FunctionComponent<ComponentProps> = (
   return (
     <DashboardResourceListBase
       title={args.title}
-      pluralLabel="hosts"
+      countLabel={{
+        one: "{{count}} host",
+        other: "{{count}} hosts",
+      }}
       columns={COLUMNS}
       count={hosts.length}
       isLoading={isLoading}

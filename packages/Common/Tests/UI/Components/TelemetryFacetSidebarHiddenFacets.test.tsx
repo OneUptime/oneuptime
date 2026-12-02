@@ -212,9 +212,9 @@ describe("TelemetryFacetSidebar hides empty resource facets", () => {
     }
     view.rerender(sidebarElement({ facetData: allEmpty }));
 
-    // One per catalog type (fifteen, Databases and Storage Arrays included).
+    // One per catalog type (sixteen, Databases and XCP-ng Pools included).
     const count: number = RESOURCE_FACET_CATALOG.length;
-    expect(count).toBe(15);
+    expect(count).toBe(16);
     expect(footer()).toHaveTextContent(`${count} empty filters hidden`);
   });
 
@@ -404,7 +404,7 @@ describe("TelemetryFacetSidebar hides empty resource facets", () => {
      * Nothing has been read yet (issue #4709): the loader stands alone, and
      * the selection shows as its chip above the list meanwhile.
      */
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("table-skeleton")).toBeInTheDocument();
     expect(sectionTitles()).toEqual([]);
 
     view.rerender(
@@ -422,7 +422,7 @@ describe("TelemetryFacetSidebar hides empty resource facets", () => {
   test("the first load ({}) shows the loader alone: no sections that say they are empty, no footer", () => {
     render(sidebarElement({ facetData: {}, isLoading: true }));
 
-    expect(screen.getByTestId("component-loader")).toBeInTheDocument();
+    expect(screen.getByTestId("table-skeleton")).toBeInTheDocument();
     expect(sectionTitles()).toEqual([]);
     expect(screen.queryByText("No values in this time range")).toBeNull();
     expect(footer()).toBeNull();

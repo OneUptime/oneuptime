@@ -128,6 +128,9 @@ jest.mock("../../../UI/Utils/Telemetry/UseTelemetryEntityNames", () => {
     default: () => {
       return new Map();
     },
+    useTelemetryEntityLookup: () => {
+      return { names: {}, notFound: new Set<string>() };
+    },
   };
 });
 
@@ -422,7 +425,7 @@ describe("the logs explorer counts its result set (#4202)", () => {
     const [modelType, query, requestOptions, countOptions] = countCalls()[0]!;
     expect(modelType).toBe(Log);
     expect(requestOptions).toBeUndefined();
-    expect(countOptions).toEqual({ exact: true });
+    expect(countOptions).toBeUndefined();
 
     // The very query the list was fetched with — not a rebuilt look-alike.
     expect(query).toEqual(lastListCall().query);
@@ -642,7 +645,7 @@ describe("live mode", () => {
     // The poll's window, not the one the filters were set with.
     expect(windowOf(countQuery(1))).toBe(liveWindow);
     expect(windowOf(countQuery(1))).not.toBe(PAST_HOUR_WINDOW);
-    expect(countCalls()[1]![3]).toEqual({ exact: true });
+    expect(countCalls()[1]![3]).toBeUndefined();
 
     // No "Counting logs…" flash on the beat: the last total stands in.
     expect(toolbarTotalText()).toBe("712,345 logs");

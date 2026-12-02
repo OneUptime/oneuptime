@@ -1,4 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  Translator,
+} from "../../../Types/Translator";
 import * as OverviewPresentation from "../../../../App/FeatureSet/Dashboard/src/Components/MessageQueue/MessageQueueOverviewPresentation";
 import {
   MESSAGE_QUEUE_DISCOVERY_CLOUD_METRIC_WINDOW_MINUTES,
@@ -7,7 +12,7 @@ import {
   MESSAGE_QUEUE_LIVE_WINDOW_MINUTES,
   MessageQueueLivenessStatus,
   formatMessageQueueCount,
-  formatMessageQueueDurationMs,
+  formatMessageQueueDurationMsInLanguage,
   formatMessageQueueErrorRate,
   formatMessageQueueMetricValue,
   getMessageQueueDocsRoute,
@@ -87,7 +92,7 @@ describe("liveness", () => {
       ["Never seen", "neutral"],
     ]);
     expect(getMessageQueueLivenessDescription()).toContain(
-      `${MESSAGE_QUEUE_LIVE_WINDOW_MINUTES} minutes`,
+      `${MESSAGE_QUEUE_LIVE_WINDOW_MINUTES}\u00A0minutes`,
     );
   });
 
@@ -104,7 +109,7 @@ describe("liveness", () => {
         MESSAGE_QUEUE_LATE_METRIC_MINUTES,
     );
     expect(getMessageQueueLivenessDescription()).toBe(
-      `Seen recently: in the last ${MESSAGE_QUEUE_LIVE_WINDOW_MINUTES} minutes, discovery found spans or broker metrics naming this queue. It runs every ${MESSAGE_QUEUE_DISCOVERY_INTERVAL_MINUTES} minutes over the last ${MESSAGE_QUEUE_DISCOVERY_WINDOW_MINUTES} minutes of telemetry, and over the last ${MESSAGE_QUEUE_DISCOVERY_CLOUD_METRIC_WINDOW_MINUTES} minutes of cloud monitoring metrics, which arrive late.`,
+      `Seen recently: in the last ${MESSAGE_QUEUE_LIVE_WINDOW_MINUTES}\u00A0minutes, discovery found spans or broker metrics naming this queue. It runs every ${MESSAGE_QUEUE_DISCOVERY_INTERVAL_MINUTES}\u00A0minutes over the last ${MESSAGE_QUEUE_DISCOVERY_WINDOW_MINUTES}\u00A0minutes of telemetry, and over the last ${MESSAGE_QUEUE_DISCOVERY_CLOUD_METRIC_WINDOW_MINUTES}\u00A0minutes of cloud monitoring metrics, which arrive late.`,
     );
     // It never claims the telemetry itself is that recent.
     expect(getMessageQueueLivenessDescription()).not.toContain(
@@ -170,10 +175,18 @@ describe("the numbers", () => {
     expect(formatMessageQueueCount(null)).toBe("—");
     expect(formatMessageQueueErrorRate(4)).toBe("4.0%");
     expect(formatMessageQueueErrorRate(null)).toBe("—");
-    expect(formatMessageQueueDurationMs(0.85)).toBe("850 µs");
-    expect(formatMessageQueueDurationMs(12.3)).toBe("12 ms");
-    expect(formatMessageQueueDurationMs(1250)).toBe("1.25 s");
-    expect(formatMessageQueueDurationMs(null)).toBe("—");
+    const english: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+    expect(formatMessageQueueDurationMsInLanguage(0.85, english)).toBe(
+      "850\u00A0µs",
+    );
+    expect(formatMessageQueueDurationMsInLanguage(12.3, english)).toBe(
+      "12\u00A0ms",
+    );
+    expect(formatMessageQueueDurationMsInLanguage(1250, english)).toBe(
+      "1.25\u00A0s",
+    );
+    expect(formatMessageQueueDurationMsInLanguage(null, english)).toBe("—");
   });
 
   test("a broker metric in its catalog unit: a gauge's level, a counter's rate", () => {
@@ -188,7 +201,7 @@ describe("the numbers", () => {
     ).toBe("2.5 messages/s");
     expect(
       formatMessageQueueMetricValue(90, { unit: "s", kind: "gauge" }),
-    ).toBe("1.5 min");
+    ).toBe("1.5\u00A0min");
     expect(
       formatMessageQueueMetricValue(null, { unit: "messages", kind: "gauge" }),
     ).toBe("—");

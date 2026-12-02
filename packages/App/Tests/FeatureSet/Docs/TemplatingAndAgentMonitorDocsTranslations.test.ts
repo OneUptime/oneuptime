@@ -26,8 +26,20 @@ import {
   tableShape,
   toLatinDigits,
 } from "./DocsTranslationChecks";
+import { pathWithArrows } from "./DocsPageShape";
+import {
+  defaultCriteriaNamesAsWritten,
+  defaultTitlesAsQuoted,
+  isQuotedIn,
+} from "./DocsDefaultTitles";
+import MonitorType from "Common/Types/Monitor/MonitorType";
 import { getAllIoTAlertTemplates } from "Common/Types/Monitor/IotAlertTemplates";
 import { getAllStorageArrayAlertTemplates } from "Common/Types/Monitor/StorageArrayAlertTemplates";
+import {
+  StorageArrayMetricCategory,
+  getAllStorageArrayMetricCategories,
+  getStorageArrayMetricCategoryLabel,
+} from "Common/Types/Monitor/StorageArrayMetricCatalog";
 import { getAllVMwareAlertTemplates } from "Common/Types/Monitor/VMwareAlertTemplates";
 import { describe, expect, it } from "@jest/globals";
 
@@ -60,7 +72,10 @@ import { describe, expect, it } from "@jest/globals";
  *   - Names every Dashboard shows in English (no locale key) stay English
  *     (SHOWN_IN_ENGLISH), and so do the labels of other products' consoles,
  *     vSphere's and Purity's (OTHER_CONSOLES), and names of products and
- *     versions (NAMES).
+ *     versions (NAMES). The criteria's check (Metric Value), anomaly
+ *     conditions and window aggregates gained keys in 31eadaee92e, worded
+ *     in every language in f155e8e0998: they are labels now, drawn like any
+ *     other.
  *
  * Bold words that are Dashboard labels only by coincidence are PROSE, with
  * why; the pages' own bold leads are PROSE_LEADS, which a translation words
@@ -102,19 +117,13 @@ const PAGE_NAMES: Array<string> = PAGES.map((entry: TranslatedPage): string => {
 
 const MONITOR_PAGES: Array<string> = [STORAGE, IOT, VMWARE, OPENSTACK];
 
-const ANOMALY_CONDITIONS: Array<string> = [
-  "Anomalously High",
-  "Anomalously Low",
-  "Anomalous",
-];
-
-// The window aggregates with no locale key; Average and Sum have one.
-const UNKEYED_AGGREGATES: Array<string> = [
-  "Maximum Value",
-  "Minimum Value",
-  "All Values",
-  "Any Value",
-];
+// The monitor type each monitor page creates, whose default criteria it names.
+const MONITOR_TYPES: Record<string, MonitorType> = {
+  [STORAGE]: MonitorType.StorageArray,
+  [IOT]: MonitorType.IoTDevice,
+  [VMWARE]: MonitorType.VMware,
+  [OPENSTACK]: MonitorType.OpenStack,
+};
 
 // The If No Data options with no locale key; Trigger has one.
 const UNKEYED_NO_DATA: Array<string> = ["Ignore", "Treat As Zero"];
@@ -126,25 +135,24 @@ const FORM_NAMES: Array<string> = [
   "Past 365 Days",
 ];
 
-const CRITERIA_NAMES: Array<string> = [
-  ...UNKEYED_AGGREGATES,
-  ...ANOMALY_CONDITIONS,
-  ...UNKEYED_NO_DATA,
-];
-
 /*
  * Bold names every language's Dashboard shows in English, because its
  * locale has no key for them, by page.
  */
 const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
   // A template's name, as the template picker shows it.
-  [STORAGE]: [...FORM_NAMES, "Array Stopped Reporting", ...CRITERIA_NAMES],
+  [STORAGE]: [
+    ...FORM_NAMES,
+    "Array Stopped Reporting",
+    // PowerMax's, named in a troubleshooting note (#11004).
+    "Performance Collection Off",
+    ...UNKEYED_NO_DATA,
+  ],
   [IOT]: [
     ...FORM_NAMES,
-    // A template's name, and the one check the criteria offer.
+    // A template's name.
     "Device Offline",
-    "Metric Value",
-    ...CRITERIA_NAMES,
+    ...UNKEYED_NO_DATA,
   ],
   /*
    * Templates' names, as the template picker shows them: the one every new
@@ -155,7 +163,9 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     ...FORM_NAMES,
     "vCenter Stopped Reporting",
     "Datacenter Hosts Not Responding",
-    ...CRITERIA_NAMES,
+    // The warning on memory left in host swap, beside swapping now (#11468).
+    "VM Swapped Memory High",
+    ...UNKEYED_NO_DATA,
   ],
   /*
    * Templates' names, as the template picker shows them (OpenStackAlertTemplates
@@ -171,7 +181,7 @@ const SHOWN_IN_ENGLISH: Record<string, Array<string>> = {
     "Compute Service Down",
     "Project Quota Nearly Reached",
     "Identity API Down",
-    ...CRITERIA_NAMES,
+    ...UNKEYED_NO_DATA,
   ],
 };
 
@@ -273,6 +283,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
   ],
   [STORAGE]: [
     "Install the Storage Array Agent",
+    // A PowerMax or HPE array is connected through its probe integration instead (#11004, #11867).
+    "For a Dell PowerMax, HPE 3PAR / Primera / Alletra or HPE Alletra 6000 / Nimble",
     "Check the array is registered.",
     "one",
     "`dimension`",
@@ -320,7 +332,9 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "A datastore is filling up:",
     "A cluster lost a host:",
     "Fewer VMs run than expected:",
-    "A VM is being host-swapped:",
+    "A VM holds a lot of memory in host swap:",
+    // What the swapping templates read since #11468.
+    "The swapping templates read the swap-out rate",
   ],
   [OPENSTACK]: [
     "Collect the cloud's metrics",
@@ -472,12 +486,14 @@ function drawnPathSegment(
   return drawnActionLabel(language, segment);
 }
 
+// A menu path as a page in a language writes it, its arrows pointing on.
 function drawnPath(language: string, segments: Array<string>): string {
-  return segments
-    .map((_segment: string, index: number): string => {
+  return pathWithArrows(
+    segments.map((_segment: string, index: number): string => {
       return drawnPathSegment(language, segments, index);
-    })
-    .join(PATH_SEPARATOR);
+    }),
+    language,
+  );
 }
 
 // A sensitivity option's name as that language's Dashboard starts it.
@@ -1033,23 +1049,37 @@ describe.each(LANGUAGES)("%s", (language: string) => {
       expect(missing).toEqual([]);
     });
 
-    it("quotes the default criteria and their incident exactly as a new monitor creates them", () => {
-      if (!MONITOR_PAGES.includes(entry.page)) {
+    /*
+     * A new monitor's criteria and incident are written with the reader's
+     * translator, so the page names them in this language's words, with
+     * the monitor's name as an italic placeholder (DocsDefaultTitles,
+     * #8526): "Prüfen, ob _Monitorname_ offline ist", „_Monitorname_ ist
+     * offline“.
+     */
+    it("names the default criteria and quotes their incident as a new monitor in this language creates them", () => {
+      const monitorType: MonitorType | undefined = MONITOR_TYPES[entry.page];
+
+      if (!monitorType) {
         return;
       }
 
       const translated: string = readPage(language, entry.page);
 
-      for (const text of [
-        "Check if _monitor name_ is offline",
-        "Check if _monitor name_ is online",
-        "_monitor name_ is offline",
-      ]) {
-        expect({ text, quoted: translated.includes(text) }).toEqual({
-          text,
+      for (const name of defaultCriteriaNamesAsWritten(monitorType, language)) {
+        expect({ name, named: translated.includes(name) }).toEqual({
+          name,
+          named: true,
+        });
+      }
+
+      for (const title of defaultTitlesAsQuoted(monitorType, language)) {
+        expect({ title, quoted: isQuotedIn(translated, title) }).toEqual({
+          title,
           quoted: true,
         });
       }
+
+      expect(translated).not.toContain("_monitor name_");
     });
 
     it("lists every template under the name the picker shows, with its numbers, severity and category as drawn", () => {
@@ -1135,6 +1165,37 @@ describe.each(LANGUAGES)("%s", (language: string) => {
     }
 
     expect(getAllStorageArrayAlertTemplates().length).toBeGreaterThan(0);
+  });
+
+  /*
+   * The page lists the catalog the monitor form offers under one heading
+   * per group of its Custom Metric picker, in the picker's order. The
+   * picker heads its groups in the reader's words since the catalog's
+   * categories are keys (#8653), so each heading says it as the picker does.
+   */
+  it("heads each table of the storage array's metrics as the Custom Metric picker heads its group", () => {
+    const english: Array<DocsHeading> = sections(englishPage(STORAGE));
+    const translated: Array<DocsHeading> = sections(
+      readPage(language, STORAGE),
+    );
+    const start: number = english.findIndex((heading: DocsHeading): boolean => {
+      return heading.level === 2 && heading.text === "Collected Metrics";
+    });
+
+    expect(start).toBeGreaterThan(-1);
+    expect(translated.length).toBe(english.length);
+
+    getAllStorageArrayMetricCategories().forEach(
+      (category: StorageArrayMetricCategory, index: number) => {
+        const label: string = getStorageArrayMetricCategoryLabel(category);
+
+        expect(english[start + 1 + index]?.text).toBe(label);
+        expect({
+          category,
+          heading: translated[start + 1 + index]?.text,
+        }).toEqual({ category, heading: drawnActionLabel(language, label) });
+      },
+    );
   });
 
   describe("links into these pages from other pages", () => {

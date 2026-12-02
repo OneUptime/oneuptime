@@ -1,5 +1,6 @@
 import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
+import Project from "../../../Models/DatabaseModels/Project";
 import AlertEpisodeStateTimelineService from "../../../Server/Services/AlertEpisodeStateTimelineService";
 import AlertMeasurementService from "../../../Server/Services/AlertMeasurementService";
 import AlertOnCallRuleService from "../../../Server/Services/AlertOnCallRuleService";
@@ -14,6 +15,7 @@ import IncidentStateTimelineService from "../../../Server/Services/IncidentState
 import MonitorStatusTimelineService from "../../../Server/Services/MonitorStatusTimelineService";
 import MutableMetricService from "../../../Server/Services/MutableMetricService";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
+import ProjectService from "../../../Server/Services/ProjectService";
 import ScheduledMaintenanceMeasurementService from "../../../Server/Services/ScheduledMaintenanceMeasurementService";
 import ScheduledMaintenanceService from "../../../Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateTimelineService from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
@@ -379,6 +381,16 @@ describe("OnCallDutyPolicyService: a policy's workspace channels are archived by
       .mockResolvedValue(undefined as never);
   }
 
+  function stubProjectSwitchOff(): jest.SpyInstance {
+    const project: Project = new Project();
+    project._id = PROJECT_ID.toString();
+    project.requireOnCallPolicyWhenDeclaringIncident = false;
+
+    return jest
+      .spyOn(ProjectService, "findOneById")
+      .mockResolvedValue(project as never);
+  }
+
   it("archives the channels of the one policy the delete names by its id, and holds the delete to it", async () => {
     const policy: DatabaseBaseModel = rowOf(service, ROW_A, {});
 
@@ -386,6 +398,7 @@ describe("OnCallDutyPolicyService: a policy's workspace channels are archived by
       return [policy];
     });
     stubReads(service, [policy]);
+    stubProjectSwitchOff();
     const archive: jest.SpyInstance = stubArchive();
 
     const deleteBy: DeleteBy<DatabaseBaseModel> = deleteOf(
@@ -440,7 +453,7 @@ describe("OnCallDutyPolicyService: a policy's workspace channels are archived by
     ["OneUptime's cleanup of a project's policies", { isRoot: true }],
     ["a teammate's delete of several policies", TEAMMATE],
   ])(
-    "archives nothing for %s, which names no single policy, and leaves it as it is",
+    "archives nothing for %s, which names no single policy, and holds the delete to the policies checked",
     async (_name: string, props: JSONObject) => {
       const pool: Array<DatabaseBaseModel> = [
         rowOf(service, ROW_A, {}),
@@ -450,7 +463,8 @@ describe("OnCallDutyPolicyService: a policy's workspace channels are archived by
       stubRowsCallerMayDelete(service, () => {
         return pool;
       });
-      const findBy: jest.SpyInstance = stubReads(service, pool);
+      stubReads(service, pool);
+      stubProjectSwitchOff();
       const archive: jest.SpyInstance = stubArchive();
 
       const deleteBy: DeleteBy<DatabaseBaseModel> = deleteOf(
@@ -460,12 +474,35 @@ describe("OnCallDutyPolicyService: a policy's workspace channels are archived by
 
       await runHook(service, deleteBy);
 
-      expect(findBy).not.toHaveBeenCalled();
       expect(archive).not.toHaveBeenCalled();
-      expect(deleteBy.query).toEqual({ projectId: PROJECT_ID });
-      expect(deleteBy.limit).toBe(100);
+      expect(idsDeleted(deleteBy)).toEqual([ROW_A, ROW_B]);
     },
   );
+
+  it("holds a teammate's delete of several policies only to the policies the caller may delete", async () => {
+    const reachable: DatabaseBaseModel = rowOf(service, ROW_A, {});
+    const pool: Array<DatabaseBaseModel> = [
+      reachable,
+      rowOf(service, ROW_B, {}),
+    ];
+
+    stubRowsCallerMayDelete(service, () => {
+      return [reachable];
+    });
+    stubReads(service, pool);
+    stubProjectSwitchOff();
+    const archive: jest.SpyInstance = stubArchive();
+
+    const deleteBy: DeleteBy<DatabaseBaseModel> = deleteOf(
+      { projectId: PROJECT_ID },
+      TEAMMATE,
+    );
+
+    await runHook(service, deleteBy);
+
+    expect(archive).not.toHaveBeenCalled();
+    expect(idsDeleted(deleteBy)).toEqual([ROW_A]);
+  });
 });
 
 describe("success hooks act on the rows the delete removed, of those its hook read", () => {

@@ -6,6 +6,8 @@ import "../../../Server/API/AutoRemediationAPI";
 import CodeFixRunAPI from "../../../Server/API/CodeFixRunAPI";
 import CommonAPI from "../../../Server/API/CommonAPI";
 import UserMiddleware from "../../../Server/Middleware/UserAuthorization";
+import AutoRemediationRoundRateLimit from "../../../Server/Middleware/AutoRemediationRoundRateLimit";
+import ServerProductRoutes from "../../../Server/Utils/ServerProducts/ServerProductRoutes";
 import AIInsightService from "../../../Server/Services/AIInsightService";
 import AIRunEventService from "../../../Server/Services/AIRunEventService";
 import AIRunService from "../../../Server/Services/AIRunService";
@@ -15,6 +17,7 @@ import IncidentService from "../../../Server/Services/IncidentService";
 import LlmLogService from "../../../Server/Services/LlmLogService";
 import ProjectService from "../../../Server/Services/ProjectService";
 import RunbookRuleEngineService from "../../../Server/Services/RunbookRuleEngineService";
+import RunbookService from "../../../Server/Services/RunbookService";
 import ServiceService from "../../../Server/Services/ServiceService";
 import SpanService from "../../../Server/Services/SpanService";
 import CodeFixReadiness from "../../../Server/Utils/AI/CodeFix/CodeFixReadiness";
@@ -131,6 +134,7 @@ type SideEffect =
   | "suggestionTransition"
   | "commandPlanExecution"
   | "runbookStart"
+  | "runbookCreate"
   | "projectRead"
   | "llmLogsRead"
   | "readinessRead";
@@ -167,6 +171,14 @@ const AI_INVESTIGATION_ROUTES: Array<HumanOnlyRoute> = [
   // Investigate now, while an investigation rule waits (issue #5074).
   {
     uri: "/ai-investigation/investigate-now",
+    params: {},
+    body: { subjectType: "incident", subjectId: SUBJECT_ID.toString() },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "incidentRead",
+  },
+  // Try again, after an investigation did not finish (issue #6438).
+  {
+    uri: "/ai-investigation/try-again",
     params: {},
     body: { subjectType: "incident", subjectId: SUBJECT_ID.toString() },
     notAUserMessage: USER_SESSION_REQUIRED,
@@ -321,6 +333,14 @@ const AI_INSIGHT_ROUTES: Array<HumanOnlyRoute> = [
     notAUserMessage: USER_SESSION_REQUIRED,
     firstRead: "insightRead",
   },
+  // Try again, after a triage did not finish (issue #6438).
+  {
+    uri: "/ai-insight/triage-try-again",
+    params: {},
+    body: { insightId: INSIGHT_ID.toString() },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "insightRead",
+  },
   {
     uri: "/ai-insight/highlights",
     params: {},
@@ -359,6 +379,68 @@ const AUTO_REMEDIATION_ROUTES: Array<HumanOnlyRoute> = [
     body: { incidentId: SUBJECT_ID.toString() },
     notAUserMessage: USER_SESSION_REQUIRED,
     firstRead: "incidentRead",
+  },
+  /*
+   * A round of an AI fix (RemediationRound, #6436 and #6487): what it did,
+   * and Try again for one that did not finish. Each reads the fix under
+   * the person's own props first.
+   */
+  {
+    uri: "/auto-remediation/round",
+    params: {},
+    body: { suggestionId: SUGGESTION_ID.toString() },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "suggestionRead",
+  },
+  {
+    uri: "/auto-remediation/round-try-again",
+    params: {},
+    body: { suggestionId: SUGGESTION_ID.toString() },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "suggestionRead",
+  },
+  /*
+   * A fix that lasts (DeclaredCodeChanges, #6186): the repositories that
+   * may hold a declared resource's code, the pull request asked for in the
+   * one a person picks - a Code task, so OneUptime AI - and where each
+   * step's stands. Each reads the fix under the person's own props first.
+   */
+  {
+    uri: "/auto-remediation/declared-code-owner",
+    params: {},
+    body: { suggestionId: SUGGESTION_ID.toString(), sequence: 1 },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "suggestionRead",
+  },
+  {
+    uri: "/auto-remediation/declared-code-change",
+    params: {},
+    body: {
+      suggestionId: SUGGESTION_ID.toString(),
+      sequence: 1,
+      codeRepositoryId: "0193c0de-2222-4aaa-8bbb-000000000102",
+    },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "suggestionRead",
+  },
+  {
+    uri: "/auto-remediation/declared-code-changes",
+    params: {},
+    body: { suggestionId: SUGGESTION_ID.toString() },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "suggestionRead",
+  },
+  /*
+   * Save a verified fix as a runbook (VerifiedFixRunbookSave, #6801): the
+   * fix is read under the person's own props first, and the runbook is
+   * created with their permissions.
+   */
+  {
+    uri: "/auto-remediation/save-as-runbook",
+    params: {},
+    body: { suggestionId: SUGGESTION_ID.toString() },
+    notAUserMessage: USER_SESSION_REQUIRED,
+    firstRead: "suggestionRead",
   },
 ];
 
@@ -565,6 +647,9 @@ function stubSideEffects(): Record<SideEffect, jest.SpyInstance> {
     runbookStart: jest
       .spyOn(RunbookRuleEngineService, "startRunbookFor")
       .mockResolvedValue(undefined as never),
+    runbookCreate: jest
+      .spyOn(RunbookService, "create")
+      .mockResolvedValue(undefined as never),
     projectRead: jest
       .spyOn(ProjectService, "findOneById")
       .mockResolvedValue(null),
@@ -652,10 +737,53 @@ describe.each(ALL_ROUTES)(
      * getUserMiddleware is a context loader, not a gate, which is why the
      * handler has to answer the anonymous caller itself.
      */
-    test("is mounted behind getUserMiddleware, so an anonymous request reaches the handler", () => {
-      expect(mockRouter.match("post", route.uri).middlewares).toEqual([
-        UserMiddleware.getUserMiddleware,
-      ]);
+    /*
+     * Beside it stand only the refusals while a product the route acts on
+     * is switched off on the server (ServerProductRoutes, #7479, #9489),
+     * which hand an anonymous request on while the product is on, and the
+     * limits of an AI fix's round and of Try again
+     * (AutoRemediationRoundRateLimit, #6525), which count a signed-in
+     * person and hand a request that names nobody on uncounted.
+     */
+    test("is mounted behind getUserMiddleware, so an anonymous request reaches the handler", async () => {
+      const middlewares: Array<unknown> = mockRouter.match(
+        "post",
+        route.uri,
+      ).middlewares;
+
+      expect(middlewares[0]).toBe(UserMiddleware.getUserMiddleware);
+      expect(
+        middlewares.slice(1).filter((middleware: unknown): boolean => {
+          return (
+            !ServerProductRoutes.isRefusal(middleware) &&
+            AutoRemediationRoundRateLimit.bucketOf(middleware) === undefined
+          );
+        }),
+      ).toEqual([]);
+
+      for (const middleware of middlewares.slice(1)) {
+        if (AutoRemediationRoundRateLimit.bucketOf(middleware) === undefined) {
+          continue;
+        }
+
+        const next: jest.Mock = jest.fn();
+
+        await (
+          middleware as (
+            req: ExpressRequest,
+            res: ExpressResponse,
+            next: NextFunction,
+          ) => Promise<void>
+        )(
+          { params: {}, query: {}, body: route.body, headers: {} } as never,
+          {} as ExpressResponse,
+          next as unknown as NextFunction,
+        );
+
+        // Handed on, with nothing counted: the handler answers 401.
+        expect(next.mock.calls).toEqual([[]]);
+        expect(Response.sendErrorResponse).not.toHaveBeenCalled();
+      }
     });
 
     test("answers a caller with no credentials (only a tenantid header) with 401, not 422", async () => {

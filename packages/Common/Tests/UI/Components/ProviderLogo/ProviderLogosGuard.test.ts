@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#cards-and-the-look-of-a-page
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -91,10 +92,11 @@ const LOADER: string = path.join(
 
 /*
  * The files that draw a mark they always show, and so import its shapes
- * directly: the icon set's brand glyphs and the code hosts' marks.
+ * directly: the icon set's brand glyphs (Icon draws them from
+ * IconBrandMarks) and the code hosts' marks.
  */
 const MARK_IMPORTERS: ReadonlyArray<string> = [
-  path.join(PACKAGES, "Common", "UI", "Components", "Icon", "Icon.tsx"),
+  path.join(PACKAGES, "Common", "UI", "Components", "Icon", "IconBrandMarks.ts"),
   path.join(
     PACKAGES,
     "App",
@@ -236,6 +238,10 @@ const SVG_DATA_URLS_KEPT: ReadonlyArray<KeptOnPurpose> = [
   {
     file: "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayFrameCapture.ts",
     why: "a replayed page's own SVG images, drawn as the recorded page drew them",
+  },
+  {
+    file: "packages/Common/UI/Components/QR/QRCodeImage.ts",
+    why: "a QR code a camera reads (two-factor setup, Telegram's verification): a picture of data, not an icon, sharp at any size as an SVG (#6638)",
   },
 ];
 
@@ -641,7 +647,7 @@ describe("no logo is fetched from another address", () => {
     // A script of OneUptime's own is not a picture.
     expect(
       isRemotePicture(
-        "https://raw.githubusercontent.com/OneUptime/oneuptime/master/agents/x.sh",
+        "https://raw.githubusercontent.com/OneUptime/oneuptime/main/agents/x.sh",
       ),
     ).toBe(false);
     // An example domain's placeholder loads nothing.

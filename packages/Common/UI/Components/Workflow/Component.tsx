@@ -1,13 +1,18 @@
 import Icon, { ThickProp } from "../Icon/Icon";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import ProviderLogoImage from "../ProviderLogo/ProviderLogoImage";
 import Tooltip from "../Tooltip/Tooltip";
 import { summarizeCondition } from "./Condition/ConditionModel";
 import {
   WorkflowLintTone,
+  WorkflowNodeExecutionOverlay,
+  WorkflowNodeExecutionStatus,
   WorkflowNodeIssuePresentation,
   WorkflowNodeRenderData,
   getWorkflowNodeIssuePresentation,
 } from "./GraphLintSummary";
+import { formatStepDuration } from "./StepTraceViewer";
 import { describeReference } from "./ValuePicker/ReferenceDescription";
 import { summarizePageStep } from "./OnCall/PageStepSummary";
 import { OutputLayout, getOutputLayout } from "./PortLayout";
@@ -24,7 +29,10 @@ import {
   Port,
 } from "../../../Types/Workflow/Component";
 import ComponentID from "../../../Types/Workflow/ComponentID";
-import { getComponentOutPorts } from "../../../Types/Workflow/ComponentOutPorts";
+import {
+  getComponentOutPorts,
+  isOutPortFromSettings,
+} from "../../../Types/Workflow/ComponentOutPorts";
 import React, {
   FunctionComponent,
   useContext,
@@ -407,6 +415,15 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     props.data.metadata.componentType,
   );
 
+  /*
+   * A card hears no click or key of its own. react-flow draws each step in a
+   * focusable button (role="button", tabIndex 0) around this card: a click on
+   * it, or Enter or Space while the keyboard is on it, opens the step's
+   * settings - or, on the trigger placeholder, the trigger picker - through
+   * the canvas (Workflow's onNodeClick, onCanvasKeyDown and onCanvasKeyUp,
+   * #9223).
+   */
+
   // Placeholder node
   if (props.data.nodeType === NodeType.PlaceholderNode) {
     /*
@@ -444,11 +461,6 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
           gap: "0.75rem",
           transition: "all 0.2s ease",
           minHeight: "7rem",
-        }}
-        onClick={() => {
-          if (props.data.onClick && !isViewOnly) {
-            props.data.onClick(props.data);
-          }
         }}
       >
         <div
@@ -513,6 +525,50 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     !props.data.isPreview && issues.badgeTone !== WorkflowLintTone.Clean;
 
   const stepSummary: string | null = getStepSummary(props.data);
+  const executionOverlay: WorkflowNodeExecutionOverlay | undefined = !props.data
+    .isPreview
+    ? props.data.executionOverlay
+    : undefined;
+
+  const executionPillTone: PillTone | undefined = executionOverlay
+    ? executionOverlay.status === WorkflowNodeExecutionStatus.Failed
+      ? PillTone.Danger
+      : executionOverlay.status === WorkflowNodeExecutionStatus.Simulated
+        ? PillTone.Info
+        : executionOverlay.status === WorkflowNodeExecutionStatus.Passed
+          ? PillTone.Success
+          : PillTone.Neutral
+    : undefined;
+
+  const executionStatusLabel: string = executionOverlay
+    ? executionOverlay.status === WorkflowNodeExecutionStatus.Failed
+      ? translationKey("Failed")
+      : executionOverlay.status === WorkflowNodeExecutionStatus.Simulated
+        ? translationKey("Simulated")
+        : executionOverlay.status === WorkflowNodeExecutionStatus.Passed
+          ? translationKey("Passed")
+          : translationKey("Skipped")
+    : "";
+
+  const executionDurationText: string =
+    executionOverlay && typeof executionOverlay.durationInMs === "number"
+      ? formatStepDuration(executionOverlay.durationInMs, translator)
+      : "";
+
+  /*
+   * The step's name and what it does in the reader's language, where the
+   * step catalogue has their words - as the component picker writes them
+   * (PickerItems) and the step's settings title them - so a step reads the
+   * same on the canvas as where it was picked. The card showed the
+   * catalogue's English on every page. Words a language has not translated
+   * yet stay the catalogue's English.
+   */
+  const stepTitle: string =
+    translator.translateText(props.data.metadata.title) ||
+    props.data.metadata.title;
+  const stepDescription: string =
+    translator.translateText(props.data.metadata.description) ||
+    props.data.metadata.description;
 
   return (
     <div
@@ -547,11 +603,6 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         transition: "all 0.2s ease",
         transform: isHovering ? "translateY(-1px)" : "none",
         position: "relative",
-      }}
-      onClick={() => {
-        if (props.data.onClick) {
-          props.data.onClick(props.data);
-        }
       }}
     >
       {/* In Ports (top handles) */}
@@ -696,16 +747,13 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
         */}
         <span
           data-testid="workflow-node-title"
-          title={props.data.metadata.title}
+          title={stepTitle}
           /*
            * Read the way most of its words are written, as the description
            * below is: the card itself is laid out as the canvas is, left to
            * right, in every language.
            */
-          dir={
-            getTextReadingDirectionByMostLetters(props.data.metadata.title) ||
-            undefined
-          }
+          dir={getTextReadingDirectionByMostLetters(stepTitle) || undefined}
           style={{
             color: colors.headerText,
             fontSize: "0.8125rem",
@@ -720,7 +768,7 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             WebkitBoxOrient: "vertical",
           }}
         >
-          {props.data.metadata.title}
+          {stepTitle}
         </span>
       </div>
 
@@ -775,7 +823,7 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
            */
           dir={
             getTextReadingDirectionByMostLetters(
-              stepSummary || props.data.metadata.description,
+              stepSummary || stepDescription,
             ) || undefined
           }
           style={{
@@ -789,7 +837,7 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             overflow: "hidden",
           }}
         >
-          {stepSummary || props.data.metadata.description}
+          {stepSummary || stepDescription}
         </p>
 
         {/*
@@ -835,6 +883,31 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
               </span>
             </div>
           </Tooltip>
+        )}
+
+        {/* Canvas Execution Overlay: pass / simulated / failed / skipped badge & duration */}
+        {executionOverlay && executionPillTone && (
+          <div
+            className="mt-2 flex flex-wrap items-center gap-1.5"
+            data-testid="workflow-node-execution-overlay"
+            data-execution-status={executionOverlay.status}
+          >
+            <Pill
+              tone={executionPillTone}
+              text={executionStatusLabel}
+              size={PillSize.Small}
+              tooltip={executionOverlay.errorMessage}
+              isTooltipUserContent={Boolean(executionOverlay.errorMessage)}
+            />
+            {executionDurationText && (
+              <span
+                className="text-xs tabular-nums text-gray-500"
+                data-testid="workflow-node-execution-duration"
+              >
+                {executionDurationText}
+              </span>
+            )}
+          </div>
         )}
       </div>
 
@@ -882,7 +955,17 @@ const Node: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
                         fontWeight: 500,
                       }}
                     >
-                      {port.title}
+                      {/*
+                       * The step's own outputs - Success, Error, Yes, No -
+                       * in the reader's words; a Switch / Case's cases are
+                       * named in the person's own, as written.
+                       */}
+                      {isOutPortFromSettings({
+                        metadata: props.data.metadata,
+                        portId: port.id,
+                      })
+                        ? port.title
+                        : translator.translateText(port.title) || port.title}
                     </span>
                   </Tooltip>
                 </div>

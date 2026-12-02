@@ -1,6 +1,9 @@
 # Statussidans varumärke och domäner
 
-Din statussida är den enda skärmen i OneUptime som dina kunder tittar på, så den bör se ut som din egen och ligga på din egen domän, som `status.yourcompany.com`. Den här sidan går igenom sidan **Varumärke** kort för kort och lägger sedan statussidan på din domän: lägg till domänen, lägg till en DNS-post, så följer det kostnadsfria SSL-certifikatet av sig självt.
+Din statussida är den enda skärmen i OneUptime som dina kunder tittar på, så den bör se ut som din egen och ligga på din egen domän, som `status.yourcompany.com`. Den här sidan går igenom sidan **Varumärke** kort för kort och lägger sedan statussidan på din domän: lägg till domänen, lägg till dess DNS-poster, så följer det kostnadsfria SSL-certifikatet av sig självt.
+
+> [!TIP]
+> Ny här? Följ guiden först: [Publicera en statussida](/docs/guides/status-page).
 
 :::cards
 - [Sidan Varumärke](#sidan-varumärke): Logotyp, tema, titel, favicon, länkar, sidfot, färger och språk.
@@ -15,30 +18,32 @@ Din statussida är den enda skärmen i OneUptime som dina kunder tittar på, så
 
 | Sida | Vad du anger där |
 | ---- | ------------------ |
-| **Varumärke** | Logotyp och omslagsbild, temat (ljust, mörkt eller som varje besökares enhet är inställd), sidtitel och sidbeskrivning, favicon, sidhuvudslänkar, beskrivningen av översiktssidan, upphovsrättsraden och sidfotslänkar. Hopfällt under **Fler inställningar**: historikdiagrammets färger, språk och indexering i sökmotorer. |
+| **Varumärke** | Logotyp och omslagsbild, temat (ljust, mörkt eller som varje besökares enhet är inställd), sidhuvudslänkar, introduktionstexten, upphovsrättsraden och sidfotslänkar. Hopfällt under **Fler inställningar**: sidtiteln och sökmotorbeskrivningen, faviconen, historikdiagrammets färger, språk och indexering i sökmotorer. |
 | **Anpassade domäner** | Din egen domän, dess DNS-post och dess kostnadsfria SSL-certifikat. |
 | **HTML, CSS och JavaScript** | Sidhuvud-HTML, sidfots-HTML, anpassad CSS, anpassad JavaScript. |
 
-Tre saker som liknar varumärke finns i stället under **Statussidor → din sida → Avancerad → Avancerade inställningar** (`{id}/settings`), eftersom de avgör vad sidan visar och inte hur den ser ut: den totala upptidsprocenten, vilka monitorstatusar som räknas mot upptiden och raden "Powered by OneUptime". De två första är rader på kortet **Vad din statussida visar** där, och raden har ett eget kort direkt under, hopfällt under **Fler inställningar**.
+Tre saker som liknar varumärke finns i stället under **Statussidor → din sida → Avancerad → Inställningar** (`{id}/settings`), eftersom de avgör vad sidan visar och inte hur den ser ut: den totala upptidsprocenten, vilka monitorstatusar som räknas mot upptiden och raden "Powered by OneUptime". De två första är rader på kortet **Vad din statussida visar** där, och raden har ett eget kort direkt under, hopfällt under **Fler inställningar**.
 
 Varumärket var tidigare uppdelat på separata skärmar för **Grundläggande varumärke**, **Sidhuvud**, **Sidfot**, **Översiktssida** och **Språk**. Deras gamla adresser (`{id}/header-style`, `{id}/footer-style`, `{id}/overview-page-branding` och `{id}/languages`) öppnar nu sidan **Varumärke**, så gamla bokmärken och länkar fungerar fortfarande.
 
 ## Sidan Varumärke
 
-**Statussidor → din sida → Varumärke → Varumärke** (`{id}/branding`). Varje kort sparas för sig. Efter logotypen, temat, titeln och faviconen följer korten din statussida uppifrån och ned: sidhuvudets länkar, texten högst upp i översikten och sedan sidfoten. Det som få ändrar ligger hopfällt under **Fler inställningar** längst ned.
+**Statussidor → din sida → Varumärke → Varumärke** (`{id}/branding`). Varje kort sparas för sig. Efter logotypen och temat följer korten din statussida uppifrån och ned: sidhuvudets länkar, introduktionstexten högst upp i översikten och sedan sidfoten. Det som få ändrar ligger hopfällt under **Fler inställningar** längst ned: titeln och sökmotorbeskrivningen, faviconen, historikdiagrammets färger, språken och indexering i sökmotorer.
 
 ### Logotyp och omslagsbild
 
-Det första kortet, **Logotyp och omslagsbild**, har knappen **Edit Images**, som öppnar två steg:
+Det första kortet, **Logotyp och omslagsbild**, har knappen **Redigera bilder**, som öppnar två steg:
 
 | Steg | Fält |
 | ---- | ------ |
-| **Logotyp** | Uppladdningen av logotypen (platshållare `Upload logo`), **Logotyp för mörkt tema** (platshållare `Upload logo for the dark theme`), en valfri logotyp gjord för en mörk bakgrund, och **Logo Alt Text** (platshållare `Logo of My Company`). Lämna alt-texten tom så används statussidans titel i stället. |
-| **Omslagsbild** | **Omslag**, en uppladdning (platshållare `Upload cover image`) för den breda bannern bakom sidhuvudet, och **Cover Image Alt Text**. Lämna alt-texten tom om omslaget bara är dekoration. |
+| **Logotyp** | Uppladdningen av logotypen (platshållare `Upload logo`), **Logotyp för mörkt tema** (platshållare `Upload logo for the dark theme`), en valfri logotyp gjord för en mörk bakgrund, och **Alternativ text för logotyp** (platshållare `Logo of My Company`). Lämna alt-texten tom så används statussidans titel i stället. |
+| **Omslagsbild** | **Omslag**, en uppladdning (platshållare `Upload cover image`) för den breda bannern bakom sidhuvudet, och **Alternativ text för omslagsbild**. Lämna alt-texten tom om omslaget bara är dekoration. |
 
 Logotypen, logotypen för mörkt tema, omslagsbilden och faviconen är filer som har laddats upp i statussidans eget projekt, och det kontrolleras varje gång någon av dem sparas, från instrumentpanelen, API:et, Terraform eller ett arbetsflöde. En fil som har laddats upp i ett annat projekt avvisas med samma ord som en fil som inte längre finns får: "The logo's file could not be found. Upload the logo again.", "The dark theme logo's file could not be found. Upload the dark theme logo again.", "The cover image's file could not be found. Upload the cover image again." eller "The favicon's file could not be found. Upload the favicon again." Att ladda upp bilden igen från sidan löser det.
 
 Din statussida visar bara bilder från sitt eget projekt; en bild som den inte kan visa utelämnas, som om sidan inte hade någon. Instrumentpanelen, API:et och Terraform läser sidans bilder på samma sätt: en bild från ett annat projekt kommer tillbaka som ingen bild alls. E-postmeddelandena som sidan skickar (till prenumeranter, och till privata användare om deras inloggning) visar dess logotyp på samma sätt: en logotyp som sidan inte kan visa utelämnas även från dem i stället för att visas som en trasig bild.
+
+De meddelandena har logotypen inuti sig, så den visas även där ett e-postprogram inte hämtar några bilder från internet eller inte når OneUptime: en PNG-, JPEG-, GIF-, WebP- eller SVG-logotyp följer med som en bild i storlek med meddelandets sidhuvud. En SVG-logotyp vars ord är text och inte former visas i stället från sin adress, eftersom servern inte har något typsnitt att rita orden med: gör om texten till konturer i ditt designverktyg, eller ladda upp en PNG.
 
 ### Tema
 
@@ -60,33 +65,45 @@ Temat finns i sidans HTML, så sidan ritas i det från början: en mörk sida bl
 
 Din anpassade CSS och HTML gäller i båda temana; [Anpassad HTML, CSS och JavaScript](#anpassad-html-css-och-javascript) berättar hur du stylar det mörka.
 
-### Titel, beskrivning och favicon
-
-- **Titel och beskrivning**: sidans namn i webbläsarfliken och i e-post till prenumeranter, och beskrivningen som sökmotorer visar. **Redigera** öppnar **Sidtitel** (platshållare `e.g., Acme Status`) och **Sidbeskrivning**. Sökmotorer och länkförhandsvisningar visar dem, så skriv dem för en kund, inte för ditt team.
-- **Favicon**: **Redigera favicon** öppnar uppladdningen **Favicon**: den lilla ikonen i webbläsarfliken.
-
 ### Sidhuvudslänkar
 
 Tabellen **Sidhuvudslänkar** innehåller länkarna i statussidans sidhuvud, som din webbplats, din dokumentation eller en supportportal. Varje länk har en **Titel** och en **Länk** (en URL, platshållare `https://link.com`), och du ändrar ordningen genom att dra. Utan länkar säger tabellen vad de är till för, med **Lägg till Sidhuvudslänk** nedanför.
 
-### Beskrivning av översiktssidan
+### Introduktionstext
 
-**Beskrivning av översiktssida** är det första på statussidans översikt, ovanför meddelandena, den övergripande statusen och dina resurser. **Redigera beskrivning** öppnar ett markdown-fält. Använd det för en mening med sammanhang: vad sidan täcker och vart man vänder sig för support. En bild som du lägger i det visas för alla besökare på sidan.
+**Introduktionstext** är det första besökarna läser på statussidans översikt, ovanför meddelandena, den övergripande statusen och dina resurser. **Redigera introduktionstext** öppnar ett markdown-fält. Den hette tidigare **Beskrivning av översiktssida**. Använd den för en mening med sammanhang: vad sidan täcker och vart man vänder sig för support. En bild som du lägger i den visas för alla besökare på sidan.
+
+### Tre beskrivningar, tre läsare
+
+En statussida har tre beskrivningar, och var och en är namngiven efter vem som läser den:
+
+| Fält | Var den anges | Vem som läser den |
+| --- | --- | --- |
+| **Intern beskrivning** | Kortet **Detaljer för statussida** på sidans **Översikt** | Bara ditt team. Besökare ser den aldrig. |
+| **Sökmotorbeskrivning** | **Titel och sökmotorbeskrivning**, under **Fler inställningar** på **Varumärke** | Sökmotorer och länkförhandsvisningar. |
+| **Introduktionstext** | **Introduktionstext** på **Varumärke** | Besökarna, högst upp på statussidan. |
+
+Vill du ändra vad besökarna läser på sidan redigerar du **Introduktionstext**.
 
 ### Sidfot
 
-- **Upphovsrättsinformation**: **Edit Copyright** öppnar ett fält, **Upphovsrättsinformation**, med platshållaren `Acme, Inc.`.
+- **Upphovsrättsinformation**: **Redigera upphovsrätt** öppnar ett fält, **Upphovsrättsinformation**, med platshållaren `Acme, Inc.`.
 - **Sidfotslänkar**: samma par **Titel** och **Länk** som sidhuvudslänkarna, ordnade genom att dra och tillagda med **Lägg till Sidfotslänk**.
 
 Sidhuvudslänkar är för navigering; sidfotslänkar är för det finstilta, som juridisk information, integritet och villkor.
 
 ### Fler inställningar
 
-Sidans sista sektion ligger hopfälld under **Fler inställningar**, eftersom få någonsin ändrar det som finns där. Hopfälld nämner dess rubrik de fyra sektionerna (**Standardfärg för stapel**, **Regler för stapelfärger**, **Språk** och **Indexering i sökmotorer**) och visar var och en som skiljer sig från det som en ny statussida börjar med: en annan standardfärg för stapeln än den gröna som alla sidor börjar med, andra regler för stapelfärger än de rekommenderade, ett annat standardspråk än engelska, en kortare lista med språk eller indexering i sökmotorer avstängd. Klicka på den för att öppna den: det är ett enda kort med sektionerna under varandra, var och en med egen titel, åtskilda av avdelare.
+Sidans sista sektion ligger hopfälld under **Fler inställningar**, eftersom få någonsin ändrar det som finns där. Hopfälld nämner dess rubrik de fyra första sektionerna (**Titel och sökmotorbeskrivning**, **Favicon**, **Standardfärg för stapel** och **Regler för stapelfärger**), sedan hur många fler det finns (**Språk** och **Indexering i sökmotorer**), och visar var och en som skiljer sig från det som en ny statussida börjar med: en sidtitel eller sökmotorbeskrivning, en favicon, en annan standardfärg för stapeln än den gröna som alla sidor börjar med, andra regler för stapelfärger än de rekommenderade, ett annat standardspråk än engelska, en kortare lista med språk eller indexering i sökmotorer avstängd. Klicka på den för att öppna den: det är ett enda kort med sektionerna under varandra, var och en med egen titel, åtskilda av avdelare.
+
+**Titel och sökmotorbeskrivning, och favicon.** De anges en gång, om ens det, och ingen av dem är det som besökarna läser på sidan: det är **Introduktionstext**.
+
+- **Titel och sökmotorbeskrivning**: sidans namn i webbläsarfliken och i e-post till prenumeranter, och beskrivningen som sökmotorer visar. **Redigera** öppnar **Sidtitel** (platshållare `e.g., Acme Status`) och **Sökmotorbeskrivning**. Sökmotorer och länkförhandsvisningar visar dem, så skriv dem för en kund, inte för ditt team.
+- **Favicon**: **Redigera favicon** öppnar uppladdningen **Favicon**: den lilla ikonen i webbläsarfliken.
 
 **Historikdiagrammets färger.** Utöver **Tema** är det här de enda inbyggda färginställningarna på en statussida. Varje stapel i upptidshistoriken är en dag.
 
-- **Standardfärg för stapel**: **Edit Default Bar Color** öppnar väljaren **Standardfärg för stapel**. Det är färgen på en dag som ingen stapelfärgsregel matchar. Alla nya statussidor börjar med grönt.
+- **Standardfärg för stapel**: **Redigera standardfärg för staplar** öppnar väljaren **Standardfärg för stapel**. Det är färgen på en dag som ingen stapelfärgsregel matchar. Alla nya statussidor börjar med grönt.
 - **Regler för stapelfärger**: en ordnad tabell med regler som du sorterar genom att dra. Varje regel har **När drifttid % är större än eller lika med** och **Använd sedan denna stapelfärg**; tabellens kolumner heter `When Uptime Percent >=` och `Then, Bar Color is`. Reglerna kontrolleras uppifrån, och den första som en dags upptid når bestämmer dess färg, så håll högre procentsatser ovanför lägre: en regel under en med samma eller lägre procentsats färgar aldrig en dag. En ny regels färg är redan vald, en som de andra reglerna inte använder ännu; välj i stället den som du vill ha.
 - **Förhandsvisning av stapelfärger**: varje färg en dag kan få, som de flesta ser den (**Fullt färgseende**) och som personer med röd-grön färgblindhet ser den (**Deuteranopi (röd-grön)**, **Protanopi (röd-grön)**). Den varnar när två färger ser likadana ut för dem och när en regel aldrig färgar en dag.
 
@@ -101,7 +118,7 @@ En dag som sidan saknar data för ritas alltid grå med diagonala ränder, vad r
 
 En dags upptid mäts över den del av dagen som har data och räknar de statusar som valts i **Räknas som driftstopp**. De rekommenderade färgerna skiljer sig i ljushet såväl som i nyans, så att personer med röd-grön färgblindhet, ungefär var tolfte man, kan skilja dem åt; det gröna för Operational och det röda för Offline som monitorstatusar börjar med ser nästan likadana ut för dem. En sida som skapats före dessa regler, eller via API:t eller Terraform, har inga regler förrän du lägger till några: en tom tabell **Regler för stapelfärger** och **Förhandsvisning av stapelfärger** erbjuder båda **Använd rekommenderade regler**. Via API:t skickar du `"miscDataProps": {"addRecommendedBarColorRules": true}` med begäran som skapar statussidan.
 
-Hur många dagar diagrammet täcker anges inte här. Det är **Upptidshistorik** på kortet **Vad din statussida visar** under **Avancerad → Avancerade inställningar**, från 1 till 90 dagar. Vilka monitorstatusar som räknas som nere är **Räknas som driftstopp**, på samma rad på det kortet.
+Hur många dagar diagrammet täcker anges inte här. Det är **Upptidshistorik** på kortet **Vad din statussida visar** under **Avancerad → Inställningar**, från 1 till 90 dagar. Vilka monitorstatusar som räknas som nere är **Räknas som driftstopp**, på samma rad på det kortet.
 
 **Språk.** Sektionen **Språk** anger den språkväljare som besökare får i sidans sidfot. **Redigera språk** öppnar två fält:
 
@@ -110,7 +127,7 @@ Hur många dagar diagrammet täcker anges inte här. Det är **Upptidshistorik**
 | **Standardspråk** | Det språk som förstagångsbesökare ser, valt från en lista som namnger varje språk på språket självt och på engelska (`Deutsch (German)`). Standard är engelska, och besökare kan alltid byta från sidfoten. Prenumeranter får också allt på det, om de inte läste sidan på ett annat språk när de började prenumerera. |
 | **Aktiverade språk** | En flervalslista, platshållare `All languages`. Lämna den tom så erbjuds alla språk som stöds; välj några så listar sidfoten bara dem. |
 
-OneUptime levereras med sjutton språk: engelska, tyska, franska, spanska, italienska, portugisiska, nederländska, danska, norska, svenska, ryska, japanska, koreanska, kinesiska (förenklad), kinesiska (traditionell), hindi och persiska. Persiska läses från höger till vänster, så en sida som visas på persiska byggs upp från höger, från första stund när persiska är dess standardspråk. Upptidsstaplarna börjar ändå till vänster med den äldsta dagen.
+OneUptime levereras med arton språk: engelska, tyska, franska, spanska, italienska, portugisiska, nederländska, danska, norska, svenska, ryska, japanska, koreanska, kinesiska (förenklad), kinesiska (traditionell), hindi, persiska och arabiska. Persiska och arabiska läses från höger till vänster, så en sida som visas på något av dem byggs upp från höger, från första stund när det språket är dess standardspråk. Upptidsstaplarna börjar ändå till vänster med den äldsta dagen.
 
 **Indexering i sökmotorer.** Ett enda reglage, **Tillåt sökmotorer att indexera den här statussidan**, avgör om Google, Bing och andra sökmotorer får lista sidan. Det är på som standard. Det finns ingen knapp **Redigera**: reglaget sparas i samma ögonblick som du slår om det. Stäng av det så serveras sidan med `noindex, nofollow` (en robots-metatagg och huvudet `X-Robots-Tag`); alla med länken kan fortfarande öppna den. Sökmotorer kan behöva några veckor för att ta bort en sida som de redan har indexerat. Reglaget gäller bara sidan på dess anpassade domäner. Dess förhandsgransknings-URL serveras alltid med `noindex, nofollow`, så en statussida visas i sökresultat först när den har en anpassad domän.
 
@@ -119,12 +136,12 @@ OneUptime levereras med sjutton språk: engelska, tyska, franska, spanska, itali
 
 ## Upptidsprocent och driftstoppsstatusar
 
-Båda finns på raden **Upptidshistorik** på kortet **Vad din statussida visar** under **Statussidor → din sida → Avancerad → Avancerade inställningar** (`{id}/settings`). Det finns ingen knapp **Redigera**: var och en sparas i samma ögonblick som du ändrar den.
+Båda finns på raden **Upptidshistorik** på kortet **Vad din statussida visar** under **Statussidor → din sida → Avancerad → Inställningar** (`{id}/settings`). Det finns ingen knapp **Redigera**: var och en sparas i samma ögonblick som du ändrar den.
 
 - **Visa total upptidsprocent**: ett reglage, av som standard. Medan det är på väljer **Precision** bredvid hur många decimaler procenten visar: `99%`, `99.9%`, `99.99%` (standard) eller `99.999%`. På OneUptime Cloud kräver det planen **Scale** att aktivera procenten; dess precision kan ändras på alla planer.
 - **Räknas som driftstopp**: monitorstatusarna, som färgade märken, vars tid räknas mot upptiden på den här sidan. Här avgör du till exempel om en försämrad status räknas mot upptiden. Minst en status förblir vald.
 
-De var tidigare två egna kort, **Total upptidsprocent** och **Statusar för driftstoppsövervakare**, vart och ett bakom en knapp **Redigera**. Se [Välja vad som visas på sidan](/docs/status-pages/index#välja-vad-som-visas-på-sidan) för resten av kortet.
+De var tidigare två egna kort, **Total upptidsprocent** och **Monitorstatusar för driftstopp**, vart och ett bakom en knapp **Redigera**. Se [Välja vad som visas på sidan](/docs/status-pages/index#välja-vad-som-visas-på-sidan) för resten av kortet.
 
 ## Anpassad HTML, CSS och JavaScript
 
@@ -153,20 +170,20 @@ På OneUptime Cloud kräver det planen **Growth** att lägga till eller ändra n
 
 Som standard nås en statussida på förhandsgransknings-URL:en på dess skärm **Översikt**. För att lägga den på ditt eget värdnamn går du till **Statussidor → din sida → Varumärke → Anpassade domäner** (`{id}/domains`).
 
-Kortet **Anpassade domäner** säger vad du ska göra: peka varje domäns CNAME-post mot din installations CNAME-post för statussidor, så utfärdar OneUptime domänens SSL-certifikat och förnyar det åt dig. Utan något konfigurerat säger tabellen **Inga anpassade domäner hittades**, med **Skapa Statussida Domän** nedanför. Tabellen har två kolumner, **Domän** och **Status**, och filter för **Domän**, **CNAME giltig** och **SSL provisionerat**.
+Kortet **Anpassade domäner** säger vad du ska göra: peka varje domäns CNAME-post mot din installations CNAME-post för statussidor, så utfärdar OneUptime domänens SSL-certifikat och förnyar det åt dig. Utan något konfigurerat säger tabellen **Inga anpassade domäner ännu**, med **Lägg till anpassad domän** nedanför. Tabellen har två kolumner, **Domän** och **Status**, och filter för **Domän**, **CNAME giltig** och **SSL provisionerat**.
 
-Att lägga sidan på din domän tar tre steg, och bara de två första är dina:
+Att lägga sidan på din domän tar tre steg, alla på den här sidan, och bara de två första är dina:
 
-1. **Lägg till domänen**: en underdomän och en av dina verifierade domäner.
-2. **Lägg till dess CNAME-post** hos din DNS-leverantör. Dialogrutan **DNS-inställning** visar posten så snart du lägger till domänen.
-3. **Det kostnadsfria SSL-certifikatet utfärdas automatiskt** så snart posten har hittats. Det finns ingen knapp att trycka på.
+1. **Lägg till domänen**: skriv adressen som folk ska öppna, som `status.yourcompany.com`.
+2. **Lägg till dess DNS-poster** hos din DNS-leverantör. Dialogrutan **DNS-inställning** visar dem: en CNAME-post för adressen och, första gången projektet använder en domän, en TXT-post som visar att projektet äger den.
+3. **Det kostnadsfria SSL-certifikatet utfärdas automatiskt** så snart posterna har hittats. Det finns ingen knapp att trycka på.
 
 ```mermaid title="Från en ny anpassad domän till HTTPS"
 flowchart TB
-    A["Lägg till domänen"] --> B["DNS-inställning visar CNAME-posten"]
-    B --> C["Lägg till posten hos din DNS-leverantör"]
-    C --> D{"Post hittad?"}
-    D -->|"Inte än"| E["Kontrollera nu, eller kontrollen var 15:e minut"]
+    A["Skriv adressen"] --> B["DNS-inställning visar posterna"]
+    B --> C["Lägg till dem hos din DNS-leverantör"]
+    C --> D{"Poster hittade?"}
+    D -->|"Inte än"| E["Kontrollera nu säger vad den hittade"]
     E --> D
     D -->|"Ja"| F["Domän verifierad"]
     F --> G["Kostnadsfritt certifikat beställt från Let's Encrypt"]
@@ -175,8 +192,8 @@ flowchart TB
 
 ### Innan du börjar
 
-- **Den överordnade domänen måste vara verifierad.** Listrutan **Domän** visar bara de domäner som har verifierats under **Projektinställningar → Avancerad → Domäner**, där du med en TXT-post visar att du äger en domän. Länken **Lägg till en domän** bredvid fältet öppnar den sidan i en ny flik.
-- **Din installation behöver en CNAME-post för statussidor.** OneUptime Cloud har en. På en egenhostad installation anger du den som ett värdnamn som pekar på din OneUptime-server (en A-post) och ser till att servern svarar på port 80, där Let's Encrypt kontrollerar den. Utan den säger kortet och dialogrutan **DNS-inställning** "Custom Domains not enabled for this OneUptime installation" i stället för att visa en post.
+- **Din installation behöver en CNAME-post för statussidor.** OneUptime Cloud har en. På en egenhostad installation anger du den som ett värdnamn som pekar på din OneUptime-server (en A-post) och ser till att servern svarar på port 80 och 443: besökare och Let's Encrypt når varje anpassad domän där. Utan den säger kortet och dialogrutan **DNS-inställning** "Custom Domains not enabled for this OneUptime installation" i stället för att visa en post.
+- **En egenhostad server kontrolleras först.** **Lägg till anpassad domän** och **DNS-inställning** säger vad servern fortfarande behöver innan någon anpassad domän kan fungera, under "Den här servern är inte redo för anpassade domäner än": om inställningen för CNAME-posten är satt, om dess värdnamn går att slå upp, om det når den här OneUptime-installationen på port 80 och tar emot anslutningar på port 443, och om servern utfärdar kostnadsfria certifikat. Varje rad säger vad som ska ändras och var. Kontrollerna körs från själva servern, så personer utanför ditt nätverk måste nå värdnamnet på samma portar.
 
 :::tabs
 @tab Docker Compose
@@ -193,48 +210,52 @@ statusPage:
 ### Lägg till domänen
 
 :::steps
-#### Öppna Skapa Statussida Domän
+#### Öppna Lägg till anpassad domän
 
-Klicka på **Skapa Statussida Domän** under **Anpassade domäner**. Dialogrutan består av en sida.
+Klicka på **Lägg till anpassad domän** under **Anpassade domäner**. Dialogrutan frågar efter en enda sak.
 
-#### Ange underdomänen
+#### Skriv adressen
 
-I **Underdomän** (platshållare `status (leave blank for root)`) anger du bara etiketten, som `status`, inte hela värdnamnet. Lämna den tom, eller ange `@`, för att använda rotdomänen (apex).
-
-#### Välj domänen
-
-I **Domän** (platshållare `Select domain`) väljer du en av dina verifierade domäner. En domän som du inte har verifierat listas inte, eftersom den skulle avvisas.
+I **Domän** (platshållare `status.example.com`) skriver du hela adressen som folk ska öppna, som `status.yourcompany.com`. En inklistrad länk fungerar också: bara dess värdnamn behålls. För att använda roten av en domän skriver du själva domänen.
 
 #### Behåll det kostnadsfria certifikatet, eller ladda upp ditt eget
 
-**Fler fält** är hopfällt, och dess rubrik säger vilket certifikat domänen kommer att använda: "Vi utfärdar ett gratis SSL-certifikat för den här domänen och förnyar det automatiskt." Öppna det bara för att använda ett eget certifikat: aktivera **Ladda upp anpassat certifikat** och klistra sedan in **Certifikat** och **Privat certifikatnyckel** i PEM-format. Båda är då obligatoriska.
+**Fler fält** är hopfällt, och dess rubrik säger vilket certifikat domänen kommer att använda: "Vi utfärdar ett gratis SSL-certifikat för den här domänen och förnyar det automatiskt." Öppna det bara för att använda ett eget certifikat: aktivera **Ladda upp anpassat certifikat** och klistra sedan in **Certifikat** och **Privat certifikatnyckel** i PEM-format. Båda är då obligatoriska. Nyckeln lagras krypterad och visas aldrig igen. Ett certifikat och en nyckel som inte hör ihop avvisas, med orsaken under fältet som är fel.
 
-#### Skapa domänen
+#### Fortsätt
 
-Klicka på **Skapa Statussida Domän**. Dialogrutan stängs och den nya domänens **DNS-inställning** öppnas, med posten som ska läggas till.
+Klicka på **Fortsätt**. Om projektet har verifierat domänen som adressen ligger på läggs domänen till och dess **DNS-inställning** öppnas, med CNAME-posten som ska läggas till. Om inte lägger OneUptime till den domänen under **Projektinställningar → Avancerad → Domäner**, och **DNS-inställning** öppnas med båda posterna, så att du verifierar domänen direkt där, utan att lämna sidan.
 :::
 
-En domäns fullständiga namn ligger fast när du lägger till den, så **Redigera** ändrar bara dess certifikat. För att använda en annan underdomän lägger du till den domänen och tar bort den gamla. Ett namn som en instrumentpanel eller ett formulär redan använder, i vilket projekt som helst, avvisas: en domän visar en statussida, en instrumentpanel eller ett formulär.
+En domäns fullständiga namn ligger fast när du lägger till den, så **Redigera** ändrar bara dess certifikat. På en domän som levererar ditt eget certifikat är **Privat certifikatnyckel** tomt i dialogrutan **Redigera**: lämna det tomt för att behålla den sparade nyckeln, vilket är allt ett certifikat som förnyats med samma nyckel behöver, eller klistra in en ny nyckel. På en domän med det kostnadsfria certifikatet ber **Ladda upp anpassat certifikat** om nyckeln när du slår på det. För att använda en annan adress lägger du till den och tar bort den gamla. Ett namn som en instrumentpanel eller ett formulär redan använder, i vilket projekt som helst, avvisas: en domän visar en statussida, en instrumentpanel eller ett formulär.
+
+Att lägga till en domän i projektet kräver behörighet att skapa projektdomäner (**Create Domain**, eller Projektägare eller Projektadministratör), och att verifiera den kräver **Edit Domain**. Utan dem säger dialogrutan vem som kan göra det.
 
 ### DNS-inställning och verifiering
 
-Dialogrutan **DNS-inställning** visar posten som ska läggas till hos din DNS-leverantör, ett fält per rad, vart och ett med en kopieringsknapp:
+Dialogrutan **DNS-inställning** visar varje post som fortfarande behövs hos din DNS-leverantör, ett fält per rad, vart och ett med en kopieringsknapp:
 
-| Fält | Vad du ska ange |
-| ----- | ------------- |
-| **Typ** | `CNAME` |
-| **Namn** | Den fullständiga domän som du lade till, till exempel `status.yourcompany.com` |
-| **Värde** | Din installations CNAME-post för statussidor |
+| Post | **Typ** | **Namn** | **Värde** |
+| ------ | -------- | -------- | --------- |
+| Visar att projektet äger domänen, tills den är verifierad | `TXT` | Domänen, till exempel `yourcompany.com` | Dess verifieringstext, `oneuptime-verification-…` |
+| Pekar adressen mot OneUptime | `CNAME` | Den fullständiga adressen, till exempel `status.yourcompany.com` | Din installations CNAME-post för statussidor |
+
+Du lägger till TXT-posten en gång per domän: varje senare adress på den behöver bara sin egen CNAME-post. För en adress under domänen ligger de två på olika namn, eftersom ett namn med en CNAME-post inte kan ha någon annan post; för själva rotdomänen ligger ALIAS- eller CNAME-flattening-posten bredvid TXT-posten.
 
 > [!NOTE]
 > För en rotdomän, utan underdomän, lägger dialogrutan till en anmärkning: många DNS-leverantörer tillåter inte en CNAME-post där. Använd i stället leverantörens ALIAS-, ANAME- eller CNAME-flattening-post med samma värde.
 
-OneUptime kontrollerar varje overifierad domän var 15:e minut och verifierar din så snart dess post är aktiv, oavsett om du kommer tillbaka eller inte. För att kontrollera direkt klickar du på **Kontrollera nu**:
+Klicka på **Kontrollera nu** för att slå upp posterna direkt. Den kontrollerar TXT-posten först, och så snart den har hittats lägger den till domänen på statussidan och kontrollerar dess CNAME-post. Varje post visar sedan sin egen status, **Hittad**, **Fel värde**, **Inte hittad än** eller **Kunde inte kontrollera**, och under den vad OneUptime slog upp och vad som kom tillbaka, med vad som ska ändras:
 
-- **Posten har inte hittats än.** Dialogrutan förblir öppen och säger vilken post den letade efter. En ny DNS-post kan ta en stund att dyka upp: klicka på **Kontrollera nu** igen senare, eller överlåt det till kontrollen var 15:e minut.
-- **Posten har hittats.** Dialogrutan säger "Din CNAME-post är verifierad." och vad som händer med certifikatet sedan. Det kostnadsfria certifikatet beställs i det ögonblicket.
+- "Vi slog upp CNAME-posten för status.yourcompany.com och fick ingenting." Posten finns inte där än, eller syns inte än: en ny post kan ta en stund att dyka upp.
+- "Vi slog upp CNAME-posten för status.yourcompany.com och fick other.example.net, men förväntade oneuptime.yourcompany.com." Posten pekar någon annanstans: ändra dess värde.
+- "Vi slog upp CNAME-posten för status.yourcompany.com och fick ingenting, men namnet svarar med adressen 203.0.113.10." Namnet har en A-post, eller så proxar eller plattar dess DNS-leverantör ut det (det gör Cloudflares orangea moln), vilket döljer CNAME-posten för alla: ersätt A-posten, eller ställ in namnet på endast DNS.
 
-Tills en domän är verifierad och dess certifikat är på plats har dess rad åtgärden **DNS-inställning**, som öppnar samma dialogruta. På en verifierad domän vars certifikatbeställning fortsätter att misslyckas, eller vars certifikat har gått ut, beställer **Kontrollera nu** där på nytt och visar varför den senaste beställningen misslyckades. Den beställer högst en gång per domän var 15:e minut; däremellan fortsätter OneUptime att försöka på egen hand.
+OneUptime följer hela CNAME-kedjan, så en post som pekar på ett av dina egna namn, som i sin tur pekar på din installations post, räknas. Det gör även ett namn vars förfrågningar når OneUptime, även när dess DNS-leverantör döljer CNAME-posten.
+
+Så snart CNAME-posten har hittats säger dialogrutan "Din CNAME-post är verifierad." och vad som händer med certifikatet sedan. Det kostnadsfria certifikatet beställs i det ögonblicket. Om förfrågningar till adressen fortfarande inte når OneUptime, till exempel för att en proxy framför en egenhostad server inte skickar vidare adressen, säger dialogrutan det: certifikatet kan inte utfärdas förrän de gör det.
+
+OneUptime kontrollerar CNAME-posten för varje overifierad domän var 15:e minut och verifierar din så snart den är aktiv, oavsett om du kommer tillbaka eller inte. Tills en domän är verifierad och dess certifikat är på plats har dess rad åtgärden **DNS-inställning**, som öppnar samma dialogruta. På en verifierad domän vars certifikatbeställning fortsätter att misslyckas, eller vars certifikat har gått ut, beställer **Kontrollera nu** där på nytt och visar varför den senaste beställningen misslyckades. Den beställer högst en gång per domän var 15:e minut; däremellan fortsätter OneUptime att försöka på egen hand.
 
 ### SSL-certifikat
 
@@ -265,7 +286,7 @@ Dess dialogruta, **Reissue SSL Certificate for this Status Page**, ber Let's Enc
 
 Åtgärden visas inte på en domän som använder ett certifikat som du har laddat upp: det finns inget Let's Encrypt-certifikat att utfärda på nytt, så ladda i stället upp ett nytt genom att redigera domänen. Den visas inte heller innan domänens första certifikat har beställts, vilket sker av sig självt så snart dess CNAME-post är verifierad.
 
-Samma knapp, med samma gräns på 24 timmar, finns på instrumentpanelernas anpassade domäner under **Instrumentpaneler → din instrumentpanel → Varumärke → Anpassade domäner**, som fungerar på samma sätt som statussidornas anpassade domäner: se [Delning & offentliga instrumentpaneler](/docs/dashboards/sharing#anpassade-domäner).
+Samma knapp, med samma gräns på 24 timmar, finns på instrumentpanelernas anpassade domäner under **Instrumentpaneler → din instrumentpanel → Offentlig länk → Anpassade domäner**, som fungerar på samma sätt som statussidornas anpassade domäner: se [Delning & offentliga instrumentpaneler](/docs/dashboards/sharing#anpassade-domäner).
 
 ### Läsa domänens kolumn Status
 
@@ -283,7 +304,7 @@ Kolumnen **Status** säger hur långt varje domän har kommit på vägen mot HTT
 | Verifierad. Använder din egen proxys HTTPS. | På en egeninstallation utan Let's Encrypt-kontonyckel är posten verifierad och domänen i drift. Dess HTTPS sköter din egen proxy, om du inte laddar upp ett certifikat. |
 
 :::details En domän blir kvar på "Väntar på DNS" långt efter att jag lade till posten
-Kontrollera att postens namn är den fullständiga domänen, som `status.yourcompany.com`, och att dess värde exakt matchar din installations CNAME-post. På en rotdomän använder du en ALIAS-, ANAME- eller flattened CNAME-post. Klicka sedan på **Kontrollera nu** i **DNS-inställning**.
+Öppna **DNS-inställning** och klicka på **Kontrollera nu**: under posten står vad OneUptime slog upp och vad som kom tillbaka. Kontrollera att postens namn är den fullständiga domänen, som `status.yourcompany.com`, och att dess värde matchar din installations CNAME-post. Om det står att namnet svarar med en adress har namnet en A-post eller proxas av sin DNS-leverantör: ersätt A-posten, eller ställ in namnet på endast DNS. På en rotdomän använder du en ALIAS-, ANAME- eller flattened CNAME-post.
 :::
 
 :::details Kolumnen Status säger att den inte kunde utfärda ett gratis certifikat
@@ -292,15 +313,15 @@ Leta efter en CAA-post på din domän som utesluter `letsencrypt.org`, och kontr
 
 ### Vem som kan kontrollera och utfärda på nytt
 
-**Kontrollera nu**, beställning av en domäns certifikat och **Reissue SSL** ändrar domänen, så de kräver behörighet att redigera den: **Edit Status Page Domain**, eller en roll som innehåller den (Project Owner, Project Admin, Project Member, Status Page Admin eller Status Page Member).
+**Kontrollera nu**, beställning av en domäns certifikat och **Reissue SSL** ändrar domänen, så de kräver behörighet att redigera den: **Edit Status Page Domain**, eller en roll som innehåller den (Projektägare, Projektadministratör, Projektmedlem, Statussidadministratör eller Statussidmedlem).
 
-Den som bara kan läsa domänen, som en Viewer eller en Status Page Viewer, ser fortfarande kolumnen **Status** och posten som ska läggas till i **DNS-inställning**. För dem är **Kontrollera nu** och **Reissue SSL** låsta och säger vilken behörighet som krävs. OneUptime fortsätter i vilket fall som helst att kontrollera varje domän och beställa dess certifikat på egen hand.
+Den som bara kan läsa domänen, som en Tittare eller en Statussidtittare, ser fortfarande kolumnen **Status** och posten som ska läggas till i **DNS-inställning**. För dem är **Kontrollera nu** och **Reissue SSL** låsta och säger vilken behörighet som krävs. OneUptime fortsätter i vilket fall som helst att kontrollera varje domän och beställa dess certifikat på egen hand.
 
-Detsamma gäller API-nycklar. En nyckel som bara kan läsa statussidedomäner kan inte anropa `verify-cname`, `order-ssl` eller `reissue-ssl` på `/status-page-domain`. Ge den **Read Status Page Domain** och **Edit Status Page Domain** om den behöver det.
+Detsamma gäller API-nycklar. En nyckel som bara kan läsa statussidedomäner kan inte anropa `verify-cname`, `check-dns`, `order-ssl` eller `reissue-ssl` på `/status-page-domain`. Ge den **Read Status Page Domain** och **Edit Status Page Domain** om den behöver det. När posten inte hittas avvisar `verify-cname` anropet med vad den slog upp och vad som kom tillbaka, med samma ord som **DNS-inställning** visar; `check-dns` svarar för varje post den slog upp i båda fallen.
 
 ## Powered by OneUptime
 
-Raden "Powered by OneUptime" är inte en varumärkesinställning. Den har ett eget kort, **Powered by OneUptime**, hopfällt under **Fler inställningar** under kortet **Vad din statussida visar** under **Statussidor → din sida → Avancerad → Avancerade inställningar** (`{id}/settings`): **Visa "Powered By OneUptime"-varumärke**, på som standard. Stäng av det för att dölja raden; det sparas direkt. På OneUptime Cloud kräver det planen **Scale** att dölja den. Självhostat ingår det i Enterprise Edition att dölja den: i Community Edition visar alla statussidor raden.
+Raden "Powered by OneUptime" är inte en varumärkesinställning. Den har ett eget kort, **Powered by OneUptime**, hopfällt under **Fler inställningar** under kortet **Vad din statussida visar** under **Statussidor → din sida → Avancerad → Inställningar** (`{id}/settings`): **Visa "Powered By OneUptime"-varumärke**, på som standard. Stäng av det för att dölja raden; det sparas direkt. På OneUptime Cloud kräver det planen **Scale** att dölja den. Självhostat ingår det i Enterprise Edition att dölja den: i Community Edition visar alla statussidor raden.
 
 ## Nästa steg
 

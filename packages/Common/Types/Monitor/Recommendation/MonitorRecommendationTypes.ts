@@ -1,6 +1,12 @@
 import ObjectID from "../../ObjectID";
+import Dictionary from "../../Dictionary";
+// A type only: the catalog stays free of the health rules' code.
+import type { CloudResourceReadings } from "../../Cloud/CloudResourceHealth";
+import type { RdsConnectionLimitReading } from "../../Cloud/RdsConnectionLimits";
 import RecommendationType from "../../Recommendation/RecommendationType";
 import { ServiceLanguage } from "../../Service/ServiceLanguage";
+import type { RumClientKind } from "../../Rum/RumClientKind";
+import type { MessageQueueIdentity } from "../../MessageQueue/MessageQueueIdentity";
 import MonitorStep from "../MonitorStep";
 import MonitorType from "../MonitorType";
 
@@ -29,6 +35,8 @@ export enum MonitorRecommendationResourceType {
   Proxmox = "Proxmox",
   OpenStack = "OpenStack",
   VMware = "VMware",
+  // An XCP-ng pool (the XcpNgPool model), scoped by its XAPI UUID.
+  XcpNg = "XcpNg",
   Ceph = "Ceph",
   /*
    * A storage array (the StorageArray model). Its recommendation set depends
@@ -70,6 +78,47 @@ export enum MonitorRecommendationResourceType {
    * oneuptime.data.pipeline.* metrics; the set is a constant.
    */
   DataPipeline = "DataPipeline",
+  /*
+   * One resource of a connected cloud account (a CloudResource row of kind
+   * resource): an EC2 instance, an RDS database, a load balancer, a Lambda
+   * function, an Azure VM, a Cloud SQL instance. Its recommendations are
+   * Metrics monitors over the key metrics its connection reads
+   * (CloudAlertTemplates), and depend on its cloud, its type and the
+   * attributes its metrics are stored with - see
+   * MonitorRecommendationContext.
+   */
+  CloudResource = "CloudResource",
+  /*
+   * One App Platforms app (a CloudApp row): an ECS service, a Cloud Run
+   * service, a Container App. Its recommendations watch its own requests -
+   * failing, slowing, stopping - read from its spans and its HTTP duration
+   * histogram, scoped by its environment's and its own attributes as its
+   * Traces tab is (CloudAppAlertTemplates); see MonitorRecommendationContext.
+   */
+  CloudApp = "CloudApp",
+  /*
+   * A serverless function (a ServerlessFunction row): a Lambda, a Cloud
+   * Function, an Azure Function. Its recommendations count its own failing
+   * invocations, read from the spans its faas.name selects
+   * (ServerlessAlertTemplates); see MonitorRecommendationContext.
+   */
+  ServerlessFunction = "ServerlessFunction",
+  /*
+   * A message queue (a MessageQueue row): a Kafka topic, a RabbitMQ queue,
+   * an SQS queue. Its recommendations are Metrics monitors over its
+   * broker's health metrics - backlog, consumer lag, oldest message age,
+   * dead letters, errors, throttling (MessageQueueAlertTemplates) - offered
+   * only for the metrics its broker reports; see MonitorRecommendationContext.
+   */
+  MessageQueue = "MessageQueue",
+  /*
+   * A device management connection (a DeviceManagementConnection row: an
+   * Esper tenant, #9835). Its recommendations are Metrics monitors over the
+   * check-in readings each read of it writes for its devices
+   * (ManagedDeviceAlertTemplates), one monitor per connection alerting once
+   * per device, by its service; see MonitorRecommendationContext.
+   */
+  DeviceManagementConnection = "DeviceManagementConnection",
 }
 
 /*
@@ -93,6 +142,22 @@ export enum MonitorRecommendationResourceType {
  * database, and no budget alerts for a RUM application — rather than a guess.
  */
 export interface MonitorRecommendationContext {
+  /*
+   * A device management connection's service (its `provider`: "esper"...),
+   * which picks its templates (getManagedDeviceAlertTemplatesFor): each
+   * service's devices check in on a schedule of their own, so each is told
+   * of after a silence of its own (#9837). `null` / `undefined` is Esper,
+   * as every connection was before.
+   */
+  deviceManagementProvider?: string | null | undefined;
+  /*
+   * How often the connection is read, in minutes (its config's
+   * readIntervalInMinutes): Connection Stopped Reading waits three of them
+   * (#10006). `null` / `undefined` is the default interval. A monitor made
+   * before the interval changed keeps the wait it was made with, and is
+   * still the recommendation (getEquivalentMonitorSteps).
+   */
+  deviceManagementReadIntervalInMinutes?: number | null | undefined;
   /*
    * The services a cloud has reported, by what Keystone's catalog calls them. A template about a
    * service a cloud may not run is offered only to a cloud reporting it. Not known is the same as
@@ -151,11 +216,30 @@ export interface MonitorRecommendationContext {
    */
   sessionReplayMonthlyBudgetInGB?: number | null | undefined;
   /*
+   * A RUM application's kind, browser or mobile, as ingest records it in
+   * `clientType` (Rum/RumClientKind). It decides between the Web Vitals and
+   * the mobile app templates (crashes, ANRs, cold starts, frozen frames, an
+   * app gone quiet): a monitor over a signal its SDK never sends would never
+   * fire (#9589). `null` / `undefined` (nothing has arrived yet) is offered
+   * the browser set, as every application was before mobile apps had one.
+   */
+  rumClientKind?: RumClientKind | null | undefined;
+  /*
+   * Its own signals that are switched on, from its
+   * `sessionReplayFrustrationSignals` (issue #6518): each is offered as an
+   * alert of its own once the application records (see
+   * `getRumAlertTemplates`). Absent, none are.
+   */
+  customSignals?:
+    | ReadonlyArray<{ id: string; name: string }>
+    | null
+    | undefined;
+  /*
    * A storage array's platform — its `storageSystem`, a StorageSystem value
    * such as "purestorage.flasharray". It selects the templates whose metrics
    * that platform exports (`getStorageArrayAlertTemplatesForSystem`): a
-   * FlashBlade never sends a purefa_* series, so a FlashArray template on it
-   * would never fire. Like a database's engine there is no platform-agnostic
+   * FlashBlade never sends a FlashArray's series, so a FlashArray template
+   * on it would never fire. Like a database's engine there is no platform-agnostic
    * subset, so `null` / `undefined` (not reported yet) and a platform
    * OneUptime ships no templates for are offered nothing.
    */
@@ -171,6 +255,34 @@ export interface MonitorRecommendationContext {
    */
   kubernetesProvider?: string | null | undefined;
   /*
+   * Whether some node of a Kubernetes cluster keeps its container images on
+   * a disk of its own, as ingest stores it on the node's row (a reading of
+   * its image filesystem, latestImageFsCapacityBytes, only when one scrape
+   * shows it is not the root filesystem). Only then is Node Image Disk Almost
+   * Full recommended (#10056): on a node that keeps its images on its root
+   * filesystem, as most nodes do, it reads that root filesystem, which High
+   * Node Disk Usage already watches, so a cluster of such nodes would get two
+   * alerts for one full disk. Anything but true leaves it out of the
+   * recommendations; the template picker offers it to every cluster.
+   */
+  kubernetesHasSeparateImageDisk?: boolean | null | undefined;
+  /*
+   * A host's OS type as the Host keeps it (HostOperatingSystem): `android`
+   * for a device the Android agent reports. An Android device is offered
+   * the templates only a device has (unplugged, low battery, overheating,
+   * restart loop, storage nearly full) and the server ones it answers, and
+   * not those reading what it never sends (swap, inodes, load, processes,
+   * systemd units), which would never fire (#9802). Any other value, or none,
+   * is offered the server set, as every host was before.
+   */
+  hostOsType?: string | null | undefined;
+  /*
+   * Whether the host has reported CPU use (its `latestCpuPercent`). Most
+   * Android devices cannot (Android 8 and later keep it from apps), so an
+   * Android device is offered a CPU template only once it has reported one.
+   */
+  hostReportsCpu?: boolean | null | undefined;
+  /*
    * Whether a probe collects this cloud. Some series only a native read of an API sends, and on an
    * agent's cloud a template over one would never fire. Anything but true withholds them.
    */
@@ -181,6 +293,95 @@ export interface MonitorRecommendationContext {
    */
   openStackIsApiCheckOn?: boolean | null | undefined;
   openStackIsLifecycleCheckOn?: boolean | null | undefined;
+  /*
+   * A cloud resource's cloud and type (CloudResource.cloudProvider and
+   * cloudResourceType: "aws", "AWS::RDS::DBInstance"). They pick its
+   * templates (getCloudAlertTemplatesFor); without them nothing applies -
+   * like a database without an engine, a cloud resource has no
+   * type-agnostic subset.
+   */
+  cloudProvider?: string | null | undefined;
+  cloudResourceType?: string | null | undefined;
+  /*
+   * The stored attributes that select its metrics
+   * (CloudResource.telemetryAttributes), which every query is filtered on.
+   * Recorded with its first metric: until then nothing is offered, since a
+   * monitor filtered on nothing would read every resource's metric.
+   */
+  cloudTelemetryAttributes?: Dictionary<string> | null | undefined;
+  /*
+   * Its readings (CloudResource.cloudReadings): the names its Azure metrics
+   * are stored under, which end with an aggregation only the read knows.
+   */
+  cloudReadings?: CloudResourceReadings | null | undefined;
+  /*
+   * Whether a cloud connection reads it (CloudResource.cloudConnectionId):
+   * its Azure templates then wait for readings that name their metrics
+   * (getCloudAlertTemplatesFor).
+   */
+  cloudReadByConnection?: boolean | null | undefined;
+  /*
+   * An RDS instance's allocated storage in GiB, from its inventory
+   * (cloudProperties.AllocatedStorage): its free-storage template is a
+   * share of it, and waits for it.
+   */
+  cloudAllocatedStorageGiB?: number | null | undefined;
+  /*
+   * An RDS instance's connection limit, from its inventory's class, engine
+   * and parameter group (readRdsConnectionLimit) - or why it is not known.
+   * Its connections template is a share of it, and waits for it; the
+   * resource's page says why it waits, and that a parameter group of the
+   * team's own may set another. Absent for every other resource.
+   */
+  cloudConnectionLimit?: RdsConnectionLimitReading | null | undefined;
+  /*
+   * Its name (CloudResource.name): what a first command names it by where
+   * its attributes do not - a Compute Engine VM's, which gcloud takes,
+   * where its metrics name it by its numeric id (CloudAlertTemplateArgs.
+   * resourceName).
+   */
+  cloudResourceName?: string | null | undefined;
+  /*
+   * How often its connection reads it, and the metrics of it its account's
+   * stream writes instead (CloudAlertTemplates.getCloudAlertStreamedMetrics):
+   * each monitor's window follows them (getCloudAlertWindow, #10028). Not
+   * known: the windows its cloud's default interval reads.
+   */
+  cloudReadIntervalInMinutes?: number | null | undefined;
+  cloudStreamedMetrics?: Array<string> | null | undefined;
+  /*
+   * An App Platforms app's telemetry filter: its environment's
+   * resource.cloud.* attributes and its own resource.* attributes, as its
+   * Traces tab reads its spans. Without its own attributes nothing is
+   * offered: a monitor of the environment alone would read every app in it.
+   */
+  cloudAppTelemetryFilters?: Dictionary<string> | null | undefined;
+  /*
+   * The CloudResource row of the app's environment: what each monitor made
+   * for the app is linked to, so its incidents and alerts list there.
+   */
+  cloudAppEnvironmentId?: string | null | undefined;
+  /*
+   * A serverless function's telemetry filter: its faas.name, as its Traces
+   * tab reads its spans (getServerlessFunctionTelemetryFilters). Without
+   * it nothing is offered: a monitor filtered on nothing would read every
+   * function.
+   */
+  serverlessFunctionTelemetryFilters?: Dictionary<string> | null | undefined;
+  /*
+   * A queue's broker metrics as they arrived: for each catalog entry's id
+   * (getMessageQueueMetricId), the stored attributes of every series of it
+   * under the queue's key. A template is offered only when its metric has a
+   * series that resolves to the queue (getMessageQueueAlertTemplatesFor),
+   * and its monitor filters on exactly those series' values. Not known is
+   * the same as none: an alert over a metric nobody sends never fires.
+   */
+  messageQueueObservedSeries?:
+    | Readonly<Record<string, ReadonlyArray<Readonly<Record<string, unknown>>>>>
+    | null
+    | undefined;
+  // The queue its series must resolve to (its parsed queueIdentifier).
+  messageQueueIdentity?: MessageQueueIdentity | null | undefined;
 }
 
 /*
@@ -198,12 +399,15 @@ export type MonitorRecommendationSeverity = "Critical" | "Warning";
  *   clusterIdentifier -> Kubernetes, DockerSwarm, Proxmox, Ceph
  *   cloudIdentifier   -> OpenStack
  *   vcenterIdentifier -> VMware
+ *   poolIdentifier    -> XCP-ng
  *   hostIdentifier    -> Host, Docker, Podman
  *   fleetIdentifier   -> IoTDevice
  *   arrayIdentifier   -> Storage array
  *   rumApplicationId  -> RUM application
  *   serviceId         -> APM service
  *   databaseServerId  -> Database server
+ *   cloudResourceId   -> Cloud resource
+ *   cloudAppId        -> App Platforms app
  *
  * The registry normalizes that single difference into `resourceIdentifier`
  * and each catalog adapter renames it back on the way into the module's own
@@ -252,6 +456,23 @@ export interface MonitorRecommendation {
   category: string;
   severity: MonitorRecommendationSeverity;
   getMonitorStep: (args: MonitorRecommendationArgs) => MonitorStep;
+  /*
+   * The other steps a monitor made from it may have and still be it, which
+   * count as created as its own step does: a cloud template's at each
+   * window its connection's read interval may have given it, for a monitor
+   * made before the interval changed (CloudAlertTemplates, #10028). Absent:
+   * its own step alone.
+   */
+  getEquivalentMonitorSteps?:
+    | ((args: MonitorRecommendationArgs) => Array<MonitorStep>)
+    | undefined;
+  /*
+   * How often the created monitor is evaluated, as a 5-field cron
+   * (Monitor.monitoringInterval), when the template says: a cloud resource's
+   * every five minutes, as often as its points can change
+   * (CloudAlertTemplates). Absent: the monitor's default, every minute.
+   */
+  monitoringInterval?: string | undefined;
 }
 
 /*

@@ -1,6 +1,6 @@
 # Forbundne signaler
 
-En sikkerhedssag siger, hvilke brugere, værter og adresser den handler om. Forbundne signaler siger, hvilke af dem OneUptime allerede kender - dine værter, containerværter, Kubernetes-klynger, OpenStack-clouds, netværksenheder, cloud-ressourcer, serverløse funktioner, tjenester, de monitorer, der tjekker dem, og medlemmer - og hvad der skete på hver af dem omkring sagen: dens protokoller, spor og metrikker, de hændelser og advarsler, der er åbne på den, de monitorer, der overvåger den, og hvad der ændrede sig på den. Den søger også i selve dine protokoller og spor efter dem: en angribers adresse i en webservers adgangslog, en lækket e-mail i en applikations fejl. Omvendt siger siden for en vært, en klynge, en cloud-ressource, en tjeneste, en monitor eller et medlem, hvad Security Events har fundet om den.
+En sikkerhedssag siger, hvilke brugere, værter og adresser den handler om. Forbundne signaler siger, hvilke af dem OneUptime allerede kender - dine værter, containerværter, Kubernetes-klynger, OpenStack-clouds, netværksenheder, cloud-ressourcer, serverløse funktioner, tjenester, de monitorer, der tjekker dem, og medlemmer - og hvad der skete på hver af dem omkring sagen: dens protokoller, spor og metrikker, de hændelser og advarsler, der er åbne på den, de monitorer, der overvåger den, og hvad der ændrede sig på den. Den søger også i selve dine protokoller og spor efter dem: en angribers adresse i en webservers adgangslog, en lækket e-mail i en applikations fejl. Omvendt siger siden for en vært, en klynge, en cloud-ressource, en tjeneste, en monitor eller et medlem, hvad Sikkerhedshændelser har fundet om den.
 
 :::cards
 - [Hvor du ser det](#hvor-du-ser-det): En sags side, en begivenheds fane, en entitets side og siderne for det, de nævner.
@@ -33,6 +33,7 @@ OneUptime slår hver værdi op blandt projektets poster, siger, hvor sikkert hve
 - **Forbundet**, en fane i hver sikkerhedsbegivenhed: åbn en begivenhed under **Produkter → Sikkerhedshændelser → Begivenheder**. Den viser, hvad begivenheden nævner, i timen omkring den.
 - En entitets side under **Produkter → Sikkerhedshændelser → Entitetsrisiko**: hvor OneUptime kender brugeren, værten eller adressen, omkring dens seneste sikkerhedsbegivenhed.
 - Et **Sikkerhed**-kort på siden for hver vært, Docker-vært, Podman-vært, Kubernetes-klynge, OpenStack-cloud, netværksenhed, cloud-ressource, serverløs funktion, tjeneste, monitor, hvert medlem og hvert inventarelement: de åbne sikkerhedssager, der nævner den, hvor mange sikkerhedsbegivenheder og fund der nævnte den i de seneste 7 dage, den alvorligste af dem og dens risiko. **Åbn i Security Events** åbner den der. En monitors kort handler om de værter og adresser, den tjekker.
+- **Sikkerhedshændelser** i menuen for en vært, en Docker- eller Podman-vært, en Kubernetes-klynge, en OpenStack-cloud, en netværksenhed, en cloud-ressource, en serverløs funktion og en tjeneste, ved siden af dens protokoller: de sikkerhedsbegivenheder, der er læst fra dens egne protokoller eller nævner den, på en side for sig, som også er den side, dens **Sikkerhed**-kort åbner. En Docker- eller Podman-værts egne protokoller er dens containeres protokoller, og en tjenestes begivenheder er dem, der er læst fra dens protokoller og spor. En klynges egne begivenheder kommer fra dens auditlog - en shell, der åbnes i en pod, en secret, der læses, en rolle, der ændres - som OneUptime Kubernetes-agenten sender med `auditLogs.enabled`, eller som du forbinder fra EKS, GKE eller AKS, og en OpenStack-clouds fra dens auditspor. En cloud-ressources kommer fra dens clouds auditlog, som nævner den ved dens eget ID - CloudTrail, Azure-aktivitetsloggen, auditlogs fra Google Cloud, læst med **Cloud-auditlogs** eller fra dine protokoller - og fra de protokoller, dens kontos stream sender; en, som OneUptime kun kender ved et navn fra dens metrikker, uden egne protokoller og uden eget navn eller egen adresse, har hverken menupunktet eller et **Sikkerhed**-kort: ingen begivenhed kan nævne den. En serverløs funktions kommer fra dens protokoller og spor, uanset hvilken tjeneste de er arkiveret under, og fra dens clouds auditlog, så snart dens telemetri angiver `cloud.account.id` og `cloud.region`; en Azure-funktions auditposter når i stedet frem til siden for dens funktionsapp. Menupunktet findes i et projekt, der bruger Sikkerhedshændelser, for den, der må læse sikkerhedsbegivenheder.
 - Et **Sikkerhed**-kort på en hændelses side, når en sikkerhedssag erklærede hændelsen (**Erklæret fra**), eller åbne sager nævner en vært eller klynge, den berører (**Åbne sager, der nævner det, den berører**).
 
 ## Hvordan en værdi matches
@@ -46,11 +47,12 @@ Hver bruger, vært og adresse, som en sag eller en begivenhed nævner, slås op 
 | En kort eller fuld form af en posts navn, som `web-1` og `web-1.acme.internal` | Den post | Muligt |
 | En offentlig IP-adresse, som kun én vært eller netværksenhed har, eller som kun én cloud-ressource svarer på | Den post | Præcist |
 | En privat IP-adresse, eller en, som flere poster har | Hver post, der har den | Muligt |
-| En cloud-ressources eget ID: en AWS-ARN, et Azure-ressource-ID eller et Google Cloud-ressourcenavn | Den cloud-ressource | Præcist |
+| En cloud-ressources eget ID: en AWS-ARN eller et Google Cloud-ressourcenavn, som det er skrevet, eller et Azure-ressource-ID, uanset store og små bogstaver | Den cloud-ressource | Præcist |
 | En vært, en offentlig IP-adresse eller værten for en URL, som en monitor tjekker | Den monitor | Præcist |
 | En privat IP-adresse, som en monitor tjekker | Den monitor | Muligt |
 | Et medlems e-mail | Det medlem | Præcist |
 | Den post, en protokollinje blev sendt under, for de begivenheder, der læses fra dine protokoller | Den vært, klynge, OpenStack-cloud, cloud-ressource, serverløse funktion eller tjeneste | Præcist |
+| Den cloud-ressource eller serverløse funktion, en protokollinje kom fra, efter dens `cloud.resource_id` eller dens `faas.name`, for de begivenheder, der læses fra dine protokoller | Den cloud-ressource eller serverløse funktion | Præcist |
 | Et rent brugernavn, en filhash eller en proces | Intet: ingen post er nøglet efter dem | - |
 
 - Et muligt match viser **Muligt match** ved siden af navnet og siger hvorfor. Det tælles aldrig med på postens side, og en hændelse, som sagen erklærer, knyttes aldrig til det.
@@ -87,10 +89,10 @@ Under posterne søger Forbundne signaler i dine protokoller og spor, i det samme
 
 ## Hvem ser hvad
 
-- Forbundne signaler og en posts **Sikkerhed**-kort kræver en rolle, der kan læse sikkerhedsbegivenheder: Security Admin, Security Member, Security Viewer, Project Owner eller Project Admin. Alle andre ser ingen sikkerhedsdata på nogen side. Se [Roller](/docs/permissions/reference#roller).
+- Forbundne signaler og en posts **Sikkerhed**-kort kræver en rolle, der kan læse sikkerhedsbegivenheder: Sikkerhedsadministrator, Sikkerhedsmedlem, Sikkerhedsseer, Projektejer eller Projektadministrator. Alle andre ser ingen sikkerhedsdata på nogen side. Se [Roller](/docs/permissions/reference#roller).
 - En hændelses **Sikkerhed**-kort kræver en rolle, der kan læse sikkerhedssager.
 - Hver post læses med din egen rolle, og det samme gør det, der er på den: en rolle, der ikke kan læse vagtplaner, får ikke et medlems vist. En slags post, din rolle ikke kan læse, udelades, og siden siger det; en, der ikke kunne læses lige nu, siger det også, med **Prøv igen**.
-- En posts side viser kun sit **Sikkerhed**-kort i et projekt, der bruger Security Events: et, der har modtaget en sikkerhedsbegivenhed i de seneste 7 dage.
+- En posts side viser kun sit **Sikkerhed**-kort i et projekt, der bruger Sikkerhedshændelser: et, der har modtaget en sikkerhedsbegivenhed i de seneste 7 dage.
 
 ## Hændelser, som en sag erklærer
 
@@ -123,7 +125,7 @@ Kortet vises for en monitor, der tjekker en vært, en adresse eller en URL: en m
 :::
 
 :::details Siden siger, at din rolle ikke kan se en slags post
-Hver post læses med din egen rolle. Bed en Project Owner eller Project Admin om en rolle, der kan læse den slags post.
+Hver post læses med din egen rolle. Bed en Projektejer eller Projektadministrator om en rolle, der kan læse den slags post.
 :::
 
 ## Næste skridt

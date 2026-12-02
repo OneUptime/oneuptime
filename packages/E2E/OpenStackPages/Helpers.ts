@@ -13,6 +13,7 @@ import {
 import fs from "fs";
 import fsPromises from "fs/promises";
 import path from "path";
+import { withSpacesShown } from "../SuiteHelpers/NoBreakSpaces";
 
 /*
  * What every spec of the OpenStack pages shares: how to reach a page of the fixture,
@@ -169,6 +170,102 @@ function locale(language: string): Record<string, string> {
       "utf8",
     ),
   ) as Record<string, string>;
+}
+
+/*
+ * Where each size in an element is drawn - "۶٫۰ TiB" or "6.0 TiB", a number
+ * in Persian or Latin digits and a unit - measured with a text Range over
+ * its number and one over its unit (issue #7191). On a page read from the
+ * right a size drawn as bare text put its unit first ("TiB ۶٫۰"); read its
+ * own way, its number's box ends left of its unit's. In a narrow column a
+ * size drawn as two words broke between them, its unit alone on the next
+ * line; kept whole, its number and unit share a line. The product holds
+ * them with a no-break space (#8302, 7a4eadda449): a size is found with
+ * either space, so one written with a plain space fails as such rather
+ * than as no size at all (#8725).
+ */
+export interface DrawnSize {
+  text: string;
+  numberRight: number;
+  unitLeft: number;
+  isOneLine: boolean;
+  // Whether its number and unit are joined by a no-break space.
+  isHeld: boolean;
+}
+
+export async function drawnSizes(locator: Locator): Promise<Array<DrawnSize>> {
+  return locator.evaluate((element: Element): Array<DrawnSize> => {
+    const sizes: Array<DrawnSize> = [];
+    const walker: TreeWalker = document.createTreeWalker(
+      element,
+      NodeFilter.SHOW_TEXT,
+    );
+    let node: Node | null = walker.nextNode();
+
+    while (node) {
+      const text: Text = node as Text;
+      const pattern: RegExp =
+        /(?<![0-9.,\u06F0-\u06F9\u066B\u066C])([0-9\u06F0-\u06F9][0-9.,\u06F0-\u06F9\u066B\u066C]*)([ \u00A0])(B|KiB|MiB|GiB|TiB)\b/g;
+      let match: RegExpExecArray | null = pattern.exec(text.data);
+
+      while (match) {
+        const boxOf: (start: number, length: number) => DOMRect = (
+          start: number,
+          length: number,
+        ): DOMRect => {
+          const range: Range = document.createRange();
+          range.setStart(text, start);
+          range.setEnd(text, start + length);
+          return range.getBoundingClientRect();
+        };
+        const number: DOMRect = boxOf(match.index, match[1]!.length);
+        const unit: DOMRect = boxOf(
+          match.index + match[1]!.length + 1,
+          match[3]!.length,
+        );
+
+        sizes.push({
+          text: match[0],
+          numberRight: number.right,
+          unitLeft: unit.left,
+          isOneLine: Math.abs(number.top - unit.top) < 2,
+          isHeld: match[2] === "\u00A0",
+        });
+        match = pattern.exec(text.data);
+      }
+
+      node = walker.nextNode();
+    }
+
+    return sizes;
+  });
+}
+
+/*
+ * Every size drawn with its number first: its number's box left of its
+ * unit's, on one line, held to it by a no-break space.
+ */
+export async function expectSizesNumberFirst(
+  locator: Locator,
+  message: string,
+): Promise<Array<DrawnSize>> {
+  const sizes: Array<DrawnSize> = await drawnSizes(locator);
+
+  expect(sizes.length, message).toBeGreaterThan(0);
+
+  for (const size of sizes) {
+    expect(
+      size.isHeld,
+      `${message}: ${withSpacesShown(size.text)} holds its number to its unit with a no-break space`,
+    ).toBe(true);
+    expect(size.isOneLine, `${message}: ${size.text} on one line`).toBe(true);
+    expect(
+      size.numberRight,
+      `${message}: ${size.text} has its number left of its unit`,
+    ).toBeLessThanOrEqual(size.unitLeft);
+  }
+
+  return sizes;
 }
 
 // The Dashboard's German and Persian words, as the fixture draws them.

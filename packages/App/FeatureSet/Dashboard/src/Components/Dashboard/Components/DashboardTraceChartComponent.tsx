@@ -7,6 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import ChartSkeleton from "Common/UI/Components/Skeleton/ChartSkeleton";
 import {
   Area,
   AreaChart,
@@ -30,8 +31,8 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import { JSONObject } from "Common/Types/JSON";
 import { APP_API_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
-import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import IconProp from "Common/Types/Icon/IconProp";
 import WidgetPlaceholder from "./WidgetPlaceholder";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
@@ -49,7 +50,7 @@ import {
   TimeseriesRow,
   buildTraceAnalyticsRequest,
   formatCount,
-  formatDurationMs,
+  formatDurationMsInLanguage,
   formatTickTime,
   formatTraceSeriesLabel,
   hexToRgba,
@@ -58,6 +59,10 @@ import {
   resolveTraceSeriesColor,
 } from "./TraceChartData";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  getChartRowValues,
+  getYAxisWidthForValuesInPx,
+} from "Common/UI/Components/Charts/Utils/YAxisWidth";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
@@ -221,9 +226,28 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
     return formatTraceSeriesLabel(seriesKey, groupByAttribute, translator);
   };
 
-  const valueFormatter: (value: number) => string = isDuration
-    ? formatDurationMs
-    : formatCount;
+  /*
+   * The value axis and the tooltip write a figure as the tiles of a board
+   * do, in the reader's language ("۴۲ میلی‌ثانیه", "1,5K"), and the axis is
+   * as wide as its widest tick, never narrower than it was (#8349).
+   */
+  const valueFormatter: (value: number) => string = useMemo(() => {
+    return isDuration
+      ? (value: number): string => {
+          return formatDurationMsInLanguage(value, translator);
+        }
+      : formatCount;
+  }, [isDuration, translator.language]);
+
+  const yAxisWidth: number = useMemo(() => {
+    return getYAxisWidthForValuesInPx({
+      values: getChartRowValues(pivotedData, seriesKeys, {
+        isStacked: !isDuration,
+      }),
+      formatter: valueFormatter,
+      minWidthInPx: 56,
+    });
+  }, [pivotedData, seriesKeys, isDuration, valueFormatter]);
 
   const renderChart: () => ReactElement = (): ReactElement => {
     const sharedAxes: ReactElement = (
@@ -247,7 +271,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
           tick={{ fontSize: 10, fill: "var(--ou-chart-tick, #94a3b8)" }}
           axisLine={false}
           tickLine={false}
-          width={56}
+          width={yAxisWidth}
           allowDecimals={isDuration}
           tickFormatter={valueFormatter}
         />
@@ -407,7 +431,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
                     backgroundColor: colorForSeries(key, index),
                   }}
                 />
-                <span className="max-w-[180px] truncate text-[10px] text-gray-500">
+                <span className="max-w-[180px] truncate text-xs text-gray-500">
                   {labelForSeries(key)}
                 </span>
               </div>
@@ -438,7 +462,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
          */}
         {isLoading && (pivotedData.length === 0 || Boolean(error)) && (
           <div className="flex h-full items-center justify-center">
-            <ComponentLoader />
+            <ChartSkeleton hasLegend={false} fillsHeight={true} />
           </div>
         )}
         {!isLoading &&
@@ -450,12 +474,17 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
           (DashboardResourceList.isPublic() ? (
             <WidgetPlaceholder icon={IconProp.Waterfall} message={error} />
           ) : (
-            <ErrorMessage message={error} />
+            <DashboardWidgetError icon={IconProp.Waterfall} error={error} />
           ))}
+        {/*
+         * Nothing in the window: the widget's icon over the shared no-data
+         * line (#8038), inside the box that still takes the double-click.
+         */}
         {!isLoading && !error && pivotedData.length === 0 && (
-          <div className="flex h-full items-center justify-center text-xs text-gray-400">
-            {translator.translateText("No data for the selected time range")}
-          </div>
+          <DashboardWidgetEmpty
+            icon={IconProp.Waterfall}
+            message="No data for the selected time range"
+          />
         )}
         {isChartShown && (
           <div

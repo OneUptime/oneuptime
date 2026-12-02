@@ -10,6 +10,7 @@ import {
   routeParamFromExternalId,
 } from "../Utils/ProxmoxResourceUtils";
 import {
+  PROXMOX_STORAGE_USAGE_COLUMNS,
   getProxmoxStorageColumns,
   toProxmoxListResource,
 } from "../../../Components/Proxmox/ProxmoxResourceColumns";
@@ -20,7 +21,7 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PageMap from "../../../Utils/PageMap";
@@ -69,7 +70,7 @@ const ProxmoxClusterStorage: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -94,6 +95,7 @@ const ProxmoxClusterStorage: FunctionComponent<
       }}
       tableIdPrefix="proxmox"
       emptyMessage="No storage volumes reported yet. Make sure the Proxmox agent is sending metrics."
+      storageUsageColumns={PROXMOX_STORAGE_USAGE_COLUMNS}
       columns={getProxmoxStorageColumns({
         resources: resources,
         translator: translator,

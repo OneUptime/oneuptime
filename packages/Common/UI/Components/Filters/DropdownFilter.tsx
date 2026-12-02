@@ -39,9 +39,15 @@ const DropdownFilter: DropdownFilterFunction = <T extends GenericObject>(
       return option.value.toString() === filterData[filter.key]?.toString();
     }) || [];
 
+  /*
+   * A filter whose choices are searched on the server is EntityFilter's to
+   * draw (#10764): its options are only the ones it holds and offers, never
+   * every choice there is.
+   */
   if (
     filter.type !== FieldType.Entity &&
     filter.type !== FieldType.EntityArray &&
+    !filter.entitySearch &&
     filter.filterDropdownOptions
   ) {
     return (
@@ -65,6 +71,8 @@ const DropdownFilter: DropdownFilterFunction = <T extends GenericObject>(
         value={dropdownValues}
         isMultiSelect={props.isMultiSelect || false}
         placeholder={getFilterPlaceholder(translator, filter.title)}
+        // "Filter by {{field}}", in the reader's words here.
+        isPlaceholderTranslated={true}
         className="relative rounded-md w-full overflow-visible"
       />
     );

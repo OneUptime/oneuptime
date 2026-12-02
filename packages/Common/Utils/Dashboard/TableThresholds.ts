@@ -5,6 +5,7 @@ import {
   TableThresholdStyle,
 } from "../../Types/Dashboard/DashboardComponents/DashboardTableComponent";
 import ValueFormatter from "../ValueFormatter";
+import { getReaderNumberLocale } from "../../Types/DateLanguage";
 
 /*
  * A metric table's threshold colors (issue #5231): each value column may
@@ -357,7 +358,9 @@ export const isTableThresholdPreset: (data: {
 
 /*
  * A number with its unit, as the table writes them: "93.00%", "12.5 ms".
- * A percent, a degree or a per-mille sign follows the number with no space.
+ * A percent, a degree or a per-mille sign follows the number with no space;
+ * any other unit is set apart by a no-break space, so a narrow cell never
+ * ends a line with the number and starts the next with its unit (#8457).
  */
 export const joinTableValueAndUnit: (
   formatted: string,
@@ -369,7 +372,7 @@ export const joinTableValueAndUnit: (
 
   const noSpace: boolean = unit === "%" || unit === "°" || unit === "‰";
 
-  return noSpace ? `${formatted}${unit}` : `${formatted} ${unit}`;
+  return noSpace ? `${formatted}${unit}` : `${formatted}\u00A0${unit}`;
 };
 
 // A column's decimals as the table can write them: 0 to 20, whole.
@@ -414,7 +417,7 @@ export const formatTableValue: (data: {
 }): string => {
   const safeDecimals: number = getSafeDecimals(data.decimals);
   const rounded: number = roundTableValue(data.value, safeDecimals);
-  const formatted: string = rounded.toLocaleString(undefined, {
+  const formatted: string = rounded.toLocaleString(getReaderNumberLocale(), {
     minimumFractionDigits: safeDecimals,
     maximumFractionDigits: safeDecimals,
   });
@@ -434,7 +437,9 @@ export const formatTableThreshold: (data: {
   unit: string | undefined;
 }): string => {
   return joinTableValueAndUnit(
-    data.threshold.toLocaleString(undefined, { maximumFractionDigits: 6 }),
+    data.threshold.toLocaleString(getReaderNumberLocale(), {
+      maximumFractionDigits: 6,
+    }),
     data.unit,
   );
 };

@@ -18,6 +18,11 @@ import Query from "Common/Server/Types/Database/Query";
 import Select from "Common/Server/Types/Database/Select";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import { normalizeMac } from "Common/Utils/Monitor/EndpointAttachmentUtil";
+import MonitoringOff, {
+  MONITORED_SELECT,
+} from "Common/Utils/Monitor/MonitoringOff";
+import MonitorNotCheckedReason from "Common/Types/Monitor/MonitorNotCheckedReason";
+import { getBoundMonitorNotCheckedReason } from "Common/Utils/NetworkDevice/BoundMonitorNotChecked";
 import {
   NetworkDeviceControllerLink,
   NetworkDeviceDiscoveredDetails,
@@ -325,6 +330,19 @@ export default class NetworkDeviceTopologyAPI {
                  * from Probe those hold the last thing the probe found.
                  */
                 monitoringMethod: true,
+                /*
+                 * The bound monitor, and whether anything checks it. A
+                 * monitor-backed device whose monitor is turned off or
+                 * archived takes no status from it - the server leaves its
+                 * stamp empty, so it is drawn "unknown" - and the map's
+                 * drawer and the node's tooltip say why and open that
+                 * monitor (issue #7346), as the device pages do. The same
+                 * two switches the link rows below read.
+                 */
+                monitorId: true,
+                monitor: {
+                  ...MONITORED_SELECT,
+                },
                 interfacesUp: true,
                 interfacesDown: true,
                 vendor: true,
@@ -682,12 +700,34 @@ export default class NetworkDeviceTopologyAPI {
                 toPortName: true,
                 monitor: {
                   currentMonitorStatusId: true,
+                  /*
+                   * A link whose monitor is not checked takes no color
+                   * from the status it was left at (issue #6965).
+                   */
+                  ...MONITORED_SELECT,
                 },
               },
               limit: LIMIT_PER_PROJECT,
               skip: 0,
               props: props,
             });
+
+          /*
+           * The status each manual link is colored by: its monitor's, while
+           * that monitor is checked - MonitoringOff.isMonitored - and none
+           * otherwise, so the link is drawn as one nothing reports on.
+           */
+          const getLinkMonitorStatusId: (
+            link: NetworkDeviceLink,
+          ) => string | undefined = (
+            link: NetworkDeviceLink,
+          ): string | undefined => {
+            if (!link.monitor || !MonitoringOff.isMonitored(link.monitor)) {
+              return undefined;
+            }
+
+            return link.monitor.currentMonitorStatusId?.toString();
+          };
 
           /*
            * Monitor statuses are per-project lookup rows, so one query
@@ -702,10 +742,11 @@ export default class NetworkDeviceTopologyAPI {
             }
           }
           for (const link of manualLinkRows) {
-            if (link.monitor?.currentMonitorStatusId) {
-              statusIdsInUse.add(
-                link.monitor.currentMonitorStatusId.toString(),
-              );
+            const linkStatusId: string | undefined =
+              getLinkMonitorStatusId(link);
+
+            if (linkStatusId) {
+              statusIdsInUse.add(linkStatusId);
             }
           }
 
@@ -777,6 +818,14 @@ export default class NetworkDeviceTopologyAPI {
               const controllerLinks: Array<NetworkDeviceControllerLink> =
                 getCurrentControllerLinks(details.controllerLinks, requestedAt);
 
+              /*
+               * Why nothing checks the bound monitor of a monitor-backed
+               * device, when nothing does - the rule the device pages'
+               * "Monitoring off" and "Monitor archived" read.
+               */
+              const notCheckedReason: MonitorNotCheckedReason | null =
+                getBoundMonitorNotCheckedReason(device);
+
               return {
                 id: device.id!.toString(),
                 name: device.name || device.hostname || "Unnamed device",
@@ -833,6 +882,13 @@ export default class NetworkDeviceTopologyAPI {
                 controllerProvider: details.controllerLinks?.provider,
                 isEndpointCollectionEnabled: device.collectEndpoints,
                 isDescribedByController: Boolean(details.controller),
+                monitorNotChecked:
+                  notCheckedReason && device.monitorId
+                    ? {
+                        monitorId: device.monitorId.toString(),
+                        reason: notCheckedReason,
+                      }
+                    : undefined,
               };
             },
           );
@@ -963,7 +1019,7 @@ export default class NetworkDeviceTopologyAPI {
               continue;
             }
             const linkStatusId: string | undefined =
-              link.monitor?.currentMonitorStatusId?.toString();
+              getLinkMonitorStatusId(link);
             manualLinkInput.push({
               fromDeviceId: link.fromDeviceId.toString(),
               toDeviceId: link.toDeviceId.toString(),

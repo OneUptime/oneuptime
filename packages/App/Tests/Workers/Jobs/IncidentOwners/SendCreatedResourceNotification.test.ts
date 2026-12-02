@@ -94,7 +94,9 @@ jest.mock("Common/Server/Services/IncidentService", () => {
     __esModule: true,
     default: {
       findAllBy: jest.fn(),
-      updateOneById: jest.fn(),
+      findOneById: jest.fn(),
+      findCreatedNotificationsDue: jest.fn(),
+      takeCreatedNotification: jest.fn(),
       findOwners: jest.fn(),
       getIncidentLinkInDashboard: jest.fn(),
       getIncidentIdentifiedDate: jest.fn(),
@@ -149,19 +151,51 @@ jest.mock("Common/Server/Utils/WhatsAppTemplateUtil", () => {
   };
 });
 
+/*
+ * The notifications on-call pages sent, which the job reads to leave out an
+ * owner the incident's page reached already (#7987): held in memory
+ * (InMemoryOnCallPages).
+ */
+jest.mock("Common/Server/Services/UserOnCallLogTimelineService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findBy: jest.fn(),
+    },
+  };
+});
+
 import IncidentFeedService from "Common/Server/Services/IncidentFeedService";
 import IncidentService from "Common/Server/Services/IncidentService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
 import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import logger from "Common/Server/Utils/Logger";
+import OwnerNotificationDeliveryService from "Common/Server/Services/OwnerNotificationDeliveryService";
+import { OwnerNotificationDeliveryStatus } from "Common/Types/Notification/OwnerNotificationDelivery";
+import {
+  InMemoryOwnerNotificationDeliveries,
+  useInMemoryOwnerNotificationDeliveries,
+  usersNamedBy,
+} from "Common/Tests/Helpers/InMemoryOwnerNotificationDeliveries";
+import {
+  InMemoryOnCallPages,
+  useInMemoryOnCallPages,
+} from "Common/Tests/Helpers/InMemoryOnCallPages";
+import UserOnCallLogTimelineService from "Common/Server/Services/UserOnCallLogTimelineService";
+import UserService from "Common/Server/Services/UserService";
+import OwnerNotificationDeliveries from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
+import { JSONObject } from "Common/Types/JSON";
+import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import "../../../../FeatureSet/Workers/Jobs/IncidentOwners/SendCreatedResourceNotification";
 
 interface IncidentServiceMock {
   findAllBy: jest.Mock;
-  updateOneById: jest.Mock;
+  findOneById: jest.Mock;
+  findCreatedNotificationsDue: jest.Mock;
+  takeCreatedNotification: jest.Mock;
   findOwners: jest.Mock;
   getIncidentLinkInDashboard: jest.Mock;
   getIncidentIdentifiedDate: jest.Mock;
@@ -281,6 +315,8 @@ async function runWorkerTick(): Promise<void> {
 
 describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
   let markdownSpy: jest.SpyInstance;
+  let deliveries: InMemoryOwnerNotificationDeliveries;
+  let pages: InMemoryOnCallPages;
 
   afterEach(() => {
     jest.restoreAllMocks();
@@ -289,11 +325,30 @@ describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
   beforeEach(() => {
     jest.clearAllMocks();
 
+    /*
+     * Whom each incident tells is written down before it is taken, and each
+     * owner told through it (OwnerNotificationDeliveries, #8199).
+     */
+    deliveries = useInMemoryOwnerNotificationDeliveries();
+
+    // Nobody was paged, unless a test says so (#7987).
+    pages = useInMemoryOnCallPages();
+
     // Real conversion, spied - call counts are the regression under test.
     markdownSpy = jest.spyOn(Markdown, "convertToHTML");
 
     incidentService.findAllBy.mockResolvedValue([]);
-    incidentService.updateOneById.mockResolvedValue(undefined);
+    /*
+     * The job's own read answers what findAllBy is set to answer, as when
+     * the job read through findAllBy itself: the rows a test sets are the
+     * records due, and the relation reads after it.
+     */
+    incidentService.findCreatedNotificationsDue.mockImplementation(
+      (args: unknown): Promise<unknown> => {
+        return incidentService.findAllBy(args);
+      },
+    );
+    incidentService.takeCreatedNotification.mockResolvedValue(true);
     incidentService.findOwners.mockResolvedValue([]);
     incidentService.getIncidentLinkInDashboard.mockResolvedValue({
       toString: (): string => {
@@ -474,10 +529,7 @@ describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
           moreInformationInMarkdown: string;
         }
       ).moreInformationInMarkdown,
-    ).toBe(
-      "- Owner user-2 (user-2@acme.test)\n" +
-        "- Owner user-3 (user-3@acme.test)\n",
-    );
+    ).toBe("- Owner user-2\n" + "- Owner user-3\n");
   });
 
   test("the feed says the incident's own owners were notified", async () => {
@@ -516,7 +568,7 @@ describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
         }
       ).feedInfoInMarkdown,
     ).toBe(
-      "The project's owners were notified that this incident was created, as it has no owners yet.",
+      "The Project Owners were notified that this incident was created, as it has no owners yet.",
     );
     expect(
       (
@@ -524,7 +576,7 @@ describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
           moreInformationInMarkdown: string;
         }
       ).moreInformationInMarkdown,
-    ).toBe("- Owner user-2 (user-2@acme.test)\n");
+    ).toBe("- Owner user-2\n");
   });
 
   test("an incident with no owners at all converts NOTHING - but is still marked owner-notified", async () => {
@@ -542,7 +594,7 @@ describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
 
     await runWorkerTick();
 
-    expect(incidentService.updateOneById).toHaveBeenCalledTimes(1);
+    expect(incidentService.takeCreatedNotification).toHaveBeenCalledTimes(1);
     expect(markdownSpy).not.toHaveBeenCalled();
     expect(notificationService.sendUserNotification).not.toHaveBeenCalled();
     expect(feedService.createIncidentFeedItem).not.toHaveBeenCalled();
@@ -698,6 +750,500 @@ describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
       expect(colours[0]).toBe(
         EmailColorUtil.getColorPair(Yellow500)!.textColor,
       );
+    });
+  });
+
+  /*
+   * WHICH INCIDENTS IT TELLS THEIR OWNERS ABOUT (#7571, #7573): the ones
+   * IncidentService.findCreatedNotificationsDue reads as of the moment it
+   * runs - let go a minute after their create, or held so long that nobody
+   * will let them go - each taken first, in one write that matches only
+   * while the incident is as it was read (takeCreatedNotification). One
+   * another run took, or that was let go meanwhile, is not this run's.
+   */
+  describe("which incidents it tells their owners about", () => {
+    const NOW: Date = new Date("2026-11-15T10:02:00.000Z");
+    const OTHER_INCIDENT_ID: ObjectID = new ObjectID("incident-2");
+
+    function secondIncident(): Incident {
+      const incident: Incident = makeIncident({});
+      incident._id = OTHER_INCIDENT_ID.toString();
+      incident.title = "Payments are down";
+      return incident;
+    }
+
+    // Who was sent what, by incident.
+    function sentFor(incidentId: ObjectID): Array<string> {
+      return notificationService.sendUserNotification.mock.calls
+        .filter((args: Array<unknown>): boolean => {
+          return (
+            (args[0] as { incidentId: ObjectID }).incidentId.toString() ===
+            incidentId.toString()
+          );
+        })
+        .map((args: Array<unknown>): string => {
+          return (args[0] as { userId: ObjectID }).userId.toString();
+        });
+    }
+
+    test("reads the incidents due as of the moment it runs, with every column its email needs", async () => {
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(NOW);
+
+      await runWorkerTick();
+
+      expect(incidentService.findCreatedNotificationsDue).toHaveBeenCalledTimes(
+        1,
+      );
+
+      const read: { now: Date; select: Record<string, unknown> } =
+        incidentService.findCreatedNotificationsDue.mock.calls[0]![0] as {
+          now: Date;
+          select: Record<string, unknown>;
+        };
+
+      expect(read.now).toBe(NOW);
+      expect(read.select).toEqual(
+        expect.objectContaining({
+          _id: true,
+          title: true,
+          description: true,
+          projectId: true,
+          remediationNotes: true,
+          rootCause: true,
+          incidentNumber: true,
+          incidentNumberWithPrefix: true,
+        }),
+      );
+    });
+
+    test("writes whom it is to tell, then takes each incident it read, as it read it, before telling anyone", async () => {
+      const first: Incident = makeIncident({});
+      const second: Incident = secondIncident();
+      incidentService.findAllBy.mockResolvedValue([first, second]);
+      incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+
+      await runWorkerTick();
+
+      expect(
+        incidentService.takeCreatedNotification.mock.calls.map(
+          (args: Array<unknown>): unknown => {
+            return args[0];
+          },
+        ),
+      ).toEqual([first, second]);
+      expect(incidentService.takeCreatedNotification.mock.calls[0]![0]).toBe(
+        first,
+      );
+
+      const takenFirst: number =
+        incidentService.takeCreatedNotification.mock.invocationCallOrder[0]!;
+
+      /*
+       * Its owners are read and written down first, so a worker stopped
+       * after the take leaves them to be told (#8199) - and nobody is told
+       * before the take.
+       */
+      expect(
+        incidentService.findOwners.mock.invocationCallOrder[0]!,
+      ).toBeLessThan(takenFirst);
+      expect(
+        (
+          OwnerNotificationDeliveryService.writeOwnersToTell as unknown as jest.Mock
+        ).mock.invocationCallOrder[0]!,
+      ).toBeLessThan(takenFirst);
+      expect(takenFirst).toBeLessThan(
+        notificationService.sendUserNotification.mock.invocationCallOrder[0]!,
+      );
+      expect(sentFor(INCIDENT_ID)).toEqual(["user-1"]);
+      expect(sentFor(OTHER_INCIDENT_ID)).toEqual(["user-1"]);
+    });
+
+    test("tells nobody of an incident it could not take - another run took it, or it was let go meanwhile - and goes on to the next", async () => {
+      incidentService.findAllBy.mockResolvedValue([
+        makeIncident({}),
+        secondIncident(),
+      ]);
+      incidentService.takeCreatedNotification
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+      projectService.getOwners.mockResolvedValue([makeOwner("owner-1")]);
+
+      await runWorkerTick();
+
+      expect(sentFor(INCIDENT_ID)).toEqual([]);
+      expect(sentFor(OTHER_INCIDENT_ID)).toEqual(["user-1"]);
+
+      /*
+       * Its owners were written down before the take, and wait, to be told,
+       * for the run that takes it; nothing was sent or written for it.
+       */
+      expect(incidentService.findOwners).toHaveBeenCalledTimes(2);
+      expect(deliveries.statusesOf(INCIDENT_ID)).toEqual({
+        ["user-1"]: OwnerNotificationDeliveryStatus.Pending,
+      });
+      expect(deliveries.statusesOf(OTHER_INCIDENT_ID)).toEqual({
+        ["user-1"]: OwnerNotificationDeliveryStatus.Sent,
+      });
+      expect(feedService.createIncidentFeedItem).toHaveBeenCalledTimes(1);
+      expect(
+        (
+          feedService.createIncidentFeedItem.mock.calls[0]![0] as {
+            incidentId: ObjectID;
+          }
+        ).incidentId.toString(),
+      ).toBe(OTHER_INCIDENT_ID.toString());
+    });
+
+    test("an incident let go after the run read it is told once, by the run that takes it", async () => {
+      incidentService.findAllBy.mockResolvedValue([makeIncident({})]);
+      incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+      incidentService.takeCreatedNotification
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true)
+        .mockResolvedValue(false);
+
+      await runWorkerTick();
+      expect(sentFor(INCIDENT_ID)).toEqual([]);
+
+      await runWorkerTick();
+      expect(sentFor(INCIDENT_ID)).toEqual(["user-1"]);
+
+      // Taken: a later run that reads it again can take it no more.
+      await runWorkerTick();
+      expect(sentFor(INCIDENT_ID)).toEqual(["user-1"]);
+    });
+
+    test("an incident whose take fails is left for the next run, and nothing is sent for it", async () => {
+      incidentService.findAllBy.mockResolvedValue([makeIncident({})]);
+      incidentService.findOwners.mockResolvedValue([makeOwner("user-1")]);
+      incidentService.takeCreatedNotification.mockRejectedValue(
+        new Error("The database is away"),
+      );
+
+      await expect(runWorkerTick()).rejects.toThrow("The database is away");
+
+      expect(notificationService.sendUserNotification).not.toHaveBeenCalled();
+      expect(feedService.createIncidentFeedItem).not.toHaveBeenCalled();
+    });
+  });
+
+  /*
+   * ONE NOTIFICATION FOR A NEW INCIDENT, NOT TWO (#7987) - as for an alert.
+   * Someone who is both an owner (or a Project Owner standing in) and on
+   * call was paged as the incident was declared, and a minute later sent
+   * "[New Incident INC-12]" with the same facts. An owner the incident's
+   * on-call page reached already is left out of the owners' notification;
+   * everybody else is told as before.
+   */
+  describe("someone the incident's on-call page reached already", () => {
+    const ANA: User = makeOwner("ana");
+    const BO: User = makeOwner("bo");
+    const CARA: User = makeOwner("cara");
+
+    // A notification of the incident's page to `user`, in `status`.
+    function paged(
+      user: User,
+      status: UserNotificationStatus = UserNotificationStatus.Sent,
+    ): void {
+      pages.add({
+        projectId: PROJECT_ID,
+        userId: user.id!,
+        triggeredByIncidentId: INCIDENT_ID,
+        status: status,
+      });
+    }
+
+    // Whom the owners' notification was sent to, in order.
+    function sentTo(): Array<string> {
+      return notificationService.sendUserNotification.mock.calls.map(
+        (args: Array<unknown>): string => {
+          return (args[0] as { userId: ObjectID }).userId.toString();
+        },
+      );
+    }
+
+    function feedItems(): Array<{
+      feedInfoInMarkdown: string;
+      moreInformationInMarkdown: string;
+    }> {
+      return feedService.createIncidentFeedItem.mock.calls.map(
+        (args: Array<unknown>) => {
+          return args[0] as {
+            feedInfoInMarkdown: string;
+            moreInformationInMarkdown: string;
+          };
+        },
+      );
+    }
+
+    beforeEach(() => {
+      incidentService.findAllBy.mockResolvedValue([makeIncident({})]);
+    });
+
+    test("a project's one person, a Project Owner standing in and paged by the default policy, is sent the page alone", async () => {
+      incidentService.findOwners.mockResolvedValue([]);
+      projectService.getOwners.mockResolvedValue([ANA]);
+      paged(ANA);
+
+      await runWorkerTick();
+
+      expect(notificationService.sendUserNotification).not.toHaveBeenCalled();
+      // Nobody was notified, so no entry says the Project Owners were.
+      expect(feedService.createIncidentFeedItem).not.toHaveBeenCalled();
+      // Taken all the same, so it is not read again.
+      expect(incidentService.takeCreatedNotification).toHaveBeenCalledTimes(1);
+      // Never written down: no later run tells her either.
+      expect(deliveries.statusesOf(INCIDENT_ID)).toEqual({});
+    });
+
+    test("an owner who is on call, and was paged, is not sent the owners' notification", async () => {
+      incidentService.findOwners.mockResolvedValue([ANA]);
+      paged(ANA);
+
+      await runWorkerTick();
+
+      expect(notificationService.sendUserNotification).not.toHaveBeenCalled();
+      expect(feedService.createIncidentFeedItem).not.toHaveBeenCalled();
+      expect(deliveries.statusesOf(INCIDENT_ID)).toEqual({});
+    });
+
+    test("an owner who is only an owner is sent it, as before - whoever else was paged", async () => {
+      incidentService.findOwners.mockResolvedValue([BO]);
+      // The engineer on call, who owns nothing.
+      paged(CARA);
+
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["bo"]);
+      expect(
+        (
+          notificationService.sendUserNotification.mock.calls[0]![0] as {
+            emailEnvelope: EmailEnvelope;
+          }
+        ).emailEnvelope.subject,
+      ).toBe("[New Incident #12] - Checkout is down");
+      expect(feedItems()).toEqual([
+        expect.objectContaining({
+          feedInfoInMarkdown:
+            "Owners were notified that this incident was created.",
+          moreInformationInMarkdown: "- Owner bo\n",
+        }),
+      ]);
+    });
+
+    test("a Project Owner standing in who was not paged is sent it, as before", async () => {
+      incidentService.findOwners.mockResolvedValue([]);
+      projectService.getOwners.mockResolvedValue([BO]);
+
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["bo"]);
+      expect(feedItems()).toEqual([
+        expect.objectContaining({
+          feedInfoInMarkdown:
+            "The Project Owners were notified that this incident was created, as it has no owners yet.",
+          moreInformationInMarkdown: "- Owner bo\n",
+        }),
+      ]);
+    });
+
+    test("two owners, one of them paged: only the other is told, and the feed says who was left out, and why", async () => {
+      incidentService.findOwners.mockResolvedValue([ANA, BO]);
+      paged(ANA);
+
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["bo"]);
+      expect(deliveries.statusesOf(INCIDENT_ID)).toEqual({
+        ["bo"]: OwnerNotificationDeliveryStatus.Sent,
+      });
+
+      // Never listed among those notified: named apart, with the reason.
+      expect(feedItems()).toEqual([
+        expect.objectContaining({
+          feedInfoInMarkdown:
+            "Owners were notified that this incident was created.",
+          moreInformationInMarkdown:
+            "- Owner bo\n" +
+            "\nNot notified again, as the on-call page reached them: Owner ana.\n",
+        }),
+      ]);
+    });
+
+    test.each([
+      UserNotificationStatus.Sending,
+      UserNotificationStatus.Sent,
+      UserNotificationStatus.Acknowledged,
+      UserNotificationStatus.PassedOn,
+      UserNotificationStatus.NotAnswered,
+    ])(
+      "a notification of the page that is %s reached them: they are left out",
+      async (status: UserNotificationStatus) => {
+        incidentService.findOwners.mockResolvedValue([ANA, BO]);
+        paged(ANA, status);
+
+        await runWorkerTick();
+
+        expect(sentTo()).toEqual(["bo"]);
+      },
+    );
+
+    test.each([UserNotificationStatus.Error, UserNotificationStatus.Skipped])(
+      "a page whose notification is %s did not reach them: they are told, and the feed names them as told",
+      async (status: UserNotificationStatus) => {
+        incidentService.findOwners.mockResolvedValue([ANA, BO]);
+        paged(ANA, status);
+
+        await runWorkerTick();
+
+        expect(sentTo()).toEqual(["ana", "bo"]);
+        expect(feedItems()[0]!.moreInformationInMarkdown).toBe(
+          "- Owner ana\n- Owner bo\n",
+        );
+      },
+    );
+
+    test("a page that has sent nothing yet - held for working hours, or their first rule waits - leaves them to be told", async () => {
+      incidentService.findOwners.mockResolvedValue([ANA, BO]);
+      // Bo's page went out; Ana's is held, and wrote nothing to her timeline.
+      paged(BO);
+
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["ana"]);
+    });
+
+    test("a page about another record - the alert it was declared from, another incident - does not count", async () => {
+      incidentService.findOwners.mockResolvedValue([ANA]);
+      pages.add({
+        projectId: PROJECT_ID,
+        userId: ANA.id!,
+        triggeredByAlertId: new ObjectID("alert-1"),
+      });
+      pages.add({
+        projectId: PROJECT_ID,
+        userId: ANA.id!,
+        triggeredByIncidentId: new ObjectID("incident-2"),
+      });
+
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["ana"]);
+    });
+
+    test("the read failing tells everybody, as before, and says so", async () => {
+      incidentService.findOwners.mockResolvedValue([ANA, BO]);
+      paged(ANA);
+      pages.failWith(new Error("The database is away"));
+
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["ana", "bo"]);
+      expect(feedItems()[0]!.moreInformationInMarkdown).toBe(
+        "- Owner ana\n- Owner bo\n",
+      );
+      expect(
+        mockedLogger.error.mock.calls.some((call: Array<unknown>): boolean => {
+          return String(call[0]).startsWith(
+            `Could not read whom the on-call page of IncidentCreated ${INCIDENT_ID.toString()} reached`,
+          );
+        }),
+      ).toBe(true);
+    });
+
+    test("reads the page once for all the incident's owners, after reading them and before writing them down", async () => {
+      incidentService.findOwners.mockResolvedValue([ANA, BO, CARA]);
+
+      await runWorkerTick();
+
+      expect(pages.reads).toHaveLength(1);
+
+      const query: Record<string, unknown> = pages.reads[0]!.query as Record<
+        string,
+        unknown
+      >;
+
+      expect(String(query["triggeredByIncidentId"])).toBe(
+        INCIDENT_ID.toString(),
+      );
+      expect(String(query["projectId"])).toBe(PROJECT_ID.toString());
+
+      const read: number = (
+        UserOnCallLogTimelineService.findBy as unknown as jest.Mock
+      ).mock.invocationCallOrder[0]!;
+
+      expect(
+        incidentService.findOwners.mock.invocationCallOrder[0]!,
+      ).toBeLessThan(read);
+      expect(read).toBeLessThan(
+        (
+          OwnerNotificationDeliveryService.writeOwnersToTell as unknown as jest.Mock
+        ).mock.invocationCallOrder[0]!,
+      );
+      expect(read).toBeLessThan(
+        incidentService.takeCreatedNotification.mock.invocationCallOrder[0]!,
+      );
+    });
+
+    test("an owner left out is never written down, so a later run that takes up what a stopped one left never tells them", async () => {
+      let now: Date = new Date("2026-11-15T10:02:00.000Z");
+      jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
+        return new Date(now.getTime());
+      });
+
+      incidentService.findOwners.mockResolvedValue([ANA, BO, CARA]);
+      // The owners a later run takes up, read back by their ids.
+      jest.spyOn(UserService, "findBy").mockImplementation((async (data: {
+        query: JSONObject;
+      }) => {
+        return usersNamedBy([ANA, BO, CARA], data.query);
+      }) as never);
+      paged(ANA);
+      // The worker is killed as it sets out to tell Cara.
+      deliveries.stopAt({ statement: "startTelling", userId: "cara" });
+
+      void runWorkerTick();
+
+      for (
+        let turn: number = 0;
+        turn < 500 && deliveries.stops() === 0;
+        turn++
+      ) {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 0);
+        });
+      }
+
+      expect(deliveries.stops()).toBe(1);
+      expect(sentTo()).toEqual(["bo"]);
+      expect(deliveries.statusesOf(INCIDENT_ID)).toEqual({
+        ["bo"]: OwnerNotificationDeliveryStatus.Sent,
+        ["cara"]: OwnerNotificationDeliveryStatus.Pending,
+      });
+
+      // Started again, minutes later: the incident was taken, and is due no more.
+      now = new Date(
+        now.getTime() +
+          OwnerNotificationDeliveries.RESUME_AFTER_MINUTES * 60 * 1000,
+      );
+      incidentService.findAllBy.mockResolvedValue([]);
+      incidentService.findOneById.mockResolvedValue(makeIncident({}));
+
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["bo", "cara"]);
+
+      // The later run's entry names whom the two runs told - never Ana.
+      expect(feedItems()).toHaveLength(1);
+      expect(feedItems()[0]!.moreInformationInMarkdown).toBe(
+        "- Owner bo\n- Owner cara\n",
+      );
+
+      now = new Date(now.getTime() + 60 * 60 * 1000);
+      await runWorkerTick();
+
+      expect(sentTo()).toEqual(["bo", "cara"]);
     });
   });
 });

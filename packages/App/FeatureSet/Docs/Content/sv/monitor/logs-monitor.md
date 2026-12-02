@@ -32,7 +32,7 @@ Varje minut räknar OneUptime de loggar som matchar monitorns filter och har kom
 :::steps
 ### Börja en ny monitor
 
-Gå till **Monitorer** och klicka på **Skapa monitor**. Eller sök i loggutforskaren efter de loggar du vill få veta om och klicka på **Skapa monitor** (klockan) i dess verktygsfält: den nya monitorn bevakar från början utforskarens sökning, allvarlighetsgrader, tjänster och attribut.
+Gå till **Monitorer** och klicka på **Skapa monitor**. Eller sök i loggutforskaren efter de loggar du vill få veta om och klicka på **Skapa monitor** (klockan) i dess verktygsfält: den nya monitorn bevakar från början utforskarens sökning, allvarlighetsgrader, tjänster och attribut. En tjänsts flik **Loggar** har samma knapp, och dess monitor bevakar den tjänsten.
 
 ### Välj Logs
 
@@ -72,7 +72,7 @@ Klicka på **Skapa monitor**. Monitorn öppnas på sin sida **Översikt**, och d
 | **Tidsfönster** (i **När det ska larmas**) | Loggar från de senaste 5 sekunderna upp till de senaste 24 timmarna. | **Senaste 5 minuterna** |
 | **Gruppera efter attribut** | Inget filter: räknar varje kombination av dessa attributs värden för sig. | Tomt: en räkning |
 | **Löst av attribut** | Inget filter: loggen som löser en grupp. Visas så snart **Gruppera efter attribut** har ett attribut; se [Löst av en logg](#löst-av-en-logg). | Tomt: en grupp löses när dess loggar upphör |
-| **Filtrera efter telemetritjänst** (under **Fler fält**) | Loggar från någon av de valda tjänsterna. | Tomt: alla tjänster |
+| **Filtrera efter tjänst** (under **Fler fält**) | Loggar från någon av de valda tjänsterna. | Tomt: alla tjänster |
 | **Filtrera efter infrastrukturenhet** (under **Fler fält**) | Loggar från någon av de valda värdarna, poddarna, containrarna och andra entiteterna. | Tomt: alla entiteter |
 | **Filtrera efter attribut** (under **Fler fält**) | Loggar vars attribut uppfyller alla villkor. Varje villkor har en egen operator, som "är lika med" eller "innehåller". | Tomt: inga villkor |
 
@@ -85,12 +85,14 @@ Varje logg lagras med en av sju allvarlighetsgrader. För loggar från OpenTelem
 | Allvarlighetsgrad | OpenTelemetrys allvarlighetsnummer |
 | --- | --- |
 | **Spår** | 1–4 |
-| **Debug** | 5–8 |
+| **Felsökning** | 5–8 |
 | **Information** | 9–12 |
 | **Varning** | 13–16 |
 | **Fel** | 17–20 |
-| **Fatal** | 21–24 |
+| **Fatalt** | 21–24 |
 | **Ospecificerad** | Allt annat |
+
+En logg utan allvarlighetsnummer får sin allvarlighetsgrad från sin allvarlighetstext, med stora eller små bokstäver: `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` och `FATAL`, deras numrerade steg som `WARN2`, och stavningar som `warning`, `notice`, `critical` och `emerg`. All annan text lämnar allvarlighetsgraden ospecificerad.
 
 ## Så utvärderas den
 
@@ -104,7 +106,7 @@ Varje statusändring registreras med sin orsak på monitorns **Statustidslinje**
 
 ## Kriterier
 
-En loggmonitors kriterier har en enda **Filtertyp**: **Log Count**, antalet loggar som matchade i fönstret. **När det ska larmas** ställer in ett kriterium, vars **Villkor** är **Fler än**, **Minst**, **Färre än**, **Högst**, **Exakt**, **Ovanligt hög**, **Ovanligt låg** eller **Ovanligt hög eller låg**. För flera kriterier, eller ett med mer än ett filter, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Filtervillkor** och, för ett tröskelvillkor, ett **Värde**.
+En loggmonitors kriterier har en enda **Filtertyp**: **Antal loggar**, antalet loggar som matchade i fönstret. **När det ska larmas** ställer in ett kriterium, vars **Villkor** är **Fler än**, **Minst**, **Färre än**, **Högst**, **Exakt**, **Ovanligt hög**, **Ovanligt låg** eller **Ovanligt hög eller låg**. För flera kriterier, eller ett med mer än ett filter, klickar du på **Redigera som egna kriterier** under **Fler fält** i **Vad som händer**: varje kriterium där har ett **Filtervillkor** och, för ett tröskelvillkor, ett **Värde**.
 
 | Filtervillkor | Matchar när antalet loggar är… |
 | --- | --- |
@@ -113,9 +115,9 @@ En loggmonitors kriterier har en enda **Filtertyp**: **Log Count**, antalet logg
 | **Mindre än** | under värdet |
 | **Mindre än eller lika med** | lika med värdet eller lägre |
 | **Lika med** | exakt värdet |
-| **Anomalously High** | över det förväntade intervallet för den här timmen i veckan |
-| **Anomalously Low** | under det intervallet |
-| **Anomalous** | utanför det intervallet, åt vilket håll som helst |
+| **Onormalt hög** | över det förväntade intervallet för den här timmen i veckan |
+| **Onormalt låg** | under det intervallet |
+| **Avvikande** | utanför det intervallet, åt vilket håll som helst |
 
 Avvikelsevillkoren har inget **Värde**. Välj en **Känslighet** (Låg, Medel, som är standard, eller Hög) och, i de egna kriterierna, ett **Baslinjefönster** på 14 (standard), 28, 60 eller 90 dagar. OneUptime gör om antalet till en takt per minut och jämför den med fönster av samma längd runt samma tidpunkt i tidigare veckor, så långt tillbaka som **Baslinjefönster** räcker; det som händer nu ingår aldrig i jämförelsen. Baslinjen omfattar bara monitorns tjänster och allvarlighetsgrader: dess text- och attributfilter ingår inte. Minuter utan loggar räknas också, så en tjänst som ofta är tyst räknas inte som ovanligt låg bara för att den är tyst. Ett fönster räknas som ovanligt högt bara mot fönstren som innehöll loggar, och bara med minst 20, 10 eller 5 loggar vid känsligheten Låg, Medel eller Hög, så varken ett jobbs vanliga skur eller en tyst tjänsts första rader löser ut det. Tills monitorns tjänster har två veckors historik lär sig kriteriet fortfarande och löser inte ut.
 
@@ -123,7 +125,7 @@ En loggmonitor som skapats i Skapa monitor börjar med regeln för det du valde 
 
 | Val | Regel | Vad som händer |
 | --- | --- | --- |
-| **För många fel** | **Loggens allvarlighetsgrad** **Fel** och **Fatal**, **Fler än** `10` under **Senaste 5 minuterna** | Skapar ett larm, som löser sig själv |
+| **För många fel** | **Loggens allvarlighetsgrad** **Fel** och **Fatalt**, **Fler än** `10` under **Senaste 5 minuterna** | Skapar ett larm, som löser sig själv |
 | **Ett meddelande dyker upp** | **Fler än** `0` under **Senaste 5 minuterna** | Skapar ett larm, som löser sig själv |
 | **Loggar uteblir** | **Exakt** `0` under **Senaste 10 minuterna** | Deklarerar en incident, som löser sig själv |
 
@@ -131,8 +133,8 @@ En loggmonitor som skapats via API:et eller Terraform utan kriterier börjar med
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Log Count** **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
-| Check if … is online | **Log Count** **Större än** `0` | Markerar monitorn som online |
+| Check if … is offline | **Antal loggar** **Lika med** `0` | Markerar monitorn som offline och deklarerar en incident, som löses automatiskt |
+| Check if … is online | **Antal loggar** **Större än** `0` | Markerar monitorn som online |
 
 ## Genomgånget exempel: en ökning av fel
 
@@ -140,7 +142,7 @@ Du vill ha en incident när checkout-tjänsten loggar fler än 50 fel på fem mi
 
 - **Loggens allvarlighetsgrad**: **Fel**
 - **Tidsfönster**: **Senaste 5 minuterna**
-- **Filtrera efter telemetritjänst**: `checkout`
+- **Filtrera efter tjänst**: `checkout`
 - **När det ska larmas**: **Fler än** `50`
 - **Vad som händer**: **Deklarera en incident**
 
@@ -232,19 +234,19 @@ Värdet för varje Group By-attribut är en [mallvariabel](/docs/monitor/inciden
 
 ### Utvärderingen av kriterier skiljer sig
 
-- **Alla kriterier utvärderas**, som på en grupperad metrikmonitor, så olika grupper kan uppfylla olika kriterier samtidigt. En grupp som uppfyller två kriterier får ändå bara ett larm, från det första; sortera därför kriterierna från allvarligast till minst allvarligt.
+- **Alla kriterier utvärderas**, som på en grupperad metrikmonitor, så olika grupper kan uppfylla olika kriterier samtidigt. Alla kriterier läser gruppens antal loggar, så två som en grupp uppfyller är nivåer av samma kontroll: gruppen får ändå bara ett larm, från det första; sortera därför kriterierna från allvarligast till minst allvarligt.
 - **En grupp finns bara om den har loggat något i tidsfönstret.** Kriterier som **Lika med 0** och **Mindre än** utlöses därför bara för grupper som har loggat minst en gång; för att varnas när loggar slutar komma helt använder du en monitor utan Group By.
-- **Avvikelsedetektering** (**Anomalously High**, **Anomalously Low**, **Anomalous**) utvärderas inte per grupp (dess baslinje omfattar hela monitorn), så de filtren matchar aldrig på en grupperad monitor.
-- Monitorns status följer det första kriterium som någon grupp uppfyller. När ingen grupp uppfyller något kriterium går monitorn tillbaka till sin standardstatus.
+- **Avvikelsedetektering** (**Onormalt hög**, **Onormalt låg**, **Avvikande**) utvärderas inte per grupp (dess baslinje omfattar hela monitorn), så de filtren matchar aldrig på en grupperad monitor.
+- Monitorns status följer det första kriterium som någon grupp uppfyller bland dem som ändrar statusen: ett som bara larmar sätter ingen. Ett kriterium som bara tar tillbaka monitorn till dess standardstatus och inte öppnar något larm eller någon incident väntar på grupperna som uppfyllde ett kriterium som sätter en annan status, tills var och en av dem uppfyller det eller inte loggar något i tidsfönstret. När ingen grupp uppfyller något kriterium som ändrar statusen och ingen väntas på går monitorn tillbaka till sin standardstatus.
 
 ## Felsökning
 
 :::details Monitorn är offline, men min tjänst loggar
-Antalet var 0, så filtren matchar inga av de loggar som tjänsten skickar. Öppna monitorns sida **Kriterier** (under **Konfiguration**) och klicka på **Edit Monitoring Criteria**: **Matchande loggar** visar vad filtren väljer ut just nu, och diagrammet i **När det ska larmas** räknar dem i varje fönster. De vanligaste orsakerna är en allvarlighetsgrad som valts efter texten som loggaren skriver ut i stället för efter dess allvarlighetsnummer (se [Loggarnas allvarlighetsgrad](#loggarnas-allvarlighetsgrad)), ett tjänst- eller attributfilter som inte matchar och ett tidsfönster som är kortare än tiden mellan tjänstens loggar.
+Antalet var 0, så filtren matchar inga av de loggar som tjänsten skickar. Öppna monitorns sida **Kriterier** (under **Konfiguration**) och klicka på **Redigera kriterier**: **Matchande loggar** visar vad filtren väljer ut just nu, och diagrammet i **När det ska larmas** räknar dem i varje fönster. De vanligaste orsakerna är en allvarlighetsgrad som valts efter texten som loggaren skriver ut i stället för efter dess allvarlighetsnummer (se [Loggarnas allvarlighetsgrad](#loggarnas-allvarlighetsgrad)), ett tjänst- eller attributfilter som inte matchar och ett tidsfönster som är kortare än tiden mellan tjänstens loggar.
 :::
 
 :::details Det var en ökning, men ingenting varnade
-Kriterierna kontrolleras uppifrån och ned, och den första träffen avgör. Ett brett kriterium ovanför det du väntade dig, som **Log Count** **Större än** `0`, matchar först och stoppar resten. Lägg det allvarligaste kriteriet överst.
+Kriterierna kontrolleras uppifrån och ned, och den första träffen avgör. Ett brett kriterium ovanför det du väntade dig, som **Antal loggar** **Större än** `0`, matchar först och stoppar resten. Lägg det allvarligaste kriteriet överst.
 :::
 
 :::details Ett avvikelsekriterium utlöses aldrig

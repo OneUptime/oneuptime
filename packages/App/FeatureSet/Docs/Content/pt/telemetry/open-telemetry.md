@@ -36,7 +36,7 @@ flowchart TB
 
 ## Antes de começar
 
-- Um projeto do OneUptime em que você possa criar chaves de ingestão: os proprietários e administradores do projeto podem, assim como qualquer pessoa com a permissão **Create Telemetry Ingestion Key**.
+- Um projeto do OneUptime em que você possa criar chaves de ingestão: os Proprietários do projeto e Administradores do projeto podem, assim como qualquer pessoa com a permissão Create Ingestion Key.
 - Uma aplicação à qual você possa adicionar um SDK do OpenTelemetry, ou um OpenTelemetry Collector.
 - HTTPS de saída (porta 443) da sua aplicação ou do collector para `oneuptime.com`, ou para o seu próprio host do OneUptime.
 
@@ -52,7 +52,7 @@ flowchart TB
 2. No menu lateral, abra **Telemetria e APM** e selecione **Chaves de ingestão**.
 3. Clique em **Criar chave de ingestão**. A janela preenche um nome e escolhe o tipo de chave **Servidor**, que é o usado por uma aplicação ou um collector para enviar. Renomeie se quiser e clique em **Criar chave de ingestão**.
 
-![A página de chaves de ingestão de telemetria nas configurações do projeto](/docs/static/images/TelemetryIngestionKeys.png)
+![A lista "Chaves de ingestão", com "Criar chave de ingestão" destacado](screen:ingestion-keys)
 
 A nova chave abre na própria página. Copie a **Chave secreta** dela — esse é o token que você envia como `x-oneuptime-token`.
 
@@ -89,9 +89,9 @@ Usa um framework? Os [guias de integração](https://oneuptime.com/integrations)
 Instale o SDK, as instrumentações automáticas e os exportadores OTLP/HTTP:
 
 ```bash
-npm install @opentelemetry/sdk-node @opentelemetry/auto-instrumentations-node \
-  @opentelemetry/exporter-trace-otlp-proto @opentelemetry/exporter-metrics-otlp-proto \
-  @opentelemetry/exporter-logs-otlp-proto @opentelemetry/sdk-metrics @opentelemetry/sdk-logs
+npm install @opentelemetry/sdk-node@0.301.2 @opentelemetry/auto-instrumentations-node@0.83.1 \
+  @opentelemetry/exporter-trace-otlp-proto@0.301.2 @opentelemetry/exporter-metrics-otlp-proto@0.301.2 \
+  @opentelemetry/exporter-logs-otlp-proto@0.301.2 @opentelemetry/sdk-metrics@3.1.1 @opentelemetry/sdk-logs@3.1.1
 ```
 
 Crie o SDK em um arquivo próprio:
@@ -108,10 +108,12 @@ const { BatchLogRecordProcessor } = require("@opentelemetry/sdk-logs");
 // The exporters read OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_EXPORTER_OTLP_HEADERS.
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
-  metricReader: new PeriodicExportingMetricReader({
-    exporter: new OTLPMetricExporter(),
-  }),
-  logRecordProcessors: [new BatchLogRecordProcessor(new OTLPLogExporter())],
+  metricReaders: [
+    new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter() }),
+  ],
+  logRecordProcessors: [
+    new BatchLogRecordProcessor({ exporter: new OTLPLogExporter() }),
+  ],
   instrumentations: [getNodeAutoInstrumentations()],
 });
 
@@ -365,7 +367,7 @@ Por HTTP, cada sinal tem o próprio caminho sob o endpoint. Os SDKs e o collecto
 | Logs | `https://oneuptime.com/otlp/v1/logs` |
 | Perfis | `https://oneuptime.com/otlp/v1/profiles` |
 
-Para o profiling contínuo, a maioria dos profilers envia para o endpoint compatível com o Pyroscope — veja [Profiling contínuo](/docs/telemetry/profiles). Um collector que exporta perfis OTLP precisa definir o `profiles_endpoint` do exportador como `https://oneuptime.com/otlp/v1/profiles`, porque por padrão ele envia perfis para um caminho de desenvolvimento que o OneUptime não atende.
+Para o profiling contínuo, a maioria dos profilers envia para o endpoint compatível com o Pyroscope — veja [Perfis](/docs/telemetry/profiles). Um collector que exporta perfis OTLP precisa definir o `profiles_endpoint` do exportador como `https://oneuptime.com/otlp/v1/profiles`, porque por padrão ele envia perfis para um caminho de desenvolvimento que o OneUptime não atende.
 
 ### OTLP sobre gRPC
 
@@ -373,7 +375,7 @@ O OneUptime atende OTLP/gRPC no mesmo host da aplicação web, na porta 443 com 
 
 Em uma instalação auto-hospedada, o gRPC só chega ao OneUptime por HTTPS: uma conexão HTTP em texto puro (h2c) é recusada. Se a sua instância é servida por HTTP simples, use OTLP/HTTP.
 
-Duas configurações de uma chave valem só para OTLP/HTTP: o **Requests Per Minute Limit** e o **Nome do serviço fixado**. Dados enviados por gRPC mantêm o `service.name` com que foram enviados e não contam para o limite.
+Duas configurações de uma chave valem só para OTLP/HTTP: o **Limite de solicitações por minuto** e o **Nome do serviço fixado**. Dados enviados por gRPC mantêm o `service.name` com que foram enviados e não contam para o limite.
 
 ### Respostas
 
@@ -387,7 +389,7 @@ O OneUptime responde a uma exportação assim que os dados entram na fila, e os 
 | `413` | — | A requisição é maior que o limite de tamanho. | Envie lotes menores. |
 | `415` | — | `Content-Encoding` não suportado. | Use `gzip`, `deflate` ou `zstd`, ou nenhuma compressão. |
 | `422` | `PERMISSION_DENIED` | A chave está desativada, ou é uma chave de navegador usada fora das origens permitidas. | Reative a chave, ou envie com uma chave de servidor. |
-| `429` | — | O **Requests Per Minute Limit** da chave foi atingido. | Nada no início: os exportadores tentam de novo depois do tempo de `Retry-After`. Aumente o limite se continuar acontecendo. |
+| `429` | `RESOURCE_EXHAUSTED` | O **Limite de solicitações por minuto** da chave foi atingido. | Nada no início: os exportadores tentam de novo depois do tempo de `Retry-After`. Aumente o limite se continuar acontecendo. |
 | `503` | `UNAVAILABLE` | O OneUptime está iniciando, ou a fila de ingestão está indisponível. | Nada: os exportadores OTLP repetem um `503` sozinhos. |
 
 `401`, `402`, `413`, `415` e `422` são erros permanentes para os exportadores OTLP: o exportador descarta o lote e registra o erro em vez de tentar de novo.
@@ -407,8 +409,8 @@ A página de cada chave, em **Configurações do projeto → Telemetria e APM �
 | **Nome do serviço fixado** | Quando definido, substitui `service.name` em tudo o que é enviado com esta chave por OTLP/HTTP. |
 | **Habilitado** | Desligue para parar na hora de aceitar dados enviados com a chave, sem excluí-la. |
 | **Expira em** | Depois dessa data a chave é recusada. Vazio significa que ela nunca expira. |
-| **Requests Per Minute Limit** | O máximo de requisições OTLP/HTTP por minuto aceitas com a chave, somando todos os clientes que a usam. Vazio significa sem limite numa chave de servidor, e 6.000 numa chave de navegador. |
-| **Last Used At** | Quando dados foram aceitos pela última vez com a chave. Use para encontrar chaves que podem ser trocadas ou excluídas com segurança. |
+| **Limite de solicitações por minuto** | O máximo de requisições OTLP/HTTP por minuto aceitas com a chave, somando todos os clientes que a usam. Vazio significa sem limite numa chave de servidor, e 6.000 numa chave de navegador. |
+| **Usado pela última vez em** | Quando dados foram aceitos pela última vez com a chave. Use para encontrar chaves que podem ser trocadas ou excluídas com segurança. |
 
 **Redefinir chave secreta** na página da chave substitui o segredo. Toda aplicação e todo collector que envia com o antigo é recusado até você atualizá-lo. Para chaves de navegador, como trocar uma chave com segurança e o que cada recusa significa, veja [Chaves de ingestão](/docs/telemetry/ingestion-keys).
 

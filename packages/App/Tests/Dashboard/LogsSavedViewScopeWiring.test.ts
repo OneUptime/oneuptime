@@ -132,10 +132,6 @@ const MOMENT_PANELS: Record<string, string> = {
     "The lines of one request across a cloud's services: one moment, which no saved view would find again.",
   [path.join("Components", "OpenStack", "Part", "OpenStackPartLogs.tsx")]:
     "One part's own lines on that part's page, around what happened to it. The views people keep are of the cloud, on its Logs page.",
-  [path.join("Pages", "Incidents", "View", "Index.tsx")]:
-    "an incident's logs, pinned to the window the monitor evaluated",
-  [path.join("Pages", "Alerts", "View", "Index.tsx")]:
-    "an alert's logs, pinned to the window the monitor evaluated",
   [path.join("Components", "Traces", "TraceDetail", "TraceSignals.tsx")]:
     "the logs of one trace, and of its pod",
   [path.join("Components", "Exceptions", "ExceptionLogs.tsx")]:
@@ -143,7 +139,7 @@ const MOMENT_PANELS: Record<string, string> = {
   [path.join("Components", "Monitor", "LogMonitor", "LogMonitorPreview.tsx")]:
     "the preview of a monitor being set up",
   [path.join("Components", "Telemetry", "TelemetrySnapshotPanel.tsx")]:
-    "an incident's or alert's telemetry snapshot",
+    "an incident's, alert's or episode's logs, over the window the monitor evaluated or a range around it the reader picks",
   [path.join("Components", "Telemetry", "TelemetryCompanionSignalTabs.tsx")]:
     "the logs beside another signal's snapshot",
   [path.join("Pages", "DockerSwarm", "View", "TaskDetail.tsx")]:
@@ -359,15 +355,44 @@ describe("every Logs viewer in the Dashboard", () => {
       "return buildKubernetesLogsSavedViewScope({ clusterIdentifier: props.clusterIdentifier, podName: props.podName, containerName: props.containerName, namespace: props.namespace, workloadKind: props.workloadKind, workloadName: props.workloadName, });",
     );
   });
+
+  test("an App Platforms app's Logs tab keeps its views, for the app's logs and for its site's, apart from the site's page in Cloud", () => {
+    const tab: string = readCode(
+      path.join("Components", "AppPlatforms", "CloudAppLogsTab.tsx"),
+    );
+    const cloudPage: string = readCode(
+      path.join("Pages", "Cloud", "View", "Logs.tsx"),
+    );
+
+    // The app's own logs: the app's page.
+    expect(tab).toContain(
+      "savedViewScope={buildSavedViewScope( SavedViewScopeKind.CloudApp, props.appId, )}",
+    );
+    // Its site's streamed logs: still the app's page, the site a part of it.
+    expect(tab).toContain(
+      "savedViewScope={buildSavedViewScope( SavedViewScopeKind.CloudApp, props.appId, siteId, )}",
+    );
+    // Never the site's own page in Cloud, whose kind is that page's alone.
+    expect(tab).not.toContain("SavedViewScopeKind.CloudMonitoredResource");
+    expect(cloudPage).toContain("SavedViewScopeKind.CloudMonitoredResource");
+  });
 });
 
 describe("the Dashboard Logs viewer", () => {
   const viewer: string = readCode(VIEWER_FILE);
 
   test("asks the server for its page's views only", () => {
+    /*
+     * One query for every read of its views - the first ones, any held past
+     * them and a search (#10646) - which names its page.
+     */
     expect(viewer).toContain(
-      "query: { projectId: projectId, scope: getSavedViewScopeQueryValue(props.savedViewScope), },",
+      "return { projectId: projectId, scope: getSavedViewScopeQueryValue(props.savedViewScope!), } as Query<LogSavedView>;",
     );
+    expect(viewer).toContain(
+      "const query: Query<LogSavedView> = getSavedViewsQuery(projectId);",
+    );
+    expect(viewer).toContain("query: getSavedViewsQuery(projectId),");
   });
 
   test("asks for none on a panel with no page, and asks again when its page changes", () => {
@@ -375,8 +400,10 @@ describe("the Dashboard Logs viewer", () => {
       "if (!projectId || !props.savedViewScope) { setSavedViews([]); return; }",
     );
     expect(viewer).toContain(
-      "setHasFetchedSavedViews(true); } }, [props.savedViewScope]);",
+      "setHasFetchedSavedViews(true); } }, [props.savedViewScope], );",
     );
+    // The read runs again whenever it is made anew: for another page.
+    expect(viewer).toContain("void fetchSavedViews(); }, [fetchSavedViews]);");
   });
 
   test("saves a new view on its page", () => {

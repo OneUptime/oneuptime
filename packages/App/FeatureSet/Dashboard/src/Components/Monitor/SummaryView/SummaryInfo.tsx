@@ -1,4 +1,5 @@
 import ServerMonitorResponse from "Common/Types/Monitor/ServerMonitor/ServerMonitorResponse";
+import ObjectID from "Common/Types/ObjectID";
 import IncomingRequestMonitorView from "./IncomingRequestMonitorSummaryView";
 import IncomingEmailMonitorSummaryView from "./IncomingEmailMonitorSummaryView";
 import PingMonitorView from "./PingMonitorView";
@@ -39,6 +40,11 @@ export interface ComponentProps {
   monitorType: MonitorType;
   incomingRequestMonitorHeartbeatCheckedAt?: Date | undefined;
   incomingEmailMonitorHeartbeatCheckedAt?: Date | undefined;
+  /*
+   * The heartbeat sweep is checking the monitor on its schedule
+   * (HeartbeatSweepSchedule): its "status checked at" says the schedule.
+   */
+  isHeartbeatCheckOnSchedule?: boolean | undefined;
   probeMonitorResponses?: Array<ProbeMonitorResponse> | undefined; // this is an array because of multiple monitor steps.
   incomingMonitorRequest?: IncomingMonitorRequest | undefined;
   incomingEmailMonitorRequest?: IncomingEmailMonitorRequest | undefined;
@@ -61,6 +67,20 @@ export interface ComponentProps {
    * is how a probe change comes to read as never having applied.
    */
   probeSummaryState?: MonitorSummaryProbeState | undefined;
+  /*
+   * Set by the monitor overview, whose latest request is the copy the
+   * server cuts for readers (Monitor.incomingMonitorRequest, #6402): its
+   * details then say that secrets and personal data in them are masked.
+   * The Monitoring Logs and the summaries incidents and alerts keep may
+   * hold requests kept before copies were cut, so they leave it out.
+   */
+  areIncomingRequestSecretsMasked?: boolean | undefined;
+  /*
+   * The monitor the summary is of, where the page knows it: its
+   * evaluation's warnings link to the monitor's incidents and alerts
+   * (EvaluationLogList).
+   */
+  monitorId?: ObjectID | undefined;
 }
 
 const SummaryInfo: FunctionComponent<ComponentProps> = (
@@ -245,7 +265,12 @@ const SummaryInfo: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    return <EvaluationLogList evaluationSummary={summary} />;
+    return (
+      <EvaluationLogList
+        evaluationSummary={summary}
+        monitorId={props.monitorId}
+      />
+    );
   };
 
   const probableMonitorEvaluationSummary: MonitorEvaluationSummary | undefined =
@@ -383,7 +408,9 @@ const SummaryInfo: FunctionComponent<ComponentProps> = (
             incomingRequestMonitorHeartbeatCheckedAt={
               props.incomingRequestMonitorHeartbeatCheckedAt
             }
+            isStatusCheckOnSchedule={props.isHeartbeatCheckOnSchedule}
             incomingMonitorRequest={props.incomingMonitorRequest}
+            areSecretsMasked={props.areIncomingRequestSecretsMasked}
           />
           {renderEvaluationLogs(
             props.incomingMonitorRequest.evaluationSummary ||
@@ -401,6 +428,7 @@ const SummaryInfo: FunctionComponent<ComponentProps> = (
             incomingEmailMonitorHeartbeatCheckedAt={
               props.incomingEmailMonitorHeartbeatCheckedAt
             }
+            isStatusCheckOnSchedule={props.isHeartbeatCheckOnSchedule}
             incomingEmailMonitorRequest={props.incomingEmailMonitorRequest}
           />
           {renderEvaluationLogs(

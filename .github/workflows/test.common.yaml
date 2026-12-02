@@ -7,9 +7,12 @@ concurrency:
 
 on:
   pull_request:
-  push:
-    branches:
-      - master
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  schedule:
+    - cron: "19 1 * * *"
+  workflow_dispatch:
 
 jobs:
   # Common's `npm run test` used to pass --detectOpenHandles. Jest's scheduler
@@ -61,13 +64,35 @@ jobs:
     strategy:
       # One slow or broken shard should not hide the results of the others.
       fail-fast: false
-      # Eight shards. Type-checking inside jest had grown every shard to 25-29
-      # of its 30 minutes, and the slowest kept crossing the cap; transpiling
-      # only (see above) brought a shard to about two and a half minutes at
-      # sixteen, so eight leaves the 30-minute cap a real tripwire without
-      # asking the runner queue for twice the machines.
+      # Type-checking inside jest had grown every shard to 25-29 of its 30
+      # minutes, and the slowest kept crossing the cap; transpiling only (see
+      # above) brought a shard to about two and a half minutes at sixteen, so
+      # eight left the 30-minute cap a real tripwire without asking the runner
+      # queue for twice the machines.
+      #
+      # Sixteen again since 2026-11-14: the suite had grown to 10,942 files.
+      # At eight, shards took 17 to 28 minutes of jest's own time on 14.0.110,
+      # and on 14.0.111 shard 5 reached the cap after 1,256 of its files: the
+      # same files took 1.6 times as long on that runner, no one of them the
+      # cause. jest deals the files out by a hash of their paths, so the
+      # slowest shard runs about two thirds longer than the quickest; at
+      # sixteen the slowest takes about 15 minutes on a usual runner and about
+      # 25 on one as slow as that. When a shard passes about 15 minutes, add
+      # shards here rather than raise the cap.
+      #
+      # Twenty-four since 2026-11-29. The sixteen had taken 13 to 23 minutes
+      # of jest on the 17.3.0 release branch; on 18.0.0's, with 563 more test
+      # files (14,408), they took 11 to 27, and on the next run shard 12 of 16
+      # reached the cap after 28. The slowest file there,
+      # Tests/Server/Utils/Workspace/WorkspaceCreatedMessageFirstReplicas.test.ts,
+      # runs two real App server processes and takes 11 to 15 minutes on its
+      # own, so the shard it lands in takes at least that.
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard:
+          [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+            21, 22, 23, 24,
+          ]
     env:
       CI_PIPELINE_ID: ${{ github.run_number }}
       BILLING_PRIVATE_KEY: ${{ secrets.TEST_BILLING_PRIVATE_KEY }}
@@ -80,6 +105,9 @@ jobs:
       # HidePrivateIncidentsFromStatusPages1799200000000 on real rows. A
       # schema of its own, rolled back after each test and dropped after.
       RUN_POSTGRES_PRIVATE_INCIDENT_VISIBILITY_MIGRATION_TESTS: "true"
+      # AddTwilioConfigDefaultPerKind1809090657400 on real rows (#6574). A
+      # schema of its own, rolled back after each test and dropped after.
+      RUN_POSTGRES_TWILIO_DEFAULT_PER_KIND_MIGRATION_TESTS: "true"
       # BackfillFileOwners1797900000000 on real rows (#4394). It works in a
       # schema of its own, rolled back after each test and dropped after.
       RUN_POSTGRES_FILE_OWNER_BACKFILL_TESTS: "true"
@@ -94,6 +122,61 @@ jobs:
       # rule read's shape is compiled only with it on (PostgresJitOffPostgres).
       # A schema of its own, dropped after.
       RUN_POSTGRES_JIT_TESTS: "true"
+      # A sign-in still gets a connection while queue jobs and probe
+      # scheduling saturate a pool of 10 (ConnectionSharesUnderLoadPostgres,
+      # #7920). Creates nothing.
+      RUN_POSTGRES_CONNECTION_SHARE_TESTS: "true"
+      # Every comparison QueryUtil writes for a Date, and the stale-run
+      # sweeps' and cloud-savings cleanup's real queries, tell rows minutes
+      # apart on Postgres (DateComparisonPostgres, #8200). A schema of its
+      # own, dropped after.
+      RUN_POSTGRES_DATE_COMPARISON_TESTS: "true"
+      # A hook-free write guarded on a timestamp the database stamped with
+      # now() lands, a millisecond off is refused (DatabaseServiceTimestamp
+      # GuardPostgres, #8173). A schema of its own, dropped after.
+      RUN_POSTGRES_TIMESTAMP_GUARD_TESTS: "true"
+      # What every reader of an investigation's subject may read
+      # (ReadAudiencePermission) is read by Postgres from a kind's owner,
+      # label and private tables (ReadAudiencePostgres, #9576). A schema of
+      # its own, dropped after.
+      RUN_POSTGRES_READ_AUDIENCE_TESTS: "true"
+      # OneUptime AI's search of past incidents and alerts by meaning: the
+      # regular expression built from MeaningMatch's concepts, read by
+      # Postgres over each searched column (MeaningSearchPostgres, #7673).
+      # A schema of its own, dropped after.
+      RUN_POSTGRES_MEANING_SEARCH_TESTS: "true"
+      # A team's, a label's, an on-call policy's and an on-call schedule's
+      # name compared as it reads - case, spaces and every kind of space
+      # aside - by Postgres as by the server, each refused another one's
+      # name, and the records that share a name found for their lists
+      # (UniqueNamePostgres, #9674, #9742, #9746). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_UNIQUE_NAME_TESTS: "true"
+      # A project's Require Unique Names on real rows: the migration leaves
+      # existing projects off and builds every kind's name index online, the
+      # lookup is served by it, and through the real services a second
+      # record of one name - eight creates at once included - is refused,
+      # while names repeat where the setting is off and earlier twins stay
+      # valid (RequiredUniqueNamesPostgres, #10761). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_REQUIRED_UNIQUE_NAME_TESTS: "true"
+      # Every check that refuses a taken name names the record that has it,
+      # by its id, to a member who may read it and to nobody else, through
+      # each kind's own service on real rows; each answer is the one the
+      # Terraform provider's tests hold (NameTakenByPostgres, #11397). A
+      # schema of its own, dropped after.
+      RUN_POSTGRES_NAME_TAKEN_BY_TESTS: "true"
+      # A status page's uptime days are cut with OneUptime's own tz data
+      # and reach Postgres as instants, so a Vancouver visitor's day starts
+      # at 07:00 UTC after 2026-11-01 whatever zoneinfo Postgres has
+      # (MonitorStatusTimelineBritishColumbiaPostgres, #9999, #10039).
+      # Creates nothing.
+      RUN_POSTGRES_TIME_ZONE_DATA_TESTS: "true"
+      # AddStorageArrayCountsByKind1809187690000 on real rows, and the
+      # ingest's merge of each kind's count into StorageArray.countsByKind
+      # (StorageArrayCountsByKindPostgres, #11000). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_STORAGE_ARRAY_COUNTS_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

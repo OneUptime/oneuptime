@@ -99,7 +99,7 @@ SHELL ["/bin/bash", "-c"]
 # kubectl is only supported within one minor of the API server, and each
 # release is built with the Go of its day, so a stale pin means version-skew
 # warnings on every "Test access" and a block of Go stdlib CVEs in image
-# scans that no rebuild fixes. v1.36.6 (go1.26.10) covers 1.35-1.37 servers.
+# scans that no rebuild fixes. v1.36.7 (go1.26.11) covers 1.35-1.37 servers.
 # Bump KUBECTL_VERSION and both digests together, at least once per
 # Kubernetes minor release and whenever a patch release clears findings an
 # image scan reports in it (dl.k8s.io publishes kubectl.sha256 next to each
@@ -107,8 +107,10 @@ SHELL ["/bin/bash", "-c"]
 #
 # The command policy's comments and tests (packages/Common/Utils/
 # AiRemediation) name v1.36.4, the binary its kubectl behaviours were checked
-# with. kubectl's own code has changed since only in `kubectl cp`, which the
-# policy refuses (v1.36.6 changed nothing but its Go); re-check them when a bump
+# with. kubectl's own code has changed since only in `kubectl cp` and in
+# `kubectl proxy`'s default --reject-paths, two commands the policy refuses
+# (v1.36.6 changed nothing but its Go; v1.36.7 changed its Go and added the
+# node proxy's run path to those reject paths); re-check them when a bump
 # changes more than that.
 #
 # kubectl 1.33+ reads a kuberc preferences file (aliases, default flags).
@@ -116,9 +118,9 @@ SHELL ["/bin/bash", "-c"]
 # KUBECTL_KUBERC=false, an empty private HOME) and the argv guard refuses
 # --kuberc, so a preferences file can never rewrite an approved argv.
 ARG TARGETARCH
-ARG KUBECTL_VERSION=v1.36.6
-ARG KUBECTL_SHA256_AMD64=29818b6729dc9262b692307470d0558d027725e738be5dd47c760261868a2634
-ARG KUBECTL_SHA256_ARM64=35507ef408c3d38849e5d3203e18f8e861db822aa664101a9ced0869edd06046
+ARG KUBECTL_VERSION=v1.36.7
+ARG KUBECTL_SHA256_AMD64=b08f96b43904747897fe569b3c51056b00ddfc67847f6db1bf9fe0c9583a2d26
+ARG KUBECTL_SHA256_ARM64=4e83edb4cc75beae9dc7cfb42be71899d5397a7b6a2384fbe1ae163d4f544aaf
 RUN set -euo pipefail \
   && arch="${TARGETARCH:-amd64}" \
   && case "${arch}" in \
@@ -151,6 +153,23 @@ RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
+
+# The JavaScript sandbox's launcher and its no-network filter, as the
+# production image installs them. The development Runner runs the sandbox's
+# worker from its TypeScript (no bundle: its source is mounted and changes),
+# and runs as root, so the launcher works for it whatever its mode.
+COPY ./packages/Runner/Utils/JavaScriptSandbox/Native/javascript-sandbox.c /tmp/javascript-sandbox.c
+COPY ./packages/Runner/Utils/JavaScriptSandbox/Native/javascript-sandbox-no-network.c /tmp/javascript-sandbox-no-network.c
+RUN mkdir -p /usr/lib/oneuptime-runner \
+  && gcc -O2 -Wall -Wextra -Werror -Wformat-security -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now \
+       -o /usr/lib/oneuptime-runner/javascript-sandbox /tmp/javascript-sandbox.c \
+  && gcc -O2 -Wall -Wextra -Werror -Wformat-security -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now \
+       -o /usr/lib/oneuptime-runner/javascript-sandbox-no-network /tmp/javascript-sandbox-no-network.c \
+  && rm /tmp/javascript-sandbox.c /tmp/javascript-sandbox-no-network.c \
+  && chown root:node /usr/lib/oneuptime-runner/javascript-sandbox \
+  && chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox \
+  && chown root:root /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+  && chmod 0755 /usr/lib/oneuptime-runner/javascript-sandbox-no-network
 
 WORKDIR /usr/src/Common
 COPY ./packages/Common/package*.json /usr/src/Common/
@@ -196,20 +215,47 @@ RUN --mount=type=cache,target=/tmp/npm npm ci --prefer-offline
 # avoid a slow recursive `chown -R` over node_modules; deps stay root-owned and
 # world-readable. The last stage's copy keeps both owners.
 COPY --chown=1000:1000 ./packages/Runner /usr/src/app
-# Bundle app source. This type-checks the package at build time, which is the
-# precondition for TS_NODE_TRANSPILE_ONLY below: without it, disabling the
-# boot-time check would leave this service's types verified nowhere at all.
+# Type-check app source. The image runs the JavaScript compiled below without
+# checking it, so this is where the Runner's types are checked in the image.
 RUN npm run compile
 
+# A global Runner's JavaScript sandbox (Utils/JavaScriptSandbox): each step
+# runs in a process of its own. The launcher starts that process as a user of
+# its own (setuid root, run by the node group alone; the last stage sets its
+# owner and mode again); the no-network filter, which any user may run (mode
+# 0755), runs before the worker and sets a seccomp filter that keeps the
+# process off every socket. The worker the process runs is one bundle that
+# loads no TypeScript: about 0.3 s and 130 MB a step, where ts-node took 2 s
+# and 270 MB. The bundle is made before the prune below, so it holds every
+# package it uses but isolated-vm, a native addon the Runner keeps. The last
+# stage runs all three once.
+RUN mkdir -p /usr/lib/oneuptime-runner \
+  && gcc -O2 -Wall -Wextra -Werror -Wformat-security -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now \
+       -o /usr/lib/oneuptime-runner/javascript-sandbox /usr/src/app/Utils/JavaScriptSandbox/Native/javascript-sandbox.c \
+  && gcc -O2 -Wall -Wextra -Werror -Wformat-security -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE -pie -Wl,-z,relro,-z,now \
+       -o /usr/lib/oneuptime-runner/javascript-sandbox-no-network /usr/src/app/Utils/JavaScriptSandbox/Native/javascript-sandbox-no-network.c \
+  && /usr/src/Common/node_modules/.bin/esbuild /usr/src/app/Utils/JavaScriptSandbox/SandboxWorker.ts \
+       --bundle --platform=node --target=node26 --external:isolated-vm --tsconfig=/usr/src/app/tsconfig.json \
+       --legal-comments=none --log-level=warning --outfile=/usr/lib/oneuptime-runner/javascript-sandbox-worker.js
+
+# Compile the Runner's TypeScript and Common's to JavaScript, each file beside
+# its TypeScript, as ts-node compiled them when the image ran it: the Runner
+# runs JavaScript, and loads neither TypeScript nor ts-node. After the
+# sandbox's bundle, which is built from the TypeScript alone. See
+# App/Dockerfile.tpl.
+RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
+
 # Leave in /usr/src only what the Runner runs: Common pruned to the packages
-# its imports reach (see the script's header), the Runner without its own
-# development packages (ts-node keeps TypeScript, which it runs on), and
-# neither package's tests nor the type-check's output (ts-node runs
-# Index.ts). npm's download cache stays behind in this stage.
+# its imports and the stack-trace support its start command requires reach
+# (see the script's header), the Runner without its own development packages
+# (ts-node and TypeScript go with them: it runs the JavaScript compiled above,
+# and the check after the prune holds it to that), and neither package's tests
+# nor the type-check's output. npm's download cache stays behind in this
+# stage.
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
-RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --package /usr/src/Common \
+RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
-    && node -e "require('ts-node'); require('typescript')" \
+    && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
     && rm -rf /tmp/PruneUnreachablePackages.js /usr/src/Common/Tests /usr/src/app/build /usr/src/app/Tests
 
 # ---------------------------------------------------------------------------
@@ -218,6 +264,26 @@ RUN node /tmp/PruneUnreachablePackages.js --entry /usr/src/app/Index.ts --packag
 FROM base
 
 COPY --from=build /usr/src /usr/src
+COPY --from=build /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner
+
+# The launcher is root's and the node group's alone: setuid, and runnable by
+# the Runner (node) and nobody else - never by a step's own user, which is in
+# no group. The no-network filter is root's, runnable by everyone (every step
+# user must exec it), and never setuid: it needs no privilege. The bundle and
+# the folder are root's, read by everyone. Then each runs once, in the image
+# as it ships (pruned): the launcher must answer a call it does not know with
+# its usage code (64), the no-network filter's check must pass (0, the kernel
+# lets a process filter its own system calls), and the bundle must load,
+# isolated-vm with it, and refuse an empty request (2).
+RUN chown root:root /usr/lib/oneuptime-runner /usr/lib/oneuptime-runner/javascript-sandbox-worker.js /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+  && chmod 0755 /usr/lib/oneuptime-runner \
+  && chmod 0644 /usr/lib/oneuptime-runner/javascript-sandbox-worker.js \
+  && chmod 0755 /usr/lib/oneuptime-runner/javascript-sandbox-no-network \
+  && chown root:node /usr/lib/oneuptime-runner/javascript-sandbox \
+  && chmod 4750 /usr/lib/oneuptime-runner/javascript-sandbox \
+  && { /usr/lib/oneuptime-runner/javascript-sandbox 2>/dev/null; test $? -eq 64; } \
+  && { /usr/lib/oneuptime-runner/javascript-sandbox-no-network check; test $? -eq 0; } \
+  && { echo '' | NODE_PATH=/usr/src/Common/node_modules node --no-node-snapshot /usr/lib/oneuptime-runner/javascript-sandbox-worker.js 3>/dev/null 4>/dev/null; test $? -eq 2; }
 
 WORKDIR /usr/src/app
 USER node
@@ -228,12 +294,10 @@ ENV GIT_SHA=${GIT_SHA}
 ENV APP_VERSION=${APP_VERSION}
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
-# The full TypeScript type-check already ran at build time (`npm run compile`
-# above). Without this, ts-node/register redoes it on every container start.
-# See App/Dockerfile.tpl for the full rationale.
-ENV TS_NODE_TRANSPILE_ONLY=1
 # Run the app: package.json's start script, through sh instead of npm, so npm
 # is not a second Node.js process beside the runner. tini stays PID 1 and reaps
-# the commands it runs. See App/Dockerfile.tpl for why.
-CMD [ "sh", "-c", "export NODE_OPTIONS=\"--max-old-space-size=8096${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require ts-node/register Index.ts" ]
+# the commands it runs. The script sizes node's heap to the container's memory
+# limit first, then runs the JavaScript compiled in the build stage. See
+# App/Dockerfile.tpl for all three.
+CMD [ "sh", "-c", "heap=8096; found=0; for file in \"/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max\" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$(cat \"$file\" 2>/dev/null); case $limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$((limit / 1048576 * 3 / 4)); [ $heap -ge 256 ] || heap=256; case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $heap -le 8096 ] || heap=8096 ;; *) max_heap=$NODE_MAX_HEAP_MB; [ $max_heap -ge 256 ] || max_heap=256; [ $heap -le $max_heap ] || heap=$max_heap ;; esac; break ;; esac; done; if [ $found -eq 0 ]; then case ${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$NODE_MAX_HEAP_MB; [ $heap -ge 256 ] || heap=256 ;; esac; fi; export NODE_OPTIONS=\"--max-old-space-size=$heap${NODE_OPTIONS:+ $NODE_OPTIONS}\" && exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js" ]
 {{ end }}

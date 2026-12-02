@@ -302,6 +302,29 @@ when its words fit one line, and balances its lines when they wrap. See
 `SignInOptions/README.md`. Failure traces and review screenshots are written to
 `output/playwright/sign-in-options-ui/test-results/` at the repository root.
 
+## Security page UI regression tests
+
+Run the User Profile > Security checks without starting the app or database:
+
+```bash
+cd packages/E2E
+npm run test-security-page-ui
+```
+
+The fixture (`SecurityPage/Fixture`, port 4493) renders the Dashboard's real
+Two-factor authentication and Passkeys pages in their User Profile layout, with
+the data boundary stubbed, the production Tailwind and the Inter font. In
+English, German, Arabic and Persian it checks that every card, row, status and
+button reads in the page's language, that the page fits its window and reads
+right to left in Arabic and Persian, a new account's empty states (Persian,
+dark), the regenerate dialog (German) and the Arabic page on a phone (#8796).
+It also walks a new account through Enable, which sets up an authenticator app
+before turning two-factor authentication on, shows Setup needed for an account
+required to use it with nothing set up (#9666), and shows both pages to someone
+whose sign-in the server's SSO manages, with no Security section (#9688).
+See `SecurityPage/README.md`. Screenshots of each are written to
+`output/playwright/security-page-ui/` at the repository root.
+
 ## Helpers the focused suites share
 
 `SuiteHelpers/` holds what more than one focused suite needs:
@@ -313,8 +336,11 @@ when its words fit one line, and balances its lines when they wrap. See
   two moments, and a gap or an alignment between them can be off by a hundred
   pixels. Compare boxes read with it. An element that is not displayed fails
   the read, naming it, where `boundingBox()` would answer null. Two boxes read
-  one after the other with `boundingBox()` fail
-  `Tests/Ops/E2EBoxesInOneFrame`: read them with this instead.
+  one after the other with `boundingBox()`, or with a spec's own `boxOf` that
+  returns one, fail `Tests/Ops/E2EBoxesInOneFrame`, in statements in a row, in
+  one statement or in a `Promise.all`: read them with this instead. A `boxOf`
+  that waits first (for the page to be at rest, say) gets a `boxesOf` beside
+  it that waits once and then calls this.
 - `PageFit.ts`: `expectNoSidewaysScroll(page)` holds a page to its window's
   width, reading it until it fits for as long as an expect waits: a table
   fits its columns to its card a frame after it paints (and on a phone turns
@@ -343,12 +369,48 @@ when its words fit one line, and balances its lines when they wrap. See
   settled sees only how it ends; this holds a page to never drawing an
   element at a size it then leaves (DashboardWidgetSort's "each widget is
   drawn once").
+- `Popups.ts`: `expectDrawnWhole(popup, what)` holds a tooltip, a menu or a
+  glossary definition to being drawn whole: on the page's body (the tooltip layer,
+  or the part of the page shown full screen), inside the window, and showing at
+  its four corners - where a card, a table or a scrolling panel cuts a popup off,
+  the page shows through instead. `readDrawnPopup(popup)` reads the same in one
+  frame, with the side Popper put it on; `contrastOf` and `luminanceOf` read a
+  dark popup's colours.
+- `Axe.ts`: `axeViolations(page, { include, exclude, rules })` runs axe's
+  rules (`@axe-core/playwright`, a devDependency of this package) on the
+  part of a page the selectors in `include` find, and returns each rule
+  broken with the elements it is broken on. `expectNoAxeViolations` fails
+  naming them. Left out, `rules` is `SHARED_UI_AXE_RULES`: the bugs the
+  shared UI's accessibility fixes were for (`aria-required-children`,
+  `landmark-unique`, `nested-interactive`, `aria-roles`,
+  `aria-allowed-role`, `button-name`, `link-name`, #10297). The shared UI
+  and navigation search suites run them light and dark, at 1280 and 390,
+  with menus and dialogs open; `npm run test-suite-helpers-ui` holds the
+  helper to finding each rule on a page that breaks it.
 - `Edition.ts`: `readFixtureEdition(request)` asks a fixture which edition it
   bundled (`/edition.json`), and `skipUnlessEnterprise(edition, reason)` skips
   an Enterprise spec where `ee/` is not checked out - or fails it where
   `E2E_REQUIRE_ENTERPRISE` is set, as the Enterprise Edition Test workflow's
   Enterprise UI job sets it, so a fixture that stops finding `ee/` cannot pass
   there by skipping.
+- `FixtureLocalesBuild.js`, `FixtureLocales.js` and `LocaleChunks.ts`: a
+  fixture's Dashboard locales, built and loaded as the Dashboard ships them
+  (#8366). Each locale file is 6 to 10 MB of JSON, and a fixture that
+  imported the languages it draws whole parsed every one of them on every
+  page load of every test (MonitorOverview's entry was 30 MB, CloudConnect's
+  47 MB). A fixture's `server.js` passes `dashboardLocalesPlugin()` to
+  `createConfig`'s `additionalPlugins`, and its page imports `en.json`
+  (about 11 KB once built) and hands i18next
+  `await localeResources({ language, english: EN, loaders: LOCALE_LOADERS })`,
+  where each other language is a loader that `import()`s its file by a
+  literal, a chunk of its own that only a page drawn in that language loads
+  (`fallbackLng: "en"`). `changeToLanguage(i18n, language, loaders)` serves
+  a page that switches language while open. In a spec,
+  `expectPageLoadsOnlyItsLanguage(page, check, language)` holds a page to
+  its own locale and a script budget, and `dashboardWord(language, english)`
+  reads the words it should show, and `describePageLanguages(block)` gives a
+  suite those checks in one call. `Tests/Ops/E2EFixtureLocalesAsShipped`
+  holds every fixture to this (#8645 moved the last ones).
 
 A fixture navigates as the frontend it draws: one that draws Dashboard pages
 mounts `<BrowserRouter useTransitions={false}>`, as the Dashboard's
@@ -443,7 +505,7 @@ to `output/playwright/auto-remediation-rules-ui/` at the repository root.
 ## Single sign-on on every stack
 
 Single sign-on — SAML and OIDC sign-in for projects, for the whole instance
-and for status pages, and "Require SSO for login" — is core: every edition
+and for status pages, and "Require SSO to sign in" — is core: every edition
 serves it, and no licence decides whether it works. So it is asserted the same
 way on every stack:
 
@@ -454,8 +516,8 @@ way on every stack:
   every stack — never a 404, never a 402/403. With billing off it also
   configures a SAML provider as a brand new project owner, checks that both
   sign-in listings offer it and that its start route redirects to the identity
-  provider with the right ACS URL and Entity ID, and switches "Require SSO for
-  login" on and sees it enforced (a 406 for a password session). With billing
+  provider with the right ACS URL and Entity ID, and switches "Require SSO to
+  sign in" on and sees it enforced (a 406 for a password session). With billing
   on that half skips: OneUptime Cloud sells SSO configuration on the Scale
   plan. It is API only, never a page navigation.
 - `Enterprise/Licensed/IdentityRoutesThroughNginx.spec.ts` sends the same
@@ -615,7 +677,7 @@ handoff: the notices are decided by the installation's licence, not by anything
 a project holds, so it registers a throwaway project and deletes it again.
 `Lapsed/SsoUnaffectedByLapse.spec.ts` does not use it either: it signs its own
 owner up over the API, because the SAML provider it enables and the project it
-locks behind "Require SSO for login" must not change what the other lapsed
+locks behind "Require SSO to sign in" must not change what the other lapsed
 specs do with the handoff project.
 
 That suite addresses the row **both ways**: by the id the create response
@@ -687,3 +749,12 @@ default suite and the enterprise suites use them:
 | `SsoRoutes.ts`        | the identity prefixes, and every unauthenticated SSO probe with the one answer every stack gives |
 | `SsoConfiguration.ts` | a SAML provider configured, offered, started and required end to end, with its assertions        |
 | `ApiSignup.ts`        | a brand new project owner, signed up over the API alone                                          |
+
+## Docs screenshots
+
+`DocsScreens/` is not a test suite: `npm run docs-screens` draws the docs'
+screenshots from the offline fixtures, in every docs language, and
+`npm run docs-screens:check` (the Docs Screenshots workflow on main) says
+which no longer show their page. It runs from a checkout only: the root
+`.dockerignore` keeps it out of the e2e image, which has no App to compile it
+against. [DocsScreens/README.md](DocsScreens/README.md) has the rest (#6823).

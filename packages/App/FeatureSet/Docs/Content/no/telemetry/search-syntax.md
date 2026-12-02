@@ -129,7 +129,7 @@ Feltnavn skiller ikke mellom store og små bokstaver: `statusMessage:` og `statu
 
 ### Spor
 
-Sporfelt tar en vanlig verdi eller en liste som `status:(ok OR unset)`, og `duration` tar også `>` og `<`. Jokertegn, `~`, `!` og en `-` foran virker her bare på attributter.
+Sporfelt tar en vanlig verdi eller en liste som `status:(ok OR unset)`, og `duration` tar også `>`, `>=`, `<` og `<=`. Jokertegn, `~`, `!` og en `-` foran virker her bare på attributter.
 
 | Felt | Merknader |
 | --- | --- |
@@ -137,7 +137,7 @@ Sporfelt tar en vanlig verdi eller en liste som `status:(ok OR unset)`, og `dura
 | `name` | Span-navn. Én verdi samsvarer med en hvilken som helst del av det. Løse ord søker også i det |
 | `status` | `ok`, `error`, `unset` (unset = Ingen feilstatus angitt, OpenTelemetry-standarden) |
 | `kind` | `server`, `client`, `producer`, `consumer`, `internal` |
-| `duration` | Millisekunder: `duration:>500`, `duration:<200` eller en nøyaktig verdi |
+| `duration` | Millisekunder: `duration:>500`, `duration:>=500`, `duration:<200`, `duration:<=200` eller en nøyaktig verdi |
 | `statusMessage` | Teksten i statusmeldingen. Én verdi samsvarer med en hvilken som helst del av den |
 | `hasException` | `true` eller `false` |
 | `trace`, `span` | ID-er |
@@ -204,6 +204,6 @@ Brikker er en del av den lagrede visningen og av sidens URL, så et filter overl
 :::cards
 - [Zoome inn på et tidsintervall](/docs/telemetry/charts-and-time-ranges): Snevre inn utforskerne til øyeblikket som betyr noe.
 - [Loggpipelines](/docs/telemetry/log-pipelines): Gjøre deler av en logglinje om til søkbare attributter.
-- [Logg-overvåking](/docs/monitor/logs-monitor): Få varsel når loggene du søker etter dukker opp.
+- [Logg-monitor](/docs/monitor/logs-monitor): Få varsel når loggene du søker etter dukker opp.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Sende logger, målinger og spor som kan søkes i.
 :::

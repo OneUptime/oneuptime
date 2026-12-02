@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
 import BadDataException from "Common/Types/Exception/BadDataException";
+import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import {
   ExpressRequest,
   ExpressResponse,
@@ -57,6 +58,19 @@ jest.mock("Common/Server/Middleware/TelemetryIngestionDisabled", () => {
     default: {
       middleware: ingestionDisabledMiddleware,
       isDisabled: jest.fn().mockReturnValue(false),
+    },
+  };
+});
+
+const ingestMetricsMiddlewareSentinel: unknown = jest.fn();
+const ingestMetricsCalls: Array<Array<unknown>> = [];
+
+jest.mock("../../FeatureSet/Telemetry/Middleware/IngestRequestMetrics", () => {
+  return {
+    __esModule: true,
+    ingestMetricsMiddleware: (...args: Array<unknown>) => {
+      ingestMetricsCalls.push(args);
+      return ingestMetricsMiddlewareSentinel;
     },
   };
 });
@@ -170,6 +184,38 @@ jest.mock("Common/Server/Middleware/MultipartFormData", () => {
       });
 
       return middleware;
+    },
+  };
+});
+
+/*
+ * The upload reader the route builds (#10673), recorded: what it was handed
+ * - the multipart middleware above all - and the handler it gave back,
+ * which is what the route mounts behind the key check.
+ */
+interface UploadReaderBuild {
+  readers: {
+    limit: unknown;
+    multipart: unknown;
+    json?: boolean | undefined;
+    bytes?: boolean | undefined;
+  };
+  handler: unknown;
+}
+
+const uploadReaderBuilds: Array<UploadReaderBuild> = [];
+
+jest.mock("Common/Server/Middleware/RequestBodyAfterAuthentication", () => {
+  return {
+    __esModule: true,
+    default: {
+      readUpload: (readers: UploadReaderBuild["readers"]): unknown => {
+        const handler: unknown = jest.fn();
+
+        uploadReaderBuilds.push({ readers: readers, handler: handler });
+
+        return handler;
+      },
     },
   };
 });
@@ -406,14 +452,21 @@ describe("route registration", () => {
     expect(registeredPostHandlers[UPLOAD_ROUTE]).toBeDefined();
   });
 
-  test("middleware order: ingestion-disabled gate → multipart → bearer adapter → auth → handler", () => {
+  test("middleware order: ingestion-disabled gate → ingest metrics → bearer adapter → auth → upload reader → handler", () => {
     const handlers: Array<unknown> = registeredPostHandlers[UPLOAD_ROUTE]!;
 
-    expect(handlers).toHaveLength(5);
+    expect(handlers).toHaveLength(6);
     expect(handlers[0]).toBe(ingestionDisabledMiddleware);
-    expect(handlers[1]).toBe(multipartMiddleware);
+    expect(handlers[1]).toBe(ingestMetricsMiddlewareSentinel);
+    expect(ingestMetricsCalls).toEqual([
+      ["symbols", TelemetryIngestSurface.SourceMap],
+    ]);
     // handlers[2] is the local bearer-token adapter (asserted behaviourally below)
     expect(handlers[3]).toBe(authMiddleware);
+    // The body is read behind the key check (#10673), never before it.
+    expect(uploadReaderBuilds).toHaveLength(1);
+    expect(handlers[4]).toBe(uploadReaderBuilds[0]!.handler);
+    expect(handlers).not.toContain(multipartMiddleware);
   });
 
   test("the mounted multipart middleware is built from SOURCE_MAP_MAX_FILES_PER_REQUEST", () => {
@@ -429,7 +482,8 @@ describe("route registration", () => {
     expect(multipartMiddlewareBuilds[0]!.maxFiles).toBe(
       realEnvironmentConfig.SourceMapMaxFilesPerRequest,
     );
-    expect(registeredPostHandlers[UPLOAD_ROUTE]![1]).toBe(
+    // Handed to the upload reader, which runs it once the key is checked.
+    expect(uploadReaderBuilds[0]!.readers.multipart).toBe(
       multipartMiddlewareBuilds[0]!.middleware,
     );
   });

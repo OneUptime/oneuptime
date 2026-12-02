@@ -1,3 +1,4 @@
+import ServerOwned from "../../Types/Database/ServerOwned";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnBillingAccessControl from "../../Types/Database/AccessControl/ColumnBillingAccessControl";
 import Label from "./Label";
@@ -24,6 +25,8 @@ import Permission from "../../Types/Permission";
 import SessionReplayCaptureTrigger from "../../Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "../../Types/Rum/SessionReplayConsentMode";
 import SessionReplayMaskingMode from "../../Types/Rum/SessionReplayMaskingMode";
+import { SessionReplayFrustrationSettings } from "../../Types/Rum/SessionReplayFrustrationSignals";
+import { DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS } from "../../Types/Rum/ProductAnalytics";
 import TelemetryRetentionConfig from "../../Types/Telemetry/TelemetryRetentionConfig";
 import {
   Column,
@@ -422,12 +425,19 @@ export default class RumApplication extends BaseModel {
     ],
     update: [],
   })
+  /*
+   * The stored values are unchanged; the Dashboard words them
+   * (RumApplicationStatus): "connected" is Receiving data, "disconnected"
+   * is No recent traffic - nobody has used the app for fifteen minutes,
+   * which is normal - and no value, with no lastSeenAt, is Waiting for
+   * data.
+   */
   @TableColumn({
     required: false,
     type: TableColumnType.ShortText,
     title: "OTel Collector Status",
     description:
-      "Whether telemetry is currently being received (connected) or has gone stale (disconnected).",
+      "connected while data has arrived in the last 15 minutes, disconnected once nothing has for 15 minutes (normal while nobody uses the app), and empty until the first data arrives. The Dashboard shows these as Receiving data, No recent traffic and Waiting for data.",
   })
   @Column({
     nullable: true,
@@ -490,6 +500,138 @@ export default class RumApplication extends BaseModel {
   })
   public lastSeenAt?: Date = undefined;
 
+  /*
+   * When each kind of telemetry last arrived from this application (issue
+   * #5770): page loads and requests (traces), logs and metrics. lastSeenAt
+   * says the application is reporting; these say WHAT it reports, so an
+   * empty Logs chart can say "logs are not set up" - the browser SDK sends
+   * traces on its own and logs only once a log pipeline is added - rather
+   * than "no data in this time range" for an app that has never sent one.
+   *
+   * Written by the OpenTelemetry ingest path as root, at most once per
+   * signal per maintenance-fence window (OtelIngestBaseService), so each
+   * trails live traffic by the same few minutes lastSeenAt does. No
+   * create/update ACL: nobody sets them by hand.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Traces Last Received At",
+    description:
+      "When page loads, requests or other spans last arrived from this application.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public tracesLastReceivedAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Logs Last Received At",
+    description: "When log records last arrived from this application.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public logsLastReceivedAt?: Date = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Metrics Last Received At",
+    description:
+      "When metrics, such as Core Web Vitals, last arrived from this application.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public metricsLastReceivedAt?: Date = undefined;
+
+  /*
+   * Since when the three columns above are kept: when the application was
+   * created, or - for an application that existed before they were - when
+   * this install started keeping them (the migration gives every existing
+   * row that moment). A column that is still empty means "nothing of that
+   * kind since this date", never "nothing ever": an app that sent logs only
+   * before the upgrade has no logsLastReceivedAt, and the Dashboard says
+   * "no logs have arrived since <this date>" for it, which stays true.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Signal Arrivals Tracked Since",
+    description:
+      "Since when OneUptime has recorded when traces, logs and metrics last arrived from this application.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+    default: () => {
+      return "now()";
+    },
+  })
+  public signalArrivalsTrackedSince?: Date = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -524,6 +666,7 @@ export default class RumApplication extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -876,6 +1019,154 @@ export default class RumApplication extends BaseModel {
       Permission.EditRumApplication,
     ],
   })
+  /*
+   * Which pages of a website a recording may hold (issue #7502): page
+   * paths, a star for any run of characters, matched as the page signals
+   * match a page (SessionReplayPageRules). Empty records every page.
+   * Checked and stored canonical on every write (RumApplicationService).
+   */
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Session Replay Record Only Pages",
+    description:
+      "Page paths the browser recorder records, a star standing for any characters, such as /checkout*. Empty records every page. Any other page is not recorded at all.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: false,
+    default: () => {
+      return "'[]'";
+    },
+  })
+  public sessionReplayRecordOnlyPages?: Array<string> = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateRumApplication,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditRumApplication,
+    ],
+  })
+  /*
+   * Page paths never recorded, even when Record only names them: the
+   * recorder pauses before the page is drawn and names it nowhere.
+   */
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Session Replay Never Record Pages",
+    description:
+      "Page paths the browser recorder never records, even when the record-only list names them, a star standing for any characters, such as /admin*.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: false,
+    default: () => {
+      return "'[]'";
+    },
+  })
+  public sessionReplayNeverRecordPages?: Array<string> = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateRumApplication,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditRumApplication,
+    ],
+  })
+  /*
+   * Readable event properties (issue #7501): track() property and
+   * metric() attribute keys whose short token values stay readable under
+   * every masking mode (SessionReplayReadableProperties). Empty: every
+   * value is masked under Mask all text, as before.
+   */
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Session Replay Readable Event Properties",
+    description:
+      "Event property keys whose values stay as written under every masking mode, but only while a value is a short token (letters, digits and _ . : / -, at most 32 characters). Matched as written. Any other value is masked.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: false,
+    default: () => {
+      return "'[]'";
+    },
+  })
+  public sessionReplayReadableEventProperties?: Array<string> = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateRumApplication,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditRumApplication,
+    ],
+  })
   /* Not required, for the same reason as the mask selectors above. */
   @TableColumn({
     required: false,
@@ -1120,6 +1411,61 @@ export default class RumApplication extends BaseModel {
     default: 0,
   })
   public sessionReplaySlowRequestBudgetMs?: number = undefined;
+
+  /*
+   * What counts as frustration in this application's recordings: the four
+   * built-in rules (rage, dead and error clicks, refresh rage), each with
+   * its numbers or switched off, and up to 20 signals of the application's
+   * own. Null - every row from before this column, and the default - means
+   * the built-in rules exactly as the recorder always had them.
+   *
+   * Written through RumApplicationService, which refuses settings it cannot
+   * stand behind (Utils/Rum/SessionReplayFrustrationSettingsValidation) and
+   * stores the rest canonical. Its name starts with "sessionReplay", so an
+   * edit clears the gate cache like every other policy column, and the
+   * recorders read it on their next page load.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateRumApplication,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditRumApplication,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Session Replay Frustration Signals",
+    description:
+      "What counts as frustration in this application's recordings: the rules for rage clicks, dead clicks, error clicks and refresh rage (each can be changed or switched off), and up to 20 signals of the application's own (a click on an element, a page, an event from track() or an error's text), each counted as frustration or shown as a marker. Empty means the built-in rules: 3 clicks within 1 second in a 30 px radius, 3 seconds with nothing happening after a click, an error within 1 second of a click, and the same page loaded 3 times within 60 seconds.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public sessionReplayFrustrationSignals?: SessionReplayFrustrationSettings =
+    undefined;
 
   @ColumnAccessControl({
     create: [
@@ -1534,6 +1880,168 @@ export default class RumApplication extends BaseModel {
   public sessionReplayMonthlyBudgetInGB?: number = undefined;
 
   /*
+   * Product analytics events (issue #6444, part two). On, the browser
+   * recorder also sends small batches of events - a session starting, a
+   * page viewed, a track() call - and metric() points from EVERY session,
+   * recorded or not, so Events, Funnels and User Retention count everyone.
+   * Session Replay must be on for the application (the events ride its
+   * recorder, its consent and its privacy signals). The React Native
+   * recorder sends none yet.
+   *
+   * The column defaults to false so no existing application starts sending
+   * a new request from its users' browsers unasked; RumApplicationService
+   * switches it on for an application created from now on
+   * (applyNewApplicationDefaults), unless the create says otherwise.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateRumApplication,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditRumApplication,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Boolean,
+    title: "Enable Product Analytics Events",
+    description:
+      "When enabled, the browser recorder sends product analytics events (session starts, page views and track() calls) and metric() points from every session, whether or not Session Replay records it, for the Events, Funnels and User Retention pages. On for applications created from now on; off for existing ones until it is switched on. Session Replay must be enabled for the application.",
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public isProductAnalyticsEnabled?: boolean = undefined;
+
+  /*
+   * The identify() traits product analytics keeps on each event, so events,
+   * funnels and retention can be broken down and segmented by them (plan,
+   * role, company size). Only these, matched as written, and only when the
+   * application captures user identity; every other trait never leaves the
+   * page. The same narrower ACL as the identity switch: it decides what is
+   * kept about signed-in people for a year and a month.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SettingsAdmin,
+      Permission.CreateRumApplication,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.SettingsAdmin,
+      Permission.EditRumApplication,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    title: "Product Analytics User Properties",
+    description:
+      "The identify() trait keys product analytics keeps on each event, for breakdowns and segments (at most 20). Matched as written. Only kept while user-identity capture is on; every other trait is dropped before it leaves the page.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: false,
+    default: () => {
+      return "'[]'";
+    },
+  })
+  public productAnalyticsUserPropertyKeys?: Array<string> = undefined;
+
+  /*
+   * How long product analytics keeps this application's numbers and events,
+   * in calendar months (issue #6626): one of
+   * PRODUCT_ANALYTICS_RETENTION_MONTHS_OPTIONS, 13 by default. The tables'
+   * TTL keeps the longest choice for everyone, and
+   * Rum:EnforceProductAnalyticsRetention deletes an application's older
+   * rows every day, so a shorter choice - lowered later too - reaches what
+   * is already kept. RumApplicationService refuses any other value.
+   * Separate from the replay retention and from retainTelemetryDataForDays,
+   * which keep the recordings and the telemetry.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateRumApplication,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadRumApplication,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditRumApplication,
+    ],
+  })
+  @TableColumn({
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Number,
+    title: "Product Analytics Retention (months)",
+    description:
+      "How long product analytics keeps this application's numbers and events: 3, 6, 13 or 25 months, 13 by default. Separate from how long recordings are kept.",
+    defaultValue: DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: false,
+    unique: false,
+    default: DEFAULT_PRODUCT_ANALYTICS_RETENTION_MONTHS,
+  })
+  public productAnalyticsRetentionInMonths?: number = undefined;
+
+  /*
    * The next two columns exist purely so a support engineer can answer
    * "why is nothing being recorded?" from the application row itself,
    * without querying ClickHouse or reading ingest logs. They are written
@@ -1802,68 +2310,4 @@ export default class RumApplication extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public archivedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadRumApplication,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.SettingsViewer,
-      Permission.ReadRumApplication,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

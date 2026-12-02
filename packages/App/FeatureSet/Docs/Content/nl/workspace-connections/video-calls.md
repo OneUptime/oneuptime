@@ -70,21 +70,23 @@ Elke vergadering wordt aangemaakt als het account waarmee je je aanmeldt, dat de
 
 Een koppeling die door aanmelden is gemaakt, heeft nog steeds de instellingen die bepalen wie wacht: **Who can join** voor Google Meet en **Who skips the lobby** voor Microsoft Teams. Wijzig ze met **Bewerken** in de rij van de koppeling.
 
-Een Zoom-verbinding die is aangemeld voordat OneUptime transcripties van gesprekken las, start gesprekken zoals voorheen, maar kan hun transcripties pas lezen als ze opnieuw is aangemeld: **Reconnect** op haar rij vraagt Zoom om de rechten voor transcripties.
+Een Zoom-verbinding die is aangemeld voordat OneUptime transcripties van gesprekken las, kan ze niet lezen. Zodra de Zoom-app van OneUptime is bijgewerkt om ze te lezen, accepteert Zoom de aanmelding van zo'n verbinding 90 dagen later niet meer, en start ze geen gesprekken meer. Vanaf dan vraagt OneUptime je om haar opnieuw aan te melden: **Opnieuw koppelen** op haar rij vraagt Zoom om de rechten voor transcripties.
 
-Een Microsoft Teams-verbinding die is aangemeld terwijl **Incidentgesprekken opnemen en transcriberen** uit stond, start gesprekken zoals voorheen, zonder opname. Zodra die instelling aan staat, vraagt **Reconnect** op haar rij Microsoft ook om de rechten voor de agenda en voor transcripties.
+Een Microsoft Teams-verbinding die is aangemeld terwijl **Incidentgesprekken opnemen en transcriberen** uit stond, start gesprekken zoals voorheen, zonder opname. Zodra die instelling aan staat, vraagt **Opnieuw koppelen** op haar rij Microsoft ook om de rechten voor de agenda en voor transcripties.
 
 ### Aangemeld blijven
 
-OneUptime bewaart het vernieuwingstoken van de aanmelding, versleuteld, en vernieuwt het minstens één keer per week, zodat het nooit verloopt door ongebruik, hoe lang het project ook zonder incident blijft. Als de aanmelding niet meer werkt (het account heeft OneUptime verwijderd, is verwijderd of geschorst, of het beleid van je organisatie vraagt om opnieuw aan te melden), toont de rij van de koppeling **Werkt niet** met de reden op de dag dat OneUptime het merkt, niet bij het volgende incident. **Reconnect** in de rij meldt opnieuw aan.
+OneUptime bewaart het vernieuwingstoken van de aanmelding, versleuteld, en vernieuwt het minstens één keer per week, zodat het nooit verloopt door ongebruik, hoe lang het project ook zonder incident blijft. Als de aanmelding niet meer werkt (het account heeft OneUptime verwijderd, is verwijderd of geschorst, of het beleid van je organisatie vraagt om opnieuw aan te melden), toont de rij van de koppeling **Werkt niet** met de reden op de dag dat OneUptime het merkt, niet bij het volgende incident. **Opnieuw koppelen** in de rij meldt opnieuw aan.
 
 Koppelingen die met hetzelfde account zijn aangemeld, delen één aanmelding, in elk project: Zoom bewaart maar één aanmelding per account, dus dezelfde Zoom-gebruiker opnieuw koppelen vervangt die voor allemaal.
 
 ### Opnieuw koppelen en verwijderen
 
-**Reconnect** in de rij van een koppeling meldt opnieuw aan, als hetzelfde account of een ander. Gebruik het nadat het account OneUptime heeft verwijderd, of om incidentvergaderingen naar een ander account te verplaatsen.
+**Opnieuw koppelen** in de rij van een koppeling meldt opnieuw aan, als hetzelfde account of een ander. Gebruik het nadat het account OneUptime heeft verwijderd, of om incidentvergaderingen naar een ander account te verplaatsen.
 
 Een koppeling verwijderen trekt de toegang van OneUptime bij Zoom en Google in zodra geen andere koppeling de aanmelding gebruikt. Verwijder OneUptime bij Microsoft onder **My Apps** (myapps.microsoft.com) van het account. OneUptime uit je Zoom-account verwijderen in de Zoom App Marketplace verwijdert de aanmelding uit elke koppeling die met dat account is aangemeld, en die tonen **Werkt niet** tot ze opnieuw zijn gekoppeld.
+
+OneUptime uit je Zoom-account verwijderen verwijdert binnen enkele minuten ook de gesprekstranscripties die OneUptime via de aanmelding heeft gelezen, en wat OneUptime AI erin heeft gelezen: uit hun gesprekken, uit de feeds van de incidenten en uit de berichten die OneUptime in de Slack-, Microsoft Teams- en Mattermost-kanalen van de incidenten heeft geplaatst. De feed van elk incident zegt dat, en een transcriptie die iemand heeft toegevoegd, blijft. Een koppeling verwijderen behoudt de gesprekken die de koppeling heeft gestart, met hun transcripties, en OneUptime uit een Google- of Microsoft-account verwijderen ook. **Transcriptie verwijderen** bij een gesprek verwijdert de transcriptie en wat OneUptime AI erin heeft gelezen van dezelfde plekken. Kan OneUptime een bericht daar niet meer verwijderen, omdat de werkruimte is ontkoppeld of de app uit het kanaal is verwijderd, dan zegt het waar het bericht blijft. Een hoofdoorzaak of een postmortem die iemand op basis van het gesprek heeft geschreven, blijft. Een incident verwijderen verwijdert ook de gesprekken en hun transcripties.
 
 ### Als Microsoft om een beheerder vraagt
 
@@ -98,7 +100,7 @@ Om te koppelen met een service-identiteit in plaats van de aanmelding van een pe
 
 De kaart **Video Call** op de pagina van een incident of waarschuwing heeft **Start call** (of **Start another** zodra er een is). Kies een van de koppelingen van het project, de huddle van het Slack-kanaal van het incident, of plak een eigen vergaderlink. Het gesprek wordt in de kanalen en de feed van het incident geplaatst, net als een gesprek dat een regel start.
 
-**Verwijderen** op de kaart haalt een gesprek van de pagina van het incident. De vergadering zelf wordt niet verwijderd, en iedereen met de link kan er nog steeds aan meedoen.
+**Verwijderen** op de kaart haalt een gesprek van de pagina van het incident, met de transcriptie en wat OneUptime AI erin heeft gelezen. De vergadering zelf wordt niet verwijderd, en iedereen met de link kan er nog steeds aan meedoen.
 
 Gesprekken starten en verwijderen vereist rechten om aan incidenten (of waarschuwingen) te werken: **Projecteigenaar**, **Projectbeheerder**, **Projectlid**, **Incidentbeheerder** of **Incidentlid**, of **Create Incident Video Call** en **Delete Incident Video Call** in een aangepaste rol. Iedereen die het incident mag lezen, ziet de gesprekken ervan.
 
@@ -133,13 +135,13 @@ Om te zorgen dat niemand eraan hoeft te denken een gesprek op te nemen of de tra
 
 De instelling staat standaard uit, omdat ze mensen opneemt: iedereen in die gesprekken ziet dat ze worden opgenomen of getranscribeerd, dus controleer of uw organisatie dat toestaat. Zoom bewaart alleen een transcriptie als het account in de cloud opneemt met de audiotranscriptie aan, en Google Meet alleen in een Google Workspace-editie die transcripties heeft. Slack-huddles en vergaderlinks worden niet opgenomen, en gesprekken van waarschuwingen evenmin: voeg hun transcripties handmatig toe.
 
-Microsoft laat apps alleen de transcripties lezen van Teams-vergaderingen die in een agenda staan, dus plaatst OneUptime elke incidentvergadering in de agenda van de organisator ervan en zet het automatisch opnemen en transcriberen aan in de opties van de vergadering. Daarvoor heeft de verbinding twee extra Microsoft Graph-rechten nodig, `Calendars.ReadWrite` en `OnlineMeetingTranscript.Read.All`: voeg ze toe aan uw appregistratie (zie [Microsoft Teams](#microsoft-teams)), of gebruik **Reconnect** bij een verbinding die door aanmelden is gemaakt. Het Teams-vergaderbeleid van de organisator moet cloudopnamen, transcriptie en automatisch opnemen toestaan, en uw organisatie mag de toegang van apps tot transcripties niet hebben uitgezet. Een gesprek dat OneUptime niet in de agenda kan plaatsen, start toch, zonder opname, en de kaart **Video Call** ervan zegt waarom.
+Microsoft laat apps alleen de transcripties lezen van Teams-vergaderingen die in een agenda staan, dus plaatst OneUptime elke incidentvergadering in de agenda van de organisator ervan en zet het automatisch opnemen en transcriberen aan in de opties van de vergadering. Daarvoor heeft de verbinding twee extra Microsoft Graph-rechten nodig, `Calendars.ReadWrite` en `OnlineMeetingTranscript.Read.All`: voeg ze toe aan uw appregistratie (zie [Microsoft Teams](#microsoft-teams)), of gebruik **Opnieuw koppelen** bij een verbinding die door aanmelden is gemaakt. Het Teams-vergaderbeleid van de organisator moet cloudopnamen, transcriptie en automatisch opnemen toestaan, en uw organisatie mag de toegang van apps tot transcripties niet hebben uitgezet. Een gesprek dat OneUptime niet in de agenda kan plaatsen, start toch, zonder opname, en de kaart **Video Call** ervan zegt waarom.
 
 ### Wat elke aanbieder bewaart
 
 | Gesprek | Hoe het zijn transcriptie krijgt | Wat het nodig heeft |
 | --- | --- | --- |
-| Zoom | **Ophalen uit Zoom** | Een vergadering die in de cloud is opgenomen met de audiotranscriptie aan, of met de vergadersamenvatting van AI Companion aan. De verbinding heeft de scopes voor transcripties nodig (zie [Zoom](#zoom)), en een die daarvoor is aangemeld heeft **Reconnect** nodig. Zoom maakt een transcriptie na de vergadering, meestal binnen twee keer de duur ervan. |
+| Zoom | **Ophalen uit Zoom** | Een vergadering die in de cloud is opgenomen met de audiotranscriptie aan, of met de vergadersamenvatting van AI Companion aan. De verbinding heeft de scopes voor transcripties nodig (zie [Zoom](#zoom)), en een die daarvoor is aangemeld heeft **Opnieuw koppelen** nodig. Zoom maakt een transcriptie na de vergadering, meestal binnen twee keer de duur ervan. |
 | Google Meet | **Ophalen uit Google Meet** | Transcripties die in het gesprek zijn aangezet, in een Google Workspace-editie die ze heeft. Verder niets in te stellen: OneUptime leest de transcripties van de vergaderingen die het heeft gemaakt. Google houdt een transcriptie 30 dagen leesbaar voor apps. |
 | Microsoft Teams | **Ophalen uit Microsoft Teams** | Een vergadering die OneUptime heeft gestart terwijl [elk gesprek wordt opgenomen en getranscribeerd](#elk-gesprek-opnemen-en-transcriberen): Microsoft laat apps alleen de transcripties lezen van vergaderingen die in een agenda staan, en bewaart een vergadering 60 dagen. Voor elke andere Teams-vergadering **Transcriptie toevoegen**: open in Teams de samenvatting van de vergadering, dan de transcriptie, en download die als `.vtt`-bestand. |
 | Vergaderlink of Slack-huddle | **Transcriptie toevoegen** | De transcriptie die de vergadertool, of de notities van de huddle, bewaren. |
@@ -150,7 +152,7 @@ Een transcriptie ophalen, toevoegen, vervangen en verwijderen, haar opnieuw late
 
 ### Wat OneUptime AI leest
 
-Een transcriptie lezen is AI-werk zoals een onderzoek: het draait alleen zolang AI aan staat voor het project, en telt mee voor het AI-gebruik en de daglimieten van het project (zie [Kostenbeheersing](/docs/ai/ai-sre#kostenbeheersing)). Een lange transcriptie wordt in delen gelezen. Staat AI uit, dan blijft de transcriptie bewaard en zegt de kaart dat ze niet is gelezen. Een transcriptie verwijderen verwijdert wat OneUptime AI erin heeft gelezen, en behoudt de hoofdoorzaak van het incident. Een AI-concept van het postmortem leest ook wat er in de gesprekken van het incident is gezegd (zie [Postmortems](/docs/incidents/postmortems)).
+Een transcriptie lezen is AI-werk zoals een onderzoek: het draait alleen zolang AI aan staat voor het project, en telt mee voor het AI-gebruik en de daglimieten van het project (zie [Kostenbeheersing](/docs/ai/ai-sre#kostenbeheersing)). Een lange transcriptie wordt in delen gelezen. Staat AI uit, dan blijft de transcriptie bewaard en zegt de kaart dat ze niet is gelezen. Een transcriptie verwijderen verwijdert wat OneUptime AI erin heeft gelezen, uit het gesprek, de feed van het incident en de kanalen ervan, en behoudt de hoofdoorzaak van het incident. Een AI-concept van het postmortem leest ook wat er in de gesprekken van het incident is gezegd (zie [Postmortems](/docs/incidents/postmortems)).
 
 ## Providers
 
@@ -281,7 +283,7 @@ De client-ID's zijn openbaar: ze worden naar het dashboard gestuurd zodat het we
 ## Problemen oplossen
 
 :::details Er is geen gesprek gestart voor een incident
-Controleer of de regel bij het incident paste (**Testregel**), of de stap **Video Call** ervan aanstaat, en of het incident als lopend werd gemeld: een incident dat al opgelost werd aangemaakt, krijgt geen gesprek. Een regel die al een gesprek voor het incident startte met die koppeling, start er geen tweede.
+Controleer of de regel bij het incident paste (**Regel testen**), of de stap **Video Call** ervan aanstaat, en of het incident als lopend werd gemeld: een incident dat al opgelost werd aangemaakt, krijgt geen gesprek. Een regel die al een gesprek voor het incident startte met die koppeling, start er geen tweede.
 :::
 
 :::details De feed zegt dat het gesprek niet kon worden gestart
@@ -289,7 +291,7 @@ De provider weigerde, en de feed geeft de reden. Start intussen een gesprek vana
 :::
 
 :::details Een koppeling toont Werkt niet
-De aanmelding ervan werkt niet meer: het account heeft OneUptime verwijderd, is verwijderd of geschorst, of moet zich opnieuw aanmelden. Klik op **Reconnect** in de rij. Tot dan kunnen de gesprekken die ze zou moeten starten, niet starten.
+De aanmelding ervan werkt niet meer: het account heeft OneUptime verwijderd, is verwijderd of geschorst, of moet zich opnieuw aanmelden. Klik op **Opnieuw koppelen** in de rij. Tot dan kunnen de gesprekken die ze zou moeten starten, niet starten.
 :::
 
 :::details Mensen wachten in een lobby of wachtkamer
@@ -305,11 +307,11 @@ Zodra het gesprek voorbij is, vraagt OneUptime Zoom, Google Meet of Microsoft Te
 :::
 
 :::details Een Microsoft Teams-gesprek is niet opgenomen
-OneUptime kon de vergadering niet in de agenda van de organisator ervan plaatsen, dus is het gesprek op de gewone manier gestart, zonder opname, en de kaart **Video Call** zegt waarom. Meestal mist de verbinding `Calendars.ReadWrite` of `OnlineMeetingTranscript.Read.All`: voeg ze toe aan de appregistratie en verleen beheerderstoestemming, of gebruik **Reconnect** bij een verbinding die door aanmelden is gemaakt. Gesprekken die daarna starten, worden opgenomen.
+OneUptime kon de vergadering niet in de agenda van de organisator ervan plaatsen, dus is het gesprek op de gewone manier gestart, zonder opname, en de kaart **Video Call** zegt waarom. Meestal mist de verbinding `Calendars.ReadWrite` of `OnlineMeetingTranscript.Read.All`: voeg ze toe aan de appregistratie en verleen beheerderstoestemming, of gebruik **Opnieuw koppelen** bij een verbinding die door aanmelden is gemaakt. Gesprekken die daarna starten, worden opgenomen.
 :::
 
 :::details OneUptime AI kon een transcriptie niet lezen
-De kaart zegt waarom: AI staat uit voor het project, het project heeft een daglimiet voor AI bereikt, of de AI-aanbieder weigerde. Zodra dat is opgelost, leest **Opnieuw proberen** op de kaart haar opnieuw.
+De kaart zegt waarom: AI staat uit voor het project, het project heeft een daglimiet voor AI bereikt, of de [LLM-provider](/docs/ai/llm-provider) van het project weigerde. Zodra dat is opgelost, leest **Opnieuw proberen** op de kaart haar opnieuw.
 :::
 
 ## Volgende stappen

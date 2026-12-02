@@ -41,7 +41,7 @@ Der Server ist zustandslos: Er vergibt keine Sitzungs-IDs, und jede Anfrage steh
 - **Geplante Wartung**: Wartungsereignisse anlegen und verwalten.
 - **Telemetrie**: Logs, Metriken, Traces, Ausnahmen, Monitor-Logs, Sicherheitsereignisse und mehr abfragen, nur lesend.
 
-Es gibt Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen für 52 Arten von Datensätzen, Tools zum Auflisten und Zählen für 9 Arten von Telemetrie und Tools speziell für die Vorfallreaktion. Nur lesende Tools tragen `readOnlyHint`, jedes Tool, das etwas ändert, trägt `destructiveHint`, und nur die Tools für öffentliche Statusseiten tragen `openWorldHint`, sodass ein Client nur lesende Aufrufe selbstständig ausführen und Sie vor jeder Änderung fragen kann. Ein fehlgeschlagener Tool-Aufruf kommt als Tool-Ergebnis zurück (`isError: true`) mit einem `statusCode`, den Details und einem Vorschlag, nicht als MCP-Protokollfehler, sodass der Agent den Fehler lesen und sich selbst korrigieren kann.
+Es gibt Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen für 66 Arten von Datensätzen, Tools zum Auflisten und Zählen für 9 Arten von Telemetrie und Tools speziell für die Vorfallreaktion. Eine Art von Datensatz ohne ein Feld, das Sie nach dem Anlegen ändern können, etwa die Verknüpfung eines Vorfalls mit einer Warnung, hat kein Tool zum Aktualisieren. Nur lesende Tools tragen `readOnlyHint` und jedes Tool, das etwas ändert, trägt `destructiveHint`, sodass ein Client nur lesende Aufrufe selbstständig ausführen und Sie vor jeder Änderung fragen kann. `openWorldHint` kennzeichnet die Tools, die über Ihr Projekt hinausreichen: die Tools für öffentliche Statusseiten; die Änderungen, die auf einer Statusseite angezeigt und an ihre Abonnenten gesendet werden, etwa ein neuer Vorfall, eine Änderung seines Zustands oder eine öffentliche Notiz; Einladungen, die per E-Mail an Personen gehen, die noch nicht zu Ihrem Projekt gehören müssen; und die Tools, die einen Monitor, einen Datenspeicher oder ein BI-Tool anlegen oder ändern, da OneUptime danach die Adresse erreicht, die Sie angeben. Ein fehlgeschlagener Tool-Aufruf kommt als Tool-Ergebnis zurück (`isError: true`) mit einem `statusCode`, den Details und einem Vorschlag, nicht als MCP-Protokollfehler, sodass der Agent den Fehler lesen und sich selbst korrigieren kann. Standardmäßig gibt `tools/list` das kuratierte `core`-Toolset (unter 60 Tools) zurück, damit IDE-Clients innerhalb ihrer Tool-Limits bleiben; hängen Sie `?toolsets=core,incidents,monitors,telemetry` oder `?toolsets=all` an, um die angezeigten Tool-Gruppen auszuwählen. Datums- und Farbfelder akzeptieren einfache ISO-8601-Zeichenketten (`"2026-07-04T00:00:00Z"`) und Hex-Farben (`"#ff0000"`) ebenso wie typisierte Objekte.
 
 ## Bevor Sie beginnen
 
@@ -88,7 +88,7 @@ Fügen Sie dies Ihrer MCP-Konfiguration hinzu (wo sie liegt, steht unter [VS Cod
 
 Jeder andere Client, der MCP-Autorisierung unterstützt, funktioniert genauso: Geben Sie ihm die Adresse, und er findet alles Weitere selbst. Das Protokoll steht unter [Anmelden (OAuth 2.1)](#anmelden-oauth-21).
 
-Das Dashboard enthält diese Schritte ebenfalls, mit der Adresse Ihrer Instanz bereits eingesetzt: **Projekteinstellungen → KI → MCP-Server**. Und von jeder Ressource aus (einem Monitor, einem Vorfall, einer Statusseite und so weiter) klappen Sie **Entwickler** in ihrem Seitenmenü auf und wählen **KI-Assistenten**: Diese Seite schlägt auch Prompts vor, die die Ressource und ihre ID nennen, damit der Assistent sie sofort findet. Für eine Ressource, für die der MCP-Server noch keine Tools hat, etwa einen Workflow, zeigt die Seite, wie ein Assistent, der Befehle ausführen kann, stattdessen über die REST-API damit arbeiten kann.
+Das Dashboard enthält diese Schritte ebenfalls, mit der Adresse Ihrer Instanz bereits eingesetzt: **Projekteinstellungen → KI → MCP-Server**. Und von jeder Ressource aus (einem Monitor, einem Vorfall, einer Statusseite und so weiter) klappen Sie **Entwickler** in ihrem Seitenmenü auf und wählen **KI-Assistenten**: Diese Seite schlägt auch Prompts vor, die die Ressource und ihre ID nennen, damit der Assistent sie sofort findet. Für eine Ressource, für die der MCP-Server noch keine Tools hat, etwa eine Monitor-Gruppe, zeigt die Seite, wie ein Assistent, der Befehle ausführen kann, stattdessen über die REST-API damit arbeiten kann.
 
 ## Anmelden mit OneUptime
 
@@ -113,7 +113,7 @@ Was ein verbundener Client tun kann:
 
 ### Verbundene Clients verwalten
 
-Jeder Client, der durch Anmelden verbunden wurde, ist unter **Projekteinstellungen → KI → MCP-Server** unter **Verbundene MCP-Clients** aufgeführt, mit der Person, die ihn verbunden hat, dem, was er tun darf, und dem Zeitpunkt seiner letzten Nutzung. Sie sehen die Clients, die Sie verbunden haben; Owner und Admins des Projekts sehen die aller.
+Jeder Client, der durch Anmelden verbunden wurde, ist unter **Projekteinstellungen → KI → MCP-Server** unter **Verbundene MCP-Clients** aufgeführt, mit der Person, die ihn verbunden hat, dem, was er tun darf, und dem Zeitpunkt seiner letzten Nutzung. Sie sehen die Clients, die Sie verbunden haben; Projektinhaber und Projektadministratoren sehen die aller.
 
 Klicken Sie auf **Trennen**, um einen Client abzumelden. Er funktioniert sofort nicht mehr.
 
@@ -144,7 +144,7 @@ Wählen Sie unter **Zugriff** **Betrachter** für einen Agenten, der nur liest, 
 
 ### Den Schlüssel kopieren
 
-Klicken Sie auf **API-Schlüssel erstellen**: Die Seite des Schlüssels öffnet sich. Kopieren Sie den Schlüssel dort.
+Klicken Sie auf **API-Schlüssel erstellen**. OneUptime zeigt den Schlüssel einmal an, im Dialog **Kopieren Sie Ihren API-Schlüssel**: Kopieren Sie ihn, bevor Sie auf **Fertig** klicken.
 :::
 
 API-Schlüssel gehören zu einem Projekt: Der MCP-Server entnimmt das Projekt dem Schlüssel, sodass Tools zum Anlegen nie ein Argument `projectId` brauchen.
@@ -251,9 +251,11 @@ Ohne API-Schlüssel und ohne Anmeldung kann ein Client die öffentlichen Tools v
 - **`oneuptime_help`**: Hilfe und Anleitung zu den MCP-Tools von OneUptime
 - **`oneuptime_list_resources`**: die Ressourcen und was Sie mit jeder tun können
 - **`oneuptime_describe_resource`**: die Felder einer Ressource und wie Sie nach ihnen filtern, sortieren und auswählen
+- **`search_docs`**: die eingebaute OneUptime-Dokumentation durchsuchen
+- **`read_docs`**: eine Dokumentationsseite vollständig als Markdown lesen
 - **`get_public_status_page_overview`**: die Übersicht einer öffentlichen Statusseite
 - **`get_public_status_page_incidents`**: die Vorfälle einer öffentlichen Statusseite
-- **`get_public_status_page_scheduled_maintenance`**: ihre geplanten Wartungsereignisse
+- **`get_public_status_page_scheduled_maintenance`**: ihre Wartungsereignisse
 - **`get_public_status_page_announcements`**: ihre Ankündigungen
 
 Die Tools für öffentliche Statusseiten nehmen die ID einer Statusseite (eine UUID) oder ihren Domainnamen entgegen. Um nur diese zu verwenden, verbinden Sie sich mit der Adresse und ohne Zugangsdaten:
@@ -269,7 +271,7 @@ Die Tools für öffentliche Statusseiten nehmen die ID einer Statusseite (eine U
 }
 ```
 
-Die Owner einer Statusseite können den MCP-Zugriff für diese Seite ausschalten: Öffnen Sie auf der Statusseite **MCP** im Abschnitt **KI** ihres Seitenmenüs und schalten Sie **MCP-Server aktivieren** aus. Der Schalter speichert, sobald er umgelegt wird. Der MCP-Zugriff ist standardmäßig eingeschaltet. Solange er ausgeschaltet ist, geben die vier Tools `get_public_status_page_*` für diese Statusseite einen Fehler zurück; die Website der Statusseite, ihr RSS-Feed und ihre öffentliche JSON-API sind nicht betroffen, und die Statusseiten-Tools, die eine Anmeldung brauchen (`get_status_page`, `list_status_pages` und so weiter), funktionieren weiter für das eigene Projekt der Seite.
+Die Owner einer Statusseite können den MCP-Zugriff für diese Seite ausschalten: Öffnen Sie auf der Statusseite **Freigabe & Berichte** im Abschnitt **Erweitert** ihres Seitenmenüs, öffnen Sie den Tab **MCP** und schalten Sie **MCP-Server aktivieren** aus. Der Schalter speichert, sobald er umgelegt wird. Der MCP-Zugriff ist standardmäßig eingeschaltet. Solange er ausgeschaltet ist, geben die vier Tools `get_public_status_page_*` für diese Statusseite einen Fehler zurück; die Website der Statusseite, ihr RSS-Feed und ihre öffentliche JSON-API sind nicht betroffen, und die Statusseiten-Tools, die eine Anmeldung brauchen (`get_status_page`, `list_status_pages` und so weiter), funktionieren weiter für das eigene Projekt der Seite.
 
 ### Anmelden (OAuth 2.1)
 
@@ -330,14 +332,59 @@ Neben den Tools für jede Art von Datensatz hat der Server Tools speziell für d
 
 - **`acknowledge_incident`** / **`resolve_incident`**: einen Vorfall in den Zustand Acknowledged oder Resolved des Projekts versetzen, wie es die Schaltfläche im Dashboard tut
 - **`acknowledge_alert`** / **`resolve_alert`**: dasselbe für Warnungen
-- **`add_incident_note`**: einem Vorfall eine Notiz hinzufügen, mit `visibility: "internal"` (nur das Team, der Standard) oder `visibility: "public"` (auf der Statusseite veröffentlicht). Markdown wird unterstützt
+- **`add_incident_note`**: einem Vorfall eine Notiz hinzufügen, mit `visibility: "internal"` (nur wer den Vorfall sehen kann, der Standard) oder `visibility: "public"` (auf der Statusseite veröffentlicht). Markdown wird unterstützt
 - **`add_alert_note`**: einer Warnung eine interne Notiz hinzufügen
 
 Ein typischer Ablauf: `list_incidents` → `acknowledge_incident` → mit `list_logs` untersuchen → `add_incident_note` (öffentlich) → `resolve_incident`.
 
 Das Tool **`oneuptime_whoami`** gibt das Projekt zurück, zu dem Ihre Zugangsdaten gehören (seine ID und seinen Namen). Für einen angemeldeten Client sagt es auch, als wer er angemeldet ist und ob er Änderungen vornehmen darf. Es ist ein guter erster Aufruf, damit ein Agent sich orientiert, und da Tools zum Anlegen `projectId` aus den Zugangsdaten nehmen, muss der Agent nie eine Projekt-ID übergeben.
 
+Das Tool **`get_setup_health`** prüft, was im Projekt falsch konfiguriert ist oder fehlt (Monitore ohne Bereitschaftsrichtlinie, unbestätigte Benachrichtigungsmethoden, getrennte Sonden, Statusseiten ohne Monitore) und gibt die empfohlene Lösung für jeden Befund zurück. Es ändert nichts.
+
 Das Tool **`get_data_table_freshness`** sagt einem Agenten, ob eine Tabelle, die Data Observability überwacht, aktuell ist, bevor er ihre Daten verwendet: aktuell oder verspätet gemessen am eigenen Rhythmus der Tabelle, wann sie sich zuletzt geändert hat, ihre offenen Alerts und wie der letzte Lauf jeder Pipeline verlief, die sie schreibt. Übergeben Sie `table` als `schema.table`, nur den Namen der Tabelle oder ihre ID. Es ändert nichts.
+
+Das Tool **`get_data_table_lineage`** sagt einem Agenten, woraus eine überwachte Tabelle erstellt wird und was aus ihr erstellt wird, bevor er die Tabelle ändert oder ihren Daten vertraut: die vor- und nachgelagerten Tabellen, die verspätet oder gelöscht sind, offene Alerts haben oder deren Pipeline beim letzten Lauf fehlgeschlagen ist, die nächsten zuerst, jede mit der Zahl der Schritte bis zu ihr, dann die übrigen, die Pipelines, die ihre Quellen von außerhalb laden, und die BI-Dashboards, die auf ihr aufbauen. Es geht drei Schritte in jede Richtung, mit `depth` bis zu fünf. Übergeben Sie `table` wie für `get_data_table_freshness`. Es ändert nichts.
+
+Das Tool **`oneuptime_move_in_list`** verschiebt eine Zeile einer geordneten Liste, etwa einen Schweregrad, einen Vorfallstatus oder einen Monitorstatus, an die Stelle einer anderen Zeile, wie es das Ziehen im Dashboard tut: Die Zeilen dazwischen rücken um eine Stelle, und es antwortet mit jeder Zeile, deren Nummer sich geändert hat. Übergeben Sie `resource` (etwa `Incident Severity`), die `id` der Zeile und `placeOfId`, die ID der Zeile, deren Stelle sie einnimmt. Wer die Nummer einer Zeile mit ihrem `update_`-Tool schreibt, platziert nur diese Zeile, neben jeder Zeile, die diese Nummer schon hat.
+
+## Tools zum Einrichten
+
+Der Server hat auch die Einrichtungsaktionen von KI fragen, je ein Aufruf: das, was Sie einrichten, statt eines Datensatzes nach dem anderen. Jede legt die Datensätze an, die KI fragen und die geführten Einrichtungen für dieselben Antworten anlegen, mit denselben Prüfungen:
+
+- **`set_up_website_monitoring`**: eine Website- oder API-Überwachung für eine Adresse, die einen Vorfall eröffnet, wenn die Adresse nicht antwortet oder mit einem Fehler antwortet. Sie gehört Ihnen, und eine Adresse, die bereits ein Monitor prüft, bekommt keinen zweiten
+- **`set_up_service_monitor`**: eine der Überwachungen, die die geführte Telemetrie-Einrichtung für einen Dienst empfiehlt, der Telemetrie sendet: für fehlschlagende Anfragen, langsame Anfragen, unbehandelte Ausnahmen oder einen Anstieg der Fehlerprotokolle. Sie eröffnet eine Warnung für Ihr Team, und eine Überwachung, die der Dienst bereits hat, bekommt keine zweite
+- **`set_up_paging`**: in einem Projekt, das noch niemanden alarmiert, seine erste Bereitschaftsrichtlinie, die Sie und die genannten Personen und Teams bei jedem neuen Vorfall und jeder neuen Warnung alarmiert
+- **`add_to_on_call_policy`**: Mitglieder und Teams, die einer Bereitschaftsrichtlinie des Projekts hinzugefügt werden, auf einer ihrer Stufen oder als neue Stufe, die sie alarmiert, wenn niemand bestätigt. Wen eine Stufe bereits alarmiert, wird nicht doppelt hinzugefügt. Eingeladene, die noch nicht beigetreten sind, werden mit der Adresse hinzugefügt, an die ihre Einladung ging, und alarmiert, sobald sie beitreten. Eine Adresse ohne Einladung in das Projekt wird nicht hinzugefügt
+- **`invite_people`**: Personen, die per E-Mail in das Projekt eingeladen werden. Jede bekommt eine Einladungs-E-Mail in Ihrem Namen, und eine Adresse, die bereits im Projekt ist, wird nicht erneut eingeladen. Alarmiert werden sie erst, sobald sie beitreten, und `add_to_on_call_policy` kann sie schon vorher mit ihrer Adresse einer Bereitschaftsrichtlinie hinzufügen
+- **`set_how_to_reach_me`**: wie Alarme Sie erreichen, etwa sofort per SMS und nach fünf Minuten per Anruf. Es ersetzt Ihre Einstellungen unter Wie ich erreichbar bin und nutzt nur die Methoden, die Sie bestätigt haben
+- **`publish_status_page`**: eine öffentliche Statusseite, die die genannten Monitore zeigt
+- **`add_monitors_to_status_page`**: Monitore auf einer Statusseite, die das Projekt bereits hat
+- **`who_is_told`**: wer informiert wird, wenn ein Monitor ausfällt, und was verhindern würde, dass jemand erreicht wird. Es ändert nichts
+
+Sie handeln als Sie, angemeldet mit OAuth: Ein API-Schlüssel eines Projekts kann die acht nicht nutzen, die etwas anlegen. Ihr Client fragt Sie vor jedem davon, und seine Antwort sagt, was angelegt wurde. Was fehlt, etwa eine Berechtigung, eine Adresse oder Platz im Tarif, wird gesagt, bevor etwas angelegt wird.
+
+## Werkzeuge für Datensicherheit
+
+Der Server hat auch [die Datensicherheitsaktionen von KI fragen](/docs/data-security/integrations#ki-fragen), je ein Aufruf. Jede nimmt genau die Änderung vor, die ihre Schaltfläche in der Datensicherheit vornimmt, als Sie und mit Ihren Berechtigungen, nach denselben Prüfungen:
+
+- **`query_data_security_proposals`**: was OneUptime AI vorschlägt und auf eine Person wartet, die riskantesten zuerst. Mit `which: "data-types"` die Datentypen, die es gefunden hat und nach denen Scans noch nicht suchen: jeweils Name, Kategorie und Sensibilität, wie er belegt wurde und die Datenspeicher und Felder, in denen er steht, nie ein Wert. Es ändert nichts
+- **`draft_data_security_rule`**: eine aus einem Satz entworfene Residenz-, Eigentümer- oder Beschriftungsregel, etwa „Personenbezogene Daten aus der EU müssen in der EU bleiben“, mit den Datenspeichern, die sie heute trifft. Es ändert nichts
+- **`scrub_data_security_finding`**: **Bereinigen** für einen Befund in der Telemetrie
+- **`judge_data_security_finding`**: **Bestätigen**, oder **Nicht sensibel** mit einer Begründung, und dasselbe für ähnliche Befunde
+- **`change_data_security_issue`**: **Wieder öffnen**, **Zuweisen**, **Risiko akzeptieren** oder **Kein Problem**
+- **`set_data_store_owners`**: die Eigentümer eines Datenspeichers, hinzugefügt oder entfernt
+- **`save_data_security_rule`**: eine Regel, die `draft_data_security_rule` entworfen hat
+- **`respond_on_data_store`**: eine Reaktionsaktion über die Cloud-Verbindung des Datenspeichers, etwa **Öffentlichen Zugriff sperren**
+- **`fix_data_security_issue_with_ai`**: **Mit KI beheben**, ein Pull Request, den jemand prüft und zusammenführt
+- **`decide_data_security_proposal`**: **Genehmigen** oder **Ausblenden** für einen Vorschlag
+
+KI fragen fragt vor einigen davon in jedem Modus eine Person, auf einer Karte, die sagt, was sich ändert, was nicht mehr funktioniert und was es kostet: eine Reaktion auf einen Datenspeicher, **Nicht sensibel**, **Risiko akzeptieren**, **Kein Problem**, das Ändern der Eigentümer eines Datenspeichers, das Speichern einer Regel, die Entscheidung über einen Vorschlag, eine Bereinigung, die etwas liest, und **Bestätigen** in einem Projekt, das bei einem kritischen Problem jemanden alarmiert. Dieser Server kann Ihnen diese Karte nicht zeigen, daher lehnt er diese ab, sagt, warum, und nennt die Seite in OneUptime, auf der Sie die Änderung vornehmen. Nichts läuft je ohne sie.
+
+Für die Tools zum Anlegen, Aktualisieren und Löschen gilt dasselbe, für einen mit OAuth angemeldeten Client ebenso wie für einen API-Schlüssel, unabhängig von seinen Berechtigungen: Ein Schreibvorgang, der eine dieser Änderungen vornimmt, wird mit denselben Worten abgelehnt, und die Antwort nennt dieselbe Seite. `update_data_security_issue` setzt `status` nicht auf `Accepted` oder `Not an issue`, `update_data_store_finding` schaltet `isSuppressed` nicht ein, und auch `isConfirmed` nicht, wo bei einem kritischen Problem jemand alarmiert wird, und `create_residency_rule` speichert keine Regel. Ebenso wenig nehmen sie vor, was OneUptime AI erst nach Rückfrage bei einer Person tut, gleich, was seine Regeln sagen: ein Datentyp, der in `disabledDataTypeIds` ausgeschaltet wird, eine Stelle, die in `scanExclusions` aus den Scans eines Datenspeichers ausgenommen wird, oder ein Schritt eines Sicherheits-Playbooks, der eine Bedrohung eindämmt oder auf einen Datenspeicher reagiert, ohne dass jemand ihn genehmigt. Und `update_label` benennt eine Beschriftung, die auf Produktion lautet, etwa `Production` oder `env: prod`, nicht so um, dass sie nicht mehr darauf lautet, und `delete_label` löscht keine solche: Eine solche Beschriftung hält die Cloud-Ressourcen, die sie trägt, von Abschaltzeitplänen und von KI-Regeln fern, die ohne Rückfrage handeln, und die Ablehnung nennt **Projekteinstellungen → Grundlegend → Beschriftungen**, wo Sie die Änderung vornehmen.
+
+Jeder andere Schreibvorgang wird wie bisher vorgenommen: ein Problem, das wieder geöffnet, zugewiesen oder behoben wird, ein Befund, der wieder als sensibel markiert wird, eine Regel, die umbenannt oder ausgeschaltet wird, ein Datentyp, der wieder eingeschaltet wird, jede andere Beschriftung, die umbenannt oder gelöscht wird. `oneuptime_describe_resource` sagt, welche Schreibvorgänge einer Ressource abgelehnt werden, und dem Agenten wird gesagt, keinen davon erneut zu versuchen und ihn auch nicht auf anderem Weg vorzunehmen.
+
+Die anderen handeln als Sie, angemeldet mit OAuth: Ein Projekt-API-Schlüssel kann sie nicht verwenden und nutzt nur die beiden, die nichts ändern. Auf einem selbst gehosteten Server lässt `MCP_READ_ONLY=true` nur die Werkzeuge übrig, die nichts ändern, und `MCP_ALLOW_DESTRUCTIVE=false` lehnt das Entfernen der Eigentümer eines Datenspeichers ab, das sie löscht.
 
 ## Telemetrie abfragen
 
@@ -358,6 +405,8 @@ Fragen Sie Telemetrie immer mit einem Zeitraum ab. Ein Abfragefeld nimmt einen W
 Die Operatoren sind `EqualTo`, `NotEqual`, `IsNull`, `NotNull`, `EqualToOrNull`, `GreaterThan`, `LessThan`, `GreaterThanOrEqual`, `LessThanOrEqual`, `InBetween`, `Search` und `Includes`. Sortierwerte sind `"ASC"` oder `"DESC"`.
 
 Die Tools `list_` und `count_` nehmen jedes Feld entgegen. So bleibt die Liste der Tools klein genug, dass ein Client sie auf einmal laden kann. Um die Felder einer Ressource zu sehen, was jedes bedeutet und welche Operatoren es nimmt, ruft ein Agent `oneuptime_describe_resource` mit der Ressource oder einem ihrer Tools auf, etwa `Incident` oder `list_incidents`.
+
+Die anderen `list_`-Tools, für Vorfälle, Monitore und jede andere Art von Datensatz, sortieren so, wie die API es tut: Ein Feld nimmt eine Richtung oder `{ "direction": "DESC", "nulls": "LAST" }`, um die Datensätze ohne Wert darin ans Ende zu stellen, und eine Beziehung zu einem Datensatz sortiert nach einem Feld des Datensatzes, den sie nennt, wie in `{ "incidentSeverity": { "order": "ASC" } }`. `oneuptime_describe_resource` markiert jede solche Beziehung mit `sort` und nennt die Felder, nach denen sie sortiert, unter `sortBy`.
 
 ## Feldauswahl und Paginierung
 
@@ -412,7 +461,7 @@ Diese funktionieren ohne Zugangsdaten, allein mit den Tools für öffentliche St
 ```text
 "What's the current status of status.example.com?"
 "Show me recent incidents from the OneUptime status page"
-"Are there any scheduled maintenance events on status.acme.com?"
+"Are there any maintenance events on status.acme.com?"
 "Get the latest announcements from my public status page with ID abc123-..."
 ```
 
@@ -428,7 +477,7 @@ Diese funktionieren ohne Zugangsdaten, allein mit den Tools für öffentliche St
 | Was der Agent tut | Unter **Zugriff** wählen |
 | --- | --- |
 | Liest nur | **Betrachter**, oder fügen Sie auf der Seite des Schlüssels Leseberechtigungen hinzu |
-| Legt auch an, aktualisiert und löscht | **Projektadministrator**, oder fügen Sie auf der Seite des Schlüssels die Rolle Project Admin hinzu |
+| Legt auch an, aktualisiert und löscht | **Projektadministrator**, oder fügen Sie auf der Seite des Schlüssels die Rolle Projektadministrator hinzu |
 
 Geben Sie jedem Schlüssel das Minimum, das er braucht, rotieren Sie Schlüssel regelmäßig, verwenden Sie für jede Umgebung einen eigenen Schlüssel und beobachten Sie in OneUptime, was jeder Schlüssel tut.
 
@@ -478,15 +527,18 @@ Der MCP-Server ist zustandslos: Er vergibt und verfolgt keine Sitzungs-IDs, soda
 | Bereich | Datensätze mit Tools zum Anlegen, Abrufen, Auflisten, Aktualisieren, Löschen und Zählen |
 | --- | --- |
 | Überwachung | Monitor, Monitor Status, Monitor Status Event |
-| Vorfälle | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Status |
+| Vorfälle | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
 | Warnungen | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | Statusseiten | Status Page, Status Page Announcement |
-| Geplante Wartung | Scheduled Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
-| Teams und Bereitschaft | Team, On-Call Policy |
+| Geplante Wartung | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
+| Teams und Bereitschaft | Team, On-Call Policy, On-Call Schedule |
 | Labels | Label |
+| Dienste, SLOs und Hosts | Service, Service Level Objective, Host |
+| Workflows und Runbooks | Workflow, Runbook |
 | Sicherheit | Security Case, Security Case Evidence, Security Case Note, Security Case Priority, Security Case Status, Security Case Task, Security Detection, Security Playbook |
-| Datensicherheit | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Custom Data Type, Residency Rule |
+| Datensicherheit | Data Store, Data Store Finding, Data Store Access Entry, Data Security Identity, Data Flow, Data Security Issue, Data Security Scan, Data Security Setting, Check Setting, Compliance Setting, Custom Data Type, Residency Rule |
 | Datenbeobachtbarkeit | Data Asset, Data Check, Data Observability Setting, Data Pipeline, Data Product, Data Reconciliation, BI Tool, BI Dashboard, Warehouse Job |
+| Cloud | Cloud Budget, Cloud Cost Group, Cloud Cost Line Item, Cloud Cost Report, Cloud Cost View, Required Tag |
 
 | Bereich | Telemetrie, nur mit Tools zum Auflisten und Zählen |
 | --- | --- |
@@ -494,7 +546,7 @@ Der MCP-Server ist zustandslos: Er vergibt und verfolgt keine Sitzungs-IDs, soda
 | Sicherheit | Security Event, Threat Intel Indicator |
 | Änderungen und Kosten | Change Event, Kubernetes Cost Allocation |
 
-Die Tools heißen in Snake Case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` und `count_incidents`, oder `list_logs` und `count_spans` für Telemetrie.
+Die Tools heißen in Snake Case: `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident` und `count_incidents`, oder `list_logs` und `count_spans` für Telemetrie. `create_incident` und `create_alert` nehmen außerdem `ownerUsers` und `ownerTeams`: die IDs der Benutzer und Teams, denen der Datensatz von Anfang an gehört und die erfahren, dass er erstellt wurde.
 
 ## Nächste Schritte
 

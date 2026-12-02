@@ -344,9 +344,13 @@ describe("a schedule with people to take turns", () => {
     expect(layer.order).toBeUndefined();
     expect(layer.description).toBeUndefined();
 
-    // On call from now.
-    expect(layer.startsAt!.getTime()).toBeGreaterThanOrEqual(before);
+    /*
+     * On call from now: the minute the schedule was created in, already
+     * begun, with no seconds for Rotation starts at to show (#7593).
+     */
+    expect(layer.startsAt!.getTime()).toBeGreaterThan(before - 60 * 1000);
     expect(layer.startsAt!.getTime()).toBeLessThanOrEqual(after);
+    expect(layer.startsAt!.getTime() % (60 * 1000)).toBe(0);
 
     // Each person for a week, handing off a week after the start.
     expect(layer.rotation?.intervalType).toBe(EventInterval.Week);
@@ -664,10 +668,10 @@ describe("the layer services, given the first layer", () => {
 
     const createBy: CreateBy<OnCallDutyPolicyScheduleLayer> = layerCreates[0]!;
 
-    // A new schedule has no layers yet.
+    // A new schedule has no layers yet: no last layer to go after.
     jest
-      .spyOn(OnCallDutyPolicyScheduleLayerService, "countBy")
-      .mockResolvedValue(new PositiveNumber(0) as never);
+      .spyOn(OnCallDutyPolicyScheduleLayerService, "findOneBy")
+      .mockResolvedValue(null as never);
     jest
       .spyOn(OnCallDutyPolicyScheduleLayerService, "findBy")
       .mockResolvedValue([] as never);
@@ -689,11 +693,12 @@ describe("the layer services, given the first layer", () => {
 
     let usersInLayer: number = 0;
 
+    // The layer's last person so far, whom a person added without a turn follows.
     jest
-      .spyOn(OnCallDutyPolicyScheduleLayerUserService, "countBy")
-      .mockImplementation(async (): Promise<PositiveNumber> => {
-        return new PositiveNumber(usersInLayer);
-      });
+      .spyOn(OnCallDutyPolicyScheduleLayerUserService, "findOneBy")
+      .mockImplementation((async () => {
+        return usersInLayer > 0 ? { order: usersInLayer } : null;
+      }) as never);
     jest
       .spyOn(OnCallDutyPolicyScheduleLayerUserService, "findBy")
       .mockResolvedValue([] as never);
@@ -750,6 +755,13 @@ describe("with the real base create of the schedule", () => {
     jest
       .spyOn(OnCallDutyPolicyScheduleService, "getRepository")
       .mockReturnValue({
+        /*
+         * A create first reads whether another schedule of the project has
+         * its name (UniqueNameInProject, #9742): none has.
+         */
+        find: async (): Promise<Array<OnCallDutyPolicySchedule>> => {
+          return [];
+        },
         save: async (
           data: OnCallDutyPolicySchedule,
         ): Promise<OnCallDutyPolicySchedule> => {

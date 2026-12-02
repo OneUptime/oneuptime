@@ -10,6 +10,8 @@ import Response from "../Utils/Response";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
+import AiRunRefusalException from "../../Types/Exception/AiRunRefusalException";
+import { AiRunRefusalCode } from "../../Types/AI/AiRunRefusal";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import AIInsightStatus from "../../Types/AI/AIInsightStatus";
 import AIInsightHumanVerdict from "../../Types/AI/AIInsightHumanVerdict";
@@ -17,12 +19,18 @@ import AIInsight from "../../Models/DatabaseModels/AIInsight";
 import AIRun from "../../Models/DatabaseModels/AIRun";
 import AIRunEvent from "../../Models/DatabaseModels/AIRunEvent";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import AIInsightService from "../Services/AIInsightService";
+import AIInsightService, {
+  TriageRunWithEvents,
+} from "../Services/AIInsightService";
 import InsightHighlights from "../Utils/AI/SRE/Insights/InsightHighlights";
+import InsightTriage from "../Utils/AI/SRE/Insights/Triage";
+import { AIRunStatusHelper } from "../../Types/AI/AIRunStatus";
 import {
   AI_INSIGHT_HIGHLIGHTS_PATH,
   AIInsightHighlights,
 } from "../../Types/AI/AIInsightHighlights";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
 
 const router: ExpressRouter = Express.getRouter();
 
@@ -55,7 +63,10 @@ async function getLoggedInProps(
  * Access check under the USER's permissions: the user props enforce project
  * membership and the model's read ACL, so a null result means "does not
  * exist or is not yours" — reported identically so the route never leaks
- * whether an insight id exists in another project.
+ * whether an insight id exists in another project. It is refused with its
+ * code (#8052), so the insight's page says it in the reader's language
+ * under Confirm, Dismiss, Resolve, Reopen and a triage's Try again. A
+ * request that names no insight is malformed: the page never sends one.
  */
 async function findAccessibleInsight(
   req: ExpressRequest,
@@ -76,9 +87,7 @@ async function findAccessibleInsight(
   });
 
   if (!insight || !insight.id) {
-    throw new BadDataException(
-      "AI insight not found (or you do not have access to it).",
-    );
+    throw new AiRunRefusalException(AiRunRefusalCode.InsightNotFoundOrNoAccess);
   }
 
   return insight;
@@ -96,6 +105,7 @@ async function findAccessibleInsight(
 router.post(
   "/ai-insight/verdict",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIInsights),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -150,6 +160,7 @@ router.post(
 router.post(
   "/ai-insight/resolve",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIInsights),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -225,6 +236,7 @@ router.post(
 router.post(
   "/ai-insight/reopen",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIInsights),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -259,11 +271,12 @@ router.post(
  * CRUD, so after the access check the service reads them as root — the
  * sendLatestInvestigation idiom. An insight without a triage run responds
  * { run: null, events: [] }, not an error.
- * Body: { insightId }. Response: { run, events }.
+ * Body: { insightId }. Response: { run, events, hasEarlierEvents }.
  */
 router.post(
   "/ai-insight/triage-run",
   UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIInsights),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -274,7 +287,7 @@ router.post(
 
       const insight: AIInsight = await findAccessibleInsight(req, props);
 
-      const result: { run: AIRun | null; events: Array<AIRunEvent> } =
+      const result: TriageRunWithEvents =
         await AIInsightService.getLatestTriageRunWithEvents({
           insightId: insight.id!,
         });
@@ -291,6 +304,53 @@ router.post(
       Response.sendJsonObjectResponse(req, res, {
         run: runJson || null,
         events: eventsJson,
+        // Whether its first steps were left out (issue #6489).
+        hasEarlierEvents: result.hasEarlierEvents,
+        /*
+         * Try again is offered for a triage that did not finish, to whoever
+         * may act on the insight - this route's reader (issue #6438).
+         */
+        mayTryAgain: Boolean(
+          result.run && AIRunStatusHelper.didNotFinish(result.run.status),
+        ),
+      });
+      return;
+    } catch (err) {
+      next(err);
+      return;
+    }
+  },
+);
+
+/*
+ * Try again (issue #6438): triage the insight again after its last triage
+ * did not finish (InsightTriage.tryAgain). Who may: whoever may act on the
+ * insight - Confirm, Dismiss and Resolve's rule, the insight's read access
+ * (Project Owner, Admin and Member). The new run goes through the
+ * scanner's gates: the AI switches, an LLM provider, the AI budget, one
+ * triage at a time.
+ * Body: { insightId }. Response: { runId }, or 400 with what stopped it.
+ */
+router.post(
+  "/ai-insight/triage-try-again",
+  UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIInsights),
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const props: DatabaseCommonInteractionProps = await getLoggedInProps(req);
+
+      const insight: AIInsight = await findAccessibleInsight(req, props);
+
+      const runId: ObjectID = await InsightTriage.tryAgain({
+        insightId: insight.id!,
+      });
+
+      Response.sendJsonObjectResponse(req, res, {
+        runId: runId.toString(),
       });
       return;
     } catch (err) {

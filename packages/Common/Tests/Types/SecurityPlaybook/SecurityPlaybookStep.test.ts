@@ -16,23 +16,35 @@ import {
   SecurityPlaybookActionDefinition,
   SecurityPlaybookActionType,
   actsOnSecurityEntities,
+  actsThroughBlocklist,
   doesActionNeedApprovalByDefault,
   getSecurityPlaybookAction,
   getSecurityPlaybookUndoAction,
 } from "../../../Types/SecurityPlaybook/SecurityPlaybookAction";
 import {
+  SecurityBlockAction,
+  SecurityBlockDuration,
+} from "../../../Types/SecurityBlocklist/SecurityBlock";
+import {
   DefenderIsolationType,
   SECURITY_PLAYBOOK_MAX_STEPS,
   SECURITY_PLAYBOOK_MAX_TASKS_PER_STEP,
+  SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH,
   SECURITY_PLAYBOOK_TASK_MAX_LENGTH,
   SecurityPlaybookStep,
   assertSecurityPlaybookStepConditions,
   doesStepNeedApproval,
+  doesStepWaitOn,
   getStepsWaitingOn,
   parseSecurityPlaybookSteps,
+  readBlockAddressConfig,
   readTaskLines,
 } from "../../../Types/SecurityPlaybook/SecurityPlaybookStep";
-import { SecurityPlaybookStepOutcome } from "../../../Types/SecurityPlaybook/SecurityPlaybookStepCondition";
+import {
+  SecurityPlaybookConditionMatch,
+  SecurityPlaybookStepOutcome,
+  getSecurityPlaybookStepConditions,
+} from "../../../Types/SecurityPlaybook/SecurityPlaybookStepCondition";
 import {
   DATA_EXPOSURE_TEMPLATE_KEY,
   SECURITY_PLAYBOOK_TEMPLATE_DEFINITIONS,
@@ -94,16 +106,32 @@ describe("SECURITY_PLAYBOOK_ACTIONS", () => {
 
   test("only the actions that cut someone off are disruptive; every action on a connected product names its product and entity", () => {
     for (const action of SECURITY_PLAYBOOK_ACTIONS) {
+      // A block of an address acts through the blocklist, not a connection (#10342).
+      const isBlocklist: boolean = actsThroughBlocklist(action.type);
+
       expect(action.isDisruptive).toBe(
-        Boolean(action.connectionProvider) && !action.undoes,
+        (Boolean(action.connectionProvider) || isBlocklist) && !action.undoes,
       );
       expect(Boolean(action.entityType)).toBe(
-        Boolean(action.connectionProvider),
+        Boolean(action.connectionProvider) || isBlocklist,
       );
       expect(actsOnSecurityEntities(action)).toBe(
-        Boolean(action.connectionProvider),
+        Boolean(action.connectionProvider) || isBlocklist,
       );
     }
+
+    expect(
+      getSecurityPlaybookAction(SecurityPlaybookActionType.BlockAddress),
+    ).toMatchObject({
+      title: "Block the address",
+      category: SecurityPlaybookActionCategory.Contain,
+      entityType: SecurityEntityType.IpAddress,
+      isDisruptive: true,
+    });
+    expect(
+      getSecurityPlaybookAction(SecurityPlaybookActionType.BlockAddress)
+        ?.connectionProvider,
+    ).toBeUndefined();
 
     expect(
       getSecurityPlaybookAction(SecurityPlaybookActionType.SuspendOktaUser),
@@ -149,12 +177,20 @@ describe("the undo actions", () => {
         SecurityPlaybookActionType.IsolateDefenderDevice,
       ],
       [
+        SecurityPlaybookActionType.UnquarantineNeuVectorWorkload,
+        SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
+      ],
+      [
         SecurityPlaybookActionType.EnableEntraIdUser,
         SecurityPlaybookActionType.DisableEntraIdUser,
       ],
       [
         SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser,
         SecurityPlaybookActionType.SuspendGoogleWorkspaceUser,
+      ],
+      [
+        SecurityPlaybookActionType.LiftAddressBlock,
+        SecurityPlaybookActionType.BlockAddress,
       ],
     ]);
 
@@ -642,6 +678,125 @@ describe("parseSecurityPlaybookSteps", () => {
       /https:\/\//,
     );
   });
+
+  /*
+   * Send a webhook's certificate settings (#10440): a Runbook HTTP step's
+   * two, read as there - the switch only when exactly true, and the CA
+   * certificate while it is a certificate in PEM.
+   */
+  describe("Send a webhook's certificate settings", () => {
+    const URL_ONLY: Record<string, unknown> = {
+      url: "https://hooks.internal.example/soc",
+    };
+    const PEM: string =
+      "-----BEGIN CERTIFICATE-----\nMIIBszCCAVmgAwIBAgIUQ0E=\n-----END CERTIFICATE-----";
+    const PRIVATE_KEY: string =
+      "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBg==\n-----END PRIVATE KEY-----";
+
+    test("with neither, the step keeps its URL alone, as it always did", () => {
+      expect(
+        parseOne(SecurityPlaybookActionType.SendWebhook, URL_ONLY).config,
+      ).toEqual({ url: "https://hooks.internal.example/soc" });
+      expect(
+        parseOne(SecurityPlaybookActionType.SendWebhook, {
+          ...URL_ONLY,
+          allowSelfSignedCertificates: false,
+          caCertificate: "  ",
+        }).config,
+      ).toEqual({ url: "https://hooks.internal.example/soc" });
+    });
+
+    test("the switch is kept only when it is exactly true", () => {
+      expect(
+        parseOne(SecurityPlaybookActionType.SendWebhook, {
+          ...URL_ONLY,
+          allowSelfSignedCertificates: true,
+        }).config,
+      ).toEqual({
+        url: "https://hooks.internal.example/soc",
+        allowSelfSignedCertificates: true,
+      });
+
+      for (const value of ["true", 1, "on", {}]) {
+        expectRejected(
+          SecurityPlaybookActionType.SendWebhook,
+          { ...URL_ONLY, allowSelfSignedCertificates: value },
+          /allowSelfSignedCertificates to true to skip the server's certificate checks, or to false to keep them/,
+        );
+      }
+    });
+
+    test("a CA certificate in PEM is kept, trimmed", () => {
+      expect(
+        parseOne(SecurityPlaybookActionType.SendWebhook, {
+          ...URL_ONLY,
+          caCertificate: `\n${PEM}\n\n`,
+        }).config,
+      ).toEqual({
+        url: "https://hooks.internal.example/soc",
+        caCertificate: PEM,
+      });
+    });
+
+    test.each([
+      ["text", "hello", /is not a certificate in PEM/],
+      [
+        "a runbook variable, which a playbook does not fill in",
+        "{{global.variables.INTERNAL_CA}}",
+        /is not a certificate in PEM/,
+      ],
+      ["a private key", PRIVATE_KEY, /holds a private key/],
+      [
+        "more than 64 KB",
+        `${PEM}\n${"x".repeat(70 * 1024)}`,
+        /longer than 64 KB/,
+      ],
+    ])(
+      "a CA certificate that is %s is refused, naming the step",
+      (_what: string, text: string, message: RegExp) => {
+        expectRejected(
+          SecurityPlaybookActionType.SendWebhook,
+          { ...URL_ONLY, caCertificate: text },
+          message,
+        );
+        expectRejected(
+          SecurityPlaybookActionType.SendWebhook,
+          { ...URL_ONLY, caCertificate: text },
+          /^Step 1 \(/,
+        );
+      },
+    );
+
+    test("a CA certificate that is not text is refused", () => {
+      expectRejected(
+        SecurityPlaybookActionType.SendWebhook,
+        { ...URL_ONLY, caCertificate: 42 },
+        /caCertificate to the CA's certificate in PEM, or leave it out/,
+      );
+    });
+
+    test("with the switch on, the CA certificate is not used: only a private key is still refused", () => {
+      expect(
+        parseOne(SecurityPlaybookActionType.SendWebhook, {
+          ...URL_ONLY,
+          allowSelfSignedCertificates: true,
+          caCertificate: "not a certificate",
+        }).config,
+      ).toEqual({
+        url: "https://hooks.internal.example/soc",
+        allowSelfSignedCertificates: true,
+      });
+      expectRejected(
+        SecurityPlaybookActionType.SendWebhook,
+        {
+          ...URL_ONLY,
+          allowSelfSignedCertificates: true,
+          caCertificate: PRIVATE_KEY,
+        },
+        /holds a private key/,
+      );
+    });
+  });
 });
 
 /*
@@ -992,6 +1147,305 @@ describe("a step that waits on an earlier step's result", () => {
   });
 });
 
+/*
+ * SEVERAL RESULTS ON SAVE: a step may wait on two or more earlier results,
+ * all of them or any one, each held to the branching rule.
+ */
+describe("a step that waits on several earlier results", () => {
+  function steps(
+    ...list: Array<Record<string, unknown>>
+  ): Array<SecurityPlaybookStep> {
+    return parseSecurityPlaybookSteps(list);
+  }
+
+  const CHECK: Record<string, unknown> = step(
+    SecurityPlaybookActionType.CheckThreatIntel,
+    {},
+    { id: "check" },
+  );
+  const ACTIVITY: Record<string, unknown> = step(
+    SecurityPlaybookActionType.LookUpEntityActivity,
+    {},
+    { id: "activity" },
+  );
+
+  function paging(runIf: unknown): Record<string, unknown> {
+    return step(
+      SecurityPlaybookActionType.AddCaseNote,
+      { note: "Escalating" },
+      { id: "page", runIf },
+    );
+  }
+
+  test("keeps every result and how they are read, and passes the branching rule", () => {
+    const parsed: Array<SecurityPlaybookStep> = steps(
+      CHECK,
+      ACTIVITY,
+      paging({
+        match: "Any",
+        conditions: [
+          { stepId: "check", outcome: "Found" },
+          { stepId: "activity", outcome: "Found" },
+        ],
+      }),
+    );
+
+    expect(parsed[2]!.runIf).toEqual({
+      match: SecurityPlaybookConditionMatch.Any,
+      conditions: [
+        { stepId: "check", outcome: SecurityPlaybookStepOutcome.Found },
+        { stepId: "activity", outcome: SecurityPlaybookStepOutcome.Found },
+      ],
+    });
+    expect(() => {
+      assertSecurityPlaybookStepConditions(parsed);
+    }).not.toThrow();
+
+    // As the JSON text a step list is posted as, too.
+    expect(
+      parseSecurityPlaybookSteps(
+        JSON.stringify([CHECK, ACTIVITY, parsed[2]]),
+      )[2]!.runIf,
+    ).toEqual(parsed[2]!.runIf);
+  });
+
+  test("each result is held to the rule, the refusal naming the step and the result's step", () => {
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        steps(
+          CHECK,
+          paging({
+            match: "All",
+            conditions: [
+              { stepId: "check", outcome: "Found" },
+              { stepId: "later", outcome: "Succeeded" },
+            ],
+          }),
+          step(
+            SecurityPlaybookActionType.AddCaseNote,
+            { note: "n" },
+            { id: "later" },
+          ),
+        ),
+      );
+    }).toThrow(
+      "Step 2 (Add a note): it runs after step 3, which comes after it. Move it below step 3, or choose again when it runs.",
+    );
+
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        steps(
+          CHECK,
+          ACTIVITY,
+          paging({
+            match: "Any",
+            conditions: [
+              { stepId: "check", outcome: "Found" },
+              { stepId: "activity", outcome: "Succeeded" },
+            ],
+          }),
+        ),
+      );
+    }).toThrow(
+      "Step 3 (Add a note): step 2 (Look up entity activity) looks something up, so it finds something or finds nothing. Choose one of those.",
+    );
+  });
+
+  test("all of two results of one step never happen together, and are refused; any one of them is an always-after", () => {
+    const both: Array<Record<string, unknown>> = [
+      { stepId: "check", outcome: "Found" },
+      { stepId: "check", outcome: "Found Nothing" },
+    ];
+
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        steps(CHECK, paging({ match: "All", conditions: both })),
+      );
+    }).toThrow(
+      "Step 2 (Add a note): it waits on two results of step 1, which one run never has together. Choose one of them, or run it when any of its results happened.",
+    );
+
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        steps(CHECK, paging({ match: "Any", conditions: both })),
+      );
+    }).not.toThrow();
+  });
+
+  test("the steps waiting on a step include the ones that wait on it among others", () => {
+    const parsed: Array<SecurityPlaybookStep> = steps(
+      CHECK,
+      ACTIVITY,
+      paging({
+        match: "All",
+        conditions: [
+          { stepId: "check", outcome: "Found" },
+          { stepId: "activity", outcome: "Found Nothing" },
+        ],
+      }),
+    );
+
+    expect(doesStepWaitOn(parsed[2]!, "check")).toBe(true);
+    expect(doesStepWaitOn(parsed[2]!, "activity")).toBe(true);
+    expect(doesStepWaitOn(parsed[2]!, "page")).toBe(false);
+    expect(doesStepWaitOn(parsed[0]!, "check")).toBe(false);
+    expect(
+      getStepsWaitingOn(parsed, "activity").map(
+        (waiting: { index: number }): number => {
+          return waiting.index;
+        },
+      ),
+    ).toEqual([2]);
+  });
+});
+
+/*
+ * STOP THE RUN: a step that ends the run there, as done - with a condition,
+ * only after an earlier result.
+ */
+describe("Stop the run", () => {
+  test("keeps a reason, trimmed, and nothing else; none is a Stop step that says nothing", () => {
+    expect(
+      parseOne(SecurityPlaybookActionType.StopRun, {
+        reason: "  Nothing known-bad: nothing to contain.  ",
+        note: "dropped",
+      }).config,
+    ).toEqual({ reason: "Nothing known-bad: nothing to contain." });
+
+    for (const config of [{}, { reason: "" }, { reason: "   " }]) {
+      expect(
+        parseOne(SecurityPlaybookActionType.StopRun, config).config,
+      ).toEqual({});
+    }
+  });
+
+  test(`says why in at most ${SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH} characters`, () => {
+    expect(
+      parseOne(SecurityPlaybookActionType.StopRun, {
+        reason: "r".repeat(SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH),
+      }).config,
+    ).toEqual({ reason: "r".repeat(SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH) });
+
+    expectRejected(
+      SecurityPlaybookActionType.StopRun,
+      { reason: "r".repeat(SECURITY_PLAYBOOK_STOP_REASON_MAX_LENGTH + 1) },
+      /^Step 1 \(Stop the run\): say why it stops in at most 500 characters\.$/,
+    );
+  });
+
+  test("never waits for approval, and never carries on: it does nothing to approve, and cannot fail", () => {
+    const parsed: SecurityPlaybookStep = parseSecurityPlaybookSteps([
+      step(
+        SecurityPlaybookActionType.StopRun,
+        {},
+        { requiresApproval: true, continueOnFailure: true },
+      ),
+    ])[0]!;
+
+    expect(parsed.requiresApproval).toBe(false);
+    expect(parsed.continueOnFailure).toBe(false);
+    expect(doesStepNeedApproval(parsed)).toBe(false);
+  });
+
+  test("is the run's own flow control: inside OneUptime, never disruptive, acting on nothing", () => {
+    const definition: SecurityPlaybookActionDefinition | undefined =
+      getSecurityPlaybookAction(SecurityPlaybookActionType.StopRun);
+
+    expect(definition?.category).toBe(
+      SecurityPlaybookActionCategory.FlowControl,
+    );
+    expect(definition?.title).toBe("Stop the run");
+    expect(definition?.isDisruptive).toBe(false);
+    expect(definition?.connectionProvider).toBeUndefined();
+    expect(definition?.entityType).toBeUndefined();
+    expect(actsOnSecurityEntities(definition)).toBe(false);
+    expect(doesActionNeedApprovalByDefault(definition)).toBe(false);
+    expect(
+      getSecurityPlaybookUndoAction(SecurityPlaybookActionType.StopRun),
+    ).toBeUndefined();
+    // The picker's last group.
+    expect(
+      SECURITY_PLAYBOOK_ACTION_CATEGORIES[
+        SECURITY_PLAYBOOK_ACTION_CATEGORIES.length - 1
+      ],
+    ).toBe(SecurityPlaybookActionCategory.FlowControl);
+  });
+
+  const CHECK: Record<string, unknown> = step(
+    SecurityPlaybookActionType.CheckThreatIntel,
+    {},
+    { id: "check" },
+  );
+  const NOTE: Record<string, unknown> = step(
+    SecurityPlaybookActionType.AddCaseNote,
+    { note: "n" },
+    { id: "note" },
+  );
+
+  function stop(extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return step(
+      SecurityPlaybookActionType.StopRun,
+      {},
+      { id: "stop", ...extra },
+    );
+  }
+
+  test("a Stop step that waits on a result may sit anywhere: the steps after it run when it does not", () => {
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        parseSecurityPlaybookSteps([
+          CHECK,
+          stop({ runIf: { stepId: "check", outcome: "Found Nothing" } }),
+          NOTE,
+        ]),
+      );
+    }).not.toThrow();
+
+    // ...as may one saved with the legacy threat intel switch.
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        parseSecurityPlaybookSteps([
+          CHECK,
+          stop({ onlyIfThreatIntelMatched: true }),
+          NOTE,
+        ]),
+      );
+    }).not.toThrow();
+  });
+
+  test("a Stop step that always runs is the last: the steps after it would never run", () => {
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        parseSecurityPlaybookSteps([CHECK, NOTE, stop()]),
+      );
+    }).not.toThrow();
+
+    expect(() => {
+      assertSecurityPlaybookStepConditions(
+        parseSecurityPlaybookSteps([CHECK, stop(), NOTE]),
+      );
+    }).toThrow(
+      "Step 2 (Stop the run): it always stops the run, so the steps after it would never run. Make it run only after an earlier step's result, or move it to the end.",
+    );
+  });
+
+  test("no step waits on a Stop step: when it runs, nothing after it does", () => {
+    for (const outcome of ["Succeeded", "Failed", "Found"]) {
+      expect(() => {
+        assertSecurityPlaybookStepConditions(
+          parseSecurityPlaybookSteps([
+            CHECK,
+            stop({ runIf: { stepId: "check", outcome: "Found Nothing" } }),
+            { ...NOTE, runIf: { stepId: "stop", outcome } },
+          ]),
+        );
+      }).toThrow(
+        "Step 3 (Add a note): step 2 (Stop the run) ends the run when it runs, so no step after it can wait on it. Choose another step.",
+      );
+    }
+  });
+});
+
 describe("Add tasks", () => {
   test("keeps the tasks one a line, trimmed, without empty lines or the same task twice", () => {
     expect(
@@ -1245,7 +1699,10 @@ describe("the playbook templates", () => {
     });
 
     expect(again[0]!.id).not.toBe(built[0]!.id);
-    expect(again[1]!.runIf?.stepId).toBe(again[0]!.id);
+    // A step waits on one result or several: read the first it waits on.
+    expect(getSecurityPlaybookStepConditions(again[1]!.runIf)[0]?.stepId).toBe(
+      again[0]!.id,
+    );
   });
 
   test("Close a Data Exposure answers Data Security's cases: owners told, the exposure closed once a person approves, a checklist left", () => {
@@ -1301,5 +1758,116 @@ describe("the playbook templates", () => {
         SECURITY_PLAYBOOK_TASK_MAX_LENGTH,
       );
     }
+  });
+});
+
+/*
+ * Block the address and its undo (#10342): an address on the project's
+ * blocklist, through no connection of its own.
+ */
+describe("Block the address and Lift the block on the address", () => {
+  test("block for 24 hours unless the step says, and keep only Block or Challenge and a length", () => {
+    expect(
+      parseOne(SecurityPlaybookActionType.BlockAddress, {}).config,
+    ).toEqual({
+      blockAction: SecurityBlockAction.Block,
+      duration: SecurityBlockDuration.OneDay,
+    });
+    expect(
+      parseOne(SecurityPlaybookActionType.BlockAddress, {
+        blockAction: SecurityBlockAction.Challenge,
+        duration: SecurityBlockDuration.SevenDays,
+        connectionId: OTHER_ID,
+        somethingElse: "dropped",
+      }).config,
+    ).toEqual({
+      blockAction: SecurityBlockAction.Challenge,
+      duration: SecurityBlockDuration.SevenDays,
+    });
+  });
+
+  test("refuse an action or a length the blocklist does not know, naming the step", () => {
+    expectRejected(
+      SecurityPlaybookActionType.BlockAddress,
+      { blockAction: "Tarpit" },
+      /Block the address\): choose Block or Challenge/,
+    );
+    expectRejected(
+      SecurityPlaybookActionType.BlockAddress,
+      { duration: "Forever" },
+      /choose how long the block lasts/,
+    );
+  });
+
+  test("reads a step's settings as stored, falling back to a day of Block", () => {
+    expect(readBlockAddressConfig({})).toEqual({
+      blockAction: SecurityBlockAction.Block,
+      duration: SecurityBlockDuration.OneDay,
+    });
+    expect(
+      readBlockAddressConfig({
+        blockAction: SecurityBlockAction.Challenge,
+        duration: SecurityBlockDuration.UntilLifted,
+      }),
+    ).toEqual({
+      blockAction: SecurityBlockAction.Challenge,
+      duration: SecurityBlockDuration.UntilLifted,
+    });
+    expect(
+      readBlockAddressConfig({ blockAction: 7, duration: ["OneDay"] }),
+    ).toEqual({
+      blockAction: SecurityBlockAction.Block,
+      duration: SecurityBlockDuration.OneDay,
+    });
+  });
+
+  test("the lift takes no settings, and undoes the block", () => {
+    expect(
+      parseOne(SecurityPlaybookActionType.LiftAddressBlock, {
+        connectionId: OTHER_ID,
+      }).config,
+    ).toEqual({});
+    expect(
+      getSecurityPlaybookUndoAction(SecurityPlaybookActionType.BlockAddress)
+        ?.type,
+    ).toBe(SecurityPlaybookActionType.LiftAddressBlock);
+  });
+
+  test("a block waits for approval unless a Security Admin turned it off; its lift does not", () => {
+    const [block, lift]: Array<SecurityPlaybookStep> =
+      parseSecurityPlaybookSteps([
+        { action: SecurityPlaybookActionType.BlockAddress, config: {} },
+        { action: SecurityPlaybookActionType.LiftAddressBlock, config: {} },
+      ]);
+
+    expect(block!.requiresApproval).toBe(true);
+    expect(doesStepNeedApproval(block!)).toBe(true);
+    expect(lift!.requiresApproval).toBe(false);
+    expect(doesStepNeedApproval(lift!)).toBe(false);
+    expect(
+      doesActionNeedApprovalByDefault(
+        getSecurityPlaybookAction(SecurityPlaybookActionType.BlockAddress),
+      ),
+    ).toBe(true);
+  });
+
+  test("both act on the case's addresses, through the blocklist", () => {
+    for (const type of [
+      SecurityPlaybookActionType.BlockAddress,
+      SecurityPlaybookActionType.LiftAddressBlock,
+    ]) {
+      expect(actsThroughBlocklist(type)).toBe(true);
+      expect(actsOnSecurityEntities(getSecurityPlaybookAction(type))).toBe(
+        true,
+      );
+      expect(getSecurityPlaybookAction(type)?.entityType).toBe(
+        SecurityEntityType.IpAddress,
+      );
+    }
+
+    expect(
+      actsThroughBlocklist(SecurityPlaybookActionType.SuspendOktaUser),
+    ).toBe(false);
+    expect(actsThroughBlocklist(undefined)).toBe(false);
   });
 });

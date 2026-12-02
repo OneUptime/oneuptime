@@ -33,7 +33,7 @@ Ein Name kommt unter den globalen Variablen des Projekts nur einmal vor, unabhä
 
 ## Bevor Sie beginnen
 
-- **Eine Rolle, die Variablen verwaltet.** Project Owner und Project Admin oder die Berechtigung **Create Runbook Variable**. Runbook Admin liest Variablen, um sie in den Schritten auszuwählen, die er schreibt, ändert sie aber nicht.
+- **Eine Rolle, die Variablen verwaltet.** Projektinhaber und Projektadministrator oder die Berechtigung **Create Runbook Variable**. Runbook-Administrator liest Variablen, um sie in den Schritten auszuwählen, die er schreibt, ändert sie aber nicht. Ein Workflow ändert sie nur, wenn er als Projektinhaber läuft oder als benutzerdefinierte Rolle mit diesen Berechtigungen: siehe [Was Workflow-Schritte dürfen](/docs/workflows/configuration#was-workflow-schritte-dürfen).
 - **Ein Tarif, der sie enthält.** In OneUptime Cloud brauchen Runbook-Variablen den Tarif **Growth** oder höher.
 
 ## Eine Variable erstellen
@@ -72,16 +72,20 @@ curl -s -X POST \
   "https://api.cdn.example.com/v1/purge"
 ```
 @tab In einer HTTP-Anfrage
-Schreiben Sie den Verweis in die URL, die Header oder den Body eines [HTTP-Anfrage-Schritts](/docs/runbooks/authoring#http-request):
+Schreiben Sie den Verweis in die URL, die Header, den Body oder das **CA-Zertifikat** eines [HTTP-Anfrage-Schritts](/docs/runbooks/authoring#http-request):
 
 ```json
 { "Authorization": "Bearer {{global.variables.API_TOKEN}}" }
 ```
+
+Im **CA-Zertifikat** steht der Verweis allein, etwa `{{global.variables.INTERNAL_CA}}`, und die Variable enthält das Zertifikat im PEM-Format: Jeder Schritt, der sie nennt, vertraut derselben CA, und eine neue CA wird an einer Stelle gesetzt.
 @tab SSH-Anmeldung
 Ein [SSH-Schritt](/docs/runbooks/authoring#ssh) wählt unter **Anmelden mit** die geheime Variable, die seinen privaten Schlüssel oder sein Passwort enthält, und unter **Weitere Felder → Passphrase des Schlüssels** die Passphrase seines Schlüssels. Der Wert sagt, ob es ein Schlüssel oder ein Passwort ist.
 @tab Kubeconfig
 Ein [kubectl-Schritt](/docs/runbooks/authoring#kubectl) wählt unter **Kubeconfig** die geheime Variable, die die kubeconfig des Clusters enthält, oder **Der eigene Zugriff des Runners**, um den des Runners zu verwenden.
 :::
+
+Ein Wert wird genau so eingesetzt, wie er geschrieben ist, an der Stelle des Verweises, sodass, wer eine Variable ändern kann, ändert, was jeder Schritt ausführt, der sie nennt. Geben Sie die Berechtigungen, die Variablen ändern, nur Personen, die Sie diese Schritte schreiben lassen würden. Werte von außerhalb von OneUptime, etwa das, was ein Webhook-Aufruf sendet, erreichen einen Bash-Schritt stattdessen als Umgebungsvariablen, nie als Teil seines Skripts: siehe [Werte, die ein Webhook-Aufruf sendet](/docs/runbooks/triggers#werte-die-ein-webhook-aufruf-sendet).
 
 Auf der Seite **Schritte** eines Runbooks listen jedes Skript und jede HTTP-Anfrage unter **Variablen – zum Kopieren klicken** die Variablen auf, die ihr Schritt verwenden kann, und der Editor sagt, wenn ein Schritt eine Variable nennt, die es nicht gibt, oder ein Geheimnis, das sein Runner nicht nutzen darf.
 

@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { getUnnamedText } from "../../../Components/Dashboard/Components/DashboardWidgetFallbackWords";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
@@ -16,7 +17,7 @@ import { DatabaseWorkloadTarget } from "../../../Components/DatabaseServer/Datab
 import useContainerDatabaseWorkloadTarget from "../../../Components/DatabaseServer/useContainerDatabaseWorkloadTarget";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { Tab } from "Common/UI/Components/Tabs/Tab";
@@ -36,7 +37,11 @@ import ResourcePartReadError from "../../../Components/ResourcePart/ResourcePart
 import ResourcePartTabs from "../../../Components/ResourcePart/ResourcePartTabs";
 import ContainerHostContainerHero from "../../../Components/ContainerHost/ContainerHostContainerHero";
 import ContainerHostContainerOverview from "../../../Components/ContainerHost/ContainerHostContainerOverview";
-import { ContainerHostContainer } from "../../../Components/ContainerHost/ContainerHostHealth";
+import {
+  ContainerHostContainer,
+  getContainerHostPartAttention,
+} from "../../../Components/ContainerHost/ContainerHostHealth";
+import { ResourcePartAttention } from "../../../Components/ResourcePart/ResourcePartTypes";
 import {
   ContainerHostRoutes,
   DOCKER_CONTAINER_HOST_RUNTIME,
@@ -188,12 +193,12 @@ const DockerHostContainerDetail: FunctionComponent<
     const cpuQuery: MetricQueryConfigData = {
       metricAliasData: {
         metricVariable: "container_cpu",
-        title: "CPU Utilization",
+        title: translator.translateText("CPU Utilization"),
         description: translator.translateTemplate(
           "CPU utilization for {{containerName}}",
           { containerName: containerName },
         ),
-        legend: "CPU %",
+        legend: translator.translateText("CPU %"),
         legendUnit: "%",
       },
       metricQueryData: {
@@ -209,12 +214,12 @@ const DockerHostContainerDetail: FunctionComponent<
     const memPctQuery: MetricQueryConfigData = {
       metricAliasData: {
         metricVariable: "container_memory_percent",
-        title: "Memory Usage",
+        title: translator.translateText("Memory Usage"),
         description: translator.translateTemplate(
           "Memory usage percentage for {{containerName}}",
           { containerName: containerName },
         ),
-        legend: "Memory %",
+        legend: translator.translateText("Memory %"),
         legendUnit: "%",
       },
       metricQueryData: {
@@ -245,7 +250,7 @@ const DockerHostContainerDetail: FunctionComponent<
     });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -260,14 +265,21 @@ const DockerHostContainerDetail: FunctionComponent<
     DOCKER_CONTAINER_HOST_RUNTIME,
     modelId,
   );
-  const hostName: string = host.name || host.hostIdentifier || "—";
+  const hostName: string = host.name || host.hostIdentifier || getUnnamedText();
+  const hostLatestReadingAt: Date | null =
+    readingsState.readings?.hostLatestReadingAt || null;
+  // Read once: the Overview's card lists it, the hero's status opens it.
+  const attention: ResourcePartAttention = getContainerHostPartAttention({
+    container: container,
+    hostLatestReadingAt: hostLatestReadingAt,
+  });
 
   const tabs: Array<Tab> = [
     {
       name: "Overview",
       children:
         readingsState.isLoading && !readingsState.readings ? (
-          <PageLoader isVisible={true} />
+          <PageSkeleton />
         ) : readingsState.error && !readingsState.readings ? (
           <ResourcePartReadError
             testId="container-host-container-read-error"
@@ -282,9 +294,8 @@ const DockerHostContainerDetail: FunctionComponent<
             hostName={hostName}
             hostIdentifier={host.hostIdentifier || ""}
             container={container}
-            hostLatestReadingAt={
-              readingsState.readings?.hostLatestReadingAt || null
-            }
+            hostLatestReadingAt={hostLatestReadingAt}
+            attention={attention}
             hasRestartCounts={Boolean(readingsState.readings?.hasRestartCounts)}
             routes={routes}
             readAt={readingsState.readings?.readAt || new Date()}
@@ -299,6 +310,7 @@ const DockerHostContainerDetail: FunctionComponent<
             "Container Metrics: {{containerName}}",
             { containerName: containerName },
           )}
+          isTitleTranslated={true}
           description="CPU and memory usage for this container."
           queryConfigs={metricQueryConfigs}
         />
@@ -316,6 +328,7 @@ const DockerHostContainerDetail: FunctionComponent<
           }
         >
           <DashboardLogsViewer
+            offersCreateMonitor={true}
             id={`docker-container-logs-${containerName}`}
             savedViewScope={buildSavedViewScope(
               SavedViewScopeKind.DockerContainer,
@@ -339,17 +352,16 @@ const DockerHostContainerDetail: FunctionComponent<
       <ContainerHostContainerHero
         containerName={containerName}
         container={container}
-        hostLatestReadingAt={
-          readingsState.readings?.hostLatestReadingAt || null
-        }
+        hostLatestReadingAt={hostLatestReadingAt}
         hostName={hostName}
         hostRoute={routes.hostRoute}
+        attention={attention}
       />
       <DatabaseServerWorkloadBadge
         resourceLabel="container"
         target={databaseTarget}
       />
-      <ResourcePartTabs tabs={tabs} />
+      <ResourcePartTabs label="Container" tabs={tabs} />
     </Fragment>
   );
 };

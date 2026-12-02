@@ -59,6 +59,51 @@ type CapturedTableProps = {
 
 let capturedTableProps: CapturedTableProps | null = null;
 
+/*
+ * A hover tip (the rule type's Pill explains its kind there) is drawn as its
+ * title here, so it can be read without hovering.
+ */
+/*
+ * How long the project keeps its security events is read from the server
+ * on its own (SecurityEventRetentionUi.test.tsx): not known here, so
+ * nothing is said of it (#10432).
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/Retention/UseSecurityEventRetention",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
+
+jest.mock("../../../UI/Components/Tooltip/Tooltip", () => {
+  const ReactInFactory: typeof React = jest.requireActual(
+    "react",
+  ) as typeof React;
+  const { default: useTranslatorInFactory } = jest.requireActual(
+    "../../../UI/Utils/UseTranslator",
+  ) as { default: () => { translateText: (text?: string) => string } };
+
+  return {
+    __esModule: true,
+    default: (props: {
+      text?: string;
+      children: React.ReactElement;
+    }): React.ReactElement => {
+      const translator: { translateText: (text?: string) => string } =
+        useTranslatorInFactory();
+
+      return ReactInFactory.cloneElement(props.children, {
+        title: translator.translateText(props.text),
+      } as Record<string, unknown>);
+    },
+  };
+});
+
 jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   return {
     __esModule: true,
@@ -70,6 +115,22 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
     },
   };
 });
+
+/*
+ * The notice about events that arrived too late for the rules reads the
+ * server on its own (SecurityEventsLateArrivalsNotice.test.tsx).
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/LateArrivals/LateArrivalsNotice",
+  () => {
+    return {
+      __esModule: true,
+      default: () => {
+        return null;
+      },
+    };
+  },
+);
 
 import DetectionRulesPage, {
   countsByFormFields,
@@ -174,6 +235,8 @@ describe("readDetectionRuleShape", () => {
       valueFields: [],
       minimumCount: null,
       stepsNeeded: null,
+      // A single rule reads nothing before the events it judges (#10432).
+      lookbackInSeconds: 0,
     });
   });
 
@@ -188,6 +251,8 @@ describe("readDetectionRuleShape", () => {
       valueFields: [],
       minimumCount: null,
       stepsNeeded: null,
+      // Its timespan before the events it judges (#10432).
+      lookbackInSeconds: 600,
     });
   });
 
@@ -230,7 +295,7 @@ describe("describeDetectionRuleShape", () => {
 
   test("each kind, said for a person", () => {
     expect(sentence(SEQUENCE)).toBe(
-      "Fires when Failed sign-in → Successful sign-in happen in this order for the same principalIp within 10 minutes.",
+      "Fires when Failed sign-in → Successful sign-in happen in this order for the same principalIp within 10\u00A0minutes.",
     );
 
     expect(
@@ -245,7 +310,7 @@ correlation:
 ---
 ${FAILED}`),
     ).toBe(
-      "Fires when 10 events happen for the same principalIp / principalUser within 1 hour.",
+      "Fires when 10 events happen for the same principalIp / principalUser within 1\u00A0hour.",
     );
 
     expect(
@@ -258,7 +323,7 @@ correlation:
     gte: 50
 ---
 ${FAILED}`),
-    ).toBe("Fires when 50 events happen within 30 seconds.");
+    ).toBe("Fires when 50 events happen within 30\u00A0seconds.");
 
     expect(
       sentence(`title: Spraying
@@ -273,7 +338,7 @@ correlation:
 ---
 ${FAILED}`),
     ).toBe(
-      "Fires when the same principalIp shows 5 different principalUser values within 10 minutes.",
+      "Fires when the same principalIp shows 5 different principalUser values within 10\u00A0minutes.",
     );
 
     expect(
@@ -288,7 +353,7 @@ ${FAILED}
 ---
 ${SUCCEEDED}`),
     ).toBe(
-      "Fires when Failed sign-in and Successful sign-in all happen for the same principalUser within 2 hours, in any order.",
+      "Fires when Failed sign-in and Successful sign-in all happen for the same principalUser within 2\u00A0hours, in any order.",
     );
 
     expect(
@@ -311,7 +376,7 @@ detection:
     a: b
   condition: selection`),
     ).toBe(
-      "Fires when 2 of Failed sign-in, Successful sign-in and Third happen within 5 minutes, in any order.",
+      "Fires when 2 of Failed sign-in, Successful sign-in and Third happen within 5\u00A0minutes, in any order.",
     );
 
     expect(
@@ -326,7 +391,7 @@ correlation:
 ---
 ${SUCCEEDED}`),
     ).toBe(
-      "Fires the first time a principalUser shows a principalIp it has not shown in 2 weeks.",
+      "Fires the first time a principalUser shows a principalIp it has not shown in 2\u00A0weeks.",
     );
   });
 
@@ -334,13 +399,13 @@ ${SUCCEEDED}`),
     const translator: ReturnType<typeof getGlobalTranslator> =
       getGlobalTranslator();
 
-    expect(formatTimespan(1, translator)).toBe("1 second");
-    expect(formatTimespan(90, translator)).toBe("90 seconds");
-    expect(formatTimespan(120, translator)).toBe("2 minutes");
-    expect(formatTimespan(3600, translator)).toBe("1 hour");
-    expect(formatTimespan(86400, translator)).toBe("1 day");
-    expect(formatTimespan(30 * 86400, translator)).toBe("30 days");
-    expect(formatTimespan(14 * 86400, translator)).toBe("2 weeks");
+    expect(formatTimespan(1, translator)).toBe("1\u00A0second");
+    expect(formatTimespan(90, translator)).toBe("90\u00A0seconds");
+    expect(formatTimespan(120, translator)).toBe("2\u00A0minutes");
+    expect(formatTimespan(3600, translator)).toBe("1\u00A0hour");
+    expect(formatTimespan(86400, translator)).toBe("1\u00A0day");
+    expect(formatTimespan(30 * 86400, translator)).toBe("30\u00A0days");
+    expect(formatTimespan(14 * 86400, translator)).toBe("2\u00A0weeks");
   });
 });
 
@@ -405,7 +470,7 @@ describe("DetectionRuleSummary and DetectionRuleTypeLabel", () => {
       { kind: "rule", text: "Successful sign-in" },
       { kind: "text", text: " happen in this order for the same " },
       { kind: "field", text: "principalIp" },
-      { kind: "text", text: " within 10 minutes." },
+      { kind: "text", text: " within 10\u00A0minutes." },
     ]);
     // The plain sentence is the parts' words, marks and all left out.
     expect(
@@ -503,6 +568,9 @@ describe("the Detection Rules page", () => {
       isEnabled: true,
       // A real-time rule's Status and Interval say so.
       isRealTime: true,
+      // ...and whether a real-time rule counts in windows of its interval.
+      matchCountThreshold: true,
+      distinctCountField: true,
     });
 
     const column: CapturedColumn | undefined =
@@ -555,7 +623,7 @@ describe("the Detection Rules page", () => {
     );
   });
 
-  test("Run in Real Time waits under More fields on On Match, off on a new rule, offered to a rule that fires on one event", () => {
+  test("Run in Real Time waits under More fields on On Match, off on a new rule, offered to every rule", () => {
     renderRulesPage();
 
     const realTime: CapturedFormField = fieldTitled("Run in Real Time");
@@ -564,79 +632,83 @@ describe("the Detection Rules page", () => {
     expect(realTime.stepId).toBe("on-match");
     expect(realTime.collapsibleSection?.title).toBe("More fields");
     expect(realTime.description).toBe(
-      "Check each event as it arrives, within seconds. For a rule that fires on one event: threshold 1, no distinct count field, no regular expression.",
+      "Check events as they arrive, within seconds, instead of every interval. Not for a rule with a regular expression (|re).",
     );
     expect(capturedTableProps?.createInitialValues?.["isRealTime"]).toBe(false);
 
-    // Offered for a single rule; not for a correlation...
-    expect(realTime.showIf!({ sigmaRuleYaml: FAILED })).toBe(true);
-    expect(realTime.showIf!({ sigmaRuleYaml: SEQUENCE })).toBe(false);
-    // ...unless the rule runs in real time already: the switch that must go off stays.
-    expect(
-      realTime.showIf!({ sigmaRuleYaml: SEQUENCE, isRealTime: true }),
-    ).toBe(true);
-    expect(
-      realTime.showIf!({ sigmaRuleYaml: SEQUENCE, isRealTime: "true" }),
-    ).toBe(true);
+    // A single rule and a correlation alike: nothing hides the switch.
+    expect(realTime.showIf).toBeUndefined();
   });
 
-  test("turned on for a rule that cannot run in real time, the switch says why before the rule is saved", () => {
+  test("turned on for a rule with a regular expression, the switch says why before the rule is saved; any other rule may", () => {
     renderRulesPage();
 
     const realTime: CapturedFormField = fieldTitled("Run in Real Time");
 
     expect(
       realTime.customValidation!({
-        sigmaRuleYaml: FAILED,
-        matchCountThreshold: 5,
+        sigmaRuleYaml: FAILED.replace(
+          "statusName: Failure",
+          "statusName|re: '^Fail'",
+        ),
         isRealTime: true,
       }),
     ).toBe(
-      "It waits for a count of matches, so it runs on its interval: set Match Count Threshold to 1 to run it in real time.",
+      "It uses a regular expression (|re), which only runs on a schedule: use contains, startswith or endswith to run it in real time.",
     );
+    // A rule that counts, a distinct count and a correlation: nothing to say.
+    for (const values of [
+      { sigmaRuleYaml: FAILED, matchCountThreshold: 5 },
+      { sigmaRuleYaml: FAILED, distinctCountField: "principalUser" },
+      { sigmaRuleYaml: SEQUENCE },
+      { sigmaRuleYaml: FAILED, matchCountThreshold: 1 },
+    ]) {
+      expect(
+        realTime.customValidation!({ ...values, isRealTime: true }),
+      ).toBeNull();
+    }
+    // Off: nothing to say either.
     expect(
       realTime.customValidation!({
-        sigmaRuleYaml: FAILED,
-        distinctCountField: "principalUser",
-        isRealTime: true,
-      }),
-    ).toBe(
-      "It counts different values, so it runs on its interval: clear Distinct Count Field to run it in real time.",
-    );
-    // A correlation that still runs in real time: the switch that must go off says so.
-    expect(
-      realTime.customValidation!({ sigmaRuleYaml: SEQUENCE, isRealTime: true }),
-    ).toBe(
-      "A correlation reads several events together over its timespan, so it runs on its interval.",
-    );
-    // Off, or a rule that fires on one event: nothing to say.
-    expect(
-      realTime.customValidation!({
-        sigmaRuleYaml: FAILED,
-        matchCountThreshold: 5,
+        sigmaRuleYaml: FAILED.replace(
+          "statusName: Failure",
+          "statusName|re: '^Fail'",
+        ),
         isRealTime: false,
-      }),
-    ).toBeNull();
-    expect(
-      realTime.customValidation!({
-        sigmaRuleYaml: FAILED,
-        matchCountThreshold: 1,
-        isRealTime: true,
       }),
     ).toBeNull();
   });
 
-  test("a real-time rule runs on no interval: the interval hides, and the list says Real time", () => {
+  test("a real-time rule that fires on each event runs on no interval; one that counts keeps it as its window", () => {
     renderRulesPage();
 
     const interval: CapturedFormField = fieldTitled(
       "Evaluation Interval (Minutes)",
     );
 
+    expect(interval.description).toBe(
+      "How often the rule runs, in minutes. In real time, a rule that counts reads windows this long and fires at most once in each.",
+    );
     expect(interval.showIf!({ sigmaRuleYaml: FAILED })).toBe(true);
     expect(interval.showIf!({ sigmaRuleYaml: FAILED, isRealTime: true })).toBe(
       false,
     );
+    expect(
+      interval.showIf!({
+        sigmaRuleYaml: FAILED,
+        matchCountThreshold: 1,
+        isRealTime: "true",
+      }),
+    ).toBe(false);
+    // Counting in real time: the interval is the window it counts in.
+    for (const values of [
+      { sigmaRuleYaml: FAILED, matchCountThreshold: 5 },
+      { sigmaRuleYaml: FAILED, matchCountThreshold: "5" },
+      { sigmaRuleYaml: FAILED, distinctCountField: "principalUser" },
+      { sigmaRuleYaml: SEQUENCE },
+    ]) {
+      expect(interval.showIf!({ ...values, isRealTime: true })).toBe(true);
+    }
 
     const column: CapturedColumn | undefined =
       capturedTableProps?.columns?.find(
@@ -645,11 +717,42 @@ describe("the Detection Rules page", () => {
         },
       );
 
-    const { unmount } = render(
-      column!.getElement!({ evaluationIntervalInMinutes: 5, isRealTime: true }),
+    const eachEvent: { unmount: () => void } = render(
+      column!.getElement!({
+        sigmaRuleYaml: FAILED,
+        evaluationIntervalInMinutes: 5,
+        isRealTime: true,
+      }),
     );
     expect(document.body).toHaveTextContent("Real time");
-    unmount();
+    expect(document.body).not.toHaveTextContent("5");
+    expect(screen.queryByTestId("detection-rule-interval")).toBeNull();
+    eachEvent.unmount();
+
+    // A real-time rule that counts says both: its windows are its interval.
+    const counting: { unmount: () => void } = render(
+      column!.getElement!({
+        sigmaRuleYaml: FAILED,
+        matchCountThreshold: 5,
+        evaluationIntervalInMinutes: 5,
+        isRealTime: true,
+      }),
+    );
+    expect(screen.getByTestId("detection-rule-interval")).toHaveTextContent(
+      "5",
+    );
+    expect(document.body).toHaveTextContent("5 · Real time");
+    counting.unmount();
+
+    const correlationCell: { unmount: () => void } = render(
+      column!.getElement!({
+        sigmaRuleYaml: SEQUENCE,
+        evaluationIntervalInMinutes: 15,
+        isRealTime: true,
+      }),
+    );
+    expect(document.body).toHaveTextContent("15 · Real time");
+    correlationCell.unmount();
 
     render(
       column!.getElement!({

@@ -15,15 +15,15 @@ Dashboards volgen de [machtigingen](/docs/permissions/index) van je project. Elk
 
 | Om | Is nodig |
 | --- | --- |
-| Dashboards te lezen | `ReadDashboard`, of een projectrol: Project Owner, Project Admin, Project Member, Viewer of een Settings-rol |
-| Dashboards te maken | `CreateDashboard`, Project Owner of Project Admin |
-| Een dashboard te wijzigen: de widgets, variabelen, het delen en de huisstijl ervan, en het te archiveren | `EditDashboard`, Project Owner of Project Admin |
-| Een dashboard te verwijderen | `DeleteDashboard`, Project Owner of Project Admin |
-| Eigenaren toe te voegen en te verwijderen | De machtigingen voor dashboardeigenaren, Project Owner, Project Admin of Project Member |
-| Aangepaste domeinen toe te voegen en te wijzigen | De machtigingen voor dashboarddomeinen, Project Owner, Project Admin, Project Member, Settings Admin of Settings Member |
-| Eigenaarsregels en labelregels te maken | De machtigingen voor regels, Project Owner of Project Admin |
+| Dashboards te lezen | `ReadDashboard`, of een projectrol: Projecteigenaar, Projectbeheerder, Projectlid, Kijker of een Settings-rol |
+| Dashboards te maken | `CreateDashboard`, Projecteigenaar of Projectbeheerder |
+| Een dashboard te wijzigen: de widgets, variabelen, het delen en de huisstijl ervan, en het te archiveren | `EditDashboard`, Projecteigenaar of Projectbeheerder |
+| Een dashboard te verwijderen | `DeleteDashboard`, Projecteigenaar of Projectbeheerder |
+| Eigenaren toe te voegen en te verwijderen | De machtigingen voor dashboardeigenaren, Projecteigenaar, Projectbeheerder of Projectlid |
+| Aangepaste domeinen toe te voegen en te wijzigen | De machtigingen voor dashboarddomeinen, Projecteigenaar, Projectbeheerder, Projectlid, Instellingenbeheerder of Instellingenlid |
+| Eigenaarsregels en labelregels te maken | De machtigingen voor regels, Projecteigenaar of Projectbeheerder |
 
-Een Project Member leest dus elk dashboard, maar heeft `CreateDashboard` en `EditDashboard` nodig om ze te bouwen. Lezen, bewerken en verwijderen kunnen elk worden beperkt tot de dashboards die een team bezit, of tot dashboards met bepaalde labels: zie [Bereik: hoe ver een toegestane machtiging reikt](/docs/permissions/index#bereik-hoe-ver-een-toegestane-machtiging-reikt).
+Een Projectlid leest dus elk dashboard, maar heeft `CreateDashboard` en `EditDashboard` nodig om ze te bouwen. Lezen, bewerken en verwijderen kunnen elk worden beperkt tot de dashboards die een team bezit, of tot dashboards met bepaalde labels: zie [Bereik: hoe ver een toegestane machtiging reikt](/docs/permissions/index#bereik-hoe-ver-een-toegestane-machtiging-reikt).
 
 Ken ze toe op de pagina **Machtigingen** van een team: open **Producten → Teams** en kies het team.
 
@@ -60,6 +60,7 @@ Wie een dashboard buiten het project kan zien, is één keuze op de pagina **Del
 1. **Alleen mensen in dit project** (de standaard): het dashboard heeft geen openbare link; het openbare adres toont een pagina 'niet gevonden'.
 2. **Iedereen met de link**: iedereen die de openbare link heeft, kan het zien, zonder zich aan te melden.
 3. **Iedereen met de link en een wachtwoord**: bezoekers voeren een wachtwoord in voordat het dashboard verschijnt.
+4. **Alleen mensen die inloggen**: alleen de privégebruikers die je uitnodigt en de mensen die je single sign-on toelaat, zien het zodra ze zich aanmelden.
 
 Onder **Meer instellingen** op dezelfde pagina weigert de **IP-toelatingslijst** (abonnement Scale) verzoeken aan de openbare link vanaf elk IP-adres dat er niet op staat. De strengst afgeschermde openbare opzet is **Iedereen met de link en een wachtwoord** met een IP-toelatingslijst: handig voor partnerportalen waar je beide lagen wilt.
 
@@ -85,18 +86,18 @@ Archiveer een dashboard dat je niet meer gebruikt maar wel wilt bewaren. Een gea
 ```mermaid title="Archiveren bewaart alles; verwijderen haalt het weg"
 flowchart TB
     A["In de lijst Dashboards,<br/>de openbare link werkt"] -->|"Archiveren"| R["Gearchiveerd: niet<br/>in de lijst, openbare<br/>link uit"]
-    R -->|"Uit archief<br/>halen"| A
+    R -->|"Uit het archief<br/>halen"| A
     A -->|"Verwijderen"| X["Weg, samen met de<br/>aangepaste domeinen"]
     R -->|"Verwijderen"| X
 ```
 
-Om één dashboard te archiveren, open je het, ga je naar de pagina **Instellingen** ervan en klik je op **Archiveren**. Om er meerdere te archiveren, selecteer je ze in de lijst **Dashboards** en kies je **Archiveren**. Om er een terug te halen, open je **Dashboards → Geavanceerd → Gearchiveerd**, selecteer je het en kies je **Uit archief halen**, of open je het en klik je op **Uit archief halen** in de banner bovenaan de pagina's ervan.
+Om één dashboard te archiveren, open je het, ga je naar de pagina **Instellingen** ervan en klik je op **Archiveren**. Om er meerdere te archiveren, selecteer je ze in de lijst **Dashboards** en kies je **Archiveren**. Om er een terug te halen, open je **Dashboards → Geavanceerd → Gearchiveerd**, selecteer je het en kies je **Uit het archief halen**, of open je het en klik je op **Uit het archief halen** in de banner bovenaan de pagina's ervan.
 
 Archiveren is het omkeerbare alternatief voor verwijderen: kies het eerst als je twijfelt.
 
 ## Een dashboard verwijderen
 
-Open de pagina **Verwijderen** van het dashboard. Verwijderen kan niet ongedaan worden gemaakt: het dashboard, de widgets en variabelen ervan, en alle aangepaste domeinen die eraan gekoppeld zijn, worden verwijderd. Je telemetrie wordt niet aangeraakt.
+Open de pagina **Dashboard verwijderen** van het dashboard. Verwijderen kan niet ongedaan worden gemaakt: het dashboard, de widgets en variabelen ervan, en alle aangepaste domeinen die eraan gekoppeld zijn, worden verwijderd. Je telemetrie wordt niet aangeraakt.
 
 Als het dashboard openbaar is op een aangepast domein, antwoordt het adres niet meer zodra je het verwijdert. Om het adres te blijven aanbieden, voeg je het domein na het verwijderen van dit dashboard toe aan een ander dashboard: een domein hoort bij één dashboard tegelijk.
 

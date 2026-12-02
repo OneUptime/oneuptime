@@ -1,12 +1,13 @@
 import Icon from "../Icon/Icon";
 import IsolatedText from "../IsolatedText/IsolatedText";
 import UILink from "../Link/Link";
-import { getRecordCrumbName } from "../Page/RecordNameInTrail";
+import { getCrumbTitle, getRecordCrumbName } from "../Page/RecordNameInTrail";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
 import IconProp from "../../../Types/Icon/IconProp";
 import Link from "../../../Types/Link";
 import useTranslateValue from "../../Utils/Translation";
+import { withProductText } from "../../Utils/ProductText";
 import React, { FunctionComponent, ReactElement } from "react";
 
 interface ComponentProps {
@@ -58,7 +59,7 @@ export const BREADCRUMB_ITEM_CLASS_NAME: string =
   "breadcrumb-item min-w-0 max-w-full";
 
 export const BREADCRUMB_LINK_CLASS_NAME: string =
-  "ml-1 min-w-0 text-sm font-medium text-gray-500 hover:text-gray-700 -mt-1";
+  "ml-1 min-w-0 text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700 -mt-1";
 
 const Breadcrumbs: FunctionComponent<ComponentProps> = ({
   links,
@@ -70,10 +71,15 @@ const Breadcrumbs: FunctionComponent<ComponentProps> = ({
         {links &&
           links.length > 0 &&
           links.map((link: Link, i: number) => {
-            // A record's name is drawn as typed (Link.isRecordName).
-            const translatedTitle: string = link.isRecordName
-              ? link.title
-              : translateString(link.title) || link.title;
+            /*
+             * A record's name is drawn as typed (Link.isRecordName), and a
+             * title in the reader's words already as given
+             * (Link.isTitleTranslated): neither is looked up again.
+             */
+            const translatedTitle: string = getCrumbTitle(
+              link,
+              translateString,
+            );
 
             /*
              * The record's name in place of the page's ("View Monitor"),
@@ -128,14 +134,25 @@ const Breadcrumbs: FunctionComponent<ComponentProps> = ({
               );
             }
             return (
-              <li className={BREADCRUMB_ITEM_CLASS_NAME} key={i}>
+              <li
+                /*
+                 * A crumb in the product's words reads in a recording of the
+                 * setup pages (Utils/ProductText); a record's name never does.
+                 */
+                className={
+                  link.recordName || link.recordNumber
+                    ? BREADCRUMB_ITEM_CLASS_NAME
+                    : withProductText(BREADCRUMB_ITEM_CLASS_NAME)
+                }
+                key={i}
+              >
                 {i === 0 && (
                   <div className="-mt-1">
                     <UILink
                       to={link.to}
                       className="text-gray-400 hover:text-gray-500 -mt-1"
                     >
-                      <span className="text-sm font-medium text-gray-500 hover:text-gray-700 -mt-1">
+                      <span className="text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:text-gray-700 -mt-1">
                         {shownTitle}
                       </span>
                     </UILink>

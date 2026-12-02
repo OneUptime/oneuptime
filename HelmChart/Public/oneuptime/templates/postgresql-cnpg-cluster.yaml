@@ -33,12 +33,15 @@ spec:
   # StatefulSet — see HelmChart/Docs/Postgres.md for the migration runbook.
   bootstrap:
     initdb:
-      database: {{ $cnpg.database | default "oneuptimedb" | quote }}
+      # The database the app connects to (its DATABASE_NAME), written the
+      # same way: through oneuptime.envValue, without the whitespace around it.
+      database: {{ include "oneuptime.envValue" ($cnpg.database | default "oneuptimedb") }}
       owner: {{ $cnpg.owner | default "oneuptime" | quote }}
 
   {{- $persistence := $cnpg.persistence | default dict }}
+  {{- $cnpgEffResources := include "oneuptime.effectiveResources" (dict "Values" .Values "Service" "postgresql" "Configured" $cnpg.resources) | fromYaml }}
   storage:
-    size: {{ $persistence.size | default "25Gi" | quote }}
+    size: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "postgresql" "Configured" ($persistence.size | default "25Gi") "StockDefault" "25Gi") | quote }}
     {{- if $persistence.storageClass }}
     {{- if (eq "-" $persistence.storageClass) }}
     storageClass: ""
@@ -59,10 +62,29 @@ spec:
       online: {{ $backup.online }}
   {{- end }}
 
+  {{- $cnpgParams := deepCopy ($cnpg.parameters | default dict) }}
+  {{- $cnpgMemLimit := (($cnpgEffResources).limits).memory }}
+  {{- if $cnpgMemLimit }}
+  {{- $derived := include "oneuptime.postgres.derivedMemoryParams" $cnpgMemLimit | fromYaml }}
+  {{- if and (eq (toString ($cnpgParams.shared_buffers | default "")) "256MB") $derived.shared_buffers }}
+  {{- $_ := set $cnpgParams "shared_buffers" $derived.shared_buffers }}
+  {{- end }}
+  {{- if and (eq (toString ($cnpgParams.effective_cache_size | default "")) "3GB") $derived.effective_cache_size }}
+  {{- $_ := set $cnpgParams "effective_cache_size" $derived.effective_cache_size }}
+  {{- end }}
+  {{- end }}
+  {{- $scale := include "oneuptime.scale" . }}
+  {{- if $scale }}
+  {{- $scaleCfg := include "oneuptime.scale.config" . | fromYaml }}
+  {{- $maxConn := int ($scaleCfg.postgresMaxConnections | default 500) }}
+  {{- if and (gt $maxConn 500) (eq (toString ($cnpgParams.max_connections | default "")) "500") }}
+  {{- $_ := set $cnpgParams "max_connections" (printf "%d" $maxConn) }}
+  {{- end }}
+  {{- end }}
   {{- $syncReplicas := int (default 0 $cnpg.synchronousReplicas) }}
-  {{- if or $cnpg.parameters (gt $syncReplicas 0) }}
+  {{- if or $cnpgParams (gt $syncReplicas 0) }}
   postgresql:
-    {{- with $cnpg.parameters }}
+    {{- with $cnpgParams }}
     parameters:
       {{- range $key, $val := . }}
       {{ $key }}: {{ $val | quote }}
@@ -76,9 +98,9 @@ spec:
     {{- end }}
   {{- end }}
 
-  {{- with $cnpg.resources }}
+  {{- if $cnpgEffResources }}
   resources:
-    {{- toYaml . | nindent 4 }}
+    {{- toYaml $cnpgEffResources | nindent 4 }}
   {{- end }}
 
   affinity:

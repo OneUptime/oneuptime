@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import ResourceTable, {
@@ -12,7 +13,7 @@ import React, {
   useState,
 } from "react";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import { DOCKER_SWARM_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/DockerSwarmMetricDescriptions";
@@ -50,7 +51,7 @@ const DockerSwarmClusterStacks: FunctionComponent<
   }, []);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton shape="table" />;
   }
 
   if (error) {
@@ -78,7 +79,9 @@ const DockerSwarmClusterStacks: FunctionComponent<
           key: "serviceCount",
           description: DOCKER_SWARM_METRIC_DESCRIPTIONS.stackServices,
           getValue: (resource: InfrastructureResource): string => {
-            return resource.additionalAttributes["serviceCount"] || "-";
+            return (
+              resource.additionalAttributes["serviceCount"] || EMPTY_VALUE_MARK
+            );
           },
         },
       ]}

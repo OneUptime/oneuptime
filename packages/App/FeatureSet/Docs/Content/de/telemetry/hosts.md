@@ -23,7 +23,7 @@ flowchart TB
     collector -->|"OTLP über HTTPS"| oneuptime
 ```
 
-Der Supervisor fragt OneUptime etwa alle 30 Sekunden mit Ihrem Aufnahmeschlüssel nach der Konfiguration des Hosts und meldet, welche Konfiguration der Host ausführt und ob sie gestartet ist. Der Host wird unter **Hosts** registriert, sobald sich der Supervisor zum ersten Mal verbindet, benannt nach seinem Hostnamen, und seine Seiten füllen sich, während seine Metriken und Logs eintreffen.
+Der Supervisor fragt OneUptime etwa alle 30 Sekunden mit Ihrem Ingestion-Schlüssel nach der Konfiguration des Hosts und meldet, welche Konfiguration der Host ausführt und ob sie gestartet ist. Der Host wird unter **Hosts** registriert, sobald sich der Supervisor zum ersten Mal verbindet, benannt nach seinem Hostnamen, und seine Seiten füllen sich, während seine Metriken und Logs eintreffen.
 
 Jeder Host führt eine Konfiguration aus, gewählt in dieser Reihenfolge:
 
@@ -37,7 +37,7 @@ Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger
 
 ## Bevor Sie beginnen
 
-- Einen Aufnahmeschlüssel. **Host hinzufügen** erstellt einen für Sie, oder wählen Sie einen, den Sie unter **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** angelegt haben.
+- Einen Ingestion-Schlüssel. **Host hinzufügen** erstellt einen für Sie, oder wählen Sie einen, den Sie unter **Projekteinstellungen → Telemetrie & APM → Ingestion-Schlüssel** angelegt haben.
 - Administratorrechte auf dem Host: `sudo` unter Linux und macOS, PowerShell als Administrator unter Windows.
 - Linux mit systemd, Windows 10 oder Windows Server 2019 und neuer, oder macOS auf Apple Silicon oder Intel.
 - Ausgehendes HTTPS vom Host zu Ihrer OneUptime-URL, direkt oder über einen Proxy.
@@ -49,7 +49,7 @@ Der OneUptime-Standard liest auf jedem System CPU, Arbeitsspeicher, Datenträger
 
 Öffnen Sie **Produkte → Infrastruktur → Hosts** und wählen Sie **Host hinzufügen**. Wählen Sie, was auf dem Host läuft: Linux, Windows oder macOS. Die Knoten eines Kubernetes-Clusters überwacht stattdessen der [Kubernetes Agent](/docs/telemetry/kubernetes-agent).
 
-### Einen Aufnahmeschlüssel wählen
+### Einen Ingestion-Schlüssel wählen
 
 Wählen Sie einen Schlüssel oder erstellen Sie einen im Dialog. Der Befehl unten setzt ihn ein.
 
@@ -78,6 +78,16 @@ Jede OneUptime-Instanz stellt ihre eigenen Installer bereit, sodass eine selbst 
 
 Der letzte Schritt des Dialogs zeigt an, wann sich der Host verbindet, mit einem Link zu ihm. In der Liste erscheint er als **Wird gestartet**, bis seine ersten Metriken eintreffen, meist innerhalb einer Minute, danach mit seiner Integrität, **Fehlerfrei**, wenn nichts an ihm geprüft werden muss, und dem Collector im Zustand **Wird ausgeführt**. Die Seite **Topologie** des Hosts zeichnet als eine Karte, was auf ihm läuft, was ihn aufruft und was er aufruft: siehe [Topologie](/docs/telemetry/topology#die-eigene-karte-einer-ressource-öffnen).
 :::
+
+## Was als Host zählt
+
+Die Liste **Hosts** zeigt die Rechner, die ihre eigene Telemetrie über einen Collector auf dem Rechner senden. Auch andere Telemetrie nennt einen Rechner in `host.name`, fügt aber nie einen Host hinzu:
+
+- die eines Docker- oder Podman-Hosts, die `container.runtime` trägt: Sie steht unter **Docker** oder **Podman**;
+- die eines Kubernetes-Clusters, -Knotens oder -Pods, die `k8s.cluster.name`, `k8s.node.name` oder `k8s.pod.name` trägt: Sie steht unter **Kubernetes**;
+- die eigene eines Containers, die `container.id` trägt, und die einer Anwendung, die `telemetry.sdk.name` trägt: Sie steht unter dem Dienst der Anwendung.
+
+Frühere Versionen haben einige dieser Rechner als Hosts hinzugefügt: Docker- und Podman-Hosts, Kubernetes-Knoten und -Pods sowie einen Host für jeden Pod einer App, die direkt an OneUptime exportiert, mit jedem Rollout einen mehr. Das Upgrade hat sie archiviert, jeden mit einem Eintrag in seinem Feed, der den Grund nennt. Es hat jeden Host behalten, den Sie selbst hinzugefügt haben, jeden Host, dessen Collector OneUptime verwaltet, und jeden Host, der die eigenen Werte eines Hosts gesendet hat. Die archivierten finden Sie unter **Erweitert → Archiviert** in der Liste **Hosts**, wo **Aus dem Archiv holen** einen davon zurückbringt.
 
 ## Sehen, welche Hosts Aufmerksamkeit erfordern
 
@@ -126,22 +136,22 @@ Aus `env=production` wird die Beschriftung `env:production`. Beschriftungen werd
 :::steps
 ### Eine Collector-Konfiguration erstellen
 
-Öffnen Sie **Produkte → Infrastruktur → Hosts → Collector-Konfigurationen** und wählen Sie **Collector-Konfiguration erstellen**. Geben Sie ihr einen Namen, das System der Hosts, für die sie gilt, und, um nur einige davon zu erreichen, deren Beschriftungen. Ihre Konfiguration beginnt als OneUptime-Standard für dieses System.
+Öffnen Sie **Produkte → Infrastruktur → Hosts → Konfiguration → Collector-Konfigurationen** und wählen Sie **Collector-Konfiguration erstellen**. Geben Sie ihr einen Namen, das System der Hosts, für die sie gilt, und, um nur einige davon zu erreichen, deren Beschriftungen. Ihre Konfiguration beginnt als OneUptime-Standard für dieses System.
 
 ### Ihre config.yaml bearbeiten
 
-Wählen Sie auf der Seite der Konfiguration **Konfiguration bearbeiten**, ändern Sie das YAML und speichern Sie. OneUptime prüft es zuerst und lehnt eine Konfiguration, die es nicht senden kann, mit Begründung ab: siehe [Was eine Konfiguration darf](#was-eine-konfiguration-darf).
+Wählen Sie auf der Seite der Konfiguration **Konfiguration bearbeiten**, ändern Sie das YAML und speichern Sie. OneUptime prüft es zuerst und lehnt eine Konfiguration, die es nicht senden kann, mit Begründung ab: siehe [Was eine Konfiguration darf](#was-eine-konfiguration-darf). Behalten Sie in einer Linux-Konfiguration die `operators` des Receivers `journald`: Sie legen jede Journal-Zeile unter ihrer systemd-Unit ab, und die Seite einer fehlgeschlagenen Unit sagt daraus, warum sie fehlschlug. Eine Konfiguration ohne sie kann sie aus **Konfiguration anzeigen** des Linux-Standards übernehmen.
 
 ### Zusehen, wie sie die Hosts erreicht
 
-Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie gilt, erhalten sie innerhalb einer Minute. Die Liste **Hosts** der Konfiguration zeigt jeden Host, den Zustand seines Collectors und die Version, die er ausführt.
+Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie gilt, erhalten sie innerhalb einer Minute. Der Tab **Hosts** der Konfiguration zeigt jeden Host, den Zustand seines Collectors und die Version, die er ausführt.
 :::
 
-Ein Host führt die erste Konfiguration der Liste aus, die für ihn gilt: Ziehen Sie die Zeilen unter **Collector-Konfigurationen**, um die Reihenfolge zu ändern. Setzen Sie die engsten Konfigurationen nach oben, etwa eine für Webserver mit `env:production`, und breite, etwa eine für jeden Linux-Host, darunter. Die Karte **OneUptime-Standards** unter der Liste zeigt, was ein Host ausführt, wenn keine Konfiguration gilt.
+Ein Host führt die erste Konfiguration der Liste aus, die für ihn gilt: Ziehen Sie die Zeilen unter **Collector-Konfigurationen**, um die Reihenfolge zu ändern. Setzen Sie die engsten Konfigurationen nach oben, etwa eine für Webserver mit `env:production`, und breite, etwa eine für jeden Linux-Host, darunter. Jede Zeile zeigt, wie viele Hosts die Konfiguration ausführen und auf wie vielen sie fehlgeschlagen ist. Die Karte **OneUptime-Standards** unter der Liste zeigt, was ein Host ausführt, wenn keine Konfiguration gilt, und wie viele Hosts das tun. Um das für ein System zu ändern, wählen Sie bei seinem Standard **Konfiguration anzeigen** und dann **Konfiguration daraus erstellen**.
 
 ### Versionen und Wiederherstellen
 
-Die Liste **Versionen** einer Konfiguration bewahrt jede gespeicherte Änderung auf, die neueste zuerst, mit wer sie gespeichert hat und wann. Wählen Sie **Anzeigen**, um eine Version zu lesen, und **Wiederherstellen**, um sie erneut an die Hosts zu senden: Sie wird als neue Version gespeichert, die sagt, welche sie wiederhergestellt hat, sodass die Liste immer zeigt, was jeder Host erhalten hat.
+Der Tab **Versionen** einer Konfiguration bewahrt jede gespeicherte Änderung auf, die neueste zuerst, mit wer sie gespeichert hat und wann. Wählen Sie **Anzeigen**, um eine Version zu lesen, und **Wiederherstellen**, um sie erneut an die Hosts zu senden: Sie wird als neue Version gespeichert, die sagt, welche sie wiederhergestellt hat, sodass die Liste immer zeigt, was jeder Host erhalten hat.
 
 ### Eine Konfiguration für einen Host wählen
 
@@ -202,10 +212,10 @@ Führen Sie den Befehl erneut aus, um eine davon zu ändern oder auf ein neueres
 | Linux und macOS | Windows | Was sie bewirkt |
 | --- | --- | --- |
 | `--url URL` | `-Url URL` | Wo OneUptime ist. |
-| `--key KEY` | `-Key KEY` | Ein Telemetrie-Aufnahmeschlüssel Ihres Projekts. |
+| `--key KEY` | `-Key KEY` | Ein Telemetrie-Ingestion-Schlüssel Ihres Projekts. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Beschriftet den Host. Wiederholen Sie sie für weitere Beschriftungen; unter Windows listen Sie sie mit Kommas auf. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Gibt dem Collector eine Umgebungsvariable, für Konfigurationen, die `${env:NAME}` lesen. |
-| `--version VERSION` | `-Version VERSION` | Das zu installierende Collector-Release, standardmäßig 0.161.0. |
+| `--version VERSION` | `-Version VERSION` | Das zu installierende Collector-Release, standardmäßig 0.165.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Lädt die Releases von einem Spiegel mit derselben Ordnerstruktur wie bei GitHub. |
 | `--proxy URL` | `-Proxy URL` | Leitet die Downloads und den gesamten Verkehr des Collectors über einen HTTP-Proxy. |
 | `--replace-existing` | `-ReplaceExisting` | Stoppt und deaktiviert einen von Hand installierten Collector. |
@@ -236,6 +246,10 @@ Der Host bleibt mit seinem Verlauf in OneUptime: Archivieren oder löschen Sie i
 HTTP `401`: Der Schlüssel ist falsch, abgelaufen oder wurde gelöscht. HTTP `422`: Er ist deaktiviert, ein Browser-Schlüssel oder an einen Dienst gebunden. Wählen Sie in **Host hinzufügen** einen aktivierten Server-Schlüssel und führen Sie den Befehl erneut aus: Er ersetzt den Schlüssel auf dem Host.
 :::
 
+:::details Der Befehl meldet, dass OneUptime nicht gefunden wurde
+HTTP `404`: Die Adresse, unter der der Collector nach seiner Konfiguration fragt, Ihre OneUptime-URL gefolgt von `/telemetry/opamp/v1`, erreicht OneUptime nicht. Prüfen Sie, ob `--url` (`-Url` unter Windows) die Adresse ist, unter der Sie OneUptime öffnen, ohne etwas dahinter. Steht ein eigener Proxy oder Load Balancer vor OneUptime, lassen Sie ihn `/telemetry/opamp/v1` an OneUptime weiterleiten, so wie er `/otlp` weiterleitet. Der Collector fragt weiter alle 30 Sekunden nach, sodass sich der Host verbindet, sobald die Adresse funktioniert.
+:::
+
 :::details Der Host erscheint nicht
 Prüfen Sie, ob der Host Ihre OneUptime-URL über HTTPS erreicht, und lesen Sie dann das Log des Collectors mit dem Befehl für sein System unter [Den Collector eines Hosts prüfen](#den-collector-eines-hosts-prüfen).
 :::
@@ -257,6 +271,6 @@ OneUptime zeigt lieber keine Zahl als eine alte: Der Host hat seit 15 Minuten ni
 :::cards
 - [Host-OpenTelemetry-Collector](/docs/telemetry/host-otel-collector): Den Collector stattdessen selbst installieren und seine Konfiguration schreiben.
 - [Host-Monitor](/docs/monitor/host-monitor): Bei dem alarmieren, was Ihre Hosts melden.
-- [Aufnahmeschlüssel](/docs/telemetry/ingestion-keys): Die Schlüssel erstellen, eingrenzen und rotieren, mit denen Hosts senden.
+- [Ingestion-Schlüssel](/docs/telemetry/ingestion-keys): Die Schlüssel erstellen, eingrenzen und rotieren, mit denen Hosts senden.
 - [Kubernetes Agent](/docs/telemetry/kubernetes-agent): Die Knoten und Workloads eines Clusters überwachen.
 :::

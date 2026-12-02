@@ -34,6 +34,11 @@ import {
   getHostCollectorConfigHash,
   hostCollectorConfigHashToBytes,
 } from "../../../../Server/Utils/HostCollector/HostCollectorConfigHash";
+import {
+  HOST_COLLECTOR_OPAMP_SETTINGS_FILE,
+  getHostCollectorSentConfigHash,
+} from "../../../../Server/Utils/HostCollector/OpAmp/OpAmpExchange";
+import logger from "../../../../Server/Utils/Logger";
 import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
 import HostService from "../../../../Server/Services/HostService";
 import HostCollectorConfigService from "../../../../Server/Services/HostCollectorConfigService";
@@ -101,7 +106,8 @@ interface FakeConfig {
   id: string;
   projectId: string;
   osType: HostCollectorOsType;
-  order: number;
+  // Null: a config without a place, which the column allows.
+  order: number | null;
   configYaml: string;
   labelIds: Array<string>;
 }
@@ -128,6 +134,7 @@ let labelIdsByName: Map<string, string>;
 let cache: Map<string, string>;
 let writes: Array<Write>;
 let versionQueries: Array<Record<string, unknown>>;
+let configSorts: Array<Record<string, unknown>>;
 let now: number;
 let failNextWrite: boolean;
 let nextId: number;
@@ -312,52 +319,65 @@ function installFakes(): void {
 
   jest
     .spyOn(HostCollectorConfigService, "findBy")
-    .mockImplementation(async (data: { query: Record<string, unknown> }) => {
-      return configs
-        .filter((config: FakeConfig): boolean => {
-          return config.projectId === String(data.query["projectId"]);
-        })
-        .sort((a: FakeConfig, b: FakeConfig): number => {
-          return a.order - b.order;
-        })
-        .map((config: FakeConfig): HostCollectorConfig => {
-          const model: HostCollectorConfig = new HostCollectorConfig();
-          model._id = config.id;
-          model.osType = config.osType;
-          model.order = config.order;
-          model.configYaml = config.configYaml;
-          model.configHash = getHostCollectorConfigHash(config.configYaml);
-          model.labels = config.labelIds.map((labelId: string): Label => {
-            const label: Label = new Label();
-            label._id = labelId;
-            return label;
-          });
-          return model;
+    .mockImplementation(
+      async (data: { query: Record<string, unknown>; sort?: unknown }) => {
+        configSorts.push({
+          ...((data.sort as Record<string, unknown> | undefined) || {}),
         });
-    });
+        return (
+          configs
+            .filter((config: FakeConfig): boolean => {
+              return config.projectId === String(data.query["projectId"]);
+            })
+            // As Postgres reads ORDER BY "order" ASC: no place last.
+            .sort((a: FakeConfig, b: FakeConfig): number => {
+              if (a.order === null || b.order === null) {
+                return (a.order === null ? 1 : 0) - (b.order === null ? 1 : 0);
+              }
+
+              return a.order - b.order;
+            })
+            .map((config: FakeConfig): HostCollectorConfig => {
+              const model: HostCollectorConfig = new HostCollectorConfig();
+              model._id = config.id;
+              model.osType = config.osType;
+              if (config.order !== null) {
+                model.order = config.order;
+              }
+              model.configYaml = config.configYaml;
+              model.configHash = getHostCollectorConfigHash(config.configYaml);
+              model.labels = config.labelIds.map((labelId: string): Label => {
+                const label: Label = new Label();
+                label._id = labelId;
+                return label;
+              });
+              return model;
+            })
+        );
+      },
+    );
 
   jest
-    .spyOn(HostCollectorConfigVersionService, "findOneBy")
+    .spyOn(HostCollectorConfigVersionService, "findBy")
     .mockImplementation(async (data: { query: Record<string, unknown> }) => {
       versionQueries.push({ ...data.query });
-      const match: Array<FakeVersion> = versions
+      return versions
         .filter((version: FakeVersion): boolean => {
           return (
             version.projectId === String(data.query["projectId"]) &&
-            version.configId === String(data.query["hostCollectorConfigId"]) &&
-            version.configHash === data.query["configHash"]
+            version.configId === String(data.query["hostCollectorConfigId"])
           );
         })
         .sort((a: FakeVersion, b: FakeVersion): number => {
           return b.versionNumber - a.versionNumber;
+        })
+        .map((version: FakeVersion): HostCollectorConfigVersion => {
+          const model: HostCollectorConfigVersion =
+            new HostCollectorConfigVersion();
+          model._id = version.id;
+          model.configHash = version.configHash;
+          return model;
         });
-      if (!match[0]) {
-        return null;
-      }
-      const model: HostCollectorConfigVersion =
-        new HostCollectorConfigVersion();
-      model._id = match[0].id;
-      return model;
     });
 
   jest
@@ -484,6 +504,7 @@ beforeEach(() => {
   cache = new Map<string, string>();
   writes = [];
   versionQueries = [];
+  configSorts = [];
   now = Date.UTC(2026, 9, 21, 8, 0, 0);
   failNextWrite = false;
   nextId = 0;
@@ -663,13 +684,17 @@ describe("the config a host runs", () => {
     expect(hosts[0]!.columns["collectorConfigId"]).toEqual(
       new ObjectID(config.id),
     );
+    // Sent with a hash of the version's own and OneUptime's settings file.
+    expect(sentHash(response)).toBe(
+      getHostCollectorSentConfigHash(version.configHash),
+    );
 
     await post({
       status: OpAmpRemoteConfigStatus.Applied,
-      hash: version.configHash,
+      hash: sentHash(response)!,
     });
 
-    expect(hosts[0]!.columns["collectorConfigHash"]).toBe(version.configHash);
+    expect(hosts[0]!.columns["collectorConfigHash"]).toBe(sentHash(response));
     expect(hosts[0]!.columns["collectorConfigVersionId"]).toEqual(
       new ObjectID(version.id),
     );
@@ -695,7 +720,7 @@ describe("the config a host runs", () => {
     await post({ status: OpAmpRemoteConfigStatus.Applied, hash: hostsHash() });
     await post({
       status: OpAmpRemoteConfigStatus.Applied,
-      hash: own.configHash,
+      hash: getHostCollectorSentConfigHash(own.configHash),
     });
 
     expect(hosts[0]!.columns["collectorConfigVersionId"]).toEqual(
@@ -716,7 +741,7 @@ describe("the config a host runs", () => {
     await post({ sequenceNum: 0, description: DESCRIPTION });
     await post({
       status: OpAmpRemoteConfigStatus.Applied,
-      hash: oldVersion.configHash,
+      hash: getHostCollectorSentConfigHash(oldVersion.configHash),
     });
     expect(hosts[0]!.columns["collectorConfigVersionId"]).toEqual(
       new ObjectID(oldVersion.id),
@@ -731,7 +756,7 @@ describe("the config a host runs", () => {
 
     const response: OpAmpServerToAgent = await post({
       status: OpAmpRemoteConfigStatus.Applied,
-      hash: oldVersion.configHash,
+      hash: getHostCollectorSentConfigHash(oldVersion.configHash),
     });
 
     expect(sentYaml(response)).toBe(newer.configYaml);
@@ -746,6 +771,143 @@ describe("the config a host runs", () => {
 
     expect(hosts[0]!.columns["collectorConfigVersionId"]).toBeUndefined();
     expect(versionQueries).toEqual([]);
+  });
+
+  test("a host that runs a version as it was sent before the settings file shows that version, and is sent it once more", async () => {
+    const config: FakeConfig = addConfig({
+      configYaml: `${getHostCollectorDefaultConfig(HostCollectorOsType.Linux)}# before\n`,
+    });
+    const version: FakeVersion = addVersion(config, 3);
+
+    // Installed before: it reports the version's own hash, sent with it then.
+    const resent: OpAmpServerToAgent = await post({
+      sequenceNum: 5,
+      description: DESCRIPTION,
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: version.configHash,
+    });
+
+    expect(hosts[0]!.columns["collectorConfigVersionId"]).toEqual(
+      new ObjectID(version.id),
+    );
+    expect(sentYaml(resent)).toBe(config.configYaml);
+    expect(
+      resent.remoteConfig!.config.configMap[HOST_COLLECTOR_OPAMP_SETTINGS_FILE],
+    ).toBeDefined();
+    expect(sentHash(resent)).toBe(
+      getHostCollectorSentConfigHash(version.configHash),
+    );
+
+    // Once it runs the config as sent now, it is left alone.
+    for (let poll: number = 0; poll < 3; poll++) {
+      const settled: OpAmpServerToAgent = await post({
+        sequenceNum: 6 + poll,
+        status: OpAmpRemoteConfigStatus.Applied,
+        hash: sentHash(resent)!,
+      });
+
+      expect(settled.remoteConfig).toBeUndefined();
+    }
+    expect(hosts[0]!.columns["collectorConfigHash"]).toBe(sentHash(resent));
+    expect(hosts[0]!.columns["collectorConfigVersionId"]).toEqual(
+      new ObjectID(version.id),
+    );
+  });
+
+  test("the config a host's collector reports it runs reaches no write, no cache and no log", async () => {
+    const logged: Array<unknown> = [];
+    for (const level of ["debug", "info", "warn", "error"] as const) {
+      jest
+        .spyOn(logger, level)
+        .mockImplementation((...args: Array<unknown>): void => {
+          logged.push(args);
+        });
+    }
+
+    const result: HostCollectorMessageResult =
+      await HostCollectorAgent.handleMessage({
+        projectId: PROJECT,
+        body: OpAmpCodec.encodeAgentToServer({
+          instanceUid: INSTANCE_ONE,
+          sequenceNum: 0,
+          agentDescription: DESCRIPTION,
+          effectiveConfig: {
+            configMap: {
+              configMap: {
+                "": {
+                  body: new Uint8Array(
+                    Buffer.from(
+                      "processors:\n  resource:\n    attributes:\n      - key: db.dsn\n        value: postgres://app:SECRET-PASSWORD-456@db/app\n",
+                      "utf8",
+                    ),
+                  ),
+                  contentType: "text/yaml",
+                },
+              },
+            },
+          },
+        }),
+      });
+
+    expect(result.isBadRequest).toBe(false);
+    expect(hosts.length).toBe(1);
+    expect(writes.length).toBeGreaterThan(0);
+    expect(JSON.stringify(writes)).not.toContain("SECRET-PASSWORD-456");
+    expect(JSON.stringify([...cache.entries()])).not.toContain(
+      "SECRET-PASSWORD-456",
+    );
+    expect(JSON.stringify(logged)).not.toContain("SECRET-PASSWORD-456");
+  });
+
+  /*
+   * Issue #9655: a config without a place was given its place in the read
+   * as its number. Read after a config numbered 30, it was put at 1, above
+   * it, and every host it applies to ran it.
+   */
+  test("a config without a place comes after every config that has one, wherever the read put it", async () => {
+    await installAndApply();
+    const numbered: FakeConfig = addConfig({
+      configYaml: `${getHostCollectorDefaultConfig(HostCollectorOsType.Linux)}# thirty\n`,
+      order: 30,
+    });
+    const unplaced: FakeConfig = addConfig({
+      configYaml: `${getHostCollectorDefaultConfig(HostCollectorOsType.Any)}# unplaced\n`,
+      osType: HostCollectorOsType.Any,
+      order: null,
+    });
+
+    const response: OpAmpServerToAgent = await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: hostsHash(),
+    });
+
+    expect(sentYaml(response)).toBe(numbered.configYaml);
+    expect(sentYaml(response)).not.toBe(unplaced.configYaml);
+    // Read in the list's order: two configs at one place the older first.
+    expect(configSorts[configSorts.length - 1]).toEqual({
+      order: "ASC",
+      createdAt: "ASC",
+    });
+  });
+
+  test("a config without a place is still run by a host no other config applies to", async () => {
+    await installAndApply();
+    addConfig({
+      configYaml: `${getHostCollectorDefaultConfig(HostCollectorOsType.Windows)}# windows\n`,
+      osType: HostCollectorOsType.Windows,
+      order: 1,
+    });
+    const unplaced: FakeConfig = addConfig({
+      configYaml: `${getHostCollectorDefaultConfig(HostCollectorOsType.Linux)}# unplaced\n`,
+      order: null,
+    });
+
+    const response: OpAmpServerToAgent = await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: hostsHash(),
+    });
+
+    expect(sentYaml(response)).toBe(unplaced.configYaml);
   });
 
   test("a config picked for the host wins over the list", async () => {
@@ -965,11 +1127,13 @@ describe("a host deleted while its collector runs", () => {
       sequenceNum: 7,
       description: DESCRIPTION,
       status: OpAmpRemoteConfigStatus.Applied,
-      hash: getHostCollectorConfigHash(
-        getHostCollectorDefaultConfig(HostCollectorOsType.Linux, {
-          journald: true,
-          systemd: false,
-        }),
+      hash: getHostCollectorSentConfigHash(
+        getHostCollectorConfigHash(
+          getHostCollectorDefaultConfig(HostCollectorOsType.Linux, {
+            journald: true,
+            systemd: false,
+          }),
+        ),
       ),
     });
 

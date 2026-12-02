@@ -1,3 +1,4 @@
+import { ProbeStartupMessages } from "Common/Types/Probe/ProbeConnectionRefusals";
 import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
@@ -19,10 +20,17 @@ import {
   DEFAULT_SYSLOG_RECEIVER_PORT,
 } from "Common/Types/Syslog/SyslogReceiverDefaults";
 import NumberUtil from "Common/Utils/Number";
+import getRequestBodyLimit, {
+  LARGE_REQUEST_BODY_LIMIT,
+} from "Common/Server/Utils/RequestBodyLimit";
 import ProbeNetworkFailureUtil, {
   ProbeNetworkFailure,
   ProbeNetworkOperation,
 } from "Common/Utils/ProbeNetworkFailureUtil";
+import {
+  ProbeFailureCause,
+  writeProbeFailureCause,
+} from "Common/Utils/Monitor/ProbeFailureCauses";
 import {
   DocsFence,
   DocsHeading,
@@ -32,6 +40,9 @@ import {
 } from "./DocsContentSupport";
 import { tables } from "./DocsPageShape";
 import { PROBE_ON_NEW_MONITORS_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeOnNewMonitorsCopy";
+import { PROBE_ADDRESSES_COPY } from "../../../FeatureSet/Dashboard/src/Components/Probe/ProbeAddressesCopy";
+import { PROBE_INTERFACE_ADDRESSES_FIELD } from "Common/Types/Probe/ProbeInterfaceAddresses";
+import { UPDATE_A_PROBE_DOCS_PATH } from "Common/Types/Probe/ProbeReportedVersion";
 import {
   getProbeDockerRunCommand,
   getProbeDockerRunCommandsThroughProxy,
@@ -97,6 +108,10 @@ const PROBE_SETUP_CARD: string =
   "App/FeatureSet/Dashboard/src/Components/Probe/CustomProbeDocumentation.tsx";
 const MONITORS_SIDE_MENU: string =
   "App/FeatureSet/Dashboard/src/Pages/Monitor/SideMenu.tsx";
+const NOTIFY_MAJOR_RELEASE_JOB: string =
+  "App/FeatureSet/Workers/Jobs/Probe/NotifyMajorReleaseBehind.ts";
+const NOTIFICATION_SETTINGS_PAGE: string =
+  "App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings.tsx";
 
 // Where a constant a setting is bounded by may be declared.
 const CONSTANT_SOURCES: Array<string> = [
@@ -470,6 +485,15 @@ describe("the Custom Probes page: every setting the probe reads", () => {
           continue;
         }
 
+        if (name === "PROBE_HOST_IP_ADDRESSES") {
+          // A list, read by the shared rules: unset lists no host address (#10633).
+          expect(defaultCell).toBe("none");
+          expect(readSource(PROBE_CONFIG)).toContain(
+            `ProbeInterfaceAddressesUtil.readHostAddressesSetting(\n    process.env["PROBE_HOST_IP_ADDRESSES"],\n  );`,
+          );
+          continue;
+        }
+
         if (name === "PROBE_PACKET_CAPTURE_ENABLED") {
           // Read in PacketCaptureSettings: on only when it says exactly "true".
           expect(defaultCell).toBe("off");
@@ -495,6 +519,19 @@ describe("the Custom Probes page: every setting the probe reads", () => {
           expect({ name, defaultCell }).toEqual({
             name,
             defaultCell: "`false`",
+          });
+          continue;
+        }
+
+        // On unless set to "false": the certificate revocation check.
+        if (
+          readSource(PROBE_CONFIG).includes(
+            `process.env["${name}"] !== "false"`,
+          )
+        ) {
+          expect({ name, defaultCell }).toEqual({
+            name,
+            defaultCell: "`true`",
           });
           continue;
         }
@@ -641,6 +678,22 @@ describe("the Custom Probes page: every setting the probe reads", () => {
     );
   });
 
+  it("says the certificate revocation check is on unless turned off, and that an unreachable issuer is no revocation", () => {
+    const row: Array<string> = rowFor(
+      tableRows(section(page, "### Checking monitors")),
+      "`PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED`",
+    );
+
+    expect(switchDefault("PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED")).toBe(
+      "on",
+    );
+    expect(row[1]).toBe("`true`");
+    expect(row[2]).toContain("Set to `false` to stop asking");
+    expect(row[2]).toContain(
+      "An issuer the probe cannot reach is never taken as a revocation",
+    );
+  });
+
   it("says what the syslog receiver forwards a minute, what it keeps past that, and that it logs what it drops", () => {
     const listeners: string = section(page, "### What the probe listens on");
     const receiver: string = readSource(PROBE_SYSLOG);
@@ -751,9 +804,19 @@ describe("the Custom Probes page: how OneUptime knows a probe is running", () =>
       "Every request from the probe counts as a sign of life, and the probe sends one at least every minute.",
     );
     expect(readSource(PROBE_ALIVE_JOB)).toMatch(/schedule: EVERY_MINUTE/);
-    // Every authenticated probe request stamps lastAlive.
-    expect(readSource(PROBE_AUTHORIZATION)).toContain(
-      "ProbeService.updateLastAlive(probeId)",
+    /*
+     * Every authenticated probe request stamps lastAlive, in the one key
+     * check every way a probe presents its key goes through (#10222), with
+     * what its body says of the release the probe runs (#9759) and the
+     * address it came from, which the blocklist never blocks (#10338).
+     */
+    const authorization: string = readSource(PROBE_AUTHORIZATION);
+
+    expect(authorization).toMatch(
+      /ProbeService\.updateLastAlive\(\s*probeId,\s*data\.versionReport,\s*resolveClientIp\(req\),?\s*\)/,
+    );
+    expect(authorization).toContain(
+      "versionReport: ProbeReportedVersionUtil.readFromRequest(data),",
     );
   });
 
@@ -766,7 +829,7 @@ describe("the Custom Probes page: how OneUptime knows a probe is running", () =>
 
     expect(minutes).toBe(3);
     expect(howItWorks).toContain(
-      "After about three minutes without one, the probe shows **Disconnected**, and its owners are told. A probe with no owners tells the project's owners.",
+      "After about three minutes without one, the probe shows **Disconnected**, and its owners are told. A probe with no owners tells the Project Owners.",
     );
     expect(service).toMatch(
       /let owners: Array<User> = await this\.getOwners\(probe\.id!\);[\s\S]{0,200}if \(owners\.length === 0\) \{[\s\S]{0,200}owners = await ProjectService\.getOwners\(probe\.projectId!\);/,
@@ -807,7 +870,7 @@ describe("the Custom Probes page: creating and installing a probe", () => {
     }
 
     expect(page).toContain(
-      "Project owners, admins and members have it, and so does anyone whose role lets them create probes.",
+      "Project Owners, Project Admins and Project Members have it, and so does anyone whose role lets them create probes.",
     );
   });
 
@@ -879,7 +942,7 @@ describe("the Custom Probes page: creating and installing a probe", () => {
       'title: canReadProbeKey ? "Show ID and Key" : "Show ID",',
     );
     expect(install).toContain(
-      "its key is shown only to project owners and admins, who see **Show ID and Key** where the others see **Show ID**.",
+      "its key is shown only to Project Owners and Project Admins, who see **Show ID and Key** where the others see **Show ID**.",
     );
   });
 
@@ -893,7 +956,7 @@ describe("the Custom Probes page: creating and installing a probe", () => {
     expect(card).toContain("title={`Set up your Custom Probe`}");
     expect(view).toContain('title={"Reset Probe Key"}');
     expect(install).toContain(
-      "Project owners and admins can also click the probe: the **Set up your Custom Probe** card on its page shows the Docker command with its ID and key already filled in.",
+      "Project Owners and Project Admins can also click the probe: the **Set up your Custom Probe** card on its page shows the Docker command with its ID and key already filled in.",
     );
     expect(page).toContain("**Reset Probe Key**, on the probe's page");
   });
@@ -1131,9 +1194,15 @@ describe("the Custom Probes page: IPv6", () => {
     expect(clause.startsWith("this probe cannot send IPv6 traffic (")).toBe(
       true,
     );
+    // The check writes the line from the failure causes' table (#8656).
     expect(readSource(PROBE_NETWORK_PATH_MONITOR)).toContain(
-      "return `Traceroute could not run: ${ProbeNetworkFailureUtil.describeClause(",
+      "writeProbeFailureCause(ProbeFailureCause.TracerouteCouldNotRun, {\n        clause: ProbeNetworkFailureUtil.describeClause({",
     );
+    expect(
+      writeProbeFailureCause(ProbeFailureCause.TracerouteCouldNotRun, {
+        clause: clause,
+      }),
+    ).toBe(`Traceroute could not run: ${clause}.`);
     expect(ipv6).toContain(
       "`Traceroute could not run: this probe cannot send IPv6 traffic (...)`",
     );
@@ -1253,15 +1322,25 @@ describe("the Custom Probes page: troubleshooting", () => {
     const config: string = readSource(PROBE_CONFIG);
     const register: string = readSource(PROBE_REGISTER);
 
-    expect(config).toContain('logger.error("PROBE_KEY is not set");');
+    expect(config).toContain("logger.error(ProbeStartupMessages.noProbeKey);");
     expect(config).toContain(
-      'logger.error("PROBE_INGEST_URL or ONEUPTIME_URL is not set");',
+      "logger.error(ProbeStartupMessages.noServerAddress);",
     );
-    expect(register).toContain(
-      'logger.error("PROBE_ID or REGISTER_PROBE_KEY should be set");',
-    );
+    expect(register).toContain("logger.error(ProbeStartupMessages.noProbeId);");
+    // Each line opens with what is missing, as the page quotes it (#7273).
+    expect(
+      ProbeStartupMessages.noProbeKey.startsWith("PROBE_KEY is not set,"),
+    ).toBe(true);
+    expect(
+      ProbeStartupMessages.noServerAddress.startsWith(
+        "Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set,",
+      ),
+    ).toBe(true);
+    expect(
+      ProbeStartupMessages.noProbeId.startsWith("PROBE_ID is not set,"),
+    ).toBe(true);
     expect(troubleshooting).toContain(
-      "Its log names what is missing: `PROBE_KEY is not set`, `PROBE_INGEST_URL or ONEUPTIME_URL is not set`, or `PROBE_ID or REGISTER_PROBE_KEY should be set`.",
+      "Its log names what is missing: `PROBE_KEY is not set`, `Neither ONEUPTIME_URL nor PROBE_INGEST_URL is set`, or `PROBE_ID is not set`.",
     );
   });
 
@@ -1398,6 +1477,18 @@ describe("the Incoming Request Ingress page", () => {
     );
   });
 
+  /*
+   * OneUptime's own URL answers a service's check as the service expects
+   * (WebhookVerification, #8429); the probe answers every request with {}
+   * before it forwards, a check included, as the row says.
+   */
+  it("answers a service's check as any request, and says where to send such services", () => {
+    expect(ingress).not.toContain("WebhookVerification");
+    expect(forwardingRow("The answer")).toContain(
+      "So does a service's check of the URL, which OneUptime itself answers as the service expects: send Slack, Microsoft Graph, Okta and Azure Event Grid to OneUptime's own URL.",
+    );
+  });
+
   it("lists the headers it leaves out, and the one it adds", () => {
     const listed: (name: string) => Array<string> = (
       name: string,
@@ -1440,20 +1531,48 @@ describe("the Incoming Request Ingress page", () => {
     expect(ingress).toContain(
       'export const INGRESS_BODY_LIMIT: string = "50mb";',
     );
-    expect(ingress).toMatch(
-      /app\.use\(ExpressJson\(\{ limit: INGRESS_BODY_LIMIT \}\)\);\s*app\.use\(ExpressUrlEncoded\(\{ extended: true, limit: INGRESS_BODY_LIMIT \}\)\);\s*app\.use\(router\);/,
+    /*
+     * Whitespace-squashed, so prettier re-wrapping a call cannot fail it. The
+     * JSON and form parsers also keep a signed request's bytes
+     * (keepSignedBodyBytes), and the signed-body reader keeps them for any
+     * other type, so its signature still holds through the probe. A JSON
+     * body is counted first, as OneUptime counts it (#10183). A body over
+     * the limit is refused without the rest of it read, as OneUptime refuses
+     * it (RequestBodyParser, UnreadRequestBody, #10598).
+     */
+    expect(ingress.replace(/\s+/g, " ")).toContain(
+      "app.use(UnreadRequestBody.closeConnectionInstead); app.use( RequestBodyParser.create(ExpressJson, { limit: INGRESS_BODY_LIMIT, verify: countJsonAndKeepSignedBodyBytes, }), ); app.use( RequestBodyParser.create(ExpressUrlEncoded, { extended: true, limit: INGRESS_BODY_LIMIT, verify: keepSignedBodyBytes, }), ); app.use(WebhookRequestBody.getRawReader(INGRESS_BODY_LIMIT)); app.use( WebhookRequestBody.getSignedBodyReader(INGRESS_BODY_LIMIT, isSignedRequest), ); app.use(router);",
     );
-    expect(appParsers).toMatch(
-      /export const jsonBodyParserOptions: BodyParserOptions = \{\s*limit: "50mb",/,
+    expect(ingress).toContain(
+      "RequestBodyJson.assertWithinLimit(buf, LARGE_REQUEST_BODY_LIMIT);",
     );
-    expect(appParsers).toMatch(
-      /export const urlEncodedBodyParserOptions: BodyParserOptions = \{\s*limit: "50mb",/,
+    // The text it reads as it came is forwarded as it came.
+    expect(ingress).toContain(
+      "if (Buffer.isBuffer(body)) {\n    return body;\n  }",
     );
+    /*
+     * OneUptime's parsers hold each route to its limit (RequestBodyLimit),
+     * which StartServer hands them (AppBodyParsers): an incoming request
+     * monitor's, under each prefix, is the large routes' 50 MiB, and the
+     * probe's listener counts a JSON body against the same.
+     */
+    expect(appParsers).toContain(
+      "AppBodyParsers.read(req, res, next, getRequestBodyLimit(req.path));",
+    );
+
+    for (const path of [
+      "/incoming-request/key",
+      "/incoming-request-ingest/incoming-request/key",
+    ]) {
+      expect(getRequestBodyLimit(path)).toBe(LARGE_REQUEST_BODY_LIMIT);
+    }
+
+    expect(LARGE_REQUEST_BODY_LIMIT.bytes).toBe(50 * 1024 * 1024);
     expect(readSource(PROBE_INDEX)).toContain(
       "const ingressApp: ExpressApplication = createIngressApp();",
     );
     expect(forwardingRow("The body")).toBe(
-      "JSON and form bodies of up to 50 MB, as when you send to OneUptime directly. As there, any other body reaches the monitor empty.",
+      "JSON, form, plain-text and `+json` bodies of up to 50 MB, as when you send to OneUptime directly: a plain-text or `+json` body is passed on as it came, with its `Content-Type`. As there, any other body reaches the monitor empty. A signed request's body, whatever its type, is passed on byte for byte, so its signature still matches when OneUptime checks it.",
     );
   });
 
@@ -1542,5 +1661,162 @@ describe("the Incoming Request Ingress page", () => {
     expect(page).toContain(
       "`Probe ingress: probe ID not available, forwarding without it`",
     );
+  });
+});
+
+/*
+ * #10633: a probe without host networking - the page's Kubernetes
+ * Deployment, or Docker on a bridge network - is told its host's addresses,
+ * so Security Events knows its polling. The Deployment sets them from the
+ * Downward API, which no person types.
+ */
+describe("the Custom Probes page: a probe without host networking", () => {
+  const page: string = englishPage(CUSTOM_PROBE);
+
+  // Each Kubernetes manifest on the page, as its code block holds it.
+  function kubernetesManifests(): Array<string> {
+    return scanMarkdown(page)
+      .fences.filter((fence: DocsFence): boolean => {
+        return fence.code.includes("kind: Deployment");
+      })
+      .map((fence: DocsFence): string => {
+        return fence.code;
+      });
+  }
+
+  it("sets PROBE_HOST_IP_ADDRESSES from the Downward API in every Kubernetes Deployment the page gives", () => {
+    const manifests: Array<string> = kubernetesManifests();
+
+    expect(manifests.length).toBe(2);
+
+    for (const manifest of manifests) {
+      expect(manifest).toContain(
+        [
+          "            - name: PROBE_HOST_IP_ADDRESSES",
+          "              valueFrom:",
+          "                fieldRef:",
+          "                  fieldPath: status.hostIPs",
+        ].join("\n"),
+      );
+      // And never host networking: the setup works where a cluster forbids it.
+      expect(manifest).not.toContain("hostNetwork");
+    }
+  });
+
+  it("says why, what older Kubernetes uses instead of status.hostIPs, and how to give it on a Docker bridge network", () => {
+    const install: string = section(page, "## Install a probe");
+
+    expect(install).toContain(
+      "`PROBE_HOST_IP_ADDRESSES` tells it that address, so that [Security Events](/docs/telemetry/security-events) knows the probe's polling, discovery sweeps and monitor checks for its own work.",
+    );
+    expect(install).toContain(
+      "The Kubernetes Deployment sets it from `status.hostIPs`, which holds both addresses of a dual-stack node; on Kubernetes older than 1.29, use `status.hostIP`.",
+    );
+    expect(install).toContain("`-e PROBE_HOST_IP_ADDRESSES=192.168.1.20`");
+  });
+
+  it("reads the setting as the probe does: separated by commas, beside its interfaces' addresses", () => {
+    const config: string = readSource(PROBE_CONFIG);
+    const alive: string = readSource(PROBE_ALIVE_JOB);
+
+    expect(config).toContain('process.env["PROBE_HOST_IP_ADDRESSES"]');
+    expect(alive).toContain("ProbeInterfaceAddressesUtil.forCheckIn(");
+    expect(alive).toContain("hostAddresses,");
+    expect(
+      rowFor(
+        tableRows(section(page, "### Talking to OneUptime")),
+        "`PROBE_HOST_IP_ADDRESSES`",
+      )[2],
+    ).toBe(
+      "The host's IP addresses, separated by commas, for a probe without host networking: listed beside the probe's own each time it checks in. See [Run the probe](#run-the-probe).",
+    );
+  });
+});
+
+/*
+ * #10634: what a probe sends when it checks in, and why - its heartbeat's
+ * field among it - and where its page shows the addresses OneUptime knows it
+ * by.
+ */
+describe("the Custom Probes page: what a probe sends when it checks in", () => {
+  const page: string = englishPage(CUSTOM_PROBE);
+  const sends: string = section(
+    page,
+    "## What a probe sends when it checks in",
+  );
+
+  it("names the heartbeat's field, and each field every request carries, as the probe sends them", () => {
+    const rows: Array<Array<string>> = tableRows(sends);
+    const alive: string = readSource(PROBE_ALIVE_JOB);
+
+    expect(
+      rows.map((row: Array<string>): string => {
+        return row[0] as string;
+      }),
+    ).toEqual([
+      "`probeVersion`",
+      "`probeCapabilities`",
+      `\`${PROBE_INTERFACE_ADDRESSES_FIELD}\``,
+    ]);
+    expect(PROBE_INTERFACE_ADDRESSES_FIELD).toBe("probeInterfaceAddresses");
+    expect(alive).toContain("[PROBE_INTERFACE_ADDRESSES_FIELD]:");
+    expect(alive).toMatch(/schedule: EVERY_MINUTE/);
+    expect(rowFor(rows, "`probeInterfaceAddresses`")[1]).toBe("Once a minute");
+    expect(rowFor(rows, "`probeVersion`")[1]).toBe("With every request");
+    expect(rowFor(rows, "`probeCapabilities`")[1]).toBe("With every request");
+  });
+
+  it("says why each is sent, and that the addresses are what the probe says of itself", () => {
+    expect(sends).toContain(
+      "[Security Events](/docs/telemetry/security-events) knows the probe's own polling, discovery sweeps and monitor checks in your network flows by them, and the blocklist never blocks them. Loopback, link-local and multicast addresses are left out.",
+    );
+    expect(sends).toContain(
+      "So Security Events never sets traffic aside for its address alone: each host and port it reached must also be one the probe is set to reach, and anything beyond that is reported, naming the probe.",
+    );
+  });
+
+  it("names the two addresses as the probe's page draws them, under Probe Status", () => {
+    const view: string = readSource(PROBE_VIEW_PAGE);
+
+    expect(PROBE_ADDRESSES_COPY.checkInTitle).toBe("Check-In Address");
+    expect(PROBE_ADDRESSES_COPY.interfacesTitle).toBe("Interface Addresses");
+    expect(view).toContain("title: PROBE_ADDRESSES_COPY.checkInTitle,");
+    expect(view).toContain("title: PROBE_ADDRESSES_COPY.interfacesTitle,");
+    expect(view).toContain('name="Probe Status"');
+    expect(sends).toContain(
+      "The probe's page shows both under **Probe Status**, as **Check-In Address** and **Interface Addresses**, to whoever can read the probe, and neither for a probe that has not checked in yet.",
+    );
+  });
+});
+
+/*
+ * #9977: a probe's owners are told once when it falls a major release
+ * behind OneUptime - or the Project Owners, when it has none - with the
+ * switch that says how, as Notification Settings draws it.
+ */
+describe("the Custom Probes page: a probe a major release behind", () => {
+  const page: string = englishPage(CUSTOM_PROBE);
+  const update: string = section(page, "## Update a probe");
+
+  it("says who is told, how often, and where each person chooses how", () => {
+    const job: string = readSource(NOTIFY_MAJOR_RELEASE_JOB);
+    const settings: string = readSource(NOTIFICATION_SETTINGS_PAGE);
+
+    expect(update).toContain(
+      "When a probe falls a major release or more behind OneUptime, its owners are told once, with what it misses and a link to this section; a probe with no owners tells the Project Owners.",
+    );
+    expect(update).toContain(
+      "Each person chooses how they hear of it with **Probe a major release behind**, under **User Settings → Notification Settings**: it starts on by email.",
+    );
+    expect(job).toContain("schedule: EVERY_DAY");
+    expect(job).toContain("OwnerNotificationDeliveries.planForOwnersOf({");
+    expect(settings).toMatch(
+      /SEND_PROBE_MAJOR_RELEASE_BEHIND_OWNER_NOTIFICATION\]:\s*\{\s*label: "Probe a major release behind",/,
+    );
+  });
+
+  it("is where the links it sends lead", () => {
+    expect(UPDATE_A_PROBE_DOCS_PATH).toBe(`/${CUSTOM_PROBE}#update-a-probe`);
+    expect(page).toContain("\n## Update a probe\n");
   });
 });

@@ -22,7 +22,12 @@ import { usePrivateRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope"
 import useTranslateValue from "Common/UI/Utils/Translation";
 import User from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  composedValue,
+  formatList,
+  translationKey,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 import React, {
   ReactElement,
   useEffect,
@@ -32,6 +37,7 @@ import React, {
 } from "react";
 import { EventNoteKind } from "./EventNoteKind";
 import {
+  NoteActionFailedCopy,
   NotesCopy,
   applyTemplateToDraft,
   canWriteNoteColumn,
@@ -52,6 +58,22 @@ import {
   PRIVATE_EVENT_PRIVATE_NOTE_ACTION,
   getPrivateEventPublicNoteRefusal,
 } from "./PrivateEventNotesCopy";
+import usePublicNoteApproval, {
+  UsePublicNoteApprovalResult,
+} from "./PublicNoteApproval/usePublicNoteApproval";
+import {
+  PublicNoteApprovalCopy,
+  getApproverNames,
+} from "./PublicNoteApproval/PublicNoteApprovalUtil";
+import {
+  getCreateNotifyDescriptions,
+  getPublicNotesCopyForReach,
+  NotifyDescriptions,
+} from "./PublicNoteReachCopy";
+import usePublicNoteReach, {
+  PublicNoteReachRequest,
+  PublicNoteReachState,
+} from "./usePublicNoteReach";
 
 /*
  * Where the composer is drawn.
@@ -73,6 +95,12 @@ export type EventNoteComposerPresentation =
       type: "dialog";
       title: string;
       onClose: () => void;
+      /*
+       * Optional control drawn at the top of the dialog above the composer
+       * (e.g. Public Status Update / Private Note switcher in the 3am hero
+       * Post Update action).
+       */
+      headerElement?: ReactElement | undefined;
     };
 
 export interface ComponentProps<TNote extends BaseModel> {
@@ -89,6 +117,13 @@ export interface ComponentProps<TNote extends BaseModel> {
    * it and refreshes its feed.
    */
   onPosted: () => Promise<void> | void;
+  /*
+   * Whether a status page shows the event, and whether a note notifies
+   * anyone, as the Notes page has asked it already for its notes
+   * (usePublicNoteReach). Left out - the feed's dialog - the composer asks
+   * itself, through the kind's statusPageReach.
+   */
+  statusPageReach?: PublicNoteReachState | undefined;
 }
 
 export interface NoteCreateGate {
@@ -192,16 +227,12 @@ function EventNoteComposer<TNote extends BaseModel>(
   const presentation: EventNoteComposerPresentation = props.presentation;
   const isDialog: boolean = presentation.type === "dialog";
 
-  const copy: NotesCopy = getNotesCopy(
-    kind.visibility,
-    kind.eventNoun,
-    translator,
-  );
   const model: TNote = useMemo(() => {
     return new kind.modelType();
   }, [kind.modelType]);
 
   const isPublic: boolean = kind.visibility === "public";
+
   /*
    * What the viewer holds, blocks included - on a private record's page,
    * what they hold on the record: its notes are posted only by a team of
@@ -209,6 +240,83 @@ function EventNoteComposer<TNote extends BaseModel>(
    */
   const privateRecordOptions: PermissionGateOptions | undefined =
     usePrivateRecordGateOptions(model);
+
+  const createGate: PermissionGateResult = PermissionGate.check(
+    model,
+    ModelAction.Create,
+    privateRecordOptions,
+  );
+
+  /*
+   * Whether a status page shows the event, and whether a note posted now
+   * notifies anyone - asked here only when the page has not asked it for
+   * the composer (the feed's dialog), and only where a public note can be
+   * written: not on a private incident or episode, which takes none.
+   */
+  const ownReachRequest: PublicNoteReachRequest | null =
+    !props.statusPageReach &&
+    isPublic &&
+    kind.statusPageReach &&
+    !kind.isPrivateEvent &&
+    createGate.isAllowed
+      ? {
+          apiPath: kind.statusPageReach.apiPath,
+          eventId: kind.parentId,
+        }
+      : null;
+  const ownReach: PublicNoteReachState = usePublicNoteReach(ownReachRequest);
+  const reach: PublicNoteReachState = props.statusPageReach || ownReach;
+
+  /*
+   * "Public" says where the note shows only once that is known, and never
+   * that a status page shows it when none does (PublicNoteReachCopy).
+   */
+  const visibilityCopy: NotesCopy = getNotesCopy(
+    kind.visibility,
+    kind.eventNoun,
+    translator,
+  );
+  const copy: NotesCopy = isPublic
+    ? getPublicNotesCopyForReach({
+        copy: visibilityCopy,
+        eventNoun: kind.eventNoun,
+        reach: reach.reach,
+        translator: translator,
+      })
+    : visibilityCopy;
+
+  /*
+   * When the project asks for this kind of note to be approved, the
+   * composer says so before it is sent - and who approves - and sends it
+   * for approval rather than posting it (PublicNoteApproval).
+   */
+  const approval: UsePublicNoteApprovalResult = usePublicNoteApproval({
+    apiPath: isPublic ? kind.approval?.apiPath : undefined,
+    notes: [],
+  });
+  const isApprovalRequired: boolean = Boolean(approval.policy?.isRequired);
+  const firstStepApprovers: Array<string> = getApproverNames(
+    approval.policy?.steps[0],
+  );
+  const submitLabel: string = isApprovalRequired
+    ? PublicNoteApprovalCopy.composerSubmit
+    : copy.submitLabel;
+  const approvalNotice: ReactElement | undefined = isApprovalRequired ? (
+    <p data-testid="note-composer-approval-notice">
+      {tx(PublicNoteApprovalCopy.composerNotice)}
+      {firstStepApprovers.length > 0
+        ? ` ${translator.translateTemplate(
+            PublicNoteApprovalCopy.composerNoticeApprovers,
+            {
+              approvers: composedValue((sentence: Translator): string => {
+                return formatList(firstStepApprovers, sentence);
+              }),
+            },
+          )}`
+        : ""}
+    </p>
+  ) : undefined;
+
   const heldPermissions: HeldPermissions =
     PermissionGate.getHeldPermissions(privateRecordOptions);
   const isMasterAdmin: boolean = User.isMasterAdmin();
@@ -225,12 +333,6 @@ function EventNoteComposer<TNote extends BaseModel>(
       })
     );
   };
-
-  const createGate: PermissionGateResult = PermissionGate.check(
-    model,
-    ModelAction.Create,
-    privateRecordOptions,
-  );
 
   /*
    * Whether the reader may write the event's private notes instead, where
@@ -471,20 +573,24 @@ function EventNoteComposer<TNote extends BaseModel>(
   };
 
   /*
-   * English keys, looked up where NoteComposer shows them; translationKey()
-   * is what lets the extractor find them in an object like this one.
+   * What posting does, ticked and unticked, as it is true for this event:
+   * whether a status page shows it and one that does notifies, or why not
+   * (PublicNoteReachCopy) - nothing promised while that is not known. English
+   * keys, looked up where NoteComposer shows them; translationKey() is what
+   * lets the extractor find the title in an object like this one.
    */
+  const notifyDescriptions: NotifyDescriptions = getCreateNotifyDescriptions({
+    eventNoun: kind.eventNoun,
+    reach: reach.reach,
+    isNotifyingByDefault: isNotifyingByDefault,
+    quietDescription: kind.subscriberNotifications?.quietDescription || "",
+  });
+
   const createNotifyOption: NotifyOption | undefined = isNotifyControlShown
     ? {
         title: translationKey("Notify status page subscribers"),
-        checkedDescription: translationKey(
-          "Subscribers will be notified about this update as soon as you post it.",
-        ),
-        uncheckedDescription: isNotifyingByDefault
-          ? translationKey(
-              "The update will appear on your status page without notifying subscribers.",
-            )
-          : kind.subscriberNotifications!.quietDescription,
+        checkedDescription: notifyDescriptions.checked,
+        uncheckedDescription: notifyDescriptions.unchecked,
       }
     : undefined;
 
@@ -590,8 +696,15 @@ function EventNoteComposer<TNote extends BaseModel>(
         isPostedAtEditable={isCreatePostedAtEditable}
         isSubmitting={isPosting}
         error={postError}
+        errorWhatFailed={
+          isApprovalRequired
+            ? PublicNoteApprovalCopy.sendFailed
+            : NoteActionFailedCopy.post
+        }
         isAutoFocused={true}
         leadingActions={composerActions}
+        submitLabel={isApprovalRequired ? submitLabel : undefined}
+        notice={approvalNotice}
         dataTestId="note-composer"
         onSubmit={() => {
           void postNote();
@@ -615,28 +728,51 @@ function EventNoteComposer<TNote extends BaseModel>(
     }
 
     if (!isOpen) {
+      /*
+       * The row is laid out by its own width, not the window's. Beside a
+       * record's side menu a 768 px window leaves it some 420 px, where the
+       * prompt sat beside Templates and Draft with AI cut down to its first
+       * word ("Write a…", "Eine …"). Narrower than 36rem the actions go under
+       * the prompt, and they wrap rather than squeeze: side by side on a
+       * German phone, Draft with AI broke its label in two and ran out of its
+       * button. The Private or Public chip joins them on a wide screen, where
+       * the row has room for it and the whole prompt beside it.
+       */
       return (
-        <div
-          className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white p-2 shadow-sm sm:flex-row sm:items-center"
-          data-testid="note-composer-prompt"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setIsOpen(true);
-            }}
-            className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        <div className="[container-type:inline-size]">
+          <div
+            className="flex flex-col gap-2 rounded-xl border border-gray-200 bg-white p-2 shadow-sm [@container(min-width:36rem)]:flex-row [@container(min-width:36rem)]:items-center"
+            data-testid="note-composer-prompt"
           >
-            <NoteAvatar userId={safeUserId()} name={safeUserName()} size="sm" />
-            <span className="truncate text-sm text-gray-500">
-              {tx(copy.composerPrompt)}
-            </span>
-          </button>
-          <div className="flex items-center gap-1 pl-10 sm:pl-0">
-            <span className="mr-1 max-xl:hidden xl:inline-flex">
-              <AudienceBadge visibility={kind.visibility} copy={copy} />
-            </span>
-            {composerActions}
+            <button
+              type="button"
+              onClick={() => {
+                setIsOpen(true);
+              }}
+              className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-1.5 text-left transition hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              <NoteAvatar
+                userId={safeUserId()}
+                name={safeUserName()}
+                size="sm"
+              />
+              <span className="truncate text-sm text-gray-500">
+                {tx(copy.composerPrompt)}
+              </span>
+            </button>
+            <div
+              className="flex flex-wrap items-center gap-1 ps-10 [@container(min-width:36rem)]:ps-0"
+              data-testid="note-composer-prompt-actions"
+            >
+              <span className="me-1 max-xl:hidden xl:inline-flex">
+                <AudienceBadge
+                  visibility={kind.visibility}
+                  copy={copy}
+                  isCompact={true}
+                />
+              </span>
+              {composerActions}
+            </div>
           </div>
         </div>
       );
@@ -645,8 +781,12 @@ function EventNoteComposer<TNote extends BaseModel>(
     return getNoteComposer();
   };
 
-  const getDialog: (title: string) => ReactElement = (
+  const getDialog: (
     title: string,
+    headerElement?: ReactElement | undefined,
+  ) => ReactElement = (
+    title: string,
+    headerElement?: ReactElement | undefined,
   ): ReactElement => {
     const canPost: boolean = createGate.isAllowed && !privateEventReason;
 
@@ -662,12 +802,13 @@ function EventNoteComposer<TNote extends BaseModel>(
               }
             : undefined
         }
-        submitButtonText={canPost ? copy.submitLabel : undefined}
+        submitButtonText={canPost ? submitLabel : undefined}
         closeButtonText={canPost ? undefined : "Close"}
         isLoading={isPosting}
         disableSubmitButton={isNoteBlank(draft.note)}
       >
         <div ref={dialogBodyRef} data-testid="note-composer-dialog">
+          {headerElement}
           {canPost
             ? getNoteComposer()
             : privateEventReason
@@ -687,12 +828,13 @@ function EventNoteComposer<TNote extends BaseModel>(
   return (
     <>
       {presentation.type === "dialog"
-        ? getDialog(presentation.title)
+        ? getDialog(presentation.title, presentation.headerElement)
         : getComposer()}
 
       {isDiscardConfirmOpen && (
         <ConfirmModal
           title={tx("Discard this draft?")}
+          isTitleTranslated={true}
           description={tx("The note you started writing will be lost.")}
           submitButtonText={tx("Discard draft")}
           submitButtonType={ButtonStyleType.DANGER}

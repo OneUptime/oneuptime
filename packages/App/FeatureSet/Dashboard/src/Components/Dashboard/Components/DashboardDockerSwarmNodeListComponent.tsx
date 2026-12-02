@@ -1,8 +1,10 @@
 import React, { FunctionComponent, ReactElement } from "react";
+import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import DashboardDockerSwarmNodeListComponent from "Common/Types/Dashboard/DashboardComponents/DashboardDockerSwarmNodeListComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import DashboardModelResourceListBase from "../../Infrastructure/DashboardModelResourceListBase";
@@ -22,6 +24,10 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { getUnnamedText } from "./DashboardWidgetFallbackWords";
+import TableEmptyValue, {
+  getValueOrQuietDash,
+} from "Common/UI/Components/Table/TableEmptyValue";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDockerSwarmNodeListComponent;
@@ -61,7 +67,7 @@ const BASE_SELECT: Select<DockerSwarmResource> = {
 function formatPercent(value: number | undefined): string {
   const numeric: number = Number(value);
   if (value === undefined || value === null || Number.isNaN(numeric)) {
-    return "—";
+    return EMPTY_VALUE_MARK;
   }
   return `${numeric.toFixed(1)}%`;
 }
@@ -96,7 +102,7 @@ function getNodeRoute(r: DockerSwarmResource): Route | undefined {
 }
 
 function getNodeDisplayName(r: DockerSwarmResource): string {
-  return (r.name as string) || (r.externalId as string) || "Unnamed";
+  return (r.name as string) || (r.externalId as string) || getUnnamedText();
 }
 
 function getNodeStatus(r: DockerSwarmResource): {
@@ -139,7 +145,7 @@ function renderNodeRow(r: DockerSwarmResource): ReactElement {
   const name: string = getNodeDisplayName(r);
   const status: { text: string; dot: string; textColor: string } =
     getNodeStatus(r);
-  const clusterName: string = (r.dockerSwarmCluster?.name as string) || "—";
+  const clusterName: string | undefined = r.dockerSwarmCluster?.name as string;
   const route: Route | undefined = getNodeRoute(r);
 
   let detailLink: ReactElement = <span>{name}</span>;
@@ -159,9 +165,14 @@ function renderNodeRow(r: DockerSwarmResource): ReactElement {
       key={id}
       className="hover:bg-gray-50/50 transition-colors duration-100 group"
     >
-      <td className="px-3 py-2 text-xs text-gray-700 truncate">{detailLink}</td>
+      <ResourceListNameCell
+        name={name}
+        className="px-3 py-2 text-xs text-gray-700 truncate"
+      >
+        {detailLink}
+      </ResourceListNameCell>
       <td className="px-3 py-2 text-xs text-gray-500 capitalize">
-        {(r.role as string) || "—"}
+        {(r.role as string) || <TableEmptyValue isSmall={true} />}
       </td>
       <td className="px-3 py-2">
         <span
@@ -176,14 +187,21 @@ function renderNodeRow(r: DockerSwarmResource): ReactElement {
         </span>
       </td>
       <td className="px-3 py-2 text-xs text-gray-500">
-        {formatPercent(r.latestCpuPercent as number | undefined)}
+        {getValueOrQuietDash(
+          formatPercent(r.latestCpuPercent as number | undefined),
+          { isSmall: true },
+        )}
       </td>
       <td className="px-3 py-2 text-xs text-gray-500">
-        {formatPercent(r.latestMemoryPercent as number | undefined)}
+        {getValueOrQuietDash(
+          formatPercent(r.latestMemoryPercent as number | undefined),
+          { isSmall: true },
+        )}
       </td>
-      <td className="px-3 py-2 text-xs text-gray-500 truncate">
-        {clusterName}
-      </td>
+      <ResourceListNameCell
+        name={clusterName}
+        className="px-3 py-2 text-xs text-gray-500 truncate"
+      />
     </tr>
   );
 }
@@ -193,7 +211,7 @@ function buildNodeTile(r: DockerSwarmResource): HoneycombTile {
   const name: string = getNodeDisplayName(r);
   const status: { text: string; dot: string; textColor: string } =
     getNodeStatus(r);
-  const clusterName: string = (r.dockerSwarmCluster?.name as string) || "—";
+  const clusterName: string | undefined = r.dockerSwarmCluster?.name as string;
 
   return {
     id: id || name,
@@ -203,7 +221,7 @@ function buildNodeTile(r: DockerSwarmResource): HoneycombTile {
     tooltip: {
       title: name,
       details: [
-        { label: "Role", value: (r.role as string) || "—" },
+        { label: "Role", value: r.role as string },
         { label: "Cluster", value: clusterName },
         {
           label: "CPU",
@@ -253,7 +271,10 @@ const DashboardDockerSwarmNodeListComponentElement: FunctionComponent<
       componentId={props.componentId}
       publicResourceType="docker-swarm-resource"
       title={args.title}
-      pluralLabel="nodes"
+      countLabel={{
+        one: "{{count}} node",
+        other: "{{count}} nodes",
+      }}
       emptyMessage="No Docker Swarm nodes found"
       emptyIcon={IconProp.ServerStack}
       columns={COLUMNS}

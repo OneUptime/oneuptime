@@ -6,7 +6,7 @@ Alert configuration lives inside **Alerts**, not in **Project Settings**: the ru
 - [The rules a new alert passes through](#the-rules-a-new-alert-passes-through): In order, and what each one does.
 - [On-call rules](#on-call-rules): Page the right people without picking a policy each time.
 - [Reminder rules](#reminder-rules): Remind owners while an alert stays open.
-- [Settings](#settings): Note templates, custom fields, measurements, episode membership and numbering.
+- [Settings](#settings): Note templates, custom fields, measurements, episode membership, numbering and data retention.
 :::
 
 ## Where alert settings live
@@ -24,7 +24,7 @@ Open **Alerts** from the **Products** menu in the top bar. The **Rules** and **S
 | **Label Rules**     | Adds labels to matching alerts and episodes.                                                   |
 | **Reminder Rules**  | Reminds owners at an interval while an alert is open.                                          |
 
-The **Settings** section holds **Alert State** and **Alert Severity**, covered on [Alert States & Severities](/docs/alerts/states-and-severities), then **Note Templates**, **Custom Fields**, **Measurements**, **Episode Membership** and **Numbering**, covered below.
+The **Settings** section holds **Alert State** and **Alert Severity**, covered on [Alert States & Severities](/docs/alerts/states-and-severities), then **Note Templates**, **Custom Fields**, **Measurements**, **Episode Membership**, **Numbering** and **Data Retention**, covered below.
 
 Two more sections act on alerts. **Alerts → AI → Settings** decides what OneUptime AI does on its own: **Investigate new alerts**, on for new projects, and **Fix new alerts automatically**, off until you turn it on. See [AI SRE](/docs/ai/ai-sre). **Alerts → Workspace** holds the Slack and Microsoft Teams rules that post alerts and episodes to channels, and its **Summary** tab. See [Slack](/docs/workspace-connections/slack).
 
@@ -58,7 +58,7 @@ The rules differ in how several matches resolve:
 - **Grouping Rules**, **Incident Rules** and **Reminder Rules** are checked from the top of their list down, and the first match wins. Drag a rule to change its place; a new rule goes to the end.
 - **On-Call Rules**, **Owner Rules**, **Label Rules**, **Privacy Rules** and **Runbook Rules** all act when they match. On-call policies, owners and labels that several rules add are added once.
 
-**On-Call Rules**, **Owner Rules**, **Label Rules** and **Privacy Rules** have two tabs: **Alert Rules**, for alerts, and **Episode Rules**, which act the same way on each new alert episode. A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or red **Disabled** for each rule.
+**On-Call Rules**, **Owner Rules**, **Label Rules** and **Privacy Rules** have two tabs: **Alert Rules**, for alerts, and **Episode Rules**, which act the same way on each new alert episode. A new rule starts enabled; switch **Enabled** off on its edit form to pause it, and the list shows a green **Enabled** or grey **Disabled** for each rule.
 
 Most rules act on alerts and episodes created after you save them. To apply an owner, label or privacy rule to the ones you already have, use **Run Now**: see [Run Rules on Existing Resources](/docs/configuration/run-rules-now). Reminder rules are the exception: saving one matches every open alert again.
 
@@ -84,16 +84,24 @@ Click **Create Alert On-Call Rule**. On **Match**, **All alerts**, where a new r
 
 ### Pick the policies
 
-On **On-Call Policies**, pick the **On-Call Duty Policies** the rule pages. Its **Name** follows them, such as "Page Platform on-call", until you type your own, and a **Description** waits under **More fields**. Then create the rule.
+On **On-Call Policies**, pick the **On-Call Policies** the rule pages. Its **Name** follows them, such as "Page Platform on-call", until you type your own, and a **Description** waits under **More fields**. Then create the rule.
 :::
 
-A severity pages nobody on its own: an on-call rule that matches **Alert Severities** is how "page the database team for every High alert" is set up. To see what ran for one alert, open its **On-Call Executions** page. Each person is then reached the way they set up under **User Settings → On-Call Rules**, on the **Alerts** tab; see [Escalation Rules](/docs/on-call/escalation-rules).
+A severity pages nobody on its own: an on-call rule that matches **Alert Severities** is how "page the database team for every High alert" is set up. To see what ran for one alert, open its **On-Call Executions** page. Each person is then reached the way they set up under **User Settings → How to Reach Me**, on the **Alerts** tab; see [Escalation Rules](/docs/on-call/escalation-rules).
+
+An on-call rule can also match who owns the alert. **Alert Owner** with **Is any of** holds when one of the people and teams you pick is among the alert's owners, and with **Is none of** when none of them is. Only the people and teams added as owners count: being a member of an owning team does not. Owners are often added after an alert is created, by hand, by a workflow or from Slack. When an owner is added to or removed from an alert that is not resolved, the rules with an **Alert Owner** condition are checked again: a rule the alert now matches pages its policies, once, and the alert's feed says why. **When this goes down** matches these rules on the owners an alert a monitor opens will have: the people and teams its criteria names, the owners of the network device it watches, and whom owner rules add.
 
 A rule pages as soon as an alert matches it. To make it wait for working hours instead, answer **When should this rule page?** under **More fields** with **Only during working hours**. The **Working Hours** start as Monday to Friday, 09:00 to 17:00, in your own time zone: pick other days, another **Start Time** or **End Time**, or another **Timezone**, and a sentence under the choice says what will happen. In the list, the rule shows its hours under its name. An alert that matches outside those hours gets a run that waits and pages nobody; when the hours begin, the policy pages its first escalation rule and escalates as usual. If the alert is acknowledged or resolved first, nobody is paged. If the alert changes while it waits and now matches a rule that pages right away, for example when its severity is raised, the run starts paging at once, and the alert's feed says why. Two rules that page the same policy page it as soon as either one lets it, so a rule for your top severities that pages right away, beside a rule for the rest that waits for working hours, keeps the nights quiet.
 
+Working hours written through the API, Terraform or the MCP server are on the days they name: each weekly window's `startTime` and `endTime` must fall on its `startDay` and `endDay` in the rule's `workingHoursTimezone`, or the write is refused with a `400` that names the window and gives a time on the named day to send. A day left out is filled in from its time, and a new `workingHoursTimezone` written without the hours keeps them on its clock, as the form does. Upgrading OneUptime moved each stored window whose times fell on another day than it named, and on that day in no time zone, onto the day it names at the same time of day, and said so on the feed of each on-call policy the rule pages. A window a time zone could explain was left as it pages: the rule shows **Working hours to check** under its name, and its form says what the window was saved as. Pick the days you mean, then save the rule.
+
+A rule pages its policies' people to respond: acknowledging the page acknowledges the alert. To keep a team informed while another one responds, answer **Page the people of these policies as** under **More fields** with **Observers**. Their page says they are observers, and acknowledging it only says they have seen it: the alert is not acknowledged and nobody else's page stops. Their page goes on until one of them answers it or the alert is resolved, and in the list, the rule says under its name that it pages as observers. A policy that one matching rule pages as responders and another as observers pages responders.
+
+A rule can belong to teams. **Owning Teams**, under **More fields**, keeps it to the teams you pick: only their members and Project Admins can edit or delete it, and everyone else who can see rules sees it read-only. A rule no team owns can be changed by everyone who can edit on-call rules, and episode rules can belong to teams too. See [Rules owned by teams](/docs/permissions/index#rules-owned-by-teams).
+
 ## Incident rules
 
-**Alerts → Rules → Incident Rules** turns alerts into incidents on their own. The first rule that matches a new alert, from the top of the list down, declares an incident from it, as **Declare Incident** on the alert's page would, and links the alert to it.
+**Alerts → Rules → Incident Rules** turns alerts into incidents on their own. The first rule that matches a new alert, from the top of the list down, declares an incident from it, as **Declare Incident** on the alert's page would, and links the alert to it. The incident starts with the alert's owners as its owners, who are told of it once, by its **Incident Created** notification.
 
 :::steps
 ### Pick the alerts
@@ -119,7 +127,7 @@ The incident takes the alert's title, description, monitor, affected resources a
 
 ## Privacy and runbook rules
 
-**Privacy Rules** make new alerts that match private, before anything else runs: only their owners and the project's admins and owners can see them. A rule has two steps: **Match**, the alerts it makes private, then **Name**, filled in as "Make alerts private". See [Private alerts](/docs/alerts/index#private-alerts).
+**Privacy Rules** make new alerts that match private, before anything else runs: only their owners, Project Admins and Project Owners can see them. A rule has two steps: **Match**, the alerts it makes private, then **Name**, filled in as "Make alerts private". See [Private alerts](/docs/alerts/index#private-alerts).
 
 **Runbook Rules** start a runbook when a new alert matches, unless the alert was created resolved. See [Runbook Rules](/docs/runbooks/rules).
 
@@ -164,6 +172,10 @@ Owners get each reminder as **Alert reminder**, which is on by email by default.
 **Alerts → Settings → Numbering** sets the text in front of alert and episode numbers: `ALT-` and `AE-` in a new project, or `#` with none. **Update** opens **Alert Number Prefix** and **Alert Episode Number Prefix**, with a preview as you type. Only alerts and episodes created afterwards get the new prefix. The rules for a prefix are on [Number prefixes](/docs/incidents/settings#number-prefixes).
 
 The **Next Number** card under it sets the number the next alert and the next episode get, to carry on from another tool's numbers: **Update** opens **Next Alert Number** and **Next Alert Episode Number**, each higher than the highest used so far. See [Next numbers](/docs/incidents/settings#next-numbers).
+
+### Data retention
+
+**Alerts → Settings → Data Retention** deletes alerts once they have been resolved for long enough, as [Data retention](/docs/incidents/settings#data-retention) does for incidents. Its **Resolved Alerts** card asks **Delete after**, **Never** until you pick a length, and asks before deleting more, with **Delete old alerts**, saying how many alerts that deletes now. An alert goes with its timeline, notes and the files attached to them, unless something else still uses a file. An alert stays while it is not resolved, while it is in an episode that is still open or was resolved more recently, and as long as an incident it is linked to stays. Only Project Owners and Project Admins can change it; over the API it is the project's `alertRetentionInDays`. On a self-hosted server, a master admin can hold every project to a limit and choose where new projects start: see [A limit for the whole server](/docs/incidents/settings#a-limit-for-the-whole-server).
 
 > [!NOTE]
 > On OneUptime Cloud, note templates and custom fields take the **Growth** plan or above.

@@ -1,4 +1,7 @@
 import UserMiddleware from "../Middleware/UserAuthorization";
+import AutoRemediationRoundRateLimit, {
+  AutoRemediationRoundRateLimitBucket,
+} from "../Middleware/AutoRemediationRoundRateLimit";
 import CommonAPI from "./CommonAPI";
 import Express, {
   ExpressRequest,
@@ -9,6 +12,7 @@ import Express, {
 import Response from "../Utils/Response";
 import AIRunService from "../Services/AIRunService";
 import QueryHelper from "../Types/Database/QueryHelper";
+import AIRunOutputReadFilter from "../Utils/AI/AIRunOutputReadFilter";
 import CallerPermission from "../Utils/Permission/CallerPermission";
 import CodeTaskAccess, {
   CODE_TASK_ASK_REFUSED_MESSAGE,
@@ -28,8 +32,16 @@ import CodeHostAccess, {
 } from "../Utils/CodeRepository/CodeHost/CodeHostAccess";
 import { CodeHostBranch } from "../Utils/CodeRepository/CodeHost/CodeHostTypes";
 import CodeTaskPresenter from "../Utils/AI/CodeTask/CodeTaskPresenter";
+import CodeTaskRepositoryList, {
+  CodeRepositoryListPage,
+  CodeRepositoryListRequest,
+  CodeRepositoryListScope,
+} from "../Utils/AI/CodeTask/CodeTaskRepositoryList";
 import CodeTaskRuns from "../Utils/AI/CodeTask/CodeTaskRuns";
 import CodeTaskStats from "../Utils/AI/CodeTask/CodeTaskStats";
+import CodeTaskListQuery, {
+  CodeTaskListScopeFacts,
+} from "../Utils/AI/CodeTask/CodeTaskListQuery";
 import SourceLocator, {
   MAX_FRAMES_LOCATED,
   SourceFrame,
@@ -38,6 +50,8 @@ import SourceLocator, {
 import CodeTaskThread, {
   CODE_TASK_TURN_SELECT,
 } from "../Utils/AI/CodeTask/CodeTaskThread";
+import CodeTaskFixRetry from "../Utils/AI/CodeTask/CodeTaskFixRetry";
+import CodeTaskTryAgain from "../Utils/AI/CodeTask/CodeTaskTryAgain";
 import logger from "../Utils/Logger";
 import AIRun from "../../Models/DatabaseModels/AIRun";
 import CodeRepository from "../../Models/DatabaseModels/CodeRepository";
@@ -66,15 +80,26 @@ import CodeRepositoryService from "../Services/CodeRepositoryService";
 import {
   CODE_TASK_LIMITS,
   CodeRepositoryBranchesJSON,
+  CodeRepositoryListGroup,
+  CodeRepositoryListOrder,
   CodeRepositoryTaskStatsJSON,
   CodeTaskBlocker,
   CodeTaskBranchName,
   CodeTaskContextInput,
   CodeTaskContextInputUtil,
   CodeTaskContextItem,
+  CodeTaskConversationJSON,
+  CodeTaskEarlierTurnsJSON,
+  CodeTaskListCountsJSON,
+  CodeTaskListFilter,
   CodeTaskListKind,
   CodeTaskRepositoryConnectionJSON,
+  CodeTaskRowRepositoryJSON,
+  MAX_CODE_REPOSITORIES_PER_PAGE,
+  MAX_CODE_TASKS_PER_REQUEST,
+  MAX_EARLIER_TURNS_PER_READ,
   CodeTaskRepositoryJSON,
+  CodeTaskState,
   CodeTaskSummaryJSON,
   CodeTaskTurnJSON,
   CodeTaskTurnProgressJSON,
@@ -89,12 +114,23 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import PositiveNumber from "../../Types/PositiveNumber";
 import { CodeHost } from "../../Types/CodeRepository/CodeHost";
+import { readCodeRepositorySearch } from "../../Types/CodeRepository/CodeRepositorySearch";
+import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
+import ProductKey from "../../Types/Product/ProductKey";
 
 /*
  * CODE: the project's repositories, their tasks, and asking OneUptime AI to
  * work in them - the API behind the Dashboard's Code pages.
  *
- *   POST /code-task/repositories          the repositories, at a glance
+ *   POST /code-task/repositories          a page of the repositories, at a
+ *                                         glance: searched, in one of the
+ *                                         two lists or both, by name or by
+ *                                         activity - over every repository
+ *                                         the caller may read (#10764), or
+ *                                         only those a Fix with AI picker
+ *                                         offers (#10921)
+ *   POST /code-task/repositories-by-id    some repositories, at a glance,
+ *                                         read by their ids
  *   POST /code-task/repository/:id        one repository, and whether AI can
  *                                         work in it for the caller
  *   POST /code-task/list                  a repository's tasks, newest first
@@ -102,13 +138,29 @@ import { CodeHost } from "../../Types/CodeRepository/CodeHost";
  *                                         or every task the caller may read)
  *   POST /code-task/branches/:id          a repository's branches, for the
  *                                         branch a task starts from
- *   POST /code-task/get/:taskId           a task's conversation
+ *   POST /code-task/get/:taskId           a task's conversation: its first
+ *                                         turn and its newest, and how many
+ *                                         between them are not shown - and
+ *                                         a turn not shown a link names
+ *   POST /code-task/turns/:taskId         the turns not shown, a page at a
+ *                                         time: those just before a turn
+ *                                         the page shows (Show earlier
+ *                                         turns)
  *   POST /code-task/progress/:taskId      how a turn AI is working on stands,
  *                                         and the steps it took since the
  *                                         page last read it
  *   POST /code-task/create                ask AI something in a repository
  *   POST /code-task/reply/:taskId         reply in a task: its next turn
- *   POST /code-task/retry/:taskId         ask a failed turn again
+ *   POST /code-task/retry/:taskId         ask a failed turn again - a
+ *                                         request, or a fix OneUptime
+ *                                         started - or start a turn waiting
+ *                                         to be tried again by itself now
+ *   POST /code-task/retry-many            ask the failed turns of several
+ *                                         tasks again, each as its own page
+ *                                         would (both limited per person,
+ *                                         with every Try again)
+ *   POST /code-task/summaries             several tasks at a glance, by id
+ *                                         (an insight's fix task)
  *   POST /code-task/stop/:taskId          stop the turn in progress
  *   POST /code-task/review-again/:taskId  review a pull request against
  *                                         production again, now
@@ -123,17 +175,21 @@ import { CodeHost } from "../../Types/CodeRepository/CodeHost";
  * the project of the request. Who may read and who may ask is the
  * repository's to decide (CodeTaskAccess); whether AI may work at all -
  * the plan, the project's AI switch, credits, limits, a Runner - is
- * CodeTaskGate's, asked again by every route that starts work.
+ * CodeTaskGate's, asked again by every route that starts work. A task about
+ * a private incident or alert - the fix pull request of its investigation,
+ * a Code task asked from one of its fixes - is besides read only by those
+ * who see that record, in every list, count, search and page here
+ * (AIRunOutputReadFilter, #9165).
  */
 
 export const CODE_TASK_STOP_REFUSED_MESSAGE: string =
-  "Stopping AI takes permission to edit this task's repository - ask a project admin for it.";
+  "Stopping AI takes permission to edit this task's repository - ask a Project Admin for it.";
 
 export const CODE_TASK_REVIEW_AGAIN_REFUSED_MESSAGE: string =
-  "Reviewing a pull request again takes permission to edit its repository - ask a project admin for it.";
+  "Reviewing a pull request again takes permission to edit its repository - ask a Project Admin for it.";
 
 export const CODE_TASK_REVIEW_PULL_REQUEST_REFUSED_MESSAGE: string =
-  "Asking for a production review takes permission to edit the repository - ask a project admin for it.";
+  "Asking for a production review takes permission to edit the repository - ask a Project Admin for it.";
 
 export const CODE_TASK_NOT_A_PRODUCTION_REVIEW_MESSAGE: string =
   "Only a pull request's production review can be reviewed again.";
@@ -158,6 +214,13 @@ export const CODE_TASK_BRANCHES_NOT_READ_MESSAGE: string =
 const DEFAULT_PAGE_SIZE: number = 20;
 const MAX_PAGE_SIZE: number = 50;
 
+// What a route of Code's pages answers, for the caller in the project.
+type CodeTaskRouteHandler = (
+  req: ExpressRequest,
+  props: DatabaseCommonInteractionProps,
+  projectId: ObjectID,
+) => Promise<JSONObject>;
+
 export default class CodeTaskAPI {
   public router!: ExpressRouter;
 
@@ -170,23 +233,36 @@ export default class CodeTaskAPI {
     return this.router;
   }
 
+  /*
+   * A route that reads (read), or one that sets OneUptime AI to work in a
+   * repository or stops it (change): a change is refused while the server
+   * has Code switched off (#9489), and a read is not.
+   */
   private initRoutes(): void {
-    this.route("/code-task/repositories", this.listRepositories);
-    this.route("/code-task/repository/:repositoryId", this.getRepository);
-    this.route("/code-task/list", this.listTasks);
-    this.route("/code-task/branches/:repositoryId", this.listBranches);
-    this.route("/code-task/get/:taskId", this.getTask);
-    this.route("/code-task/progress/:taskId", this.getTurnProgress);
-    this.route("/code-task/create", this.createTask);
-    this.route("/code-task/reply/:taskId", this.replyToTask);
-    this.route("/code-task/retry/:taskId", this.retryTask);
-    this.route("/code-task/stop/:taskId", this.stopTask);
-    this.route("/code-task/review-again/:taskId", this.reviewAgain);
-    this.route(
+    this.read("/code-task/repositories", this.listRepositories);
+    this.read("/code-task/repositories-by-id", this.getRepositoriesById);
+    this.read("/code-task/repository/:repositoryId", this.getRepository);
+    this.read("/code-task/list", this.listTasks);
+    this.read("/code-task/branches/:repositoryId", this.listBranches);
+    this.read("/code-task/get/:taskId", this.getTask);
+    this.read("/code-task/turns/:taskId", this.getEarlierTurns);
+    this.read("/code-task/progress/:taskId", this.getTurnProgress);
+    this.change("/code-task/create", this.createTask);
+    this.change("/code-task/reply/:taskId", this.replyToTask);
+    this.change("/code-task/retry/:taskId", this.retryTask, {
+      isTryAgain: true,
+    });
+    this.change("/code-task/retry-many", this.retryTasks, {
+      isTryAgain: true,
+    });
+    this.read("/code-task/summaries", this.summarizeTasks);
+    this.change("/code-task/stop/:taskId", this.stopTask);
+    this.change("/code-task/review-again/:taskId", this.reviewAgain);
+    this.change(
       "/code-task/review-pull-request/:repositoryId",
       this.reviewPullRequest,
     );
-    this.route("/code-task/source-links", this.getSourceLinks);
+    this.read("/code-task/source-links", this.getSourceLinks);
   }
 
   /*
@@ -206,7 +282,9 @@ export default class CodeTaskAPI {
     const rawFrames: unknown = body["frames"];
 
     if (!Array.isArray(rawFrames)) {
-      throw new BadDataException("frames must be a list.");
+      throw new BadDataException(
+        "Send the frames to find as a list, each with its file name and line number.",
+      );
     }
 
     const frames: Array<SourceFrame> = [];
@@ -248,93 +326,280 @@ export default class CodeTaskAPI {
     };
   }
 
-  private route(
+  private read(path: string, handler: CodeTaskRouteHandler): void {
+    this.router.post(
+      path,
+      UserMiddleware.getUserMiddleware,
+      this.answerWith(handler),
+    );
+  }
+
+  /*
+   * `isTryAgain`: Try again and Retry selected, which set OneUptime AI to
+   * work again on what failed, count against the person's presses of every
+   * Try again, an AI fix's included (AutoRemediationRoundRateLimit: 30 in
+   * 15 minutes, #6525) - one press of Retry selected is one, however many
+   * tasks it picked. Right behind the signed-in user, so a flood is refused
+   * before anything is read.
+   */
+  private change(
     path: string,
-    handler: (
-      req: ExpressRequest,
-      props: DatabaseCommonInteractionProps,
-      projectId: ObjectID,
-    ) => Promise<JSONObject>,
+    handler: CodeTaskRouteHandler,
+    options: { isTryAgain?: boolean | undefined } = {},
   ): void {
     this.router.post(
       path,
       UserMiddleware.getUserMiddleware,
-      async (
-        req: ExpressRequest,
-        res: ExpressResponse,
-        next: NextFunction,
-      ): Promise<void> => {
-        try {
-          const props: DatabaseCommonInteractionProps =
-            await CommonAPI.getDatabaseCommonInteractionProps(req);
-
-          const projectId: ObjectID =
-            CommonAPI.assertAuthenticatedProjectMember(props);
-
-          const result: JSONObject = await handler.call(
-            this,
-            req,
-            props,
-            projectId,
-          );
-
-          Response.sendJsonObjectResponse(req, res, result);
-        } catch (err) {
-          next(err);
-        }
-      },
+      ...(options.isTryAgain
+        ? [
+            AutoRemediationRoundRateLimit.getMiddleware(
+              AutoRemediationRoundRateLimitBucket.TryAgain,
+            ),
+          ]
+        : []),
+      ServerProductRoutes.refuseWhileOff(ProductKey.Code),
+      this.answerWith(handler),
     );
   }
 
-  // Code's first page: every repository the caller may read, at a glance.
+  // A route's handler, for a signed-in member of the project of the request.
+  private answerWith(
+    handler: CodeTaskRouteHandler,
+  ): (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ) => Promise<void> {
+    return async (
+      req: ExpressRequest,
+      res: ExpressResponse,
+      next: NextFunction,
+    ): Promise<void> => {
+      try {
+        const props: DatabaseCommonInteractionProps =
+          await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+        const projectId: ObjectID =
+          CommonAPI.assertAuthenticatedProjectMember(props);
+
+        const result: JSONObject = await handler.call(
+          this,
+          req,
+          props,
+          projectId,
+        );
+
+        Response.sendJsonObjectResponse(req, res, result);
+      } catch (err) {
+        next(err);
+      }
+    };
+  }
+
+  /*
+   * A page of the repositories the caller may read, at a glance - however
+   * many the project has (#10764): searched, in one of Code's two lists or
+   * both, by name or by activity, over every repository of the caller's
+   * (CodeTaskRepositoryList). Body (all optional): { search, group
+   * (CodeRepositoryListGroup), order (CodeRepositoryListOrder, by name
+   * unless said), skip, limit (at most MAX_CODE_REPOSITORIES_PER_PAGE, and
+   * that many unless said), askableOnly, codeReadableOnly }. Answers the
+   * page, how many the search finds in the list asked for (count), what is
+   * true of all the caller's repositories (facts), how many of each list the
+   * search finds (matches) and how many tasks have no repository.
+   *
+   * askableOnly (true) holds the read to the repositories the caller may ask
+   * OneUptime AI to work in, and codeReadableOnly (true) to those whose code
+   * OneUptime reads: what a Fix with AI picker offers (#10921). The page,
+   * the count, the facts and the matches then describe only those.
+   */
   private async listRepositories(
-    _req: ExpressRequest,
+    req: ExpressRequest,
     props: DatabaseCommonInteractionProps,
     projectId: ObjectID,
   ): Promise<JSONObject> {
-    const repositories: Array<CodeRepository> =
-      await CodeTaskAccess.listReadableRepositories({ props, projectId });
-
-    const repositoryIds: Array<ObjectID> = repositories.map(
-      (repository: CodeRepository): ObjectID => {
-        return repository.id!;
-      },
-    );
+    const body: JSONObject = (req.body as JSONObject) || {};
+    const request: CodeRepositoryListRequest = {
+      ...CodeTaskAPI.readRepositoryListScope(body),
+      search: readCodeRepositorySearch(body["search"]),
+      group: CodeTaskAPI.readRepositoryListGroup(body["group"]),
+      order:
+        body["order"] === CodeRepositoryListOrder.Activity
+          ? CodeRepositoryListOrder.Activity
+          : CodeRepositoryListOrder.Name,
+      skip: CodeTaskAPI.readNumber(body["skip"], {
+        defaultValue: 0,
+        min: 0,
+        max: Number.MAX_SAFE_INTEGER,
+      }),
+      limit: CodeTaskAPI.readNumber(body["limit"], {
+        defaultValue: MAX_CODE_REPOSITORIES_PER_PAGE,
+        min: 1,
+        max: MAX_CODE_REPOSITORIES_PER_PAGE,
+      }),
+    };
 
     const mayReadTasksWithoutRepository: boolean =
       CodeTaskAccess.mayReadTasksWithoutRepository(props);
 
-    const [stats, connections, tasksWithoutRepository]: [
-      Map<string, CodeRepositoryTaskStatsJSON>,
-      Map<string, CodeHostConnectionSummary>,
-      number,
-    ] = await Promise.all([
-      CodeTaskStats.getRepositoryStats({ projectId, repositoryIds }),
-      CodeHostAccess.getConnectionSummaries({ projectId, repositoryIds }),
-      mayReadTasksWithoutRepository
-        ? CodeTaskStats.countTasksWithoutRepository(projectId)
-        : Promise.resolve(0),
-    ]);
-
-    const connectionUse: Map<string, number> =
-      await CodeTaskAPI.countConnectionUse({ projectId, connections });
+    const [list, tasksWithoutRepository]: [CodeRepositoryListPage, number] =
+      await Promise.all([
+        CodeTaskRepositoryList.read({ props, projectId, request }),
+        mayReadTasksWithoutRepository
+          ? CodeTaskStats.countTasksWithoutRepository({
+              projectId,
+              reader: props,
+            })
+          : Promise.resolve(0),
+      ]);
 
     return {
-      repositories: repositories.map(
-        (repository: CodeRepository): JSONObject => {
-          return {
-            ...CodeTaskAPI.toRepositoryJSON(
-              repository,
-              connections.get(repository.id!.toString()),
-              connectionUse,
-            ),
-            stats: (stats.get(repository.id!.toString()) ||
-              CodeTaskStats.empty()) as unknown as JSONObject,
-          } as unknown as JSONObject;
-        },
-      ),
+      repositories: (await CodeTaskAPI.toRepositoryListItems({
+        projectId,
+        props,
+        repositories: list.repositories,
+        connections: list.connections,
+      })) as unknown as Array<JSONObject>,
+      count: list.count,
+      facts: list.facts as unknown as JSONObject,
+      matches: list.matches as unknown as JSONObject,
       tasksWithoutRepositoryCount: tasksWithoutRepository,
     };
+  }
+
+  /*
+   * The repositories among some ids the caller may read, at a glance, read
+   * by their ids - what a page holds (the repository the request box picked
+   * last, a picker's value) named however far past any first page it is
+   * (#10764). An id of another project, of no repository, or of one the
+   * caller may not read is left out, as a repository that is not there -
+   * and so is one the read is not held to (askableOnly, codeReadableOnly:
+   * as POST /code-task/repositories reads them). Body: { repositoryIds:
+   * Array<string> (at most MAX_CODE_TASKS_PER_REQUEST), askableOnly?,
+   * codeReadableOnly? }.
+   */
+  private async getRepositoriesById(
+    req: ExpressRequest,
+    props: DatabaseCommonInteractionProps,
+    projectId: ObjectID,
+  ): Promise<JSONObject> {
+    const body: JSONObject = (req.body as JSONObject) || {};
+
+    if (!Array.isArray(body["repositoryIds"])) {
+      throw new BadDataException(
+        "Send the repositories to read as a list of their ids.",
+      );
+    }
+
+    const ids: Array<ObjectID> = CodeTaskAPI.readIds(body["repositoryIds"]);
+
+    if (ids.length === 0) {
+      return { repositories: [] };
+    }
+
+    const readable: Array<CodeRepository> =
+      await CodeTaskAccess.listReadableRepositoriesByIds({
+        props,
+        projectId,
+        repositoryIds: ids,
+      });
+
+    const connections: Map<string, CodeHostConnectionSummary> =
+      await CodeHostAccess.getConnectionSummaries({
+        projectId,
+        repositoryIds: readable.map((repository: CodeRepository): ObjectID => {
+          return repository.id!;
+        }),
+      });
+
+    const repositories: Array<CodeRepository> =
+      await CodeTaskRepositoryList.keepHeldTo({
+        props,
+        projectId,
+        repositories: readable,
+        summaries: connections,
+        scope: CodeTaskAPI.readRepositoryListScope(body),
+      });
+
+    return {
+      repositories: (await CodeTaskAPI.toRepositoryListItems({
+        projectId,
+        props,
+        repositories,
+        connections,
+      })) as unknown as Array<JSONObject>,
+    };
+  }
+
+  /*
+   * What a body holds a read of repositories to (CodeRepositoryListScope):
+   * each only when it says true, so a body that names neither reads every
+   * repository the caller may read, as before.
+   */
+  private static readRepositoryListScope(
+    body: JSONObject,
+  ): CodeRepositoryListScope {
+    return {
+      ...(body["askableOnly"] === true ? { askableOnly: true } : {}),
+      ...(body["codeReadableOnly"] === true ? { codeReadableOnly: true } : {}),
+    };
+  }
+
+  // One of Code's two lists, as a body names it: null for both.
+  private static readRepositoryListGroup(
+    raw: unknown,
+  ): CodeRepositoryListGroup | null {
+    return (Object.values(CodeRepositoryListGroup) as Array<unknown>).includes(
+      raw,
+    )
+      ? (raw as CodeRepositoryListGroup)
+      : null;
+  }
+
+  /*
+   * Repositories as a list draws them - what each is, how it connects and
+   * its tasks at a glance - in the order given.
+   */
+  private static async toRepositoryListItems(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    repositories: Array<CodeRepository>;
+    connections: Map<string, CodeHostConnectionSummary>;
+  }): Promise<Array<JSONObject>> {
+    if (data.repositories.length === 0) {
+      return [];
+    }
+
+    const [stats, connectionUse]: [
+      Map<string, CodeRepositoryTaskStatsJSON>,
+      Map<string, number>,
+    ] = await Promise.all([
+      CodeTaskStats.getRepositoryStats({
+        projectId: data.projectId,
+        repositoryIds: data.repositories.map(
+          (repository: CodeRepository): ObjectID => {
+            return repository.id!;
+          },
+        ),
+        reader: data.props,
+      }),
+      CodeTaskAPI.countConnectionUse({
+        projectId: data.projectId,
+        connections: data.connections,
+      }),
+    ]);
+
+    return data.repositories.map((repository: CodeRepository): JSONObject => {
+      return {
+        ...CodeTaskAPI.toRepositoryJSON(
+          repository,
+          data.connections.get(repository.id!.toString()),
+          connectionUse,
+        ),
+        stats: (stats.get(repository.id!.toString()) ||
+          CodeTaskStats.empty()) as unknown as JSONObject,
+      } as unknown as JSONObject;
+    });
   }
 
   /*
@@ -373,6 +638,7 @@ export default class CodeTaskAPI {
       CodeTaskStats.getRepositoryStats({
         projectId,
         repositoryIds: [repositoryId],
+        reader: props,
       }),
       CodeHostAccess.getConnectionSummaries({
         projectId,
@@ -421,23 +687,32 @@ export default class CodeTaskAPI {
     });
 
     let codeRepositoryQuery: unknown = QueryHelper.isNull();
+    // The same scope, for the filters' and search's SQL (CodeTaskListQuery).
+    let scopeRepositoryIds: Array<ObjectID> = [];
+    let scopeIncludesNoRepository: boolean = true;
 
     if (allRepositories) {
       /*
        * Code's first page: every task in a repository the caller may read -
        * labels and all, as each repository's own list - and, for those who
-       * may read AI runs, the tasks that have no repository.
+       * may read AI runs, the tasks that have no repository. Every
+       * repository the caller may read, however many (#10764): this read
+       * the first 500 by name, so a task in a repository past them was left
+       * out of the list, its counts and its search. The ids go to the
+       * database as one array, whatever their number.
        */
-      const repositoryIds: Array<ObjectID> = (
-        await CodeTaskAccess.listReadableRepositories({ props, projectId })
-      ).map((repository: CodeRepository): ObjectID => {
-        return repository.id!;
-      });
+      const repositoryIds: Array<ObjectID> =
+        await CodeTaskAccess.readReadableRepositoryIds({ props, projectId });
+
+      scopeRepositoryIds = repositoryIds;
 
       if (CodeTaskAccess.mayReadTasksWithoutRepository(props)) {
-        codeRepositoryQuery = QueryHelper.inOrNull(repositoryIds);
+        codeRepositoryQuery = QueryHelper.anyOfIds(repositoryIds, {
+          orNull: true,
+        });
       } else if (repositoryIds.length > 0) {
-        codeRepositoryQuery = QueryHelper.any(repositoryIds);
+        codeRepositoryQuery = QueryHelper.anyOfIds(repositoryIds);
+        scopeIncludesNoRepository = false;
       } else {
         return { tasks: [], totalCount: 0, skip, limit };
       }
@@ -458,57 +733,413 @@ export default class CodeTaskAPI {
       });
 
       codeRepositoryQuery = repositoryId;
+      scopeRepositoryIds = [repositoryId];
+      scopeIncludesNoRepository = false;
     }
 
     const isProductionReviews: boolean =
       body["kind"] === CodeTaskListKind.ProductionReviews;
 
-    const query: JSONObject = {
-      projectId: projectId,
-      runType: AIRunType.CodeFix,
-      codeTaskId: QueryHelper.isNull(),
-      codeRepositoryId: codeRepositoryQuery,
-      /*
-       * A repository's pull requests' production reviews have a page of
-       * their own: one task per pull request, which would otherwise bury
-       * the work people asked for.
-       */
-      codeFixTaskType: isProductionReviews
-        ? CodeFixTaskType.GitHubPullRequestProductionReview
-        : QueryHelper.notInOrNull(
-            CodeFixTaskTypeHelper.getServerRunTaskTypes(),
-          ),
-    } as unknown as JSONObject;
+    /*
+     * Read as OneUptime, kept to the caller's tasks: their repositories,
+     * and no task about a private incident or alert they do not see
+     * (AIRunOutputReadFilter, #9165).
+     */
+    const query: JSONObject = AIRunOutputReadFilter.applyToRunRow(
+      {
+        projectId: projectId,
+        runType: AIRunType.CodeFix,
+        codeTaskId: QueryHelper.isNull(),
+        codeRepositoryId: codeRepositoryQuery,
+        /*
+         * A repository's pull requests' production reviews have a page of
+         * their own: one task per pull request, which would otherwise bury
+         * the work people asked for.
+         */
+        codeFixTaskType: isProductionReviews
+          ? CodeFixTaskType.GitHubPullRequestProductionReview
+          : QueryHelper.notInOrNull(
+              CodeFixTaskTypeHelper.getServerRunTaskTypes(),
+            ),
+      } as unknown as JSONObject,
+      props,
+    );
 
-    const [tasks, count]: [Array<AIRun>, PositiveNumber] = await Promise.all([
-      AIRunService.findBy({
-        query: query as never,
-        select: CODE_TASK_TURN_SELECT,
-        sort: { createdAt: SortOrder.Descending },
+    /*
+     * A filter (in progress, failed, ...) or a search reads the page through
+     * CodeTaskListQuery, which reads each task's latest turn and pull
+     * requests; with `withCounts`, the list's tabs are told how many tasks
+     * each filter shows (of the search, when there is one).
+     */
+    const filter: CodeTaskListFilter = CodeTaskListQuery.readFilter(
+      body["filter"],
+    );
+    const search: string = CodeTaskListQuery.readSearch(body["search"]);
+    const scope: CodeTaskListScopeFacts = {
+      projectId,
+      reader: props,
+      repositoryIds: scopeRepositoryIds,
+      includeWithoutRepository: scopeIncludesNoRepository,
+      isProductionReviews,
+      search,
+    };
+    const isFiltered: boolean =
+      filter !== CodeTaskListFilter.All || Boolean(search);
+
+    const counts: CodeTaskListCountsJSON | null =
+      body["withCounts"] === true || isFiltered
+        ? await CodeTaskListQuery.readCounts(scope)
+        : null;
+
+    let tasks: Array<AIRun> = [];
+    let totalCount: number = 0;
+
+    if (isFiltered) {
+      const ids: Array<string> = await CodeTaskListQuery.readPage({
+        ...scope,
+        filter,
         limit,
         skip,
-        props: { isRoot: true },
-      }),
-      AIRunService.countBy({
-        query: query as never,
-        props: { isRoot: true },
-      }),
-    ]);
+      });
+
+      tasks = await CodeTaskAPI.readTasksInOrder(projectId, ids);
+      totalCount = counts ? counts[filter] : tasks.length;
+    } else {
+      const [page, count]: [Array<AIRun>, PositiveNumber] = await Promise.all([
+        AIRunService.findBy({
+          query: query as never,
+          select: CODE_TASK_TURN_SELECT,
+          sort: { createdAt: SortOrder.Descending },
+          limit,
+          skip,
+          props: { isRoot: true },
+        }),
+        AIRunService.countBy({
+          query: query as never,
+          props: { isRoot: true },
+        }),
+      ]);
+
+      tasks = page;
+      totalCount = count.toNumber();
+    }
 
     const summaries: Array<CodeTaskSummaryJSON> =
       await CodeTaskPresenter.summarize({ projectId, tasks, props });
 
     /*
-     * "totalCount", not "count": a body holding count, skip and limit
-     * together reads as a list envelope to the Dashboard's HTTPResponse,
-     * which then looks for the rows under "data" and finds none.
+     * Try again, and a box for Retry selected, on the failed and stopped
+     * tasks the reader may ask again now - per repository, on a list
+     * across them too (#6508).
+     */
+    await CodeTaskTryAgain.markWhoMayTryAgain({
+      projectId,
+      props,
+      summaries,
+    });
+
+    // A list across repositories says which repository each row is in.
+    if (allRepositories) {
+      await CodeTaskAPI.nameRowRepositories({ projectId, props, summaries });
+    }
+
+    /*
+     * "totalCount": the name this answer has always had (CodeApi.listTasks
+     * reads it). It was chosen while HTTPResponse took any body holding
+     * count, skip and limit for a list envelope and looked for rows under
+     * "data"; it takes only a real envelope for one now (issue #7794).
      */
     return {
       tasks: summaries as unknown as Array<JSONObject>,
-      totalCount: count.toNumber(),
+      totalCount,
       skip,
       limit,
+      ...(counts ? { counts: counts as unknown as JSONObject } : {}),
     };
+  }
+
+  /*
+   * Each row's repository - its name and host - read by the ids of the
+   * repositories the page's tasks are in (#10764): Code's first page named
+   * them from its list of the first 500, so a task in a repository past
+   * them had no name on its row. Every task listed is in a repository the
+   * reader may read (or none), so the reader's own read finds each.
+   */
+  private static async nameRowRepositories(data: {
+    projectId: ObjectID;
+    props: DatabaseCommonInteractionProps;
+    summaries: Array<CodeTaskSummaryJSON>;
+  }): Promise<void> {
+    const repositoryIds: Array<string> = data.summaries
+      .map((summary: CodeTaskSummaryJSON): string => {
+        return summary.codeRepositoryId || "";
+      })
+      .filter((id: string): boolean => {
+        return Boolean(id);
+      });
+
+    if (repositoryIds.length === 0) {
+      return;
+    }
+
+    const repositories: Array<CodeRepository> =
+      await CodeTaskAccess.listReadableRepositoriesByIds({
+        props: data.props,
+        projectId: data.projectId,
+        repositoryIds,
+        select: { _id: true, name: true, repositoryHostedAt: true },
+      });
+
+    const connections: Map<string, CodeHostConnectionSummary> =
+      await CodeHostAccess.getConnectionSummaries({
+        projectId: data.projectId,
+        repositoryIds: repositories.map(
+          (repository: CodeRepository): ObjectID => {
+            return repository.id!;
+          },
+        ),
+      });
+
+    const byId: Map<string, CodeTaskRowRepositoryJSON> = new Map();
+
+    for (const repository of repositories) {
+      const id: string = repository.id!.toString();
+      const row: CodeTaskRowRepositoryJSON = {
+        name: repository.name || "",
+        provider: CodeHost.readType(repository.repositoryHostedAt),
+      };
+      const hostProduct: string | null | undefined =
+        connections.get(id)?.hostProduct;
+
+      if (hostProduct) {
+        row.hostProduct = hostProduct;
+      }
+
+      byId.set(id.toLowerCase(), row);
+    }
+
+    for (const summary of data.summaries) {
+      const row: CodeTaskRowRepositoryJSON | undefined =
+        summary.codeRepositoryId
+          ? byId.get(summary.codeRepositoryId.toLowerCase())
+          : undefined;
+
+      if (row) {
+        summary.repository = row;
+      }
+    }
+  }
+
+  // The tasks by id, in the order given: a filtered page's rows.
+  private static async readTasksInOrder(
+    projectId: ObjectID,
+    ids: Array<string>,
+  ): Promise<Array<AIRun>> {
+    if (ids.length === 0) {
+      return [];
+    }
+
+    const rows: Array<AIRun> = await AIRunService.findBy({
+      query: {
+        _id: QueryHelper.any(
+          ids.map((id: string): ObjectID => {
+            return new ObjectID(id);
+          }),
+        ),
+        projectId: projectId,
+        runType: AIRunType.CodeFix,
+      } as never,
+      select: CODE_TASK_TURN_SELECT,
+      limit: ids.length,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    const byId: Map<string, AIRun> = new Map<string, AIRun>();
+
+    for (const row of rows) {
+      byId.set(row.id!.toString().toLowerCase(), row);
+    }
+
+    return ids
+      .map((id: string): AIRun | undefined => {
+        return byId.get(id.toLowerCase());
+      })
+      .filter((row: AIRun | undefined): row is AIRun => {
+        return Boolean(row);
+      });
+  }
+
+  /*
+   * Several tasks at a glance, by id - what a page that shows a task beside
+   * something else reads (an insight's Fix Task card, its status). Only the
+   * tasks the caller may read are answered; any other id, of another
+   * project or of no task, is left out, as a task that is not there.
+   * Body: { taskIds: Array<string> } (at most MAX_CODE_TASKS_PER_REQUEST).
+   */
+  private async summarizeTasks(
+    req: ExpressRequest,
+    props: DatabaseCommonInteractionProps,
+    projectId: ObjectID,
+  ): Promise<JSONObject> {
+    const body: JSONObject = (req.body as JSONObject) || {};
+    const ids: Array<ObjectID> = CodeTaskAPI.readIds(body["taskIds"]);
+
+    if (ids.length === 0) {
+      return { tasks: [] };
+    }
+
+    // None about a private incident or alert the caller does not see.
+    const rows: Array<AIRun> = await AIRunService.findBy({
+      query: AIRunOutputReadFilter.applyToRunRow(
+        {
+          _id: QueryHelper.any(ids),
+          projectId: projectId,
+          runType: AIRunType.CodeFix,
+          codeTaskId: QueryHelper.isNull(),
+        },
+        props,
+      ) as never,
+      select: CODE_TASK_TURN_SELECT,
+      limit: ids.length,
+      skip: 0,
+      props: { isRoot: true },
+    });
+
+    /*
+     * The repositories these tasks are in, read by their ids as the caller:
+     * a task is theirs to read when its repository is (#10764) - not when
+     * its repository is among the project's first 500 by name, which left
+     * an insight's fix task in a repository past them unread.
+     */
+    const readableRepositoryIds: Set<string> = new Set<string>(
+      (
+        await CodeTaskAccess.listReadableRepositoriesByIds({
+          props,
+          projectId,
+          repositoryIds: rows
+            .map((task: AIRun): string => {
+              return task.codeRepositoryId?.toString() || "";
+            })
+            .filter((id: string): boolean => {
+              return Boolean(id);
+            }),
+          select: { _id: true },
+        })
+      ).map((repository: CodeRepository): string => {
+        return repository.id!.toString().toLowerCase();
+      }),
+    );
+    const mayReadWithoutRepository: boolean =
+      CodeTaskAccess.mayReadTasksWithoutRepository(props);
+
+    const readable: Array<AIRun> = rows.filter((task: AIRun): boolean => {
+      return task.codeRepositoryId
+        ? readableRepositoryIds.has(
+            task.codeRepositoryId.toString().toLowerCase(),
+          )
+        : mayReadWithoutRepository;
+    });
+
+    const summaries: Array<CodeTaskSummaryJSON> =
+      await CodeTaskPresenter.summarize({ projectId, tasks: readable, props });
+
+    // An insight's fix task offers Try again as a list's row does.
+    await CodeTaskTryAgain.markWhoMayTryAgain({
+      projectId,
+      props,
+      summaries,
+    });
+
+    return { tasks: summaries as unknown as Array<JSONObject> };
+  }
+
+  /*
+   * Ask the failed or stopped turns of several tasks again at once - a
+   * list's "Retry selected". Each task is asked as its own Try again is,
+   * with the same checks; one that cannot be (another repository's gate,
+   * a recipe only its page can ask again) is said, and the rest go on.
+   * Body: { taskIds: Array<string> } (at most MAX_CODE_TASKS_PER_REQUEST).
+   */
+  private async retryTasks(
+    req: ExpressRequest,
+    props: DatabaseCommonInteractionProps,
+    projectId: ObjectID,
+  ): Promise<JSONObject> {
+    const body: JSONObject = (req.body as JSONObject) || {};
+    const ids: Array<ObjectID> = CodeTaskAPI.readIds(body["taskIds"]);
+
+    if (ids.length === 0) {
+      throw new BadDataException("Pick the tasks to try again.");
+    }
+
+    let retried: number = 0;
+    const failed: Array<JSONObject> = [];
+
+    for (const taskId of ids) {
+      try {
+        // Read as its own /retry/:taskId reads it: only its id.
+        const task: AIRun = await this.getTaskTheCallerMayContinue(
+          {
+            params: { taskId: taskId.toString() },
+          } as unknown as ExpressRequest,
+          props,
+          projectId,
+        );
+
+        await CodeTaskRuns.retry({
+          projectId,
+          userId: props.userId!,
+          task,
+        });
+
+        retried++;
+      } catch (error) {
+        failed.push({
+          taskId: taskId.toString(),
+          message:
+            error instanceof Error && error.message
+              ? error.message
+              : "This task could not be tried again.",
+        });
+      }
+    }
+
+    return { retried, failed };
+  }
+
+  /*
+   * Task ids from a body: distinct, valid, at most MAX_CODE_TASKS_PER_REQUEST
+   * - read from a bounded start of the list, so a long one costs nothing.
+   */
+  private static readIds(raw: unknown): Array<ObjectID> {
+    if (!Array.isArray(raw)) {
+      throw new BadDataException(
+        "Send the tasks to read as a list of their ids.",
+      );
+    }
+
+    const seen: Set<string> = new Set<string>();
+    const ids: Array<ObjectID> = [];
+
+    for (const value of raw.slice(0, MAX_CODE_TASKS_PER_REQUEST * 4)) {
+      if (ids.length >= MAX_CODE_TASKS_PER_REQUEST) {
+        break;
+      }
+
+      if (typeof value !== "string" || !ObjectID.isValidUUID(value)) {
+        continue;
+      }
+
+      const key: string = value.toLowerCase();
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        ids.push(new ObjectID(value));
+      }
+    }
+
+    return ids;
   }
 
   /*
@@ -597,7 +1228,12 @@ export default class CodeTaskAPI {
     return answer as unknown as JSONObject;
   }
 
-  // A task's conversation, and what the caller may do in it.
+  /*
+   * A task's conversation, and what the caller may do in it. Body: { turn }
+   * - optional, the turn a link names (the Log page's ?turn=): sent back
+   * as linkedTurn, with its place in the task, when it is one of the
+   * task's turns the conversation does not show.
+   */
   private async getTask(
     req: ExpressRequest,
     props: DatabaseCommonInteractionProps,
@@ -609,6 +1245,12 @@ export default class CodeTaskAPI {
       projectId,
     );
 
+    const body: JSONObject = (req.body as JSONObject) || {};
+    const linkedTurnId: ObjectID | undefined = CodeTaskAPI.readOptionalId(
+      body["turn"],
+      "turn",
+    );
+
     const canAsk: boolean = repository
       ? await CodeTaskAccess.canAskInRepository({
           props,
@@ -618,7 +1260,7 @@ export default class CodeTaskAPI {
       : false;
 
     const [conversation, blocker, connections]: [
-      { task: CodeTaskSummaryJSON; turns: Array<CodeTaskTurnJSON> },
+      CodeTaskConversationJSON,
       CodeTaskBlocker | null,
       Map<string, CodeHostConnectionSummary>,
     ] = await Promise.all([
@@ -631,6 +1273,7 @@ export default class CodeTaskAPI {
         task,
         canSeeChanges: canAsk,
         props,
+        linkedTurnId,
       }),
       repository
         ? CodeTaskGate.getBlocker({ props, projectId, repository, canAsk })
@@ -643,9 +1286,38 @@ export default class CodeTaskAPI {
         : Promise.resolve(new Map<string, CodeHostConnectionSummary>()),
     ]);
 
+    /*
+     * A fix OneUptime started whose latest turn failed or was stopped, for
+     * a reader who could ask it again: why it is not, when it may already
+     * have written - said where Try again would be (#6509).
+     */
+    const tryAgainRefusal: string | null =
+      canAsk && !blocker
+        ? await CodeTaskAPI.getTryAgainRefusal({
+            task,
+            turns: conversation.turns,
+          })
+        : null;
+
     return {
       task: conversation.task as unknown as JSONObject,
       turns: conversation.turns as unknown as Array<JSONObject>,
+      ...(tryAgainRefusal ? { tryAgainRefusal } : {}),
+      /*
+       * A task with more turns than its conversation shows: how many are not
+       * shown, between its first turn and the newest.
+       */
+      ...(conversation.turnsNotShown
+        ? {
+            turnsNotShown: conversation.turnsNotShown as unknown as JSONObject,
+          }
+        : {}),
+      // The turn not shown a link names, when it is one of the task's.
+      ...(conversation.linkedTurn
+        ? {
+            linkedTurn: conversation.linkedTurn as unknown as JSONObject,
+          }
+        : {}),
       repository: repository
         ? (CodeTaskAPI.toRepositoryJSON(
             repository,
@@ -661,6 +1333,94 @@ export default class CodeTaskAPI {
       ]),
       blocker: blocker as unknown as JSONObject,
     };
+  }
+
+  /*
+   * Turns a long task's page does not show, a page at a time (Show earlier
+   * turns, #7128): the turns just before `before` - one of the task's
+   * replies, the oldest the page has - oldest first, at most
+   * MAX_EARLIER_TURNS_PER_READ, with the place of the first in the task.
+   * Read as the conversation is: by those who may read the task, the diff
+   * only for those who may ask AI to change the code. Body: { before,
+   * limit? }.
+   */
+  private async getEarlierTurns(
+    req: ExpressRequest,
+    props: DatabaseCommonInteractionProps,
+    projectId: ObjectID,
+  ): Promise<JSONObject> {
+    const { task, repository } = await this.getReadableTask(
+      req,
+      props,
+      projectId,
+    );
+
+    const body: JSONObject = (req.body as JSONObject) || {};
+    const beforeRunId: ObjectID = CodeTaskAPI.readId(body["before"], "turn");
+    const limit: number = CodeTaskAPI.readNumber(body["limit"], {
+      defaultValue: MAX_EARLIER_TURNS_PER_READ,
+      min: 1,
+      max: MAX_EARLIER_TURNS_PER_READ,
+    });
+
+    const canSeeChanges: boolean = repository
+      ? await CodeTaskAccess.canAskInRepository({
+          props,
+          projectId,
+          repositoryId: repository.id!,
+        })
+      : false;
+
+    const earlier: CodeTaskEarlierTurnsJSON | null =
+      await CodeTaskPresenter.getEarlierTurns({
+        projectId,
+        task,
+        beforeRunId,
+        limit,
+        canSeeChanges,
+        props,
+      });
+
+    // A run that is not one of the task's replies reads as no turn at all.
+    if (!earlier) {
+      throw new NotFoundException(CODE_TASK_NOT_FOUND_MESSAGE);
+    }
+
+    return earlier as unknown as JSONObject;
+  }
+
+  /*
+   * Why the task's failed or stopped latest turn - a fix OneUptime
+   * started - is not asked again: it may already have written
+   * (CodeTaskFixRetry). Null for any other latest turn.
+   */
+  private static async getTryAgainRefusal(data: {
+    task: AIRun;
+    turns: Array<CodeTaskTurnJSON>;
+  }): Promise<string | null> {
+    const latest: CodeTaskTurnJSON | undefined =
+      data.turns[data.turns.length - 1];
+
+    if (
+      !latest ||
+      (latest.state !== CodeTaskState.Failed &&
+        latest.state !== CodeTaskState.Stopped) ||
+      !CodeFixTaskTypeHelper.isFixAskedAgain(latest.recipe) ||
+      !ObjectID.isValidUUID(latest.runId)
+    ) {
+      return null;
+    }
+
+    const turn: AIRun = new AIRun();
+    turn._id = latest.runId;
+    turn.codeFixTaskType = latest.recipe as CodeFixTaskType;
+
+    // A reply of the task names it; the task's own turn names none.
+    if (latest.runId.toLowerCase() !== data.task.id!.toString().toLowerCase()) {
+      turn.codeTaskId = data.task.id!;
+    }
+
+    return await CodeTaskFixRetry.getRefusal(turn);
   }
 
   // Ask AI something in a repository: a new task.
@@ -1020,7 +1780,11 @@ export default class CodeTaskAPI {
     return { taskId: run.id!.toString() };
   }
 
-  // The task, when the caller may read it, and its repository.
+  /*
+   * The task, when the caller may read it, and its repository. One about a
+   * private incident or alert they do not see is answered as one that does
+   * not exist, whatever its repository (#9165).
+   */
   private async getReadableTask(
     req: ExpressRequest,
     props: DatabaseCommonInteractionProps,
@@ -1031,6 +1795,7 @@ export default class CodeTaskAPI {
     const task: AIRun | null = await CodeTaskThread.findTask({
       projectId,
       taskId,
+      readableBy: props,
     });
 
     if (!task) {
@@ -1358,6 +2123,18 @@ export default class CodeTaskAPI {
     }
 
     return new ObjectID(raw);
+  }
+
+  // An id the body may leave out (nothing, null or ""); anything else must be one.
+  private static readOptionalId(
+    raw: unknown,
+    what: string,
+  ): ObjectID | undefined {
+    if (raw === undefined || raw === null || raw === "") {
+      return undefined;
+    }
+
+    return CodeTaskAPI.readId(raw, what);
   }
 
   private static readNumber(

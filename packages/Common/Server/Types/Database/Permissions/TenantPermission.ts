@@ -1,7 +1,10 @@
 import DatabaseRequestType from "../../BaseDatabase/DatabaseRequestType";
 import Query from "../Query";
 import Select from "../Select";
-import BasePermission, { CheckPermissionBaseInterface } from "./BasePermission";
+import BasePermission, {
+  CheckPermissionBaseInterface,
+  RecordScopeOptions,
+} from "./BasePermission";
 import TablePermission from "./TablePermission";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import EqualTo from "../../../../Types/BaseDatabase/EqualTo";
@@ -9,8 +12,10 @@ import EqualToOrNull from "../../../../Types/BaseDatabase/EqualToOrNull";
 import Includes from "../../../../Types/BaseDatabase/Includes";
 import IncludesAll from "../../../../Types/BaseDatabase/IncludesAll";
 import IncludesNone from "../../../../Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "../../../../Types/BaseDatabase/IncludesNoneOrNull";
 import IsNull from "../../../../Types/BaseDatabase/IsNull";
 import NotEqual from "../../../../Types/BaseDatabase/NotEqual";
+import NotEqualOrNull from "../../../../Types/BaseDatabase/NotEqualOrNull";
 import NotNull from "../../../../Types/BaseDatabase/NotNull";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import DatabaseCommonInteractionPropsUtil, {
@@ -30,9 +35,9 @@ import ArrayUtil from "../../../../Utils/Array";
  * should not unlock cross-row access on models that scope by user.
  *
  * `Permission.ProjectUser` is auto-granted too (AccessTokenService adds it for
- * every project member) but is deliberately NOT listed here. These three are
+ * every project member) but is deliberately NOT listed here. These are
  * granted to callers a model never opted into: any logged-in user, anyone at
- * all, anyone mid-SSO. `ProjectUser` is different - a model only sees it if it
+ * all, anyone mid-SSO, any API key. `ProjectUser` is different - a model only sees it if it
  * wrote `Permission.ProjectUser` into its own access list, and that is an
  * explicit statement that the whole project may read the table, rows and all.
  * Treating it as auto-granted would silently re-narrow those tables to the
@@ -43,6 +48,12 @@ const AUTO_GRANTED_TENANT_PERMISSIONS: ReadonlyArray<Permission> = [
   Permission.CurrentUser,
   Permission.Public,
   Permission.UnAuthorizedSsoUser,
+  /*
+   * Every API key holds it in its project, whatever it was given
+   * (APIKeyAccessPermission): it stands where the SSO marker above stood
+   * for keys (#11653), so it signals no more authority than that did.
+   */
+  Permission.ProjectApiKey,
 ];
 
 export default class TenantPermission {
@@ -85,10 +96,12 @@ export default class TenantPermission {
    * project A" was answered with one of the caller's projects, which let
    * someone outside A pass a check that read A as them.
    *
-   * IncludesAll on a column of one ID keeps any of its IDs, and
-   * EqualToOrNull its one ID, as QueryUtil writes them for the database;
-   * no record's tenant column is empty. A filter that cannot be worked
-   * out on an ID - a text search, a range - is refused, never dropped.
+   * IncludesAll on a column of one ID keeps any of its IDs, EqualToOrNull
+   * its one ID, NotEqualOrNull every other and IncludesNoneOrNull every one
+   * but its IDs, as QueryUtil writes them for the database; no record's
+   * tenant column is empty, so the "or empty" half never adds a project. A
+   * filter that cannot be worked out on an ID - a text search, a range - is
+   * refused, never dropped.
    */
   public static getProjectsTheFilterKeeps(data: {
     filter: unknown;
@@ -112,12 +125,15 @@ export default class TenantPermission {
       ids = [filter];
     } else if (filter instanceof EqualTo || filter instanceof EqualToOrNull) {
       ids = [filter.value];
-    } else if (filter instanceof NotEqual) {
+    } else if (filter instanceof NotEqual || filter instanceof NotEqualOrNull) {
       ids = [filter.value];
       isExcluded = true;
     } else if (filter instanceof Includes || filter instanceof IncludesAll) {
       ids = filter.values;
-    } else if (filter instanceof IncludesNone) {
+    } else if (
+      filter instanceof IncludesNone ||
+      filter instanceof IncludesNoneOrNull
+    ) {
       ids = filter.values;
       isExcluded = true;
     }
@@ -157,6 +173,12 @@ export default class TenantPermission {
    * permission check in a multi-tenant request: below a table's update plan
    * only an update that switches records off passes (BillingPermission).
    */
+  /*
+   * `sort`: a read's order, held in each project as its select is (#8839).
+   * `options`: how each project's record rule treats the select
+   * (RecordScopeOptions) - a read across projects that leaves its columns
+   * kept to labels out of the rows their grants do not reach (#11438).
+   */
   @CaptureSpan()
   public static async addTenantScopeToQuery<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
@@ -165,6 +187,8 @@ export default class TenantPermission {
     props: DatabaseCommonInteractionProps,
     type: DatabaseRequestType,
     updateData?: unknown,
+    sort?: unknown,
+    options?: RecordScopeOptions,
   ): Promise<Query<TBaseModel>> {
     const model: BaseModel = new modelType();
 
@@ -327,6 +351,8 @@ export default class TenantPermission {
                     projectProps,
                     type,
                     updateData,
+                    sort,
+                    options,
                   );
 
                 return { ...checkBasePermissions.query };

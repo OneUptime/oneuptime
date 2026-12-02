@@ -3,7 +3,7 @@
 Mit Single Sign-On (SSO) melden sich die Personen in Ihrem Projekt über den Identitätsanbieter (IdP) Ihrer Organisation bei OneUptime an, per SAML 2.0 oder OpenID Connect. Zugriff, Passwörter und Multi-Faktor-Authentifizierung verwalten Sie an einer Stelle, und Sie können SSO für alle im Projekt verlangen.
 
 > [!NOTE]
-> **Edition:** SSO, einschließlich "Require SSO for login", ist Teil jeder OneUptime-Edition: Selbst gehostete Installationen erhalten es in der Community Edition, ohne dass eine Lizenz nötig ist. Auf OneUptime Cloud ist es ab dem Plan **Scale** verfügbar. Was jede Edition enthält, sehen Sie unter [Enterprise Edition](/docs/self-hosted/enterprise).
+> **Edition:** SSO, einschließlich "Require SSO to sign in", ist Teil jeder OneUptime-Edition: Selbst gehostete Installationen erhalten es in der Community Edition, ohne dass eine Lizenz nötig ist. Auf OneUptime Cloud ist es ab dem Plan **Scale** verfügbar. Was jede Edition enthält, sehen Sie unter [Enterprise Edition](/docs/self-hosted/enterprise).
 
 :::cards
 - [SAML-Anbieter einrichten](#sso-einrichten): In OneUptime anlegen und Ihrem IdP zwei URLs geben.
@@ -48,7 +48,7 @@ Jede Antwort gilt für genau eine Anmeldung. Wird sie erneut gesendet, etwa weil
 Wer sich zum ersten Mal anmeldet, kommt in die **Teams** des Anbieters, und diese bestimmen, was die Person tun darf: siehe [Rollen und Teams für SSO-Benutzer](#rollen-und-teams-für-sso-benutzer).
 
 > [!NOTE]
-> Auf OneUptime Cloud meldet OneUptime jemanden, der sich zum ersten Mal mit einem SAML- oder OIDC-Anbieter des Projekts anmeldet, nicht sofort an, sondern schickt ihm einen Link per E-Mail. Die Person öffnet ihn, bestätigt, dass das Single Sign-On des Projekts sie anmelden darf, und setzt die Anmeldung fort. Der Link gilt 24 Stunden. Das geschieht einmal pro Projekt und erneut, wenn jemand das Projekt verlässt und zurückkommt. Selbst gehostete Installationen melden Personen sofort an.
+> Auf OneUptime Cloud meldet OneUptime jemanden, der sich zum ersten Mal mit einem SAML- oder OIDC-Anbieter des Projekts anmeldet, nicht sofort an, sondern schickt ihm einen Link per E-Mail. Die Person öffnet ihn, bestätigt, dass das Single Sign-On des Projekts sie anmelden darf, und setzt die Anmeldung fort. Der Link gilt 24 Stunden. Das geschieht einmal pro Projekt und erneut, wenn jemand das Projekt verlässt und zurückkommt. Jemand, den Sie einladen und dessen Anmeldung von SSO verwaltet wird, erhält keine solche E-Mail, ob er bereits ein OneUptime-Konto hat oder nicht: Wählt er auf der Seite, die seine Einladung öffnet, einen der Anbieter des Projekts, wird er sofort angemeldet, denn der Link seiner Einladung hat bereits bewiesen, dass das Postfach ihm gehört. Selbst gehostete Installationen melden Personen sofort an. Jede Anmeldung, die nicht direkt durchgeht, erhält auf OneUptime Cloud diese selbe Antwort, ob die Adresse ein Konto hat oder nicht: Wer noch kein Konto hat, erhält die E-Mail ebenfalls, und das Konto wird angelegt, wenn die Person bestätigt, während ein gesperrtes Konto oder ein OneUptime-Administrator keine E-Mail erhält. Eine selbst gehostete Installation weist diese beiden stattdessen mit einer einzigen Meldung ab.
 
 Auf OneUptime Cloud belegt jemand, der über SSO in das Projekt kommt, einen Platz, genau wie jemand, den Sie einladen. Enthält Ihr Plan eine feste Anzahl an Plätzen und sind alle belegt, können neue Personen erst über SSO beitreten, wenn ein Platz frei wird.
 
@@ -79,7 +79,7 @@ Sie brauchen die Berechtigung, SSO-Anbieter hinzuzufügen – **Projektinhaber**
    - Ein neuer Anbieter ist zunächst ausgeschaltet. Sobald Ihr IdP diese beiden Werte hat, bearbeiten Sie den Anbieter und schalten **Aktiviert** ein
 
 4. **Den Anbieter testen**
-   - Öffnen Sie den Link in der Karte **Single Sign-On (SSO) testen** und wählen Sie auf der Seite, die sich öffnet, den Anbieter. Sie werden zur Anmeldeseite Ihres Identitätsanbieters geleitet und kommen angemeldet zu OneUptime zurück
+   - Öffnen Sie den Link in der Karte **SSO-Anmeldelink** und wählen Sie auf der Seite, die sich öffnet, den Anbieter. Sie werden zur Anmeldeseite Ihres Identitätsanbieters geleitet und kommen angemeldet zu OneUptime zurück
    - Sobald das klappt, können Sie für das Projekt [SSO verlangen](#sso-für-ihr-projekt-verlangen)
 :::
 
@@ -127,11 +127,11 @@ Keycloak ist eine verbreitete Open-Source-Lösung für Identitäts- und Zugriffs
 4. **Die Client-Einstellungen anpassen**
 
    - Setzen Sie **Name ID Format** auf `email` und schalten Sie **Force Name ID Format** ein, damit Keycloak die E-Mail immer als Name ID sendet
-   - Schalten Sie auf dem Tab **Keys** des Clients **Client signature required** (unter **Signing keys config**) aus: OneUptime signiert seine Anfragen nicht
+   - Schalten Sie auf dem Tab **Keys** des Clients **Client signature required** (unter **Signing keys config**) aus: OneUptime signiert seine Anmeldeanfragen nicht
 
 5. **Den Anbieter einschalten und testen**
 
-   Bearbeiten Sie den Anbieter in OneUptime und schalten Sie **Aktiviert** ein, öffnen Sie dann den Link in der Karte **Single Sign-On (SSO) testen** und wählen Sie den Anbieter. Sie sollten zur Keycloak-Anmeldeseite und zurück zu OneUptime geleitet werden.
+   Bearbeiten Sie den Anbieter in OneUptime und schalten Sie **Aktiviert** ein, öffnen Sie dann den Link in der Karte **SSO-Anmeldelink** und wählen Sie den Anbieter. Sie sollten zur Keycloak-Anmeldeseite und zurück zu OneUptime geleitet werden.
 :::
 @tab Microsoft Entra ID
 Microsoft Entra ID (früher Azure AD / Active Directory) ist der Cloud-Identitätsdienst von Microsoft. Sie brauchen einen Tenant, der Unternehmensanwendungen mit SAML-SSO unterstützt, sowie Administratorzugriff auf Entra ID und OneUptime. Führt der Microsoft-Entra-Anwendungskatalog OneUptime auf, fügen Sie die App auf OneUptime Cloud von dort hinzu: Sie bringt die Claims, die OneUptime liest, und die Muster der URLs von OneUptime schon mit.
@@ -182,7 +182,7 @@ Microsoft Entra ID (früher Azure AD / Active Directory) ist der Cloud-Identitä
 
 7. **Den Anbieter einschalten und testen**
 
-   Bearbeiten Sie den Anbieter in OneUptime und schalten Sie **Aktiviert** ein, öffnen Sie dann den Link in der Karte **Single Sign-On (SSO) testen** und wählen Sie den Anbieter. Sie sollten zur Microsoft-Anmeldeseite und zurück zu OneUptime geleitet werden.
+   Bearbeiten Sie den Anbieter in OneUptime und schalten Sie **Aktiviert** ein, öffnen Sie dann den Link in der Karte **SSO-Anmeldelink** und wählen Sie den Anbieter. Sie sollten zur Microsoft-Anmeldeseite und zurück zu OneUptime geleitet werden.
 :::
 @tab Okta
 Okta ist eine weit verbreitete Identitätsplattform mit SAML-SSO. Sie brauchen eine Okta-Organisation mit Administratorzugriff sowie Administratorzugriff auf OneUptime. Führt das Okta Integration Network OneUptime auf, fügen Sie die App auf OneUptime Cloud von dort hinzu: Sie meldet Personen über die OneUptime-Seite **Mit SSO anmelden** und über ihr Okta-Dashboard an, gibt ihnen bei der ersten Anmeldung ein Konto und fragt statt nach den URLs von OneUptime nach zwei IDs.
@@ -232,7 +232,7 @@ Okta ist eine weit verbreitete Identitätsplattform mit SAML-SSO. Sie brauchen e
 
 6. **Den Anbieter einschalten und testen**
 
-   Bearbeiten Sie den Anbieter in OneUptime und schalten Sie **Aktiviert** ein, öffnen Sie dann den Link in der Karte **Single Sign-On (SSO) testen** und wählen Sie den Anbieter. Sie sollten zur Okta-Anmeldeseite und zurück zu OneUptime geleitet werden.
+   Bearbeiten Sie den Anbieter in OneUptime und schalten Sie **Aktiviert** ein, öffnen Sie dann den Link in der Karte **SSO-Anmeldelink** und wählen Sie den Anbieter. Sie sollten zur Okta-Anmeldeseite und zurück zu OneUptime geleitet werden.
 :::
 @tab Andere
 Das SSO von OneUptime nutzt SAML 2.0 und funktioniert mit jedem konformen Identitätsanbieter:
@@ -242,7 +242,7 @@ Das SSO von OneUptime nutzt SAML 2.0 und funktioniert mit jedem konformen Identi
 2. Legen Sie in OneUptime den Anbieter mit diesen Werten an und kopieren Sie die **Kennung (Entity ID)** und die **Antwort-URL (Assertion Consumer Service URL)** aus dem Dialog **SSO-Konfiguration** (oder über **SSO-Konfiguration anzeigen**).
 3. Setzen Sie in der SAML-Anwendung Ihres Identitätsanbieters die **Assertion Consumer Service URL / Reply URL** und die **Entity ID / Audience URI** auf die Werte von OneUptime und das **Name ID Format** auf die E-Mail-Adresse.
 4. **Signaturmethode** (`RSA-SHA256`) und **Digest-Methode** (`SHA256`) sind bereits unter **Weitere Felder** gesetzt; ändern Sie sie nur, wenn Ihr Identitätsanbieter anders signiert
-5. Schalten Sie für den Anbieter **Aktiviert** ein und testen Sie ihn mit dem Link in der Karte **Single Sign-On (SSO) testen**.
+5. Schalten Sie für den Anbieter **Aktiviert** ein und testen Sie ihn mit dem Link in der Karte **SSO-Anmeldelink**.
 :::
 :::
 
@@ -256,21 +256,124 @@ Ein Projekt kann sich auch über einen OpenID-Connect-Anbieter anmelden, etwa Go
 3. Geben Sie einen **Name** (das, was Personen auf der Anmeldeseite sehen), die **Aussteller-URL**, die **Client-ID** und das **Client-Secret** ein. Sie können stattdessen auch die Discovery-URL des Anbieters in **Aussteller-URL** einfügen.
 4. Im Schritt **Anmeldung** beginnt **Teams** mit dem Mitglieder-Team Ihres Projekts: Wer sich zum ersten Mal anmeldet, kommt in diese Teams. Alles Weitere ist unter **Weitere Felder** ausgefüllt: die **Discovery-URL** (der Aussteller, gefolgt von `/.well-known/openid-configuration`), die **Geltungsbereiche** (`openid email profile`), die Claim-Namen `email` und `name` sowie eine Beschreibung ("Sign in with" und der Name). Ändern Sie sie nur, wenn Ihr Anbieter es verlangt. Angenommen werden nur Teams, in die Sie selbst jemanden einladen könnten: Ein Team, das mehr Zugriff gibt, als Sie haben, wird unter **Teams** genannt.
 5. Speichern Sie. Der Dialog **OIDC-Konfiguration** öffnet sich mit der **Weiterleitungs-URI**: Fügen Sie sie den erlaubten Weiterleitungs-URIs Ihrer App hinzu. Ein neuer Anbieter ist zunächst ausgeschaltet; bearbeiten Sie ihn deshalb danach und schalten Sie **Aktiviert** ein.
-6. Öffnen Sie den Link in der Karte **Single Sign-On (SSO) testen** und wählen Sie den Anbieter, um sich darüber anzumelden, bevor Sie für das Projekt SSO verlangen.
+6. Öffnen Sie den Link in der Karte **SSO-Anmeldelink** und wählen Sie den Anbieter, um sich darüber anzumelden, bevor Sie für das Projekt SSO verlangen.
+:::
+
+## E-Mail-Adressen, die Ihr Identitätsanbieter nicht verifiziert hat
+
+Eine Anmeldung über OpenID Connect findet das OneUptime-Konto der Person über die E-Mail-Adresse, die Ihr Identitätsanbieter sendet, und kann mit dieser Adresse ein Konto anlegen. Manche Anbieter lassen Personen eine Adresse in ihr eigenes Konto eintragen, ohne nachzuweisen, dass sie ihnen gehört, und sagen das im Standard-Claim `email_verified`. Deshalb meldet OneUptime niemanden mit einer Adresse an, die Ihr Anbieter als nicht verifiziert ausweist: Sonst könnte jemand die Adresse einer anderen Person in sein Konto eintragen, um sich als diese Person anzumelden.
+
+| `email_verified` | Die Anmeldung |
+| --- | --- |
+| `true`, auch `"true"` und `1` | Wird fortgesetzt |
+| Nicht gesendet, wie bei Microsoft Entra ID und AD FS | Wird fortgesetzt |
+| `false`, auch `"false"` und `0` | Wird abgelehnt |
+| Alles andere, etwa `"yes"` | Wird abgelehnt: OneUptime kann es nicht erkennen |
+
+- Die Regel gilt für jedes Konto, im Web und in der mobilen App: für ein bestehendes, auch das eines Administrators, und für eines, das die Anmeldung anlegen würde. Eine abgelehnte Anmeldung legt kein Konto an, fügt niemanden einem Team hinzu, nimmt keine Einladung an und sendet keine E-Mail.
+- OneUptime liest `email_verified` dort, woher die Adresse kam, aus dem ID-Token oder vom Userinfo-Endpunkt, und nur, wenn die Adresse der Claim `email` ist. Ein Anbieter, der die Adresse in einem anderen Claim sendet, etwa `preferred_username` oder `upn`, meldet Personen wie bisher an; verwenden Sie daher einen Claim, den Ihre Personen nicht selbst ändern können.
+- Die Person sieht "Your identity provider did not confirm your email address." und wird gebeten, ihre Adresse bei Ihrem Identitätsanbieter zu verifizieren oder Sie zu bitten, sie dort als verifiziert zu markieren, und sich dann erneut anzumelden. Die mobile App zeigt `provider_email_not_verified` mit demselben Hinweis. Hat ein Konto diese Adresse, erfassen die Audit-Protokolle seiner Projekte den Versuch als fehlgeschlagene Anmeldung.
+- SAML-Anbieter lesen `email_verified` nicht, ebenso wenig die OpenID-Connect-Anbieter von Statusseiten, Dashboards und Formularen, die Personen als ihre eigenen privaten Benutzer anmelden.
+
+Anbieter, die die gesendeten Adressen verifizieren, etwa Google und Okta, melden Personen wie bisher an. Bei authentik und Keycloak kann eine Änderung nötig sein:
+
+:::tabs
+@tab authentik
+authentik ab 2025.10 sendet mit seiner Standard-Scope-Zuordnung für `email` für alle `email_verified` als `false`. Darüber meldet sich also niemand an, bis Sie diese Zuordnung ersetzen, wie es authentiks Anleitung [Verify email addresses](https://docs.goauthentik.io/add-secure-apps/providers/oauth2/verify-email-address/) beschreibt:
+
+1. Klicken Sie unter **Customization** > **Property Mappings** auf **New Property Mapping**, wählen Sie **Scope Mapping** und klicken Sie auf **Next**.
+2. Benennen Sie die Zuordnung, setzen Sie **Scope name** auf `email`, geben Sie die **Expression** aus der Anleitung ein, die dazu passt, wie die Adressen Ihrer Personen verifiziert werden, und klicken Sie auf **Finish**.
+3. Öffnen Sie den Anbieter Ihrer Anwendung, ersetzen Sie unter **Scopes** die Standardzuordnung für `email` durch Ihre und speichern Sie den Anbieter.
+
+Senden Sie nicht für jede Adresse `true`, solange Personen ihre eigene Adresse in authentik ändern können: Die Zuordnung würde dann für jede Adresse bürgen, die jemand in sein Konto einträgt. Versionen vor 2025.10 senden für jede Adresse `true`; lassen Sie Personen dort daher ihre eigene Adresse nicht ändern.
+@tab Keycloak
+Keycloak sendet `email_verified` als `false` für Personen, deren Adresse es nicht verifiziert hat: Personen, die ein Administrator mit ausgeschaltetem **Email verified** angelegt hat, und Personen, die sich registriert oder ihre Adresse geändert haben, während **Verify email** aus war.
+
+- Damit sie ihre Adresse verifizieren, schalten Sie **Verify email** unter **Realm settings** > **Login** > **Email settings** ein. Keycloak bittet dann jede dieser Personen bei ihrer nächsten Anmeldung, ihre Adresse per E-Mail zu verifizieren; der Realm braucht dafür einen eingerichteten E-Mail-Server.
+- Um selbst für die Adresse einer Person zu bürgen, schalten Sie auf ihrer Seite in Keycloak **Email verified** ein und klicken Sie auf **Save**.
+- Für Personen aus LDAP oder Active Directory schalten Sie **Trust Email** in den **Advanced settings** des Anbieters unter **User federation** ein. Keycloak markiert eine Adresse dann als verifiziert, wenn es die Person importiert: Schalten Sie **Email verified** für die Personen ein, die es vorher importiert hat.
+:::
+
+## Auch beim Identitätsanbieter abmelden
+
+Wer sich von OneUptime abmeldet, bleibt beim Identitätsanbieter angemeldet. An einem gemeinsam genutzten Computer, etwa einem NOC-Bildschirm oder einem Kiosk, kommt die nächste Person, die auf der Anmeldeseite den Anbieter wählt, deshalb als die Person hinein, die gegangen ist. Schalten Sie bei einem SAML- oder OIDC-Anbieter **Auch beim Identitätsanbieter abmelden** unter **Weitere Felder** ein, damit eine Abmeldung von OneUptime auch die Sitzung beim Anbieter beendet. Die Einstellung ist standardmäßig aus: Auf einem persönlichen Laptop würde sie die Person auch bei jeder anderen App abmelden, die den Anbieter nutzt. Sie gilt für Personen, die sich nach dem Einschalten in einem Browser anmelden; die mobile App meldet nur von OneUptime ab.
+
+:::tabs
+@tab SAML
+Tragen Sie die Abmelde-URL Ihres Identitätsanbieters als **Abmelde-URL** des Anbieters unter **Weitere Felder** ein: Ohne sie lässt sich der Schalter nicht einschalten. Geben Sie Ihrem Identitätsanbieter dann die **Single-Logout-URL** aus dem Dialog **SSO-Konfiguration** und das Zertifikat, mit dem OneUptime seine Abmeldeanfragen signiert, über **Signaturzertifikat herunterladen** im selben Dialog.
+
+| Identitätsanbieter | Abmelde-URL | Wohin die Single-Logout-URL und das Zertifikat gehören |
+| --- | --- | --- |
+| Okta | **Identity Provider Single Logout URL**, unter **View SAML setup instructions** auf dem Tab **Sign On** | Bearbeiten Sie auf dem Tab **General** die **SAML Settings**, klicken Sie auf **Show Advanced Settings** und wählen Sie **Allow application to initiate Single Logout**. Setzen Sie **Single Logout URL** auf die Single-Logout-URL und **SP Issuer** auf die Kennung (Entity ID), und laden Sie das Zertifikat als **Signature Certificate** hoch. |
+| Microsoft Entra ID | **Logout URL**, unter **Set up OneUptime** | Setzen Sie in **Basic SAML Configuration** die **Logout Url (Optional)** auf die Single-Logout-URL. Entra ID braucht kein Zertifikat. |
+| Keycloak | Der SAML-Endpunkt des Realms, derselbe wie die Anmelde-URL | Setzen Sie auf dem Tab **Advanced** des Clients die **Logout Service Redirect Binding URL** auf die Single-Logout-URL. Lassen Sie **Front channel logout** eingeschaltet. Keycloak braucht kein Zertifikat, solange **Client signature required** aus ist, wie oben eingerichtet. |
+
+Nach einer Abmeldung dort schickt der Identitätsanbieter den Browser zur Single-Logout-URL zurück, die die Anmeldeseite öffnet oder meldet, dass der Identitätsanbieter die Abmeldung nicht bestätigt hat. Meldet sich die Person beim Identitätsanbieter oder bei einer anderen App ab, die ihn nutzt, meldet ein Identitätsanbieter, der seinen Apps Abmeldeanfragen schickt, wie Keycloak und Microsoft Entra ID, sie auch von OneUptime ab. OneUptime nimmt nur eine Anfrage an, die der Identitätsanbieter signiert hat.
+@tab OpenID Connect
+Der Browser geht zur Abmeldung des Anbieters, sobald OneUptime ihn abgemeldet hat, und der Anbieter schickt ihn zur Anmeldeseite von OneUptime zurück. Registrieren Sie diese Seite bei Ihrem Anbieter: Der Dialog **OIDC-Konfiguration** zeigt sie als Weiterleitungs-URI nach der Abmeldung, die Anbieter Post-Logout-Redirect-URI nennen. Ein Anbieter, dessen Discovery-Dokument keinen `end_session_endpoint` nennt, wie Google, kann sie nicht einschalten.
+
+| Identitätsanbieter | Wo die Weiterleitungs-URI nach der Abmeldung registriert wird |
+| --- | --- |
+| Okta | Klicken Sie auf dem Tab **General** der App-Integration in **General Settings** auf **Edit** und fügen Sie sie zu **Sign-out redirect URIs** hinzu. |
+| Microsoft Entra ID | Fügen Sie sie in der App-Registrierung unter **Authentication** zu den **Redirect URIs** der Plattform **Web** hinzu. Die **Front-channel logout URL** ist eine andere Einstellung, die OneUptime nicht nutzt. |
+| Auth0 | Fügen Sie sie in den **Settings** der Anwendung zu **Allowed Logout URLs** hinzu. Ein Tenant, der vor dem 14. November 2023 angelegt wurde, braucht außerdem **RP-Initiated Logout End Session Endpoint Discovery** in seinen **Advanced**-Einstellungen eingeschaltet, damit sein Discovery-Dokument einen `end_session_endpoint` nennt. |
+| Keycloak | Fügen Sie sie in den Einstellungen des Clients zu **Valid post logout redirect URIs** hinzu (Keycloak 19 und neuer). |
+
+Ein Anbieter, bei dem sie nicht registriert ist, zeigt nach einer Abmeldung von OneUptime seine eigene Fehlerseite, statt die Person zurückzuschicken; von OneUptime ist sie trotzdem abgemeldet.
+:::
+
+## Erneut anmelden, um zu bestätigen, dass Sie es sind
+
+Bevor jemand ändert, wie er sich anmeldet, oder sein Konto löscht, bittet OneUptime ihn, [zu bestätigen, dass er es ist](/docs/introduction/your-account#bestätigen-dass-sie-es-sind). Wer sich nur über Ihren Identitätsanbieter anmeldet, ohne Passwort oder Passkey in OneUptime, bestätigt mit **Erneut anmelden**: OneUptime schickt die Person zum Anbieter und bittet ihn, sie sich erneut anmelden zu lassen. Das zählt nur, wenn der Anbieter sagt, dass sie sich zu diesem Zeitpunkt oder danach angemeldet hat, mit einer Minute Spielraum für die beiden Uhren. Ein Anbieter, der sie mit einer bestehenden Sitzung sofort wieder anmeldet oder nicht mitteilt, wann sie sich angemeldet hat, bestätigt nichts, und die Person erfährt, dass sie Sie bitten soll, das zu ändern.
+
+:::tabs
+@tab SAML
+OneUptime sendet `ForceAuthn="true"` und liest aus dem `AuthnInstant` der Assertion, wann sich die Person angemeldet hat.
+
+| Identitätsanbieter | Was einzustellen ist |
+| --- | --- |
+| Okta | Bearbeiten Sie auf dem Tab **General** die **SAML Settings**, klicken Sie auf **Show Advanced Settings** und setzen Sie **Honor Force Authentication** auf **Yes**. Steht es auf **No**, ignoriert Okta die Anfrage. OneUptime erinnert Sie neben einem Okta-Anbieter daran. |
+| Microsoft Entra ID | Nichts: Entra ID folgt der Anfrage, und sein `AuthnInstant` ist der Zeitpunkt, zu dem sich die Person angemeldet hat. |
+| Keycloak | Nichts: Keycloak folgt der Anfrage, Keycloak 26.8.2 und älter kann sie aber überspringen, wenn die Anmeldung auf der Anmeldeseite von Keycloak neu gestartet wird, was 26.8.3 und 27.0.0 beheben. Sein `AuthnInstant` ist der Zeitpunkt seiner Antwort, nicht der Anmeldung der Person, daher kann OneUptime nicht prüfen, ob Keycloak sie erneut gefragt hat, und sagt das neben dem Anbieter. Binden Sie Keycloak über OpenID Connect an, damit OneUptime selbst prüft. |
+| Google Workspace | Nichts einzustellen. Google sagt nicht, ob es der Anfrage folgt. Sein `AuthnInstant` ist die letzte Anmeldung der Person bei Google, daher meldet sich, wer noch bei Google angemeldet ist, zuerst bei Google ab. |
+@tab OpenID Connect
+OneUptime sendet `prompt=login` und `max_age=0`, an Microsoft Entra ID nur `prompt=login`, und liest aus dem `auth_time` des ID-Tokens, wann sich die Person angemeldet hat.
+
+| Identitätsanbieter | Was einzustellen ist |
+| --- | --- |
+| Okta | Nichts: Okta folgt beidem und sendet immer `auth_time`. |
+| Microsoft Entra ID | Klicken Sie in der **Token configuration** der App-Registrierung auf **Add optional claim**, wählen Sie **ID** und fügen Sie `auth_time` hinzu: Entra ID sendet es nur als optionalen Claim. Es folgt `prompt=login`. OneUptime sendet ihm kein `max_age`: Microsoft dokumentiert es nicht, und laut Berichten antwortet Entra ID darauf mit einem bereits abgelaufenen ID-Token. |
+| Keycloak | Behalten Sie den Client-Scope `basic` am Client: Er enthält `auth_time`. Keycloak 25 und neuer geben jedem Client diesen Scope. |
+| Google Workspace | Schalten Sie **Session age claims** für den OAuth-Client unter **Google Auth Platform** > **Settings** > **Advanced Settings** ein; die App muss veröffentlicht und verifiziert sein. Google folgt keiner der beiden Anfragen, daher fragt OneUptime es stattdessen nach `auth_time`, und wer noch bei Google angemeldet ist, meldet sich zuerst bei Google ab. |
 :::
 
 ## Rollen und Teams für SSO-Benutzer
 
-OneUptime übernimmt keine Rollen oder Gruppen aus Ihrem Identitätsanbieter. Was jemand tun darf, ergibt sich aus den Teams, in denen die Person ist: Ein Anbieter fügt Neue seinen **Teams** hinzu, und Teams und ihre Berechtigungen verwalten Sie in OneUptime, wie es [Benutzer, Teams & Berechtigungen](/docs/permissions/index) beschreibt. Um die Teammitgliedschaft mit Ihrem Identitätsanbieter abzugleichen, verwenden Sie [SCIM](/docs/identity/scim).
+OneUptime übernimmt keine Rollen oder Gruppen aus Ihrem Identitätsanbieter. Was jemand tun darf, ergibt sich aus den Teams, in denen die Person ist: Ein Anbieter fügt Neue seinen **Teams** hinzu, und Teams und ihre Berechtigungen verwalten Sie in OneUptime, wie es [Benutzer, Teams & Berechtigungen](/docs/permissions/index) beschreibt. Um die Teammitgliedschaft mit Ihrem Identitätsanbieter abzugleichen, verwenden Sie [SCIM](/docs/identity/scim). Jedes Team, dem jemand bei der Anmeldung beitritt, wird auf der Seite **Audit-Protokolle** dieses Teams als Änderung der Person erfasst, die sich angemeldet hat.
 
-Die Teams eines Anbieters bestimmen, was Personen tun dürfen, die sich mit ihm anmelden. Deshalb wird ein Anbieter nur mit Teams gespeichert, in die die speichernde Person jemanden einladen könnte. Jedes Speichern prüft sie erneut: Einen Anbieter, dessen Teams mehr Zugriff geben, als Sie haben, kann nur jemand ändern, dessen Zugriff sie abdeckt, etwa ein Projekteigentümer. Anbieter, die vor dieser Prüfung gespeichert wurden, melden Personen weiter in ihren Teams an. Wer einen Anbieter bearbeiten darf, kann ihn weiterhin ausschalten, sodass er sich sofort stoppen lässt.
+Die Teams eines Anbieters bestimmen, was Personen tun dürfen, die sich mit ihm anmelden. Deshalb wird ein Anbieter nur mit Teams gespeichert, in die die speichernde Person jemanden einladen könnte. Jedes Speichern prüft sie erneut: Einen Anbieter, dessen Teams mehr Zugriff geben, als Sie haben, kann nur jemand ändern, dessen Zugriff sie abdeckt, etwa ein Projektinhaber. Anbieter, die vor dieser Prüfung gespeichert wurden, melden Personen weiter in ihren Teams an. Wer einen Anbieter bearbeiten darf, kann ihn weiterhin ausschalten, sodass er sich sofort stoppen lässt.
+
+## Domänen
+
+**Mit SSO anmelden** fragt nach einer E-Mail-Adresse und bietet die Anbieter an, die die Domain dieser Adresse bedienen. Es liest kein Konto: Eine Adresse mit einem Konto in Ihrem Projekt und eine ganz ohne Konto erhalten dieselbe Antwort, die Seite verrät also nicht, wer ein Konto hat. Damit ein Anbieter dort angeboten wird, nennt er die Domänen, die er bedient:
+
+1. Fügen Sie Ihre Domain unter **Projekteinstellungen** > **Erweitert** > **Domänen** hinzu, klicken Sie in ihrer Zeile auf **Domain verifizieren** und tragen Sie den angezeigten TXT-Eintrag in das DNS der Domain ein. Sobald der Eintrag gefunden wird, ist die Domain verifiziert.
+2. Bearbeiten Sie den Anbieter und wählen Sie die Domain im Schritt **Anmeldung** unter **Domänen** aus. Nur die verifizierten Domänen des Projekts werden aufgeführt.
+
+**Mit SSO anmelden** bietet den Anbieter dann jeder Adresse in dieser Domain an, egal wer sie eingibt. Die Domain muss genau übereinstimmen: `acme.com` umfasst nicht `eu.acme.com`, fügen Sie also jede Domain hinzu, mit der sich Personen anmelden.
+
+Anbieter, die eingerichtet wurden, bevor es Domänen gab, haben beim Upgrade von OneUptime die verifizierten Domänen ihres Projekts erhalten: jede Domäne, die das Projekt verifiziert hatte, außer einer, die auch ein anderes Projekt verifiziert hatte. Wählen Sie eine solche Domäne selbst aus, wenn sie Ihre ist. Eine Domäne, die hinzugefügt, aber nie verifiziert wurde, hat kein Anbieter erhalten.
+
+Ein Anbieter, der keine verifizierte Domäne nennt, wird dort niemandem angeboten. Seine Spalte **Domänen** zeigt **Keine verifizierte Domäne**, und ein Hinweis über Ihren Anbietern nennt ihn und sagt, was zu tun ist. Solange das Projekt keine verifizierte Domäne hat, öffnet **Eine Domäne verifizieren** im Hinweis die Seite **Domänen**.
+
+Wer eine E-Mail-Adresse auf einer anderen Domäne hat, etwa ein externer Mitarbeiter, findet dort ebenfalls keinen Anbieter. Teilen Sie den SSO-Anmeldelink Ihres Projekts mit dieser Person: Kopieren Sie ihn aus der Karte **SSO-Anmeldelink** unter Ihren Anbietern. Er listet die Anbieter des Projekts auf und fragt nach keiner E-Mail-Adresse, verrät also nicht, wer ein Konto hat. Eine Anmeldung, die bei Ihrem Identitätsanbieter beginnt, funktioniert ebenfalls, egal auf welcher Domäne.
 
 ## SSO für Ihr Projekt verlangen
 
 Ein eingerichteter Anbieter hält niemanden davon ab, sich mit einem Passwort anzumelden. Um SSO zum einzigen Weg ins Projekt zu machen, verwenden Sie den Schalter **SSO für die Anmeldung erzwingen** unter **Projekteinstellungen** > **Sicherheit** > **SSO**, unterhalb Ihrer Anbieter:
 
 :::steps
-1. Testen Sie zuerst Ihren Anbieter mit dem Link in der Karte **Single Sign-On (SSO) testen**.
+1. Testen Sie zuerst Ihren Anbieter mit dem Link in der Karte **SSO-Anmeldelink**.
 2. Schalten Sie **SSO für die Anmeldung erzwingen** ein. OneUptime fragt nach, bevor etwas gespeichert wird: Von da an muss sich jeder im Projekt, Sie eingeschlossen, mit SSO anmelden, um es zu öffnen, und wer mit einem Passwort angemeldet ist, ist aus dem Projekt ausgesperrt, bis er sich mit SSO anmeldet.
 3. Klicken Sie zur Bestätigung auf **SSO erzwingen**. Der Schalter speichert sofort; eine eigene Schaltfläche zum Speichern gibt es nicht.
 :::
@@ -283,10 +386,39 @@ Für ein neues Projekt gilt dieselbe Regel. Es hat noch keinen eigenen Anbieter,
 
 Solange der ganze Server SSO verlangt (**Admin** > **Einstellungen** > **Single Sign-On** > **SSO für die Anmeldung erfordern**), braucht das Anlegen jedes Projekts ebenfalls einen solchen globalen Anbieter, sonst könnte niemand, auch nicht die Person, die es anlegt, das Projekt öffnen. Ohne ihn wird das Anlegen eines Projekts abgelehnt, und die Meldung bittet darum, dass ein Server-Admin einen einschaltet. Master-Admins können weiterhin Projekte anlegen.
 
-Das Ausschalten von **SSO für die Anmeldung erzwingen** speichert, sobald Sie den Schalter umlegen, und lässt Mitglieder sofort wieder mit ihrem Passwort hinein – es sei denn, jemand schaltet ihn im selben Moment wieder ein; dann kann ein App-Server bis zu einer Minute brauchen, um nachzuziehen. Ändern können ihn Projekteigentümer, Projektadmins und Mitglieder mit der Berechtigung **Edit Project**; alle anderen sehen den Schalter gesperrt, zusammen mit der Berechtigung, die sie bräuchten.
+Das Ausschalten von **SSO für die Anmeldung erzwingen** speichert, sobald Sie den Schalter umlegen, und lässt Mitglieder sofort wieder mit ihrem Passwort hinein – es sei denn, jemand schaltet ihn im selben Moment wieder ein; dann kann ein App-Server bis zu einer Minute brauchen, um nachzuziehen. Ändern können ihn Projektinhaber, Projektadministratoren und Mitglieder mit der Berechtigung **Edit Project**; alle anderen sehen den Schalter gesperrt, zusammen mit der Berechtigung, die sie bräuchten.
 
 > [!NOTE]
 > Auf OneUptime Cloud braucht das Verlangen von SSO den Plan **Scale**; das Ausschalten funktioniert in jedem Plan. Unterhalb von Scale zeigt **Projekteinstellungen** > **Sicherheit** > **SSO** das Upgrade-Angebot des Plans; ein Projekt, das nach einer Scale-Testphase noch SSO verlangt, findet dort unter dem Angebot auch **SSO für die Anmeldung erzwingen**, damit es ausgeschaltet werden kann. Wieder einschalten erfordert **Scale**.
+
+### Die Anmeldung Ihrer Mitglieder mit SSO verwalten
+
+Das Verlangen von SSO hält die Daten Ihres Projekts hinter Ihrem Identitätsanbieter, doch Ihre Mitglieder können in OneUptime weiterhin ein Passwort, Passkeys und die Zwei-Faktor-Authentifizierung einrichten, wonach Ihr Projekt nie fragt. Solange **SSO für die Anmeldung erzwingen** eingeschaltet ist, verhindert das ein zweiter Schalter darunter, **Anmeldung mit SSO verwalten**.
+
+Die Anmeldung einer Person wird von SSO verwaltet, wenn jedes Projekt, zu dem sie gehört, einschließlich jedes Projekts, zu dem sie eingeladen ist, SSO verlangt und **Anmeldung mit SSO verwalten** eingeschaltet hat. Sie kann dann kein Passwort, keinen Passkey, keinen Sicherheitsschlüssel, keine Authenticator-App, keine Backup-Codes und keine Zwei-Faktor-Authentifizierung einrichten, **Passwort vergessen?** schickt ihr keinen Link, und ihr **Benutzerprofil** nennt ihren Identitätsanbieter, statt diese Einstellungen anzubieten. An der Anmeldung selbst ändert sich nichts: Mit ihrem Passwort meldet sie sich weiterhin bei OneUptime an, und Ihr Projekt verlangt wie bisher SSO.
+
+Die Regel wird jedes Mal geprüft, daher gilt:
+
+- **Jemand in einem Projekt, das die Anmeldung nicht verwaltet**: Sobald die Person Mitglied eines Projekts ist oder zu einem Projekt eingeladen wird, das kein SSO verlangt oder **Anmeldung mit SSO verwalten** nicht eingeschaltet hat, erhält sie ihre Einstellungen zurück, und ihr **Benutzerprofil** nennt dieses Projekt als Grund. Verlässt sie es, wird ihre Anmeldung wieder verwaltet. Ein Konto kann zu vielen Organisationen gehören, daher entscheidet eine Organisation nie über die Projekte einer anderen.
+- **Projekte mit unterschiedlichen Anbietern**: Wer in zwei Projekten ist, die beide die Anmeldung verwalten, jedes mit seinem eigenen Identitätsanbieter, wird verwaltet, und sein Profil nennt beide Anbieter.
+- **Master-Admins** behalten immer ihre eigenen Einstellungen.
+- **Was Personen vorher eingerichtet haben**, bleibt gespeichert und wird von Ihrem Projekt nicht genutzt, bis es gelöscht wird: von den Projektinhabern Ihres Projekts (siehe unten) oder von einem Server-Admin auf der Seite **Authentifizierung** der Person im Admin Dashboard mit **Anmeldeeinstellungen löschen**.
+
+**Anmeldung mit SSO verwalten** speichert, sobald Sie den Schalter umlegen, löscht nichts, und das Ausschalten gibt allen ihre Einstellungen sofort zurück. Wer **SSO für die Anmeldung erzwingen** ändern kann, kann auch diesen Schalter ändern, in denselben Plänen. Ist **SSO für die Anmeldung erzwingen** ausgeschaltet, ist er ausgeblendet und ändert nichts.
+
+### Löschen, was Ihre Mitglieder vorher gespeichert haben
+
+Solange **Anmeldung mit SSO verwalten** eingeschaltet ist, sehen die Projektinhaber Ihres Projekts darunter, wie viele seiner Mitglieder noch ein Passwort oder eine Zwei-Faktor-Authentifizierung in OneUptime gespeichert haben. **Anmeldeeinstellungen löschen** löscht nach einer Rückfrage ihre Passwörter samt allen Links zum Zurücksetzen oder Anmelden, ihre Passkeys, Sicherheitsschlüssel, Authenticator-Apps und Backup-Codes, schaltet die Zwei-Faktor-Authentifizierung aus und beendet die Sitzungen, in denen sie sich ohne SSO angemeldet haben. Das lässt sich nicht rückgängig machen.
+
+Ein Konto kann zu vielen Organisationen gehören, daher können Sie nur die Einstellungen der Personen löschen, für die Ihre Organisation zuständig ist. Ihre Organisation sind die Projekte, die Ihnen gehören: Die Einstellungen einer Person werden nur gelöscht, wenn jedes Projekt, zu dem sie gehört, einschließlich jedes Projekts, zu dem sie eingeladen ist, eines ist, dessen **Projektinhaber** Sie sind, und **Anmeldung mit SSO verwalten** eingeschaltet hat. Alle anderen behalten ihre Einstellungen:
+
+- wer Mitglied eines Projekts ist oder zu einem Projekt eingeladen ist, das Ihnen nicht gehört oder das die Anmeldung nicht mit SSO verwaltet;
+- wer zu Ihrem Projekt nur eingeladen ist und ihm noch nicht beigetreten ist;
+- Master-Admins und Sie selbst: Ihre eigenen ändern Sie in Ihrem **Benutzerprofil**.
+
+Um eine einzelne Person zu löschen, öffnen Sie **Benutzer**: In der Zeile jeder Person, deren Einstellungen Sie löschen dürfen, steht **Anmeldeeinstellungen gespeichert**, und **Anmeldeeinstellungen löschen** in ihrem Menü löscht nur die Einstellungen dieser Person, nach derselben Regel und nach einer Rückfrage, die auflistet, was entfernt wird.
+
+Jede Person, deren Einstellungen gelöscht wurden, erhält eine E-Mail darüber, was entfernt wurde und dass sie sich jetzt mit SSO anmeldet, und die Audit-Protokolle Ihrer Projekte verzeichnen das Löschen unter Ihrem Namen. Löschen kann nur ein **Projektinhaber**, der im Dashboard angemeldet ist, nie mit einem API-Schlüssel. Vor dem Löschen werden Sie gebeten, [zu bestätigen, dass Sie es sind](/docs/introduction/your-account#bestätigen-dass-sie-es-sind).
 
 ## Einen Anbieter ausschalten oder löschen
 
@@ -325,7 +457,7 @@ Einen Anbieter hinzuzufügen, zu ändern oder wieder einzuschalten erfordert **S
 
 Solange das Projekt noch SSO verlangt, zeigt seine Seite **SSO** auch **SSO für die Anmeldung erzwingen**: Schalten Sie es aus, bevor Sie den letzten Anbieter ausschalten. Bis dahin lässt sich der letzte Anbieter, mit dem sich Personen anmelden können, weder ausschalten noch löschen, damit niemand aus dem Projekt ausgesperrt wird.
 
-Die Seiten **SSO** und **OIDC** einer Statusseite listen deren eigene Anbieter auf dieselbe Weise auf. Solange die Statusseite noch SSO verlangt, zeigen beide Seiten auch **SSO für die Anmeldung erzwingen**: Schalten Sie es aus, bevor Sie ihre Anbieter ausschalten, sonst können sich ihre privaten Benutzer überhaupt nicht mehr anmelden.
+Die Seite **Single Sign-On** einer Statusseite listet deren eigene Anbieter auf dieselbe Weise auf, auf ihren Tabs **SAML** und **OIDC**. Solange die Statusseite noch SSO verlangt, zeigen beide Tabs auch **SSO für die Anmeldung erzwingen**: Schalten Sie es aus, bevor Sie ihre Anbieter ausschalten, sonst können sich ihre privaten Benutzer überhaupt nicht mehr anmelden.
 
 ## Fehlerbehebung
 
@@ -359,6 +491,10 @@ Jede Antwort Ihres IdP gilt für genau eine Anmeldung. Wenn Sie nach der Anmeldu
 
 :::details "This account is linked to someone else."
 Microsoft Entra ID hat jemanden mit der E-Mail-Adresse eines Kontos angemeldet, das über diesen Anbieter mit einer anderen Objekt-ID verknüpft ist: Die Adresse gehört in Entra ID jetzt einer anderen Person, oder das Entra-ID-Konto der Person wurde neu angelegt. OneUptime lehnt die Anmeldung ab, damit niemand, der die Adresse als Nächstes erhält, das Konto nutzen kann. Gehört das Konto dieser Person, entfernen Sie sie aus dem Projekt und fügen Sie sie wieder hinzu: Bei ihrer nächsten Anmeldung wird das Konto mit ihrer neuen Objekt-ID verknüpft.
+:::
+
+:::details "Your identity provider did not confirm your email address."
+Ihr OpenID-Connect-Anbieter hat `email_verified` als `false` gesendet oder als etwas, das weder true noch false ist, daher hat OneUptime niemanden angemeldet. Lassen Sie die Adresse bei Ihrem Identitätsanbieter verifizieren oder markieren Sie sie dort als verifiziert, und melden Sie sich erneut an. [E-Mail-Adressen, die Ihr Identitätsanbieter nicht verifiziert hat](#e-mail-adressen-die-ihr-identitätsanbieter-nicht-verifiziert-hat) sagt, was Sie in authentik und Keycloak ändern.
 :::
 
 :::details Die Anmeldung scheitert mit einem Signatur- oder Zertifikatsfehler

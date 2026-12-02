@@ -79,6 +79,16 @@ Chaque instance de OneUptime sert ses propres programmes d'installation, si bien
 La dernière étape de la boîte de dialogue indique quand l'hôte se connecte, avec un lien vers lui. Dans la liste, il apparaît en **Démarrage** jusqu'à l'arrivée de ses premières métriques, en général dans la minute, puis avec sa santé, **Sain** quand rien sur lui ne mérite un coup d'œil, et son collecteur **En cours d'exécution**. La page **Topologie** de l'hôte dessine sur une seule carte ce qui tourne dessus, ce qui l'appelle et ce qu'il appelle : voir [Topologie](/docs/telemetry/topology#ouvrir-la-carte-propre-à-une-ressource).
 :::
 
+## Ce qui compte comme hôte
+
+La liste **Hôtes** répertorie les machines qui envoient leur propre télémétrie depuis un collecteur installé sur la machine. La télémétrie d'autres sources nomme aussi une machine dans `host.name`, sans jamais ajouter d'hôte :
+
+- celle d'un hôte Docker ou Podman, qui porte `container.runtime` : elle figure sous **Docker** ou **Podman** ;
+- celle d'un cluster, d'un nœud ou d'un pod Kubernetes, qui porte `k8s.cluster.name`, `k8s.node.name` ou `k8s.pod.name` : elle figure sous **Kubernetes** ;
+- celle d'un conteneur lui-même, qui porte `container.id`, et celle d'une application, qui porte `telemetry.sdk.name` : elle figure sous le service de l'application.
+
+Les versions précédentes ajoutaient certaines de ces machines comme hôtes : les hôtes Docker et Podman, les nœuds et les pods Kubernetes, et un hôte pour chaque pod d'une application qui exporte directement vers OneUptime, un de plus à chaque déploiement. La mise à niveau les a archivés, chacun avec une entrée dans son fil d'activité qui dit pourquoi. Elle a gardé chaque hôte que vous avez ajouté vous-même, chaque hôte dont OneUptime gère le collecteur et chaque hôte qui a envoyé les mesures propres à un hôte. Les hôtes archivés se trouvent sous **Avancé → Archivé** dans la liste **Hôtes**, où **Désarchiver** en ramène un.
+
 ## Voir quels hôtes requièrent attention
 
 La liste **Hôtes** commence par **Attention requise** : chaque hôte en panne ou qui mérite un coup d'œil, le plus urgent d'abord, chacun avec la raison et une étape vers sa page. Un hôte qui ne remonte plus de données indique quand il l'a fait pour la dernière fois. Quand rien ne requiert attention, il n'y a pas de carte.
@@ -126,22 +136,22 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 :::steps
 ### Créer une configuration du collecteur
 
-Ouvrez **Produits → Infrastructure → Hôtes → Configurations du collecteur** et sélectionnez **Créer : Configuration du collecteur**. Donnez-lui un nom, le système des hôtes auxquels elle est destinée et, pour n'en atteindre que certains, leurs étiquettes. Sa configuration part de la configuration par défaut de OneUptime pour ce système.
+Ouvrez **Produits → Infrastructure → Hôtes → Configuration → Configurations du collecteur** et sélectionnez **Créer : Configuration du collecteur**. Donnez-lui un nom, le système des hôtes auxquels elle est destinée et, pour n'en atteindre que certains, leurs étiquettes. Sa configuration part de la configuration par défaut de OneUptime pour ce système.
 
 ### Modifier son config.yaml
 
-Sur la page de la configuration, sélectionnez **Modifier la configuration**, changez le YAML et enregistrez. OneUptime le vérifie d'abord et refuse, en expliquant pourquoi, une configuration qu'il ne peut pas envoyer : voir [Ce qu'une configuration peut faire](#ce-quune-configuration-peut-faire).
+Sur la page de la configuration, sélectionnez **Modifier la configuration**, changez le YAML et enregistrez. OneUptime le vérifie d'abord et refuse, en expliquant pourquoi, une configuration qu'il ne peut pas envoyer : voir [Ce qu'une configuration peut faire](#ce-quune-configuration-peut-faire). Dans une configuration Linux, gardez les `operators` du receiver `journald` : ils rangent chaque ligne du journal sous son unité systemd, et la page d'une unité en échec en tire pourquoi elle a échoué. Une configuration écrite sans eux peut les reprendre dans **Voir la configuration** de la configuration par défaut Linux.
 
 ### La voir arriver sur les hôtes
 
-Chaque modification enregistrée est une nouvelle version, et les hôtes auxquels elle s'applique la reçoivent dans la minute. La liste **Hôtes** de la configuration montre chaque hôte, l'état de son collecteur et la version qu'il exécute.
+Chaque modification enregistrée est une nouvelle version, et les hôtes auxquels elle s'applique la reçoivent dans la minute. L'onglet **Hôtes** de la configuration montre chaque hôte, l'état de son collecteur et la version qu'il exécute.
 :::
 
-Un hôte exécute la première configuration de la liste qui s'applique à lui : faites glisser les lignes dans **Configurations du collecteur** pour changer l'ordre. Placez en premier les configurations les plus ciblées, comme une pour les serveurs web en `env:production`, et les plus larges, comme une pour tous les hôtes Linux, après elles. La carte **Configurations par défaut de OneUptime** sous la liste montre ce qu'exécute un hôte quand aucune configuration ne s'applique.
+Un hôte exécute la première configuration de la liste qui s'applique à lui : faites glisser les lignes dans **Configurations du collecteur** pour changer l'ordre. Placez en premier les configurations les plus ciblées, comme une pour les serveurs web en `env:production`, et les plus larges, comme une pour tous les hôtes Linux, après elles. Chaque ligne indique combien d'hôtes exécutent la configuration, et sur combien elle a échoué. La carte **Configurations par défaut de OneUptime** sous la liste montre ce qu'exécute un hôte quand aucune configuration ne s'applique, et combien d'hôtes l'exécutent. Pour le changer pour un système, sélectionnez **Voir la configuration** sur sa configuration par défaut, puis **Créer une configuration à partir de celle-ci**.
 
 ### Versions et retour en arrière
 
-La liste **Versions** d'une configuration conserve chaque modification enregistrée, la plus récente en premier, avec qui l'a enregistrée et quand. Sélectionnez **Voir** pour lire une version, et **Rétablir** pour l'envoyer de nouveau aux hôtes : elle est enregistrée comme une nouvelle version qui indique laquelle elle a rétablie, si bien que la liste dit toujours ce que chaque hôte a reçu.
+L'onglet **Versions** d'une configuration conserve chaque modification enregistrée, la plus récente en premier, avec qui l'a enregistrée et quand. Sélectionnez **Voir** pour lire une version, et **Rétablir** pour l'envoyer de nouveau aux hôtes : elle est enregistrée comme une nouvelle version qui indique laquelle elle a rétablie, si bien que la liste dit toujours ce que chaque hôte a reçu.
 
 ### Choisir une configuration pour un seul hôte
 
@@ -205,7 +215,7 @@ Relancez la commande pour changer l'une de ces options, ou pour passer à une ve
 | `--key KEY` | `-Key KEY` | Une clé d'ingestion de télémétrie de votre projet. |
 | `--label KEY=VALUE` | `-Label KEY=VALUE` | Étiquette l'hôte. Répétez-la pour d'autres étiquettes ; sous Windows, listez-les séparées par des virgules. |
 | `--env NAME=VALUE` | `-EnvVar NAME=VALUE` | Donne au collecteur une variable d'environnement, pour les configurations qui lisent `${env:NAME}`. |
-| `--version VERSION` | `-Version VERSION` | La version du collecteur à installer, 0.161.0 par défaut. |
+| `--version VERSION` | `-Version VERSION` | La version du collecteur à installer, 0.165.0 par défaut. |
 | `--download-url URL` | `-DownloadUrl URL` | Télécharge les versions depuis un miroir qui reprend l'arborescence de GitHub. |
 | `--proxy URL` | `-Proxy URL` | Fait passer les téléchargements et tout le trafic du collecteur par un proxy HTTP. |
 | `--replace-existing` | `-ReplaceExisting` | Arrête et désactive un collecteur installé manuellement. |
@@ -234,6 +244,10 @@ L'hôte reste dans OneUptime avec son historique : archivez-le ou supprimez-le d
 
 :::details La commande indique que OneUptime a refusé la clé
 HTTP `401` : la clé est erronée, a expiré ou a été supprimée. HTTP `422` : elle est désactivée, c'est une clé de navigateur, ou elle est rattachée à un seul service. Choisissez une clé serveur active dans **Ajouter un hôte** et relancez la commande : elle remplace la clé sur l'hôte.
+:::
+
+:::details La commande indique que OneUptime est introuvable
+HTTP `404` : l'adresse à laquelle le collecteur demande sa configuration, votre URL OneUptime suivie de `/telemetry/opamp/v1`, n'atteint pas OneUptime. Vérifiez que `--url` (`-Url` sous Windows) est l'adresse à laquelle vous ouvrez OneUptime, sans rien après. Si votre propre proxy ou répartiteur de charge se trouve devant OneUptime, faites-lui envoyer `/telemetry/opamp/v1` à OneUptime, comme il envoie `/otlp`. Le collecteur continue de demander toutes les 30 secondes : l'hôte se connecte dès que l'adresse fonctionne.
 :::
 
 :::details L'hôte n'apparaît pas

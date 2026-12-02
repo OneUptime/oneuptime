@@ -72,6 +72,32 @@ export const NOT_RUN_LEASE_LOST_MESSAGE: string =
 export const NOT_RUN_SHUTTING_DOWN_MESSAGE: string =
   "The AI agent did not run this command: it was shutting down (a restart or an upgrade). Try again in a minute.";
 
+/*
+ * Reported instead of running the command when the server answers the
+ * pre-spawn heartbeat that it must stop: OneUptime AI was turned off for
+ * the project (Enable AI) after the agent claimed the job. No exit code:
+ * it did not run.
+ */
+export const NOT_RUN_STOPPED_MESSAGE: string =
+  "The AI agent did not run this command: when it was about to start, OneUptime said to stop";
+
+// What the server's job heartbeat answers about stopping, when it says to.
+export function readStopReason(response: IngestResponse): string | null {
+  if (response.kind !== "ok" || !response.body) {
+    return null;
+  }
+
+  if (response.body["stop"] !== true) {
+    return null;
+  }
+
+  const reason: unknown = response.body["reason"];
+
+  return typeof reason === "string" && reason.trim()
+    ? reason.trim().slice(0, 500)
+    : "OneUptime said to stop this command.";
+}
+
 // RunbookStepType.ResourceCommand: the only step type this agent runs.
 export const RESOURCE_COMMAND_STEP_TYPE: string = "ResourceCommand";
 
@@ -145,6 +171,11 @@ interface JobLease {
   isLost: boolean;
   // The job is done here; a heartbeat answered after this is ignored.
   isFinished: boolean;
+  /*
+   * Why OneUptime said to stop the command (a job heartbeat answered
+   * stop: true), or null: the command is told (RunControl).
+   */
+  stopReason?: string | null | undefined;
 }
 
 function asObject(value: unknown): Record<string, unknown> | null {
@@ -239,14 +270,59 @@ export function getJobRefusal(
   const jobType: unknown = job.payload["resourceType"];
 
   if (jobType !== resourceType) {
+    /*
+     * The kinds as the middle of a sentence names them ("host", not
+     * "Host"), with no article to agree with either ("a AWS account").
+     */
     const described: string = isAiResourceType(jobType)
-      ? AI_RESOURCE_TYPE_INFO[jobType].displayName
+      ? AI_RESOURCE_TYPE_INFO[jobType].sentenceName
       : `"${typeof jobType === "string" && jobType ? jobType : "(not specified)"}"`;
 
-    return `${refused}: this command is for a ${described} resource, and this agent serves a ${AI_RESOURCE_TYPE_INFO[resourceType].displayName}.`;
+    return `${refused}: this command is for another kind of resource (${described}), and this agent serves only its own ${AI_RESOURCE_TYPE_INFO[resourceType].sentenceName}.`;
   }
 
   return null;
+}
+
+export const MAX_CLAIM_BACKOFF_MS: number = 60_000;
+export const MAX_CLAIM_RETRY_AFTER_MS: number = 300_000;
+
+export function getNextPollDelayMs(data: {
+  pollIntervalMs: number;
+  failuresInARow: number;
+  retryAfterSeconds: number | null;
+  random?: (() => number) | undefined;
+}): number {
+  const rand: number = Math.min(1, Math.max(0, (data.random || Math.random)()));
+  const baseMs: number = Math.max(1, data.pollIntervalMs);
+
+  if (data.failuresInARow > 0) {
+    const expMs: number = Math.min(
+      baseMs * Math.pow(2, data.failuresInARow),
+      MAX_CLAIM_BACKOFF_MS,
+    );
+    const retryAfterMs: number =
+      typeof data.retryAfterSeconds === "number" &&
+      Number.isFinite(data.retryAfterSeconds) &&
+      data.retryAfterSeconds > 0
+        ? Math.min(
+            Math.ceil(data.retryAfterSeconds * 1000),
+            MAX_CLAIM_RETRY_AFTER_MS,
+          )
+        : 0;
+
+    if (retryAfterMs > 0) {
+      const floorMs: number = Math.max(expMs, retryAfterMs);
+      const spreadMs: number = Math.round(
+        rand * Math.min(floorMs * 0.25, 5_000),
+      );
+      return floorMs + spreadMs;
+    }
+
+    return Math.max(1, Math.round(expMs * (0.75 + rand * 0.5)));
+  }
+
+  return Math.max(1, Math.round(baseMs * (0.85 + rand * 0.3)));
 }
 
 export function getResultRetryDelayMs(
@@ -296,6 +372,7 @@ export default class JobLoop {
   // The tick in progress: a claim, and the job it returned.
   private current: Promise<boolean> | null = null;
   private claimFailuresInARow: number = 0;
+  private lastClaimRetryAfterSeconds: number | null = null;
 
   public constructor(private readonly deps: JobLoopDependencies) {
     this.timings = { ...DEFAULT_JOB_TIMINGS, ...(deps.timings || {}) };
@@ -354,7 +431,14 @@ export default class JobLoop {
     this.timer = setTimeout((): void => {
       this.timer = null;
       void this.tick().then((handledJob: boolean): void => {
-        this.schedule(handledJob ? 0 : this.deps.pollIntervalMs);
+        const nextDelayMs: number = handledJob
+          ? 0
+          : getNextPollDelayMs({
+              pollIntervalMs: this.deps.pollIntervalMs,
+              failuresInARow: this.claimFailuresInARow,
+              retryAfterSeconds: this.lastClaimRetryAfterSeconds,
+            });
+        this.schedule(nextDelayMs);
       });
     }, delayMs);
   }
@@ -374,6 +458,7 @@ export default class JobLoop {
       await this.deps.client.claimNextJob(identity);
 
     if (response.kind === "auth" || response.kind === "api_missing") {
+      this.lastClaimRetryAfterSeconds = null;
       Logger.warn("OneUptime rejected the job claim", {
         answer: response.message,
       });
@@ -383,6 +468,7 @@ export default class JobLoop {
 
     if (response.kind !== "ok") {
       this.claimFailuresInARow++;
+      this.lastClaimRetryAfterSeconds = response.retryAfterSeconds;
       this.deps.status.recordError(response.message);
 
       if (this.claimFailuresInARow === 1) {
@@ -397,6 +483,7 @@ export default class JobLoop {
     }
 
     this.claimFailuresInARow = 0;
+    this.lastClaimRetryAfterSeconds = null;
     this.deps.session.recordAccepted(identity);
 
     const rawJob: unknown = response.body ? response.body["job"] : null;
@@ -511,6 +598,20 @@ export default class JobLoop {
         };
       }
 
+      // Told to stop before it started: it does not run.
+      if (data.lease.stopReason) {
+        Logger.warn("OneUptime said to stop a command before it ran", {
+          jobId: job.jobId,
+          reason: data.lease.stopReason,
+        });
+
+        return {
+          success: false,
+          output: "",
+          errorMessage: `${NOT_RUN_STOPPED_MESSAGE}: ${data.lease.stopReason}`,
+        };
+      }
+
       Logger.info("Running a command", {
         jobId: job.jobId,
         origin: job.origin,
@@ -521,7 +622,11 @@ export default class JobLoop {
         command: prepared.displayCommand,
       });
 
-      return await prepared.run();
+      return await prepared.run({
+        stopReason: (): string | null => {
+          return data.lease.stopReason || null;
+        },
+      });
     } catch (err: unknown) {
       Logger.error("The job failed unexpectedly", {
         jobId: job.jobId,
@@ -559,6 +664,7 @@ export default class JobLoop {
 
     if (response.kind === "ok") {
       this.renewLease(data.lease, sentAtMs);
+      this.noteStop(data.lease, response);
       return true;
     }
 
@@ -572,6 +678,15 @@ export default class JobLoop {
       { jobId: data.job.jobId, answer: response.message },
     );
     return true;
+  }
+
+  // A heartbeat that says to stop: kept, the first reason given.
+  private noteStop(lease: JobLease, response: IngestResponse): void {
+    const reason: string | null = readStopReason(response);
+
+    if (reason && !lease.stopReason) {
+      lease.stopReason = reason;
+    }
   }
 
   private renewLease(lease: JobLease, sentAtMs: number): void {
@@ -618,6 +733,7 @@ export default class JobLoop {
 
         if (response.kind === "ok") {
           this.renewLease(data.lease, sentAtMs);
+          this.noteStop(data.lease, response);
           return;
         }
 
@@ -705,7 +821,11 @@ export default class JobLoop {
         return;
       }
 
-      const delayMs: number = getResultRetryDelayMs(attempt, this.timings);
+      const baseDelayMs: number = getResultRetryDelayMs(attempt, this.timings);
+      const delayMs: number =
+        response.retryAfterSeconds !== null && response.retryAfterSeconds > 0
+          ? Math.max(baseDelayMs, Math.ceil(response.retryAfterSeconds * 1000))
+          : baseDelayMs;
 
       if (
         data.lease.isLost ||

@@ -36,6 +36,7 @@ import MonitorType, {
 import ObjectID from "Common/Types/ObjectID";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Icon from "Common/UI/Components/Icon/Icon";
+import readAsWritten from "Common/UI/Components/IsolatedText/ReadAsWritten";
 import Link from "Common/UI/Components/Link/Link";
 import StatusBadge from "Common/UI/Components/StatusBadge/StatusBadge";
 import {
@@ -51,6 +52,9 @@ import { MonitorOverviewTarget } from "Common/Utils/Monitor/MonitorOverviewTarge
 import { formatDurationCompactInLanguage } from "Common/Utils/Slo/SloDuration";
 import React, { FunctionComponent, ReactElement, useMemo } from "react";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
+import ErrorSentence, {
+  ErrorInSentence,
+} from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import {
   translatableTerm,
   Translator,
@@ -61,6 +65,23 @@ import {
   TURN_MONITORING_ON_ERROR_TEST_ID,
 } from "../MonitoringSwitchCopy";
 import useTurnMonitoringOn, { TurnMonitoringOn } from "../useTurnMonitoringOn";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
+import { LABEL_WITH_COLON } from "Common/UI/Utils/LabelWithColon";
+import {
+  recordNameInSentence,
+  translateRecordName,
+} from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
+import ResourceAttentionPill from "../../ResourcePart/ResourceAttentionPill";
+import { RESOURCE_HEALTH_HINT } from "../../ResourcePart/ResourceHealthPill";
+import {
+  MONITOR_STATUS_REASON_DESCRIPTION,
+  MONITOR_STATUS_REASON_DESCRIPTION_NO_PROBES,
+  MONITOR_STATUS_REASON_EMPTY,
+  MONITOR_STATUS_REASON_TITLE,
+  MonitorOverviewStatusReason,
+} from "./MonitorStatusReasonView";
 
 export interface ComponentProps {
   monitorId: ObjectID;
@@ -88,6 +109,12 @@ export interface ComponentProps {
    * refused one), so the page reads the owners - and its feed - again.
    */
   onOwnersChanged?: ((change: OwnersChange) => void) | undefined;
+  /*
+   * Why the monitor is in a status that is not operational (#9592): the
+   * line under the headline, and what its badge opens - what set the
+   * status, and each probe that sees it so (MonitorStatusReasonView).
+   */
+  statusReason?: MonitorOverviewStatusReason | undefined;
 }
 
 /*
@@ -142,6 +169,8 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const presentation: MonitorOverviewPresentation = props.presentation;
+  const statusReason: MonitorOverviewStatusReason | undefined =
+    props.statusReason;
 
   // Only pressed on a monitor someone turned off (its call to action).
   const turnMonitoringOn: TurnMonitoringOn = useTurnMonitoringOn({
@@ -223,16 +252,12 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
     }
 
     /*
-     * Button carries a left margin meant for a dialog's footer (md:ml-3),
-     * which set "Turn monitoring on" 12px in from the text above it. It is
-     * cleared on the button, or on the span a locked button's tooltip
-     * wraps it in, as the card headers clear it on their actions.
+     * "Turn monitoring on" starts level with the text above it: a Button
+     * has no margin of its own. A dialog footer's left margin (md:ml-3) it
+     * used to carry set it 12px in.
      */
     return (
-      <div
-        data-testid="monitor-overview-call-to-action"
-        className="mt-4 [&>button]:ml-0 [&>button]:md:ml-0 [&>*>button]:ml-0 [&>*>button]:md:ml-0"
-      >
+      <div data-testid="monitor-overview-call-to-action" className="mt-4">
         <Button
           title={callToAction.text}
           icon={IconProp.Play}
@@ -249,7 +274,10 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
             data-testid={TURN_MONITORING_ON_ERROR_TEST_ID}
             className="mt-2 text-sm text-red-700"
           >
-            {turnMonitoringOn.error}
+            <ErrorInSentence
+              message={turnMonitoringOn.error}
+              showWhereToLook={true}
+            />
           </p>
         ) : (
           <></>
@@ -273,10 +301,45 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
           <></>
         )}
         <span data-testid="monitor-overview-badge">
-          <StatusBadge
-            text={presentation.badge.text}
-            type={TONE_BADGE[presentation.badge.tone]}
-          />
+          {statusReason && statusReason.items.length > 0 ? (
+            /*
+             * A status that says something is wrong opens what made it so
+             * (#9592): the criteria that set it and the probes that see
+             * it so, each a step from its page.
+             */
+            <ResourceAttentionPill
+              label={translateRecordName(
+                translator,
+                StateListType.MonitorStatus,
+                statusReason.statusName,
+              )}
+              tone={statusReason.tone}
+              testId="monitor-overview-status-why"
+              hint={RESOURCE_HEALTH_HINT}
+              dialog={{
+                title: translator.translateTemplate(
+                  MONITOR_STATUS_REASON_TITLE,
+                  {
+                    status: recordNameInSentence(
+                      StateListType.MonitorStatus,
+                      statusReason.statusName,
+                      { inSentence: true },
+                    ),
+                  },
+                ),
+                description: statusReason.hasProbes
+                  ? MONITOR_STATUS_REASON_DESCRIPTION
+                  : MONITOR_STATUS_REASON_DESCRIPTION_NO_PROBES,
+                items: statusReason.items,
+                emptyMessage: MONITOR_STATUS_REASON_EMPTY,
+              }}
+            />
+          ) : (
+            <StatusBadge
+              text={presentation.badge.text}
+              type={TONE_BADGE[presentation.badge.tone]}
+            />
+          )}
         </span>
         {presentation.secondaryBadges.map(
           (badge: MonitorOverviewSecondaryBadge, index: number) => {
@@ -292,6 +355,66 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
         )}
       </div>
     );
+  };
+
+  type GetStatusReasonLineFunction = () => ReactElement;
+
+  /*
+   * Why, under the headline: the criteria that set the status, bold, then
+   * what it found - or the note when a person, an incident or maintenance
+   * set it. Its room is kept while the cause is read, so nothing moves when
+   * it arrives.
+   */
+  const getStatusReasonLine: GetStatusReasonLineFunction = (): ReactElement => {
+    if (!statusReason) {
+      return <></>;
+    }
+
+    if (statusReason.line) {
+      const line: MonitorOverviewStatusReason["line"] = statusReason.line;
+
+      return (
+        <p
+          data-testid="monitor-overview-status-reason"
+          className="mt-1.5 max-w-3xl text-sm leading-6 text-gray-700 [overflow-wrap:anywhere]"
+        >
+          {line?.criteriaName ? (
+            <span
+              data-testid="monitor-overview-status-reason-criteria"
+              className="font-medium text-gray-900"
+            >
+              <TranslatedSentence
+                template={LABEL_WITH_COLON}
+                slots={{ label: line.criteriaName }}
+              />
+            </span>
+          ) : (
+            <></>
+          )}
+          {line?.criteriaName && line.text ? " " : ""}
+          {line?.text ? (
+            <span data-testid="monitor-overview-status-reason-text">
+              {readAsWritten(line.text, translator.language)}
+            </span>
+          ) : (
+            <></>
+          )}
+        </p>
+      );
+    }
+
+    if (statusReason.isLoading) {
+      return (
+        <div
+          data-testid="monitor-overview-status-reason-loading"
+          className="mt-1.5"
+        >
+          <InlineValueSkeleton widthClassName="w-72 max-w-full" />
+        </div>
+      );
+    }
+
+    return <></>;
   };
 
   type GetTargetFunction = () => ReactElement;
@@ -313,7 +436,9 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
         <span>{typeTitle}</span>
         {target ? (
           <>
-            <span aria-hidden="true">·</span>
+            <span aria-hidden="true">
+              <InlineSeparator markOnly />
+            </span>
             <span
               data-testid="monitor-overview-target-value"
               className={
@@ -361,7 +486,7 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
        * the time is unknown instead.
        */
       lastLine = (
-        <p className="text-xs text-gray-400">
+        <p className="text-xs text-gray-500">
           {translator.translateTemplate("{{label}}: unavailable", {
             label: translatableTerm(pulse.label),
           })}
@@ -435,7 +560,7 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
     // Unknown is not "nobody": a failed or forbidden read says so.
     if (!owners) {
       return (
-        <span className="text-base font-semibold text-gray-400">
+        <span className="text-base font-semibold text-gray-500">
           {translator.translateText("Unavailable")}
         </span>
       );
@@ -556,7 +681,7 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
     }
 
     const colorClassName: string = fact.isMuted
-      ? "text-gray-400"
+      ? "text-gray-500"
       : TONE_TEXT_CLASS[fact.tone || "neutral"];
 
     return (
@@ -572,9 +697,20 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
           }`}
         >
           {getFactValue(fact)}
+          {/*
+           * The line under a value is the reader's words ("from London")
+           * or a probe's own message, as it wrote it (a failed check's
+           * cause, in English). The message is drawn the way its words
+           * read, so on an Arabic or Persian page it keeps its full stop
+           * at its end; the reader's words read as the page does, however
+           * many Latin letters the names in them have (readAsWritten).
+           */}
           {fact.secondary ? (
-            <span className="mt-0.5 block break-words text-xs font-normal text-gray-500">
-              {fact.secondary}
+            <span
+              className="mt-0.5 block break-words text-xs font-normal text-gray-500"
+              data-testid="monitor-overview-secondary-line"
+            >
+              {readAsWritten(fact.secondary, translator.language)}
             </span>
           ) : (
             <></>
@@ -668,6 +804,7 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
               ) : (
                 <></>
               )}
+              {getStatusReasonLine()}
               {presentation.lastKnownStatus ? (
                 <p
                   data-testid="monitor-overview-last-known"
@@ -722,19 +859,24 @@ const MonitorOverviewHero: FunctionComponent<ComponentProps> = (
             data-testid="monitor-overview-refresh-error"
             className="mt-4 text-sm text-red-700"
           >
+            {/*
+             * The error in the reader's language too: an error nobody
+             * explained says why and what to do next, the reference with
+             * its copy button (#7307).
+             */}
             {props.lastLoadedAt ? (
-              <TranslatedSentence
+              <ErrorSentence
                 template="Couldn't refresh. Showing what loaded at {{time}}. {{error}}"
-                values={{ error: props.refreshError }}
+                error={props.refreshError}
                 slots={{
                   time: <LoadedAtTime loadedAt={props.lastLoadedAt} />,
                 }}
               />
             ) : (
-              translator.translateTemplate(
-                "Couldn't refresh. Showing what loaded earlier. {{error}}",
-                { error: props.refreshError },
-              )
+              <ErrorSentence
+                template="Couldn't refresh. Showing what loaded earlier. {{error}}"
+                error={props.refreshError}
+              />
             )}
           </p>
         ) : (

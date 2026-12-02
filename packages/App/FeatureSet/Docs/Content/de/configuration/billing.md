@@ -35,7 +35,7 @@ Die [Preisseite](https://oneuptime.com/pricing) vergleicht die Tarife.
 ## Bevor Sie beginnen
 
 - **OneUptime Cloud.** Der Abschnitt **Abrechnung und Rechnungen** der **Projekteinstellungen** gibt es nur in OneUptime Cloud, und er ist anfangs eingeklappt: Klicken Sie auf seinen Titel, um ihn zu öffnen.
-- **Eine Rolle, die die Abrechnung lesen darf.** Project Owners, Personen mit **Manage Billing** und die drei Abrechnungsrollen lesen jede Abrechnungsseite. Siehe [Wer was darf](#wer-was-darf).
+- **Eine Rolle, die die Abrechnung lesen darf.** Projektinhaber, Personen mit **Manage Billing** und die drei Abrechnungsrollen lesen jede Abrechnungsseite. Siehe [Wer was darf](#wer-was-darf).
 
 ## Ihr Tarif und Ihre Plätze
 
@@ -82,8 +82,7 @@ Klicken Sie auf der Karte **Zahlungsmethoden** auf **Zahlungsmethode hinzufügen
 Geben Sie die Zahlungsdaten ein und klicken Sie auf **Zahlungsmethode speichern**. Die hinzugefügte Methode wird zum Standard, und mit ihr wird die nutzungsbasierte Abrechnung eingeschaltet. Ihren Tarif ändert sie nicht.
 :::
 
-- **Als Standard festlegen** macht eine andere Methode der Liste zu der, die Rechnungen belastet.
-- **Autopay neu synchronisieren**, an der Standardmethode, behebt eine Verlängerung, die noch eine ältere Karte belastet.
+- **Als Standard festlegen** macht eine andere Methode der Liste zu der, die Rechnungen und Abonnementverlängerungen belastet.
 - Das Projekt behält mindestens eine Zahlungsmethode: Fügen Sie eine weitere hinzu, bevor Sie die letzte löschen.
 
 ## Rechnungsadresse und Rechnungs-E-Mail
@@ -106,7 +105,7 @@ Wenn Ihre Bank eine Zahlung noch verarbeitet, sagt OneUptime das: Manche Banken 
 
 ## Nutzungsverlauf
 
-**Projekteinstellungen → Abrechnung und Rechnungen → Nutzungsverlauf** zeigt die Telemetrie, die das Projekt gesendet hat, eine Zeile pro Produkt, Dienst und Tag:
+**Projekteinstellungen → Telemetrie & APM → Nutzung** zeigt, wie viel Telemetrie das Projekt gesendet hat, nach Tag, Signal und Ressource: siehe [Telemetrie-Nutzung](/docs/telemetry/usage). In OneUptime Cloud sagt die Liste **Telemetrie-Nutzungsverlauf** dort auch, was jeder Tag gekostet hat, eine Zeile pro Produkt, Dienst und Tag:
 
 | Spalte | Was sie zeigt |
 | --- | --- |
@@ -117,7 +116,9 @@ Wenn Ihre Bank eine Zahlung noch verarbeitet, sagt OneUptime das: Manche Banken 
 | **Datenaufbewahrung (in Tagen)** | Wie lange sie aufbewahrt wird. |
 | **Gesamtkosten** | Was sie gekostet hat, in US-Dollar. |
 
-Die Nutzung eines Tages erscheint, sobald der Tag vorbei ist. Filtern Sie nach **Produkt**, **Tag** oder **Dienst**, um zu finden, was gewachsen ist.
+Die Nutzung eines Tages erscheint, sobald der Tag vorbei ist, bis etwa 08:00 UTC am nächsten Tag. Filtern Sie nach **Produkt**, **Tag** oder **Dienst**, um zu finden, was gewachsen ist.
+
+Um weniger zu senden, verwirft ein [Drop-Filter](/docs/telemetry/drop-filters-and-scrub-rules) die Protokolle und Spans, die Sie nie lesen, bevor sie gespeichert werden, und was er verwirft, wird nicht abgerechnet. Bevor Sie einen speichern, sagt sein Formular, wie viel der Telemetrie des letzten Tages er trifft und was er den Monitoren, Dashboards, SLOs und Sicherheitsereignissen wegnehmen würde, die dieselben Datensätze lesen: siehe [Was ein Filter wegnehmen würde](/docs/telemetry/drop-filters-and-scrub-rules#was-ein-filter-wegnehmen-würde).
 
 ## Vorausbezahltes Guthaben
 
@@ -125,32 +126,32 @@ SMS-, Telefon-, WhatsApp- und Telegram-Nachrichten werden aus dem Guthaben des P
 
 | Guthaben | Wo |
 | --- | --- |
-| SMS, Anrufe, WhatsApp und Telegram | **Projekteinstellungen → Benachrichtigungen → Benachrichtigungseinstellungen** |
+| SMS, Anrufe, WhatsApp und Telegram | **Projekteinstellungen → Benachrichtigungen → Benachrichtigungskanäle** |
 | OneUptime AI | **Projekteinstellungen → KI → KI-Guthaben** |
 
 :::steps
 ### Jetzt aufladen
 
-Klicken Sie auf der Karte **Aktuelles Guthaben** der Seite auf **Guthaben aufladen**. Geben Sie einen Betrag von $20 bis $1,000 ein und klicken Sie auf **Aufladen**. Der Betrag wird der Karte des Projekts belastet.
+Klicken Sie auf der Karte **Aktuelles Guthaben** der Seite auf **Guthaben aufladen**. Geben Sie einen Betrag von $20 bis $1,000 ein und klicken Sie auf **Guthaben aufladen**. Der Betrag wird der Karte des Projekts belastet.
 
 ### Oder automatisch aufladen lassen
 
 Klicken Sie auf der Karte **Automatisches Aufladen** auf **Automatische Aufladung bearbeiten** und schalten Sie **Automatisches Aufladen aktivieren** ein. Anfangs ist es aus. Ist es eingeschaltet, lädt OneUptime $20 auf, sobald das Guthaben auf $10 fällt, oder die Beträge, die Sie wählen.
 :::
 
-Wenn ein Guthaben nicht ausreicht, wird die Nachricht nicht gesendet oder OneUptime AI hält an, und die Owners des Projekts erhalten eine E-Mail. Siehe [Wenn eine Alarmierung nicht gesendet wird](/docs/on-call/escalation-rules#wenn-eine-alarmierung-nicht-gesendet-wird) und [Wenn das KI-Guthaben aufgebraucht ist](/docs/ai/ai-sre#wenn-das-ki-guthaben-aufgebraucht-ist).
+Wenn ein Guthaben nicht ausreicht, wird die Nachricht nicht gesendet oder OneUptime AI hält an, und die Projektinhaber erhalten eine E-Mail. Siehe [Wenn eine Alarmierung nicht gesendet wird](/docs/on-call/escalation-rules#wenn-eine-alarmierung-nicht-gesendet-wird) und [Wenn das KI-Guthaben aufgebraucht ist](/docs/ai/ai-sre#wenn-das-ki-guthaben-aufgebraucht-ist).
 
 ## Wer was darf
 
 | Um | Es braucht |
 | --- | --- |
-| Die Abrechnungsseiten lesen: Tarif, Rechnungen, Nutzung, Guthaben und Zahlungsmethoden | Project Owner, **Manage Billing**, **Abrechnungs-Administrator**, **Abrechnungs-Mitglied** oder **Abrechnungs-Betrachter** |
-| Eine Rechnung herunterladen | Project Owner, Project Admin, **Manage Billing**, **Read Invoices**, **Abrechnungs-Administrator** oder **Abrechnungs-Mitglied** |
-| Rechnungsadresse und Rechnungs-E-Mail ändern | Project Owner, **Manage Billing**, **Abrechnungs-Administrator** oder **Abrechnungs-Mitglied** |
-| SMS, Anrufe, WhatsApp oder Telegram ein- oder ausschalten | Project Owner, **Manage Billing** oder **Abrechnungs-Administrator** |
-| Eine Zahlungsmethode hinzufügen | Project Owner, **Manage Billing** oder **Create Payment Method** |
-| Eine Rechnung bezahlen | Project Owner, **Manage Billing** oder **Edit Invoices** |
-| Den Tarif ändern, ein Guthaben aufladen oder das automatische Aufladen ändern | Project Owner oder **Manage Billing** |
+| Die Abrechnungsseiten lesen: Tarif, Rechnungen, Nutzung, Guthaben und Zahlungsmethoden | Projektinhaber, **Manage Billing**, **Abrechnungs-Administrator**, **Abrechnungs-Mitglied** oder **Abrechnungs-Betrachter** |
+| Eine Rechnung herunterladen | Projektinhaber, Projektadministrator, **Manage Billing**, **Read Invoices**, **Abrechnungs-Administrator** oder **Abrechnungs-Mitglied** |
+| Rechnungsadresse und Rechnungs-E-Mail ändern | Projektinhaber, **Manage Billing**, **Abrechnungs-Administrator** oder **Abrechnungs-Mitglied** |
+| SMS, Anrufe, WhatsApp oder Telegram ein- oder ausschalten | Projektinhaber, **Manage Billing** oder **Abrechnungs-Administrator** |
+| Eine Zahlungsmethode hinzufügen | Projektinhaber, **Manage Billing** oder **Create Payment Method** |
+| Eine Rechnung bezahlen | Projektinhaber, **Manage Billing** oder **Edit Invoices** |
+| Den Tarif ändern, ein Guthaben aufladen oder das automatische Aufladen ändern | Projektinhaber oder **Manage Billing** |
 
 Eine Schaltfläche, die Sie nicht nutzen dürfen, erscheint gesperrt und sagt, wer darf. Siehe [Benutzer, Teams & Berechtigungen](/docs/permissions/index#teams) zu den Abrechnungsrollen.
 
@@ -172,7 +173,13 @@ In OneUptime Cloud brauchen diese Verwaltungseinstellungen einen Tarif. Eine Sei
 
 ## Den Tarif kündigen
 
-Um für ein Projekt nicht mehr zu bezahlen, löschen Sie es: Die Abrechnung endet, wenn es gelöscht ist. Siehe [Das Projekt löschen](/docs/configuration/project-settings#das-projekt-löschen). Ein über einen Wiederverkäufer gekauftes Projekt kündigen Sie beim Wiederverkäufer, ein über einen Cloud-Marketplace gekauftes auf dem Marketplace.
+Um nicht mehr für Plätze zu bezahlen, wechseln Sie mit dem Projekt zum kostenlosen Tarif. Klicken Sie auf der Karte **Tarif kündigen** auf **Zum kostenlosen Tarif wechseln**: OneUptime sagt, was im kostenlosen Tarif nicht mehr funktioniert, und wechselt, wenn Sie erneut auf **Zum kostenlosen Tarif wechseln** klicken. Dafür brauchen Sie wie bei jedem Tarifwechsel einen Projektinhaber oder **Manage Billing** und eine Zahlungsmethode.
+
+- **Nichts wird gelöscht.** Ihre Monitore, Vorfälle, Statusseiten und deren Verlauf bleiben erhalten. Funktionen, die der kostenlose Tarif nicht enthält, funktionieren nicht mehr und wieder, sobald Sie zu einem Tarif zurückwechseln, der sie enthält.
+- **Die Nutzung wird weiter abgerechnet.** Pay-as-you-go läuft im kostenlosen Tarif weiter: die Telemetrie, die Ihre Dienste senden, und jeder Monitor, der kein manueller Monitor ist. Senden Sie keine Telemetrie mehr und löschen Sie die Monitore, die Sie nicht mehr brauchen, um auch diese Kosten zu beenden.
+- **Fragen zu Ihrer Rechnung?** Klicken Sie auf derselben Karte auf **Support kontaktieren**, um an support@oneuptime.com zu schreiben.
+
+Das Löschen des Projekts beendet jede Abrechnung und entfernt alles darin endgültig: siehe [Das Projekt löschen](/docs/configuration/project-settings#das-projekt-löschen). Ein über einen Wiederverkäufer gekauftes Projekt kündigen Sie beim Wiederverkäufer, ein über einen Cloud-Marketplace gekauftes auf dem Marketplace.
 
 ## Fehlerbehebung
 
@@ -188,8 +195,8 @@ Ein Projekt mit unbezahlten Rechnungen wird inaktiv und gelöscht, wenn sie unbe
 Das Projekt hat noch keine Zahlungsmethode. Fügen Sie eine hinzu und ändern Sie dann den Tarif.
 :::
 
-:::details Der Nutzungsverlauf ist leer
-Die Nutzung wird pro Tag gezählt, und ein Tag erscheint, sobald er vorbei ist. Ein Projekt, das keine Telemetrie gesendet hat, hat keine Zeilen.
+:::details Der Telemetrie-Nutzungsverlauf ist leer
+Die Nutzung wird pro Tag gezählt, und ein Tag erscheint, sobald er vorbei ist, bis etwa 08:00 UTC am nächsten Tag. Ein Projekt, das keine Telemetrie gesendet hat, hat keine Zeilen.
 :::
 
 ## Nächste Schritte

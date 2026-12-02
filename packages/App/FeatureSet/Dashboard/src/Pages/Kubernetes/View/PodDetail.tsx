@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
@@ -18,7 +19,7 @@ import DatabaseServerWorkloadBadge from "../../../Components/DatabaseServer/Data
 import { getKubernetesDatabaseWorkloadCandidates } from "../../../Components/DatabaseServer/DatabaseWorkloadLookup";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -32,6 +33,9 @@ import KubernetesContainersTab from "../../../Components/Kubernetes/KubernetesCo
 import { useKubernetesEventsTab } from "../../../Components/Kubernetes/KubernetesEventsTab";
 import KubernetesLogsTab from "../../../Components/Kubernetes/KubernetesLogsTab";
 import KubernetesMetricsTab from "../../../Components/Kubernetes/KubernetesMetricsTab";
+import KubernetesPodTracesTab from "../../../Components/Kubernetes/KubernetesPodTracesTab";
+import KubernetesPodExceptionsTab from "../../../Components/Kubernetes/KubernetesPodExceptionsTab";
+import KubernetesPodIncidentsAlertsTab from "../../../Components/Kubernetes/KubernetesPodIncidentsAlertsTab";
 import KubernetesEnvVarsTab from "../../../Components/Kubernetes/KubernetesEnvVarsTab";
 import KubernetesVolumeMountsTab from "../../../Components/Kubernetes/KubernetesVolumeMountsTab";
 import { KubernetesPodObject } from "../Utils/KubernetesObjectParser";
@@ -57,10 +61,12 @@ import useKubernetesPart, {
 } from "../Utils/UseKubernetesPart";
 import {
   KubernetesPartRoutes,
+  getKubernetesContainerRoute,
   getKubernetesNamespaceParam,
   getKubernetesPartRoutes,
 } from "../Utils/KubernetesPartRoutes";
 import { getKubernetesPartDetailsCard } from "../Utils/KubernetesPartFacts";
+import Route from "Common/Types/API/Route";
 
 const KubernetesClusterPodDetail: FunctionComponent<
   PageComponentProps
@@ -169,7 +175,7 @@ const KubernetesClusterPodDetail: FunctionComponent<
   });
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (error) {
@@ -202,12 +208,12 @@ const KubernetesClusterPodDetail: FunctionComponent<
   const cpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "container_cpu",
-      title: "Container CPU Utilization",
+      title: translator.translateText("Container CPU Utilization"),
       description: translator.translateTemplate(
         "CPU utilization for containers in pod {{podName}}",
         { podName: podName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -232,12 +238,12 @@ const KubernetesClusterPodDetail: FunctionComponent<
   const memoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "container_memory",
-      title: "Container Memory Usage",
+      title: translator.translateText("Container Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for containers in pod {{podName}}",
         { podName: podName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -262,12 +268,12 @@ const KubernetesClusterPodDetail: FunctionComponent<
   const podCpuQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "pod_cpu",
-      title: "Pod CPU Utilization",
+      title: translator.translateText("Pod CPU Utilization"),
       description: translator.translateTemplate(
         "CPU utilization for pod {{podName}}",
         { podName: podName },
       ),
-      legend: "CPU",
+      legend: translator.translateText("CPU"),
       legendUnit: "%",
     },
     metricQueryData: {
@@ -291,12 +297,12 @@ const KubernetesClusterPodDetail: FunctionComponent<
   const podMemoryQuery: MetricQueryConfigData = {
     metricAliasData: {
       metricVariable: "pod_memory",
-      title: "Pod Memory Usage",
+      title: translator.translateText("Pod Memory Usage"),
       description: translator.translateTemplate(
         "Memory usage for pod {{podName}}",
         { podName: podName },
       ),
-      legend: "Memory",
+      legend: translator.translateText("Memory"),
       legendUnit: "",
     },
     metricQueryData: {
@@ -458,9 +464,17 @@ const KubernetesClusterPodDetail: FunctionComponent<
           initContainers={podObject.spec.initContainers}
           containerStatuses={podObject.status.containerStatuses}
           initContainerStatuses={podObject.status.initContainerStatuses}
+          // Each container's own page, this pod's (#9732).
+          getContainerRoute={(containerName: string): Route => {
+            return getKubernetesContainerRoute(modelId, {
+              name: containerName,
+              pod: podName,
+              namespace: podNamespace,
+            });
+          }}
         />
       ) : isLoadingObject ? (
-        <PageLoader isVisible={true} />
+        <TableSkeleton rows={3} />
       ) : (
         <div className="text-gray-500 text-sm p-4">
           {translator.translateText(
@@ -479,7 +493,7 @@ const KubernetesClusterPodDetail: FunctionComponent<
           initContainerStatuses={podObject.status.initContainerStatuses}
         />
       ) : isLoadingObject ? (
-        <PageLoader isVisible={true} />
+        <TableSkeleton rows={3} />
       ) : (
         <div className="text-gray-500 text-sm p-4">
           {translator.translateText(
@@ -498,7 +512,7 @@ const KubernetesClusterPodDetail: FunctionComponent<
           initContainerStatuses={podObject.status.initContainerStatuses}
         />
       ) : isLoadingObject ? (
-        <PageLoader isVisible={true} />
+        <TableSkeleton rows={3} />
       ) : (
         <div className="text-gray-500 text-sm p-4">
           {translator.translateText(
@@ -533,6 +547,31 @@ const KubernetesClusterPodDetail: FunctionComponent<
           />
         </Card>
       ),
+    },
+    {
+      name: "Traces",
+      children: (
+        <KubernetesPodTracesTab
+          clusterIdentifier={clusterIdentifier}
+          clusterName={cluster.name}
+          podName={podName}
+          namespace={podNamespace}
+        />
+      ),
+    },
+    {
+      name: "Exceptions",
+      children: (
+        <KubernetesPodExceptionsTab
+          clusterIdentifier={clusterIdentifier}
+          podName={podName}
+          namespace={podNamespace}
+        />
+      ),
+    },
+    {
+      name: "Incidents & Alerts",
+      children: <KubernetesPodIncidentsAlertsTab clusterId={modelId} />,
     },
     {
       name: "YAML",
@@ -588,7 +627,7 @@ const KubernetesClusterPodDetail: FunctionComponent<
               }
         }
       />
-      <Tabs tabs={tabs} onTabChange={() => {}} />
+      <Tabs label="Pod" tabs={tabs} onTabChange={() => {}} />
     </Fragment>
   );
 };

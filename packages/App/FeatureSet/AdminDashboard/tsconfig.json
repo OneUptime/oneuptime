@@ -121,5 +121,18 @@
     // "skipDefaultLibCheck": true,                      /* Skip type checking .d.ts files that are included with TypeScript. */
     "skipLibCheck": true /* Skip type checking all .d.ts files. */,
     "resolveJsonModule": true
-  }
+  },
+  /*
+   * The Admin Dashboard's frontend: what its pages are built from. Serve.ts,
+   * the standalone server `npm start` and `npm run dev` run, is the server's:
+   * it gates the page to master admins (Common/Server/Utils/
+   * MasterAdminPageAccess), which reads the session and the account through
+   * the user-auth middleware and the services - most of the server. Checked
+   * here, it held this program to 7,594 of the repository's files instead of
+   * about 1,550, and needed an 8 GB heap (#11572). App's program, which holds
+   * the server already, checks it (App's tsconfig.json, "files"), with the
+   * gate it imports. Without an "exclude", TypeScript leaves out
+   * node_modules and the build on its own; with one, they are listed here.
+   */
+  "exclude": ["Serve.ts", "node_modules", "build"]
 }

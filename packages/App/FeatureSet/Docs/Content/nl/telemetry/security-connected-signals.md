@@ -1,6 +1,6 @@
 # Verbonden signalen
 
-Een beveiligingszaak zegt over welke gebruikers, hosts en adressen ze gaat. Verbonden signalen zegt welke daarvan OneUptime al kent - uw hosts, containerhosts, Kubernetes-clusters, OpenStack-clouds, netwerkapparaten, cloud-resources, serverless functies, services, de monitoren die ze controleren, en leden - en wat er op elk ervan gebeurde rond de zaak: de logboeken, traces en metrieken, de incidenten en waarschuwingen die erop openstaan, de monitoren die het bewaken en wat er is veranderd. Het doorzoekt ook uw logboeken en traces zelf naar ze: het adres van een aanvaller in het toegangslogboek van een webserver, een gelekt e-mailadres in de fout van een applicatie. Andersom zegt de pagina van een host, een cluster, een cloud-resource, een service, een monitor of een lid wat Security Events erover heeft gevonden.
+Een beveiligingszaak zegt over welke gebruikers, hosts en adressen ze gaat. Verbonden signalen zegt welke daarvan OneUptime al kent - uw hosts, containerhosts, Kubernetes-clusters, OpenStack-clouds, netwerkapparaten, cloud-resources, serverless functies, services, de monitoren die ze controleren, en leden - en wat er op elk ervan gebeurde rond de zaak: de logboeken, traces en metrieken, de incidenten en waarschuwingen die erop openstaan, de monitoren die het bewaken en wat er is veranderd. Het doorzoekt ook uw logboeken en traces zelf naar ze: het adres van een aanvaller in het toegangslogboek van een webserver, een gelekt e-mailadres in de fout van een applicatie. Andersom zegt de pagina van een host, een cluster, een cloud-resource, een service, een monitor of een lid wat Beveiligingsgebeurtenissen erover heeft gevonden.
 
 :::cards
 - [Waar u het ziet](#waar-u-het-ziet): De pagina van een zaak, het tabblad van een gebeurtenis, de pagina van een entiteit en de pagina's van wat ze noemen.
@@ -33,6 +33,7 @@ OneUptime zoekt elke waarde op tussen de records van het project, zegt hoe zeker
 - **Verbonden**, een tabblad van elke beveiligingsgebeurtenis: open een gebeurtenis onder **Producten → Beveiligingsgebeurtenissen → Gebeurtenissen**. Het toont wat de gebeurtenis noemt, in het uur eromheen.
 - De pagina van een entiteit, onder **Producten → Beveiligingsgebeurtenissen → Entiteitrisico**: waar OneUptime de gebruiker, de host of het adres kent, rond de laatste beveiligingsgebeurtenis.
 - Een kaart **Beveiliging** op de pagina van elke host, Docker-host, Podman-host, Kubernetes-cluster, elke OpenStack-cloud, elk netwerkapparaat, elke cloud-resource, elke serverless functie, elke service, elke monitor, elk lid en elk inventarisitem: de open beveiligingszaken die het noemen, hoeveel beveiligingsgebeurtenissen en bevindingen het in de afgelopen 7 dagen noemden, de ernstigste daarvan en het risico. **Openen in Security Events** opent het daar. De kaart van een monitor gaat over de hosts en adressen die hij controleert.
+- **Beveiligingsgebeurtenissen** in het menu van een host, een Docker- of Podman-host, een Kubernetes-cluster, een OpenStack-cloud, een netwerkapparaat, een cloud-resource, een serverless functie en een service, naast de logboeken ervan: de beveiligingsgebeurtenissen die uit de eigen logboeken zijn gelezen of die het noemen, op een eigen pagina, dezelfde die de kaart **Beveiliging** ervan opent. De eigen logboeken van een Docker- of Podman-host zijn de logboeken van zijn containers, en de gebeurtenissen van een service zijn die uit zijn logboeken en traces gelezen. De eigen gebeurtenissen van een cluster komen uit de auditlog ervan - een shell die in een pod wordt geopend, een secret dat wordt gelezen, een rol die wordt gewijzigd - die de OneUptime Kubernetes-agent verstuurt met `auditLogs.enabled`, of die u koppelt vanuit EKS, GKE of AKS, en die van een OpenStack-cloud uit zijn audittrail. Die van een cloud-resource komen uit de auditlog van de cloud, die de resource bij de eigen ID noemt - CloudTrail, het Azure-activiteitenlogboek, de auditlogs van Google Cloud, gelezen met **Cloud-auditlogboeken** of uit uw logboeken - en uit de logboeken die de stream van het account verstuurt; een resource die OneUptime alleen kent onder een naam uit de metrieken, zonder eigen logboeken en zonder eigen naam of adres, heeft geen menu-item en geen kaart **Beveiliging**: geen enkele gebeurtenis kan die noemen. Die van een serverless functie komen uit de logboeken en traces ervan, onder welke service die ook staan, en uit de auditlog van de cloud zodra de telemetrie `cloud.account.id` en `cloud.region` instelt; de auditrecords van een Azure-functie komen in plaats daarvan op de pagina van de functie-app. Het menu-item verschijnt in een project dat Beveiligingsgebeurtenissen gebruikt, voor wie beveiligingsgebeurtenissen mag lezen.
 - Een kaart **Beveiliging** op de pagina van een incident, wanneer een beveiligingszaak het incident heeft gemeld (**Gemeld vanuit**) of open zaken een host of cluster noemen die het raakt (**Open zaken die noemen wat het raakt**).
 
 ## Hoe een waarde wordt gekoppeld
@@ -46,11 +47,12 @@ Elke gebruiker, host en elk adres dat een zaak of een gebeurtenis noemt, wordt o
 | Een korte of volledige vorm van de naam van een record, zoals `web-1` en `web-1.acme.internal` | Dat record | Mogelijk |
 | Een openbaar IP-adres dat maar één host of netwerkapparaat heeft, of waarop maar één cloud-resource antwoordt | Dat record | Exact |
 | Een privé-IP-adres, of een dat meer dan één record heeft | Elk record dat het heeft | Mogelijk |
-| De eigen ID van een cloud-resource: een AWS-ARN, een Azure-resource-ID of een Google Cloud-resourcenaam | Die cloud-resource | Exact |
+| De eigen ID van een cloud-resource: een AWS-ARN of een Google Cloud-resourcenaam zoals die geschreven is, of een Azure-resource-ID in hoofdletters of kleine letters | Die cloud-resource | Exact |
 | Een host, een openbaar IP-adres of de host van een URL die een monitor controleert | Die monitor | Exact |
 | Een privé-IP-adres dat een monitor controleert | Die monitor | Mogelijk |
 | Het e-mailadres van een lid | Dat lid | Exact |
 | Het record waaronder een logregel is verzonden, voor de gebeurtenissen gelezen uit uw logboeken | Die host, dat cluster, die OpenStack-cloud, die cloud-resource, die serverless functie of die service | Exact |
+| De cloud-resource of de serverless functie waar een logregel vandaan kwam, via haar `cloud.resource_id` of haar `faas.name`, voor de gebeurtenissen gelezen uit uw logboeken | Die cloud-resource of die serverless functie | Exact |
 | Een kale gebruikersnaam, een bestandshash of een proces | Niets: geen record wordt erop geïndexeerd | - |
 
 - Een mogelijke overeenkomst toont **Mogelijke overeenkomst** naast de naam en zegt waarom. Ze wordt nooit meegeteld op de pagina van het record, en een incident dat de zaak meldt, wordt er nooit aan gekoppeld.
@@ -87,10 +89,10 @@ Onder de records doorzoekt Verbonden signalen uw logboeken en traces, over hetze
 
 ## Wie wat ziet
 
-- Verbonden signalen en de kaart **Beveiliging** van een record vereisen een rol die beveiligingsgebeurtenissen mag lezen: Security Admin, Security Member, Security Viewer, Project Owner of Project Admin. Niemand anders ziet op enige pagina beveiligingsgegevens. Zie [Rollen](/docs/permissions/reference#rollen).
+- Verbonden signalen en de kaart **Beveiliging** van een record vereisen een rol die beveiligingsgebeurtenissen mag lezen: Beveiligingsbeheerder, Beveiligingslid, Beveiligingskijker, Projecteigenaar of Projectbeheerder. Niemand anders ziet op enige pagina beveiligingsgegevens. Zie [Rollen](/docs/permissions/reference#rollen).
 - De kaart **Beveiliging** van een incident vereist een rol die beveiligingszaken mag lezen.
 - Elk record wordt gelezen met uw eigen rol, en wat erop staat ook: een rol die geen bereikbaarheidsschema's mag lezen, ziet die van een lid niet. Een soort record dat uw rol niet mag lezen, wordt weggelaten en de pagina zegt dat; een soort dat zojuist niet kon worden gelezen, zegt dat ook, met **Opnieuw proberen**.
-- De pagina van een record toont de kaart **Beveiliging** alleen in een project dat Security Events gebruikt: een project dat in de afgelopen 7 dagen een beveiligingsgebeurtenis heeft ontvangen.
+- De pagina van een record toont de kaart **Beveiliging** alleen in een project dat Beveiligingsgebeurtenissen gebruikt: een project dat in de afgelopen 7 dagen een beveiligingsgebeurtenis heeft ontvangen.
 
 ## Incidenten die een zaak meldt
 
@@ -123,7 +125,7 @@ De kaart verschijnt voor een monitor die een host, een adres of een URL controle
 :::
 
 :::details De pagina zegt dat uw rol een soort record niet kan zien
-Elk record wordt gelezen met uw eigen rol. Vraag een Project Owner of Project Admin om een rol die dat soort record mag lezen.
+Elk record wordt gelezen met uw eigen rol. Vraag een Projecteigenaar of Projectbeheerder om een rol die dat soort record mag lezen.
 :::
 
 ## Volgende stappen

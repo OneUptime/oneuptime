@@ -14,6 +14,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
+import { JSONObject } from "../../Types/JSON";
 import Permission from "../../Types/Permission";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
@@ -851,7 +852,7 @@ export default class VMwareResource extends BaseModel {
     canReadOnRelationQuery: true,
     title: "Memory Swapped Bytes",
     description:
-      "vcenter.vm.memory.swapped or vcenter.resource_pool.memory.swapped converted from MiB — guest memory swapped to disk by the hypervisor. Any non-zero value is a critical memory-pressure signal.",
+      "vcenter.vm.memory.swapped or vcenter.resource_pool.memory.swapped converted from MiB — guest memory that sits in the host's swap file. ESXi leaves swapped pages there until the guest touches them, so an amount left from earlier memory pressure is no swapping by itself: the swap rates say whether the host is swapping now.",
   })
   @Column({
     nullable: true,
@@ -873,6 +874,144 @@ export default class VMwareResource extends BaseModel {
     },
   })
   public memorySwappedBytes?: number = undefined;
+
+  /*
+   * Whether the host is swapping now (#11157, #11468). A probe reads
+   * vSphere's own rates (mem.swapoutRate, mem.swapinRate) for a VM and an
+   * ESXi host, and a report that carries them is stored as it is. The
+   * VMware agent's vcenter receiver has no swap rate, and vSphere has none
+   * for a resource pool, so otherwise ingest works both out from Memory
+   * Swapped Bytes: how much it grew (swapped out) or shrank (read back in)
+   * since the row's previous report, per second. Worked out, they are NULL
+   * until two reports can be compared: the first, and one more than
+   * VMWARE_SWAP_RATE_MAX_GAP_SECONDS after the one before. Memory Swap Rate
+   * Source says which a row holds.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: READ_PERMISSIONS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    canReadOnRelationQuery: true,
+    title: "Memory Swap Out Bytes Per Second",
+    description:
+      "How fast the host swaps this VM's, ESXi host's or resource pool's memory out to disk, per second: vSphere's mem.swapoutRate where a probe reads it, else the growth of its swapped memory between its last two reports. 0 while nothing is swapped out.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Decimal,
+    transformer: {
+      to: (value: number | null | undefined): number | null => {
+        if (value === null || value === undefined) {
+          return null;
+        }
+        return value;
+      },
+      from: (value: string | number | null | undefined): number | null => {
+        if (value === null || value === undefined) {
+          return null;
+        }
+        if (typeof value === "number") {
+          return value;
+        }
+        const parsed: number = parseFloat(value);
+        return isNaN(parsed) ? null : parsed;
+      },
+    },
+  })
+  public memorySwapOutBytesPerSecond?: number = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: READ_PERMISSIONS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Number,
+    canReadOnRelationQuery: true,
+    title: "Memory Swap In Bytes Per Second",
+    description:
+      "How fast swapped memory of this VM, ESXi host or resource pool is read back from the swap file, per second: vSphere's mem.swapinRate where a probe reads it, else the shrinking of its swapped memory between its last two reports. 0 while nothing is read back.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Decimal,
+    transformer: {
+      to: (value: number | null | undefined): number | null => {
+        if (value === null || value === undefined) {
+          return null;
+        }
+        return value;
+      },
+      from: (value: string | number | null | undefined): number | null => {
+        if (value === null || value === undefined) {
+          return null;
+        }
+        if (typeof value === "number") {
+          return value;
+        }
+        const parsed: number = parseFloat(value);
+        return isNaN(parsed) ? null : parsed;
+      },
+    },
+  })
+  public memorySwapInBytesPerSecond?: number = undefined;
+
+  /*
+   * Where the swap rates above came from (#11468): "vSphere", its own
+   * counters, which a probe reads; or "Derived", worked out from the
+   * swapped amount between two reports, which misses memory swapped out and
+   * read back between them. NULL while neither rate is known.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: READ_PERMISSIONS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    canReadOnRelationQuery: true,
+    title: "Memory Swap Rate Source",
+    description:
+      "Where the swap rates came from: vSphere (its own mem.swapoutRate and mem.swapinRate counters, which a probe reads) or Derived (worked out from the change in swapped memory between two reports, which misses memory swapped out and read back between them).",
+    example: "Derived",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public memorySwapRateSource?: string = undefined;
+
+  /*
+   * The part's last readings of what the health rules judge (#11469), so a
+   * rule can wait "for at least N minutes" (VMwareHealthReadings says what
+   * each holds): one per report, newest last, written by ingest with the
+   * latest metrics. Host, VM, datastore and resource pool rows only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: READ_PERMISSIONS,
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.JSON,
+    canReadOnRelationQuery: true,
+    title: "Health Readings",
+    description:
+      "The part's last readings of what the VMware health rules judge, one per report for up to 45 minutes, oldest first: t (Unix seconds), cpu and mem (a host's, percent), disk (a datastore's, percent), so and si (swap out and in, bytes per second), sw and bl (swapped and ballooned memory, bytes), rd (CPU ready, percent).",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public healthReadings?: Array<JSONObject> = undefined;
 
   @ColumnAccessControl({
     create: [],
@@ -1221,47 +1360,4 @@ export default class VMwareResource extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: READ_PERMISSIONS,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted By User",
-    description: "Relation to the user who deleted this row.",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: READ_PERMISSIONS,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted By User ID",
-    description: "ID of the user who deleted this row.",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 }

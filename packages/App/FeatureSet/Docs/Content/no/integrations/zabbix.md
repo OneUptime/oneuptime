@@ -3,7 +3,7 @@
 Send [Zabbix](https://www.zabbix.com)-problemer til OneUptime, slik at hvert problem blir en hendelse som varsler vaktteamet ditt og løses når Zabbix er gjenopprettet. Ferdige arbeidsflytmaler holder begge sider i takt: det folk gjør i Zabbix, noteres på hendelsen, og å bekrefte eller løse hendelsen bekrefter eller lukker problemet i Zabbix. Zabbix sender hvert problem via en webhook-medietype, så det er ingenting å installere på noen av sidene.
 
 :::cards
-- [Velg hvordan OneUptime mottar problemer](#velg-hvordan-oneuptime-mottar-problemer): Arbeidsflytmaler eller en Incoming Request-monitor.
+- [Velg hvordan OneUptime mottar problemer](#velg-hvordan-oneuptime-mottar-problemer): Arbeidsflytmaler eller en monitor for innkommende forespørsler.
 - [Start med malene](#start-med-malene): Seks maler, hva de gjør og hva de ber om.
 - [Konfigurer Zabbix](#konfigurer-zabbix): En medietype, en bruker og en handling.
 - [Feilsøking](#feilsøking): Når problemer ikke kommer frem, eller hendelser blir stående åpne.
@@ -37,7 +37,7 @@ Sett opp OneUptime først: det gir deg URL-en som Zabbix sender til.
 | Måte | Bruk den når |
 | --- | --- |
 | Arbeidsflytmalene (anbefalt) | Du vil ha hvert problem som en hendelse eller et varsel med Zabbix-alvorlighetsgraden, med vakten varslet for High og Disaster, løst ved gjenoppretting, med det folk gjør i Zabbix notert på den, og Zabbix bekreftet eller lukket fra OneUptime. |
-| En Incoming Request-monitor | Du vil ha hendelser uten en arbeidsflyt, på hvilken som helst plan, og en monitor hvis status følger Zabbix. Ingenting går tilbake til Zabbix. |
+| En monitor for innkommende forespørsler | Du vil ha hendelser uten en arbeidsflyt, på hvilken som helst plan, og en monitor hvis status følger Zabbix. Ingenting går tilbake til Zabbix. |
 
 Begge får den samme JSON-en fra den samme medietypen, så du kan starte med den ene og bytte senere ved å endre én URL i Zabbix.
 
@@ -60,14 +60,14 @@ Start med **Declare an incident for each Zabbix problem**, eller **Create an ale
 
 ### Hva malene ber om
 
-- **Zabbix URL**: adressen du åpner Zabbix på, for eksempel `https://zabbix.example.com`, eller `https://example.com/zabbix` når Zabbix kjører under en sti. Lenker til et problem går dit, og malene som kaller Zabbix, sender forespørslene sine til `api_jsonrpc.php` der. Feltet avviser adressen til en side i Zabbix.
+- **Zabbix-URL**: adressen du åpner Zabbix på, for eksempel `https://zabbix.example.com`, eller `https://example.com/zabbix` når Zabbix kjører under en sti. Lenker til et problem går dit, og malene som kaller Zabbix, sender forespørslene sine til `api_jsonrpc.php` der. Feltet avviser adressen til en side i Zabbix.
 - **Zabbix API Token**: et API-token for Zabbix-brukeren arbeidsflyten handler som. [Opprett API-tokenet](#opprett-api-tokenet) viser hvordan. Det lagres som en hemmelig variabel og sendes bare til Zabbix: i headeren `Authorization`, eller i forespørselens brødtekst på Zabbix 6.0.
 
 ### Motta problemer med malen
 
 :::steps
 1. Gå til **Arbeidsflyter**, og klikk på **Opprett arbeidsflyt**. Under **Eller start fra en mal** velger du **Zabbix** i kategorilisten, klikker på **Declare an incident for each Zabbix problem** og klikker på **Bruk denne malen**.
-2. Fyll inn **Zabbix URL**. Under **Who to page for High and Disaster problems** velger du vaktpolicyene som skal tilkalles, eller ingen for ikke å tilkalle noen, og klikker på **Opprett arbeidsflyt**. Arbeidsflyten åpnes i **Bygger**, slått av.
+2. Fyll inn **Zabbix-URL**. Under **Who to page for High and Disaster problems** velger du vaktpolicyene som skal tilkalles, eller ingen for ikke å tilkalle noen, og klikker på **Opprett arbeidsflyt**. Arbeidsflyten åpnes i **Bygger**, slått av.
 3. Klikk på triggeren **Webhook**, deretter på **Kopier URL**, og ta vare på URL-en til Zabbix.
 4. Slå på **Aktivert** øverst i **Bygger**. En arbeidsflyt som er slått av, svarer Zabbix med `400`.
 :::
@@ -76,15 +76,15 @@ Deretter [konfigurerer du Zabbix](#konfigurer-zabbix) til å sende problemene si
 
 ### Hva arbeidsflyten gjør
 
-Etter triggeren **Webhook** leser steget **Check With JavaScript** `read-event-1` den `event` medietypen sender, og **Incident From Another Tool**, eller **Alert From Another Tool** i varselmalen, gjør det den betyr, ut fra problemets hendelses-ID:
+Etter triggeren **Webhook** leser steget **Sjekk med JavaScript** `read-event-1` den `event` medietypen sender, og **Hendelse fra et annet verktøy**, eller **Varsel fra et annet verktøy** i varselmalen, gjør det den betyr, ut fra problemets hendelses-ID:
 
 | Event | Hva arbeidsflyten gjør |
 | --- | --- |
-| `problem` | Erklærer en hendelse med tittelen `Zabbix: <problem> on <host>`, med alvorlighetsgraden Zabbix-alvorlighetsgraden tilsvarer, holdt unna statussidene dine. Beskrivelsen lenker til problemet i Zabbix og viser verten, alvorlighetsgraden, når det startet, driftsdataene og taggene. For et problem med High eller Disaster varsler den vaktretningslinjen du valgte. Et problem Zabbix sender på nytt, med samme hendelses-ID, oppretter ingen ny hendelse. |
+| `problem` | Erklærer en hendelse med tittelen `Zabbix: <problem> on <host>`, med alvorlighetsgraden Zabbix-alvorlighetsgraden tilsvarer, holdt unna statussidene dine. Beskrivelsen lenker til problemet i Zabbix og viser verten, alvorlighetsgraden, når det startet, driftsdataene og taggene. For et problem med High eller Disaster varsler den vaktpolicyen du valgte. Et problem Zabbix sender på nytt, med samme hendelses-ID, oppretter ingen ny hendelse. |
 | `recovery` | Løser problemets hendelse, med mindre den allerede er løst. Hvorfor står på tidslinjen. |
 | `update` | Legger til det som ble gjort i Zabbix som et privat notat på hendelsen: hvem som gjorde det, hva de gjorde og hva de skrev. Når oppdateringen bekreftet problemet, bekrefter den også hendelsen, slik at vakten slutter å eskalere den. |
 
-Alt annet, for eksempel en forespørsel fra et annet verktøy, blir stående: `read-event-1` tar **No**, og kjøringens **Trinn** sier hvorfor. Et steg som feiler, får kjøringen til å mislykkes, og oppføringen under **Trinn** sier hvorfor.
+Alt annet, for eksempel en forespørsel fra et annet verktøy, blir stående: `read-event-1` tar **Nei**, og kjøringens **Trinn** sier hvorfor. Et steg som feiler, får kjøringen til å mislykkes, og oppføringen under **Trinn** sier hvorfor.
 
 ### Alvorlighetsgrader
 
@@ -102,13 +102,13 @@ I et nytt prosjekt knytter malen Zabbix sine seks alvorlighetsgrader til disse a
 Med egne alvorlighetsgrader går Disaster og High til den mest alvorlige, Average og Warning til den midterste, og Information og Not classified til den minst alvorlige. Zabbix nummererer alvorlighetsgradene sine fra 0 (Not classified) til 5 (Disaster), og malen leser nummeret, så å gi nytt navn til en alvorlighetsgrad i Zabbix endrer ingenting.
 
 - For å knytte en alvorlighetsgrad til en av dine etter navn, rediger `SEVERITY_BY_NAME` i steget `read-event-1`, for eksempel `{ 2: 'Minor Incident' }` for Warning.
-- For å varsle også for Average-problemer, sett **Compare with** i steget `if-page-1` **If / Else** til `3`.
+- For å varsle også for Average-problemer, sett **Sammenlign med** i steget `if-page-1` **Hvis / Ellers** til `3`.
 
 ### Send bekreftelser og notater tilbake til Zabbix
 
 :::steps
 1. [Opprett API-tokenet](#opprett-api-tokenet).
-2. Opprett en arbeidsflyt fra **Acknowledge or close the Zabbix problem with the incident**. Fyll inn **Zabbix URL** og **Zabbix API Token**, klikk på **Opprett arbeidsflyt**, og slå på **Aktivert**.
+2. Opprett en arbeidsflyt fra **Acknowledge or close the Zabbix problem with the incident**. Fyll inn **Zabbix-URL** og **Zabbix API Token**, klikk på **Opprett arbeidsflyt**, og slå på **Aktivert**.
 3. Hvis du også vil ha notatene i Zabbix, gjør det samme med **Copy incident private notes to the Zabbix problem**.
 :::
 
@@ -126,35 +126,35 @@ Tilstandsmalen spør først Zabbix om problemet, så et problem Zabbix allerede 
 
 ### På Zabbix 6.0
 
-Zabbix 6.0 leser API-tokenet fra forespørselens brødtekst, ikke fra headeren `Authorization`. I steget **Update Zabbix Problem** i hver mal som kaller Zabbix, slår du på **Zabbix 6.0** under **Flere felt**. Zabbix 7.2 og nyere avviser et token i brødteksten, så slå det av igjen når du oppgraderer.
+Zabbix 6.0 leser API-tokenet fra forespørselens brødtekst, ikke fra headeren `Authorization`. I steget **Oppdater Zabbix-problem** i hver mal som kaller Zabbix, slår du på **Zabbix 6.0** under **Flere felt**. Zabbix 7.2 og nyere avviser et token i brødteksten, så slå det av igjen når du oppgraderer.
 
 ## Motta problemer med en monitor
 
-En [Incoming Request-monitor](/docs/monitor/incoming-request-monitor) gir deg en URL, og kriteriene bestemmer hva hver forespørsel gjør.
+En [monitor for innkommende forespørsler](/docs/monitor/incoming-request-monitor) gir deg en URL, og kriteriene bestemmer hva hver forespørsel gjør.
 
 :::steps
 ### Opprett monitoren
 
-Gå til **Monitorer**, og klikk på **Opprett monitor**. Velg **Incoming Request** under **Monitortype**, gi den navnet `Zabbix`, og klikk på **Neste**.
+Gå til **Monitorer**, og klikk på **Opprett monitor**. Velg **Innkommende forespørsel** under **Monitortype**, gi den navnet `Zabbix`, og klikk på **Neste**.
 
 ### Erklær en hendelse for hvert problem
 
-I trinnet **Kriterier** åpner du det første kriteriet, det som markerer monitoren som frakoblet. Sett filteret til **Forespørselstekst**, **Inneholder**, `"status":"1"`. Dette kriteriet erklærer allerede en hendelse når filteret samsvarer. Fyll ut hendelsen:
+I trinnet **Kriterier** åpner du det første kriteriet, det som markerer monitoren som offline. Sett filteret til **Forespørselstekst**, **Inneholder**, `"status":"1"`. Dette kriteriet erklærer allerede en hendelse når filteret samsvarer. Fyll ut hendelsen:
 
 - **Hendelsestittel**: `Zabbix: {{requestBody.name}} on {{requestBody.host}}`.
 - **Alvorlighetsgrad**: alvorlighetsgraden Zabbix-problemer skal ha.
-- **Vaktretningslinjer**, under **Vakt**: retningslinjene som skal varsles.
+- **Vaktpolicyer**, under **Vakt**: policyene som skal varsles.
 - **Løs hendelse automatisk**, under **Flere felt**: la den være på, slik den starter. Uten den ignoreres gjenopprettinger, og hendelser blir stående åpne.
 
 ### Opprett én hendelse per problem
 
-I samme kriterium åpner du **Innstillinger** og slår på **Group incidents and alerts by a payload field**. Fyll det ut som nedenfor, slik at hvert problem får sin egen hendelse, og gjenopprettingen av det løser den:
+I samme kriterium åpner du **Innstillinger** og slår på **Grupper hendelser og varsler etter et felt i payloaden**. Fyll det ut som nedenfor, slik at hvert problem får sin egen hendelse, og gjenopprettingen av det løser den:
 
 | Felt | Verdi |
 | --- | --- |
-| **Open a separate incident for each…** | `requestBody.event_id` |
-| **Field that signals recovery** | `requestBody.status` |
-| **Value that means recovered** | `0` |
+| **Åpne en egen hendelse for hver…** | `requestBody.event_id` |
+| **Felt som signaliserer gjenoppretting** | `requestBody.status` |
+| **Verdi som betyr gjenopprettet** | `0` |
 
 ### Ta monitoren tilbake på nett
 
@@ -293,7 +293,7 @@ For å sende noen problemer til hendelsesmalen og andre til varselmalen, gi bruk
 ## Test det
 
 1. Åpne **Alerts → Media types** i Zabbix, og klikk på **Test** ved siden av `OneUptime`. Fyll inn URL-en du kopierte, og eksempelverdier som `event_id` `12345`, `event_name` `Test problem`, `host` `web-1`, `event_nseverity` `4` og `event_value` `1`. Klikk på **Test**: Zabbix viser svaret fra skriptet, `OK`, eller feilen det kastet.
-2. Åpne arbeidsflytens **Logger → Kjøringer** i OneUptime og sjekk kjøringen, eller åpne monitoren og sjekk at en hendelse ble opprettet.
+2. Åpne arbeidsflytens **Kjøringer** i OneUptime og sjekk kjøringen, eller åpne monitoren og sjekk at en hendelse ble opprettet.
 3. Test igjen med `event_value` `0` og samme `event_id`. Hendelsen blir løst.
 
 La deretter en ekte trigger utløses, for eksempel ved å senke en terskel et øyeblikk, og se problemet komme inn. For å prøve en oppdatering, bekreft problemet i Zabbix med en melding: hendelsen får et privat notat og blir bekreftet.
@@ -320,12 +320,12 @@ Zabbix sender alvorlighetsgraden som tekst: `Not classified`, `Information`, `Wa
 
 :::details Hendelser opprettes, men løses aldri
 - Handlingen trenger **Recovery operations**, ellers sender Zabbix aldri gjenopprettingen.
-- Med malen åpner du arbeidsflytens **Logger → Kjøringer** og kjøringen for gjenopprettingen: det siste steget sier hvorfor. En gjenoppretting for et problem som ikke opprettet noen hendelse, endrer ingenting.
-- Med monitoren trenger kriteriets hendelse **Løs hendelse automatisk**, under **Flere felt**. **Field that signals recovery** må være `requestBody.status`, og **Value that means recovered** nøyaktig `0`.
+- Med malen åpner du arbeidsflytens **Kjøringer** og kjøringen for gjenopprettingen: det siste steget sier hvorfor. En gjenoppretting for et problem som ikke opprettet noen hendelse, endrer ingenting.
+- Med monitoren trenger kriteriets hendelse **Løs hendelse automatisk**, under **Flere felt**. **Felt som signaliserer gjenoppretting** må være `requestBody.status`, og **Verdi som betyr gjenopprettet** nøyaktig `0`.
 :::
 
 :::details Zabbix-problemet blir ikke bekreftet eller lukket
-Åpne kjøringen til tilstandsmalen i **Logger → Kjøringer**: det siste steget sier hva Zabbix svarte.
+Åpne kjøringen til tilstandsmalen i **Kjøringer**: det siste steget sier hva Zabbix svarte.
 
 - `Not authorized`: API-tokenet er feil, utløpt eller deaktivert, eller Zabbix er eldre enn 6.4 (se [På Zabbix 6.0](#på-zabbix-60)).
 - `Cannot close problem: trigger does not allow manual closing`: slå på **Allow manual close** på triggeren. Malen bekrefter allerede slike problemer i stedet for å lukke dem.
@@ -334,7 +334,7 @@ Zabbix sender alvorlighetsgraden som tekst: `Not classified`, `Information`, `Wa
 :::
 
 :::details Hendelsen viser en referanse i stedet for en verdi
-En referanse til et felt som forespørselen ikke har, blir stående slik den er skrevet, krøllparenteser og alt, i stedet for å bli tømt. Sjekk at Zabbix sender `Content-Type: application/json`, og at feltnavnene du bruker (`name`, `host`, `severity`, `status`, `event_id`), samsvarer med skriptets payload. For en arbeidsflyt åpner du kjøringen i **Logger → Kjøringer** og sammenligner med det triggeren mottok. Se [Fallgruver](/docs/workflows/variables#feller).
+En referanse til et felt som forespørselen ikke har, blir stående slik den er skrevet, krøllparenteser og alt, i stedet for å bli tømt. Sjekk at Zabbix sender `Content-Type: application/json`, og at feltnavnene du bruker (`name`, `host`, `severity`, `status`, `event_id`), samsvarer med skriptets payload. For en arbeidsflyt åpner du kjøringen i **Kjøringer** og sammenligner med det triggeren mottok. Se [Fallgruver](/docs/workflows/variables#feller).
 :::
 
 :::details Hvert problem kommer to ganger
@@ -344,7 +344,7 @@ Handlingen har sannsynligvis to operasjoner som sender til den samme brukeren, f
 ## Sikkerhet
 
 - **Behandle URL-en som et passord.** Alle som har den, kan opprette hendelser. Hvis den lekker, tilbakestiller du den: **Tilbakestill URL** i arbeidsflytens **Webhook**-trigger, eller **Tilbakestill hemmelig nøkkel for innkommende forespørsel** på monitorens side **Innstillinger**. Oppdater deretter **Send to** i Zabbix-brukerens medie.
-- **Lenker går til din Zabbix.** Malen lenker et problem på nettstedet som **Zabbix URL** navngir, uansett hva en forespørsel sier, og skriver det Zabbix sendte, som tekst.
+- **Lenker går til din Zabbix.** Malen lenker et problem på nettstedet som **Zabbix-URL** navngir, uansett hva en forespørsel sier, og skriver det Zabbix sendte, som tekst.
 - **Begrens API-tokenet til det arbeidsflyten gjør.** Det er en hemmelig variabel, skjult i kjøringslogger og sendt bare til Zabbix, i headeren `Authorization` med mindre **Zabbix 6.0** er slått på. Gi brukeren en rolle med ikke mer enn handlingene over, og slett tokenet i **Users → API tokens** hvis det lekker.
 - **Send bare det som trenger en hendelse.** Bruk handlingens betingelser, eller alvorlighetsgradene i brukerens medie, til å holde problemer med lav alvorlighetsgrad i Zabbix.
 - **Selvhostet?** La Zabbix-serveren din nå OneUptime-installasjonen din via HTTPS gjennom brannmuren. For å kalle en Zabbix på et privat nettverk trenger arbeidsflyten [utgående nettverkstilgang](/docs/workflows/configuration#utgående-nettverkstilgang).
@@ -353,7 +353,7 @@ Handlingen har sannsynligvis to operasjoner som sender til den samme brukeren, f
 
 :::cards
 - [Arbeidsflytmaler](/docs/workflows/authoring): Opprett en arbeidsflyt fra en mal, og endre den i Bygger.
-- [Innkommende forespørsel-overvåking](/docs/monitor/incoming-request-monitor): Alle innstillingene for monitoren som mottar Zabbix-problemer.
-- [Eskaleringsregler](/docs/on-call/escalation-rules): Bestem hvem en vaktretningslinje varsler, og når.
+- [Innkommende forespørsel-monitor](/docs/monitor/incoming-request-monitor): Alle innstillingene for monitoren som mottar Zabbix-problemer.
+- [Eskaleringsregler](/docs/on-call/escalation-rules): Bestem hvem en vaktpolicy varsler, og når.
 - [Oversikt over integrasjoner](/docs/integrations/index): De andre verktøyene du kan koble til.
 :::

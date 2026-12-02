@@ -11,9 +11,9 @@
 
 ## 开始之前
 
-- **能编写 Runbook 的角色。** Project Owner、Project Admin 和 Runbook Admin 可以创建 Runbook 并保存其步骤。使用细粒度权限时，你需要 **Create Runbook** 和 **Edit Runbook** 。参见 [权限](/docs/runbooks/configuration#权限)。
+- **能编写 Runbook 的角色。** 项目所有者、项目管理员和运行手册管理员可以创建 Runbook 并保存其步骤。使用细粒度权限时，你需要 **Create Runbook** 和 **Edit Runbook** 。参见 [权限](/docs/runbooks/configuration#权限)。
 - **用于 Bash、SSH 和 kubectl 步骤的 Runner。** 这些步骤在你自己基础设施中的 [Runner](/docs/runbooks/agents) 上运行，从不在 OneUptime Worker 上运行。请先安装一个。未选择 Runner 的步骤会在你设置的 [项目默认 Runner](/docs/runbooks/agents#项目默认-runner) 上运行；如果没有设置，JavaScript 步骤会在 [全局 Runner](/docs/runbooks/agents#全局-runner) 上运行。
-- **用于 SSH 和 kubectl 步骤的机密变量。** 步骤登录所用的密钥、密码或 kubeconfig 是一个机密 [Runbook 变量](/docs/runbooks/variables)。变量由 Project Owner 和 Project Admin 创建，Runbook Admin 在自己编写的步骤中选择它们。kubectl 步骤也可以改用 Runner 自身的访问权限。
+- **用于 SSH 和 kubectl 步骤的机密变量。** 步骤登录所用的密钥、密码或 kubeconfig 是一个机密 [Runbook 变量](/docs/runbooks/variables)。变量由项目所有者和项目管理员创建，运行手册管理员在自己编写的步骤中选择它们。kubectl 步骤也可以改用 Runner 自身的访问权限。
 - **用于 AI 步骤的 LLM 提供商。** 参见 [LLM 提供商](/docs/ai/llm-provider)。
 
 ## 创建 Runbook
@@ -37,7 +37,7 @@
 
 ### 保存步骤
 
-点击 **保存步骤** 。保存之前，编辑器会显示 **未保存的更改** 。保存后你会看到 **已保存** ，Runbook 即可 [运行](/docs/runbooks/running)。
+点击 **保存步骤** 。保存之前，编辑器会显示 **未保存的更改** 。保存后你会看到 **已保存** ，Runbook 即可 [运行](/docs/runbooks/running)。 保存之前离开这些步骤时，会先询问。点击侧边菜单、面包屑导航或顶部栏中的链接，或者浏览器的后退和前进按钮，会打开 **不保存就离开？** 对话框，提供三个选择： **保存更改** 会保存这些步骤，然后继续前往你要打开的页面， **继续编辑** 留在步骤上并保留你的更改， **放弃更改** 则不保存就继续前往。关闭或重新加载标签页时，浏览器会用自己的对话框询问。
 :::
 
 ## 步骤的组成
@@ -64,7 +64,7 @@
 | [kubectl](#kubectl) | Runner | 一个 Runner，以及一个 kubeconfig 变量或 Runner 自身的访问权限 |
 | [AI](#ai) | OneUptime Worker | 一个 LLM 提供商 |
 
-在下面的每个自动步骤中，步骤的 **更多字段** 先放步骤的 **Runner** （对于在 Runner 上运行的步骤），再放 **需要批准** 和 **失败时继续** ，然后是步骤自己的设置（HTTP request 步骤的请求头、SSH 步骤的端口、密钥口令和主机密钥、AI 步骤的提供商和上下文开关），最后是 **描述** 和超时。折叠时，它会显示步骤的 Runner，这样无需打开就能看到步骤在哪里运行。
+在下面的每个自动步骤中，步骤的 **更多字段** 先放步骤的 **Runner** （对于在 Runner 上运行的步骤），再放 **需要批准** 和 **失败时继续** ，然后是步骤自己的设置（HTTP request 步骤的请求头和证书设置、SSH 步骤的端口、密钥口令和主机密钥、AI 步骤的提供商和上下文开关），最后是 **描述** 和超时。折叠时，它会显示步骤的 Runner，这样无需打开就能看到步骤在哪里运行。
 
 ### Manual
 
@@ -101,6 +101,8 @@ return { durationMs: Date.now() - start };
 | **方法** | `GET`、`POST`、`PUT`、`PATCH`、`DELETE` 或 `HEAD`。 | `GET` |
 | **URL** | 要调用的端点。 | 空 |
 | **请求头（JSON）** | 位于 **更多字段** 下。一个 JSON 对象，例如 `{ "Authorization": "Bearer ..." }`。不是有效 JSON 的请求头会使步骤失败。 | 无 |
+| **允许自签名证书** | 位于 **更多字段** 下。开启后，步骤接受服务器出示的任何证书，因此自签名证书可以使用，但它既不检查主机名也不检查有效期，网络路径上的任何人都可以读取请求（包括其中的机密）并篡改响应。 | 关闭 |
+| **CA 证书** | 在 **允许自签名证书** 关闭时，位于 **更多字段** 下。签发服务器证书的 CA 的证书（PEM），在服务器证书为自签名时服务器自己的证书，或保存它的一个 [Runbook 变量](/docs/runbooks/variables)。步骤随后只信任该证书，并且仍会检查主机名和有效期。 | 无 |
 | **请求体** | 方法为 `POST`、`PUT`、`PATCH` 或 `DELETE` 时显示。能解析为 JSON 时按 JSON 发送，否则按文本发送。 | 无 |
 | **请求超时** | 在步骤失败之前等待端点响应的时长。 | 30 秒 |
 
@@ -114,6 +116,23 @@ return { durationMs: Date.now() - start };
 > [!TIP]
 > 不要把令牌写进步骤。把它们存为机密 [Runbook 变量](/docs/runbooks/variables)，并在 URL、请求头或正文中值应出现的位置写 `{{global.variables.NAME}}`。请求由 OneUptime 自己发送，所以机密也会填入，而步骤记录的响应中该位置显示为 `[REDACTED]`。在 JSON 请求头或 JSON 正文中，值会放进它所在的字符串，因此值中的引号或换行不会破坏 JSON。
 
+证书由服务器自己签发、或由你自己的 CA 签发的服务器，在步骤信任它之前都会被拒绝，并且不会发送任何内容。步骤的错误以 "The server's certificate is self-signed, or signed by a CA OneUptime does not trust, so the request was not sent." 开头，并说明要改什么。把签发它的证书粘贴到 **CA 证书**：CA 的证书，或在自签名时服务器自己的证书。步骤随后会用它检查服务器的证书，包括主机名和有效期，因此只是冒充你的服务器的服务器仍会被拒绝。只有在无法粘贴证书时，才开启 **允许自签名证书**。两者都只作用于此步骤的请求，绝不作用于其他步骤、OneUptime 的其他请求或到出站代理的连接。
+
+当许多步骤调用由你自己的 CA 签发的服务时，把它的证书保存在一个 [Runbook 变量](/docs/runbooks/variables) 中，并在 **CA 证书** 中只写 `{{global.variables.INTERNAL_CA}}`。步骤每次运行都会读取该变量，因此 CA 更换时，你只需修改一次变量。普通变量就够了，因为证书不是机密；机密变量也可以，并会在步骤记录的内容中隐藏。不存在的变量，或不包含证书的变量，会在发送任何内容之前让步骤失败，错误会指出该变量。在 **允许自签名证书** 开启期间，步骤不会读取该变量。
+
+> [!TIP]
+> 若要改为在所有请求中一次性信任你自己的 CA（包括监视器），自托管安装会在其容器上设置 `NODE_EXTRA_CA_CERTS`。
+
+通过 API 和 Terraform，开关是步骤配置中的 `allowSelfSignedCertificates`，取值 `true` 或 `false`；CA 证书是其中的 `caCertificate`：文本形式的 PEM，或单独的一个变量引用。当 `caCertificate` 两者都不是或包含私钥时，保存会被拒绝。
+
+```hcl
+config = {
+  method        = "GET"
+  url           = "https://billing.internal.example/health"
+  caCertificate = file("internal-ca.pem")
+}
+```
+
 ### Bash
 
 一个 bash 脚本，在你自己基础设施中的 [Runbook 代理](/docs/runbooks/agents) 上通过 `bash -c <script>` 运行。Bash 从不在 OneUptime Worker 上运行。
@@ -121,7 +140,7 @@ return { durationMs: Date.now() - start };
 | 字段 | 作用 | 默认值 |
 | --- | --- | --- |
 | **Runner** | 位于 **更多字段** 中。运行该步骤的 Runner。只有这个 Runner 可以领取该作业。全局 Runner 只运行 JavaScript 步骤。 | 你设置的项目默认 Runner |
-| **Bash 脚本** | 脚本。输出（stdout 和 stderr）最多记录 50 KB，非零退出码会使步骤失败。 | — |
+| **Bash 脚本** | 脚本。输出（stdout 和 stderr）最多记录 50 KB，非零退出码会使步骤失败。它在 Runner 的环境中运行，但不带 Runner 自己的 `ONEUPTIME_RUNNER_` 设置，包括其密钥；即使脚本仍打印出密钥，也会存储为 `[REDACTED]` 。 | — |
 | **执行超时** | Runner 在用 `SIGKILL` 终止脚本之前允许其运行的时长。对于确实需要几分钟的步骤，请调高它。 | 30 秒 |
 | **领取超时** | Worker 等待 Runner 领取作业的时长。 | 2 分钟 |
 
@@ -176,7 +195,7 @@ systemctl status nginx --no-pager
 | --- | --- |
 | **Runner** | 位于 **更多字段** 中。运行 kubectl 的 Runner。它必须能访问集群的 API 服务器。未选择 Runner 的步骤在项目默认 Runner 上运行。 |
 | **Kubeconfig** | 保存集群 kubeconfig 的机密变量，或 **Runner 自身的访问权限** ：使用 Runner 自己的 kubeconfig，或在集群内运行时使用其服务账号。Runner 会把 kubeconfig 写入只有它能读取的文件，并在脚本结束时删除。 |
-| **脚本** | kubectl 命令。输出最多记录 50 KB，退出码非零会让步骤失败。 |
+| **脚本** | kubectl 命令。输出最多记录 50 KB，退出码非零会让步骤失败。与 Bash 步骤的脚本一样，它运行时不带 Runner 自己的 `ONEUPTIME_RUNNER_` 设置。 |
 | **执行超时** | Runner 在用 `SIGKILL` 停止脚本之前允许它运行的时长。默认 30 秒。 |
 | **领取超时** | Worker 等待 Runner 领取作业的时长。默认 2 分钟。 |
 
@@ -198,7 +217,7 @@ kubectl rollout status deployment/checkout-api --namespace checkout --timeout=12
 | **提示词** | 希望 AI 做什么。例如：“查看前面步骤的输出，判断继续修复是否安全。” |
 | **LLM 提供商** | 可选。 **项目默认** 使用项目的默认提供商。当步骤需要特定模型时（例如处理不能离开你网络的数据的自托管模型），请固定一个提供商。参见 [LLM 提供商](/docs/ai/llm-provider)。 |
 | **包含上一步的上下文** | 开启后，AI 会看到此步骤之前运行过的所有步骤：标题、类型、状态、输出和错误消息。每个步骤的输出最多提供 4,000 个字符。 |
-| **包含触发器上下文** | 开启后，AI 会看到启动这次执行的内容：关联的事件、警报或计划维护事件（描述、严重性、当前状态、受影响的监视器、根本原因、状态时间线和公开备注），或手动运行 Runbook 的人。 |
+| **包含触发器上下文** | 开启后，AI 会看到启动这次执行的内容：关联的事件、警报或维护事件（描述、严重性、当前状态、受影响的监视器、根本原因、状态时间线和公开备注），或手动运行 Runbook 的人。 |
 
 要让人始终参与其中，请在 AI 步骤之后的那个步骤上开启 **需要批准** ：AI 进行分析，人员阅读回答，修复步骤只有在人员批准后才会运行。
 

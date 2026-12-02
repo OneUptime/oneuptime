@@ -5,7 +5,7 @@ A Ping monitor checks that a host answers ping (ICMP echo requests), and measure
 :::cards
 - [Create the monitor](#create-a-ping-monitor): Six steps in the dashboard.
 - [Configuration options](#configuration-options): The host, the timeout and retries.
-- [Monitoring criteria](#monitoring-criteria): Reachability, latency, packet loss and jitter.
+- [Criteria](#criteria): Reachability, latency, packet loss and jitter.
 - [Troubleshooting](#troubleshooting): When the host is up but the monitor says offline.
 :::
 
@@ -42,21 +42,21 @@ A probe that has lost its own network connection reports no result, so it cannot
 
 Go to **Monitors** and click **Create Monitor**. Under **Monitor Type**, pick **Ping**.
 
-### Name it
-
-Enter a **Name**, such as `Core router`, then click **Next**.
-
 ### Enter the host
 
 In **Hostname or IP Address**, enter the host name or the IPv4 or IPv6 address to ping, such as `example.com` or `192.168.1.1`. Enter the host only, without `http://` or a port.
 
+### Name it
+
+The **Name** fills in from what you entered, such as `example.com`. Keep it or enter your own, such as `Core router`, then click **Next**.
+
 ### Test it
 
-Click **Test Monitor**, pick a probe under **Select Probe** and click **Run Test**. **Monitor Test Result** shows the round-trip times and the packet loss the probe saw.
+Click **Test Monitor**: the test starts on a probe the monitor is checked from. Pick another under **Select Probe** if you like, then click **Run Test**. **Monitor Test Result** shows the round-trip times and the packet loss the probe saw. It also says which criteria the answer matches and what would follow: the status, the incident or alert, and who is told.
 
 ### Review the criteria
 
-**Monitor Criteria** starts with the [default criteria](#default-criteria): offline when the host does not answer, online when it does. Change them if you need to, then click **Next**.
+The **Criteria** card starts with the [default criteria](#default-criteria): offline when the host does not answer, online when it does. Change them if you need to, then click **Next**.
 
 ### Pick probes and create
 
@@ -75,7 +75,7 @@ Keep or change the **Probes** and the **Monitoring Interval** (it starts at **Ev
 
 To watch a fixed IP address and never a host name, you can use an [IP monitor](/docs/monitor/ip-monitor) instead. It runs the same check.
 
-## Monitoring Criteria
+## Criteria
 
 Criteria decide when the host counts as online, degraded or offline, and whether that declares an incident or creates an alert. Each criteria checks one or more filters:
 
@@ -100,17 +100,19 @@ Criteria are checked from top to bottom, and the first one that matches decides 
 
 ### Evaluating over a period of time
 
-**Evaluate this criteria over a period of time** is a checkbox under a filter, offered for **Is Online**, **Response Time (in ms)**, **Packet Loss (in %)**, **Jitter (in ms)** and **Is Request Timeout**. Turn it on to judge a window of past checks instead of the latest one: pick an aggregate under **Evaluate** and a window, from 2 to 60 minutes, under **For the last (in minutes)**.
+**Evaluate this criteria over a period of time** is a checkbox under a filter, offered for **Is Online**, **Response Time (in ms)**, **Packet Loss (in %)**, **Jitter (in ms)** and **Is Request Timeout**. Turn it on to judge a window of past checks instead of the latest one: pick an aggregate under **Evaluate** and a window, from 2 minutes to 24 hours, under **For the last**.
 
 | Aggregate | Matches when |
 | --- | --- |
-| **Average**, **Sum**, **Maximum Value**, **Minimum Value** | That figure, over the window, meets the condition. Numeric filters only. |
+| **Average**, **Sum**, **Maximum Value**, **Minimum Value**, **Percentile** | That figure, over the window, meets the condition, such as the p95 response time. Numeric filters only. |
 | **All Values** | Every check in the window meets the condition. |
 | **Any Value** | At least one check in the window meets the condition. |
+| **Count**, **Percentage**, **Status Changes** | How many checks met the condition, their share, or how often they changed between meeting it and not, compares with the number set under it. |
+| **Previous Check** | This check compared with the probe's previous check, as set under **Change From the Previous Check**: a response time more than 50% above it, say. A filter that is true or false matches on the check that started to meet the condition. |
 
 **All Values** only matches once the window is genuinely covered by data. A monitor that has just been created, or one whose checks stopped being recorded, does not have enough history to say anything about the last N minutes, so the criteria waits rather than matching on the one reading it does have. **Any Value** is the setting for "tell me the moment a single check breaches" and still fires immediately.
 
-**Is Request Timeout** is not a number OneUptime records, so it records whether the filter matched on each check, and judges the window from that record with **All Values** or **Any Value**.
+**Is Request Timeout** is not a number OneUptime records, so it records whether the filter matched on each check, and judges the window from that record with **All Values** or **Any Value**, or counts it with **Count**, **Percentage** or **Status Changes**. With **Previous Check**, the filter matches on the check it started to match on.
 
 Make the window longer than the monitoring interval, so it holds several checks: a monitor checked every 5 minutes has a single check in any 5-minute window.
 

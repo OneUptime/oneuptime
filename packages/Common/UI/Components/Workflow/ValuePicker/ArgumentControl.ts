@@ -79,11 +79,14 @@ const CHOICE_TYPES: Array<ComponentInputType> = [
   ComponentInputType.Operator,
   ComponentInputType.ValueType,
   ComponentInputType.WorkflowSelect,
+  ComponentInputType.RunbookSelect,
   ComponentInputType.IncidentTemplateSelect,
   ComponentInputType.AlertSeveritySelect,
   ComponentInputType.IncidentSeveritySelect,
   ComponentInputType.Choice,
   ComponentInputType.CronTab,
+  ComponentInputType.MarkdownRecordType,
+  ComponentInputType.AttachmentRecordType,
 ];
 
 // Component.RECORD_LIST_INPUT_TYPES, repeated so this file stays pure.

@@ -8,6 +8,9 @@ const fs = require("fs");
 const http = require("http");
 const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
+const {
+  dashboardLocalesPlugin,
+} = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const repository = path.resolve(__dirname, "../../../..");
 /*
@@ -32,6 +35,8 @@ const config = createConfig({
       "packages/Common/node_modules/react-dom",
     ),
   },
+  // The locales as the Dashboard's own build ships them (#8366).
+  additionalPlugins: [dashboardLocalesPlugin()],
 });
 config.target = "es2022";
 config.loader[".js"] = "jsx";
@@ -115,6 +120,23 @@ async function main() {
         file.endsWith(".css") ? "text/css" : "application/javascript",
       );
       fs.createReadStream(file).pipe(response);
+      return;
+    }
+    /*
+     * The Russian and French Dashboard words, read by the page when it is
+     * asked for them (?lang=ru|fr) rather than bundled: each is megabytes,
+     * and only the charts section reads them.
+     */
+    const locale = url.pathname.match(/^\/locales\/(ru|fr)\.json$/);
+    if (locale) {
+      response.setHeader("Content-Type", "application/json");
+      fs.createReadStream(
+        path.join(
+          repository,
+          "packages/App/FeatureSet/Dashboard/src/Locales",
+          `${locale[1]}.json`,
+        ),
+      ).pipe(response);
       return;
     }
     if (url.pathname === "/favicon.ico") {

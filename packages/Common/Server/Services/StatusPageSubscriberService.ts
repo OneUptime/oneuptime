@@ -1,3 +1,6 @@
+import ProjectMilestoneService from "./ProjectMilestoneService";
+import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
+import { PROJECT_SMTP_CONFIG_SEND_SELECT } from "../Utils/Mail/ProjectSmtpConfigSelect";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import DatabaseConfig from "../DatabaseConfig";
 import {
@@ -16,9 +19,9 @@ import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import UpdateBy from "../Types/Database/UpdateBy";
 import logger, { LogAttributes } from "../Utils/Logger";
 import ProjectReferencesService from "./ProjectReferencesService";
+import AuditLogService from "./AuditLogService";
 import GlobalCache from "../Infrastructure/GlobalCache";
 import MailService from "./MailService";
-import ProductBrandingText from "../Utils/ProductBrandingText";
 import ProjectCallSMSConfigService from "./ProjectCallSMSConfigService";
 import { PROJECT_TWILIO_CONFIG_SELECT } from "../Utils/TwilioConfigSelect";
 import ProjectService, { CurrentPlan } from "./ProjectService";
@@ -52,7 +55,6 @@ import SlackUtil from "../Utils/Workspace/Slack/Slack";
 
 import MicrosoftTeamsUtil from "../Utils/Workspace/MicrosoftTeams/MicrosoftTeams";
 import StatusPageSubscriberWebhookUtil from "../Utils/StatusPageSubscriberWebhook";
-import SSRFProtection from "../Utils/SSRFProtection";
 import StatusPageSubscriberNotificationTemplateService, {
   Service as StatusPageSubscriberNotificationTemplateServiceClass,
 } from "./StatusPageSubscriberNotificationTemplateService";
@@ -68,6 +70,7 @@ import StatusPageSubscriberUnsubscribe, {
 } from "../../Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import StatusPageSubscriberConfirmationCode from "../Utils/StatusPage/StatusPageSubscriberConfirmationCode";
 import StatusPageSubscriberUnsubscribeToken from "../Utils/StatusPage/StatusPageSubscriberUnsubscribeToken";
+import Encryption from "../Utils/Encryption";
 import StatusPageSubscriberUnsubscribeNotice, {
   StatusPageSubscriberUnsubscribeNoticeEmail,
   StatusPageSubscriberUnsubscribeSource,
@@ -79,7 +82,6 @@ import {
 import StatusPageEmailLogo, {
   STATUS_PAGE_EMAIL_LOGO_SELECT,
 } from "../Utils/StatusPage/StatusPageEmailLogo";
-import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import StatusPageSubscriberResources from "../Utils/StatusPage/StatusPageSubscriberResources";
 import StatusPagePrivateUserService from "./StatusPagePrivateUserService";
 import {
@@ -488,6 +490,12 @@ export class Service extends ProjectReferencesService<Model> {
    * (read: []). They leave the server only inside the messages to the
    * subscription's own contact, which onCreateSuccess has sent by now; the
    * confirmation email reads its code back from the database.
+   *
+   * Its webhooks are on it as they are stored, encrypted: a ciphertext
+   * nobody typed, and as good as the address to whoever holds the server's
+   * encryption secret. The Slack and Microsoft Teams webhooks, which nobody
+   * reads (read: []), are taken off too; the webhook the team reads is
+   * handed back as it was written, as a read of it gives it.
    */
   @CaptureSpan()
   public override async create(createBy: CreateBy<Model>): Promise<Model> {
@@ -503,8 +511,10 @@ export class Service extends ProjectReferencesService<Model> {
     >;
     row["unsubscribeToken"] = undefined;
     row["subscriptionConfirmationToken"] = undefined;
+    row["slackIncomingWebhookUrl"] = undefined;
+    row["microsoftTeamsIncomingWebhookUrl"] = undefined;
 
-    return created;
+    return this.handBackAsGiven(created, ["subscriberWebhook"]);
   }
 
   /*
@@ -1053,13 +1063,11 @@ export class Service extends ProjectReferencesService<Model> {
     // if slack incoming webhook is provided, then see if it starts with https://hooks.slack.com/services/
 
     if (data.data.slackIncomingWebhookUrl) {
-      logger.debug(
-        `Slack Incoming Webhook URL: ${data.data.slackIncomingWebhookUrl}`,
-        {
-          projectId: data.data.projectId?.toString(),
-          statusPageId: data.data.statusPageId?.toString(),
-        } as LogAttributes,
-      );
+      // Never the address itself: it is the channel's credential.
+      logger.debug("Checking the subscriber's Slack incoming webhook URL.", {
+        projectId: data.data.projectId?.toString(),
+        statusPageId: data.data.statusPageId?.toString(),
+      } as LogAttributes);
       if (
         !SlackUtil.isValidSlackIncomingWebhookUrl(
           data.data.slackIncomingWebhookUrl,
@@ -1075,8 +1083,9 @@ export class Service extends ProjectReferencesService<Model> {
 
     // Validate Microsoft Teams webhook URL if provided
     if (data.data.microsoftTeamsIncomingWebhookUrl) {
+      // Never the address itself: it is the channel's credential.
       logger.debug(
-        `Microsoft Teams Incoming Webhook URL: ${data.data.microsoftTeamsIncomingWebhookUrl}`,
+        "Checking the subscriber's Microsoft Teams incoming webhook URL.",
         {
           projectId: data.data.projectId?.toString(),
           statusPageId: data.data.statusPageId?.toString(),
@@ -1098,22 +1107,24 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     /*
-     * Validate the generic subscriber webhook URL if provided. Subscriber
-     * creation is publicly accessible (Permission.Public), so an unauthenticated
-     * user can supply this URL. Reject targets that point at private, loopback,
-     * link-local, or cloud metadata addresses to prevent SSRF.
-     *
-     * No `allowPrivateNetworkTargets` here, deliberately, and none in
-     * StatusPageSubscriberWebhookUtil either. The private-network exception
-     * (issue #3424) exists for URLs an authenticated project member authored;
-     * this one is chosen by whoever is looking at a public status page, and
-     * granting it the exception would hand any visitor on the internet a POST
-     * into the operator's internal network.
+     * The generic webhook, held to what its writer may reach
+     * (StatusPageSubscriberWebhookUtil.getTargetValidationOptions). A
+     * visitor signing up on the status page chose this URL, so it must be
+     * public whatever the instance allows, and the visitor's refusal says
+     * nothing of what DNS answered. A subscriber the team adds - from the
+     * dashboard, with an API key or by a workflow, each signed in, since an
+     * anonymous create is refused before this hook - carries a URL a
+     * project member wrote, and may reach what the project's own webhooks
+     * may (issue #6589).
      */
     if (data.data.subscriberWebhook) {
-      await SSRFProtection.validateWebhookTargetIsSafe(
-        data.data.subscriberWebhook,
-      );
+      const isSignUp: boolean = statusPageSignUps.has(data.data);
+
+      await StatusPageSubscriberWebhookUtil.assertWebhookUrlAllowed({
+        webhookUrl: data.data.subscriberWebhook,
+        isAddedByTeam: !isSignUp,
+        isRefusalShownToVisitor: isSignUp,
+      });
     }
 
     /*
@@ -1412,7 +1423,14 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     for (const column of SUBSCRIBER_WEBHOOK_COLUMNS) {
-      const value: URL | undefined = data.subscriber[column];
+      /*
+       * The address as it was written: a create's subscriber is asked here
+       * with its INSERT (getCreateLimit), after its webhooks were encrypted.
+       */
+      const value: URL | undefined = this.getValueAsGiven(
+        data.subscriber,
+        column,
+      ) as URL | undefined;
 
       if (!value || !value.toString().trim()) {
         continue;
@@ -1500,6 +1518,12 @@ export class Service extends ProjectReferencesService<Model> {
    * Reads subscriber rows with the transaction a create's INSERT is decided
    * in (getCreateLimit), which holds the page's lock: a read through the
    * service would run outside it, on another of the pool's connections.
+   *
+   * Each row is decrypted, as the service's own reads are: its webhooks are
+   * kept encrypted at rest, and their addresses are what a sign-up is
+   * compared with (findSubscriptionsOfContacts). A ciphertext, salted afresh
+   * on every write, matches no address, so without this the same Slack
+   * channel could subscribe to one page twice.
    */
   private getTransactionRowFinder(manager: EntityManager): SubscriberRowFinder {
     return async (query: {
@@ -1508,17 +1532,25 @@ export class Service extends ProjectReferencesService<Model> {
       afterId: string | undefined;
       limit: number;
     }): Promise<Array<Model>> => {
-      return await manager.getRepository<Model>(this.modelType.name).find({
-        where: {
-          ...query.where,
-          ...(query.afterId ? { _id: MoreThan(query.afterId) } : {}),
-        } as FindOptionsWhere<Model>,
-        select: query.select,
-        order: {
-          _id: "ASC",
-        },
-        take: query.limit,
-      });
+      const rows: Array<Model> = await manager
+        .getRepository<Model>(this.modelType.name)
+        .find({
+          where: {
+            ...query.where,
+            ...(query.afterId ? { _id: MoreThan(query.afterId) } : {}),
+          } as FindOptionsWhere<Model>,
+          select: query.select,
+          order: {
+            _id: "ASC",
+          },
+          take: query.limit,
+        });
+
+      for (const row of rows) {
+        await this.decrypt(row);
+      }
+
+      return rows;
     };
   }
 
@@ -1548,6 +1580,9 @@ export class Service extends ProjectReferencesService<Model> {
 
     // A contact changed to one its page does not take is refused.
     await this.checkContactsAllowedOnPages(updateBy);
+
+    // So is a webhook changed to an address its subscriber may not reach.
+    await this.checkWebhookTargetsAllowed(updateBy);
 
     // So is a contact changed to one another subscription of its page has.
     await this.checkContactsNotTakenOnPages(updateBy);
@@ -1804,6 +1839,78 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * An update that changes a subscriber's webhook gives it one that
+   * subscriber may reach, as a new subscriber is held to (onBeforeCreate):
+   * one the team added may reach what the project's webhooks may, and one
+   * that signed up on the status page public addresses only
+   * (StatusPageSubscriberWebhookUtil). Without this, an edit took any URL
+   * and every send to it failed afterwards.
+   *
+   * The rule is the subscriber's, whoever makes the change: a sign-up's
+   * webhook stays public even when a teammate edits it, because each send
+   * reads the rule from the subscriber, not from who last wrote the URL. An
+   * update over several subscribers is checked against each rule its rows
+   * are held to, and refused for all if any one may not have the URL. The
+   * subscribers are the rows the update writes, and the update is held to
+   * them (findRowsAndHoldUpdateToThem).
+   */
+  private async checkWebhookTargetsAllowed(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const webhookUrl: unknown = (
+      updateBy.data as unknown as JSONObject | undefined
+    )?.["subscriberWebhook"];
+
+    // Not written, or cleared.
+    if (
+      webhookUrl === undefined ||
+      webhookUrl === null ||
+      String(webhookUrl).trim() === ""
+    ) {
+      return;
+    }
+
+    const subscribers: Array<Model> = await this.findRowsAndHoldUpdateToThem(
+      updateBy,
+      {
+        _id: true,
+        isAddedByTeam: true,
+      },
+    );
+
+    /*
+     * Asked once for each rule the rows are held to, a sign-up's first, so
+     * an update that writes a sign-up and a subscriber the team added is
+     * refused with the sign-up's reason.
+     */
+    const hasSignUp: boolean = subscribers.some(
+      (subscriber: Model): boolean => {
+        return subscriber.isAddedByTeam !== true;
+      },
+    );
+
+    const hasTeamAdded: boolean = subscribers.some(
+      (subscriber: Model): boolean => {
+        return subscriber.isAddedByTeam === true;
+      },
+    );
+
+    if (hasSignUp) {
+      await StatusPageSubscriberWebhookUtil.assertWebhookUrlAllowed({
+        webhookUrl: String(webhookUrl),
+        isAddedByTeam: false,
+      });
+    }
+
+    if (hasTeamAdded) {
+      await StatusPageSubscriberWebhookUtil.assertWebhookUrlAllowed({
+        webhookUrl: String(webhookUrl),
+        isAddedByTeam: true,
+      });
+    }
+  }
+
+  /*
    * An update that changes a subscriber's contact - its email, phone, Slack,
    * Microsoft Teams or webhook - may not give it one that another
    * subscription of its page has, however either is written
@@ -2032,11 +2139,59 @@ export class Service extends ProjectReferencesService<Model> {
     };
   }
 
+  /*
+   * Subscribers who just confirmed: their projects' first subscriber who can
+   * be sent updates, if they have none yet (issue #6830). Read as root, as
+   * the confirmation writes them; a project known to have the milestone
+   * costs nothing more. Never fails the confirmation.
+   */
+  private async noteSubscribersConfirmed(
+    subscriberIds: Array<ObjectID>,
+  ): Promise<void> {
+    try {
+      const subscribers: Array<Model> = await this.findBy({
+        query: {
+          _id: QueryHelper.any(subscriberIds),
+          isSubscriptionConfirmed: true,
+          isUnsubscribed: false,
+        },
+        select: {
+          projectId: true,
+        },
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      for (const subscriber of subscribers) {
+        ProjectMilestoneService.reachInBackground({
+          projectId: subscriber.projectId,
+          milestone: ActivationMilestone.FirstStatusPageSubscriberAdded,
+        });
+      }
+    } catch (error) {
+      logger.error(
+        "Could not note a project's first confirmed status page subscriber:",
+      );
+      logger.error(error as Error);
+    }
+  }
+
   @CaptureSpan()
   protected override async onUpdateSuccess(
     onUpdate: OnUpdate<Model>,
     updatedItemIds: Array<ObjectID>,
   ): Promise<OnUpdate<Model>> {
+    // A subscriber who confirmed: the project's first, maybe (issue #6830).
+    if (
+      onUpdate.updateBy.data.isSubscriptionConfirmed === true &&
+      updatedItemIds.length > 0
+    ) {
+      await this.noteSubscribersConfirmed(updatedItemIds);
+    }
+
     const carryForward: UnsubscribedAtCarryForward | undefined =
       onUpdate.carryForward as UnsubscribedAtCarryForward | undefined;
 
@@ -2092,8 +2247,12 @@ export class Service extends ProjectReferencesService<Model> {
    *
    * Written as raw SQL because no DatabaseService write both takes that
    * predicate and reports what it matched. That skips the update hooks, so
-   * the "on update" workflow trigger and the realtime event a DatabaseService
-   * update fires are fired here, by hand, with the two columns this wrote.
+   * the "on update" workflow trigger, the realtime event and the audit log
+   * entry a DatabaseService update makes are made here, by hand, with the
+   * two columns this wrote. The entry is the subscriber's own change, as a
+   * change made on the manage page is (updateFromManageSubscriptionPage): no
+   * person of the project made it, so it is a system event, recorded when
+   * the project stores them.
    */
   @CaptureSpan()
   public async unsubscribe(data: {
@@ -2111,7 +2270,7 @@ export class Service extends ProjectReferencesService<Model> {
           WHERE "_id" = $2
             AND "isUnsubscribed" = false
             AND "deletedAt" IS NULL
-      RETURNING "_id", "projectId"`,
+      RETURNING "_id", "projectId", "statusPageId"`,
         [unsubscribedAt, data.subscriberId.toString()],
       ),
     );
@@ -2127,18 +2286,21 @@ export class Service extends ProjectReferencesService<Model> {
       : null;
 
     if (projectId) {
+      // Never failing the cancellation, which is committed. See the helper.
       if (this.getModel().enableWorkflowOn?.update) {
-        await this.onTriggerWorkflow(
-          data.subscriberId,
-          projectId,
-          "on-update",
-          {
-            updatedFields: {
-              isUnsubscribed: true,
-              unsubscribedAt: unsubscribedAt.toISOString(),
-            },
+        await this.triggerWorkflowAfterWrite({
+          id: data.subscriberId,
+          projectId: projectId,
+          triggerType: "on-update",
+          getMiscData: (): JSONObject => {
+            return {
+              updatedFields: {
+                isUnsubscribed: true,
+                unsubscribedAt: unsubscribedAt.toISOString(),
+              },
+            };
           },
-        );
+        });
       }
 
       await this.onTriggerRealtime(
@@ -2146,6 +2308,23 @@ export class Service extends ProjectReferencesService<Model> {
         projectId,
         ModelEventType.Update,
       );
+
+      // The row as it was: subscribed, on its status page (its entry's root).
+      const before: Model = new Model(data.subscriberId);
+      before.projectId = projectId;
+      before.isUnsubscribed = false;
+
+      if (row["statusPageId"]) {
+        before.statusPageId = new ObjectID(row["statusPageId"].toString());
+      }
+
+      await AuditLogService.recordUpdate({
+        model: new Model(),
+        before,
+        updatedFields: { isUnsubscribed: true },
+        itemId: data.subscriberId,
+        props: { isRoot: true, tenantId: projectId },
+      });
     }
 
     /*
@@ -2281,6 +2460,8 @@ export class Service extends ProjectReferencesService<Model> {
         subscriberEmail: true,
         subscriberPhone: true,
         slackWorkspaceName: true,
+        microsoftTeamsWorkspaceName: true,
+        subscriberWebhook: true,
         statusPageResources: true,
         isSubscribedToAllResources: true,
         statusPageEventTypes: true,
@@ -2487,9 +2668,12 @@ export class Service extends ProjectReferencesService<Model> {
       )
     )
       .addRoute(
-        `/${StatusPageSubscriberUnsubscribeNotice.getSubscriberListRoute(
+        `/${StatusPageSubscriberUnsubscribeNotice.getSubscriberListRoute()}`,
+      )
+      .addQueryParams(
+        StatusPageSubscriberUnsubscribeNotice.getSubscriberListQuery(
           contact.channel,
-        )}`,
+        ),
       )
       .toString();
 
@@ -2658,29 +2842,45 @@ export class Service extends ProjectReferencesService<Model> {
       );
     }
 
-    if (isTold && subscriber.slackIncomingWebhookUrl) {
+    /*
+     * Each webhook by its address as written: a create's subscriber is
+     * counted (onCreatePermitted) after its webhooks were encrypted, and a
+     * ciphertext, salted afresh on every write, would be a contact of its
+     * own every time.
+     */
+    const slack: URL | undefined = this.getValueAsGiven(
+      subscriber,
+      "slackIncomingWebhookUrl",
+    ) as URL | undefined;
+    const microsoftTeams: URL | undefined = this.getValueAsGiven(
+      subscriber,
+      "microsoftTeamsIncomingWebhookUrl",
+    ) as URL | undefined;
+    const webhook: URL | undefined = this.getValueAsGiven(
+      subscriber,
+      "subscriberWebhook",
+    ) as URL | undefined;
+
+    if (isTold && slack) {
       contacts.push(
-        PublicMessageRateLimit.forWebhook(
-          PublicMessageChannel.Slack,
-          subscriber.slackIncomingWebhookUrl,
-        ),
+        PublicMessageRateLimit.forWebhook(PublicMessageChannel.Slack, slack),
       );
     }
 
-    if (isTold && subscriber.microsoftTeamsIncomingWebhookUrl) {
+    if (isTold && microsoftTeams) {
       contacts.push(
         PublicMessageRateLimit.forWebhook(
           PublicMessageChannel.MicrosoftTeams,
-          subscriber.microsoftTeamsIncomingWebhookUrl,
+          microsoftTeams,
         ),
       );
     }
 
-    if (isTold && subscriber.subscriberWebhook) {
+    if (isTold && webhook) {
       contacts.push(
         PublicMessageRateLimit.forWebhook(
           PublicMessageChannel.Webhook,
-          subscriber.subscriberWebhook,
+          webhook,
         ),
       );
     }
@@ -2709,6 +2909,19 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (onCreate.carryForward) {
       (onCreate.carryForward as SubscriberCreateCarryForward).isSending = true;
+    }
+
+    /*
+     * The project's first status page subscriber who can be sent updates
+     * (issue #6830): confirmed as it is created - a Slack, Microsoft Teams
+     * or webhook subscriber, one the team vouches for. One still to confirm
+     * counts once it does (onUpdateSuccess).
+     */
+    if (createdItem.isSubscriptionConfirmed && !createdItem.isUnsubscribed) {
+      ProjectMilestoneService.reachInBackground({
+        projectId: createdItem.projectId,
+        milestone: ActivationMilestone.FirstStatusPageSubscriberAdded,
+      });
     }
 
     // Not the item itself: it carries the unsubscribe token.
@@ -2952,11 +3165,25 @@ export class Service extends ProjectReferencesService<Model> {
       }
     }
 
+    /*
+     * Its webhooks as they were written: the row holds them as it stores
+     * them, encrypted (getValueAsGiven).
+     */
+    const slackIncomingWebhookUrl: URL | undefined = this.getValueAsGiven(
+      createdItem,
+      "slackIncomingWebhookUrl",
+    ) as URL | undefined;
+    const subscriberWebhook: URL | undefined = this.getValueAsGiven(
+      createdItem,
+      "subscriberWebhook",
+    ) as URL | undefined;
+    const microsoftTeamsIncomingWebhookUrl: URL | undefined =
+      this.getValueAsGiven(createdItem, "microsoftTeamsIncomingWebhookUrl") as
+        | URL
+        | undefined;
+
     // if slack incoming webhook is provided and sendYouHaveSubscribedMessage is true, then send a message to the slack channel.
-    if (
-      createdItem.slackIncomingWebhookUrl &&
-      createdItem.sendYouHaveSubscribedMessage
-    ) {
+    if (slackIncomingWebhookUrl && createdItem.sendYouHaveSubscribedMessage) {
       logger.debug("Sending Slack notification for new subscriber.", {
         projectId: createdItem.projectId?.toString(),
       } as LogAttributes);
@@ -2977,7 +3204,7 @@ export class Service extends ProjectReferencesService<Model> {
       } as LogAttributes);
 
       SlackUtil.sendMessageToChannelViaIncomingWebhook({
-        url: URL.fromString(createdItem.slackIncomingWebhookUrl.toString()),
+        url: URL.fromString(slackIncomingWebhookUrl.toString()),
         text: SlackUtil.convertMarkdownToSlackRichText(slackMessage),
       })
         .then(() => {
@@ -2996,16 +3223,15 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     // if generic webhook URL is provided and sendYouHaveSubscribedMessage is true, then ping the webhook with the subscription event.
-    if (
-      createdItem.subscriberWebhook &&
-      createdItem.sendYouHaveSubscribedMessage
-    ) {
+    if (subscriberWebhook && createdItem.sendYouHaveSubscribedMessage) {
       logger.debug("Sending webhook notification for new subscriber.", {
         projectId: createdItem.projectId?.toString(),
       } as LogAttributes);
 
       StatusPageSubscriberWebhookUtil.sendWebhookNotification({
-        webhookUrl: URL.fromString(createdItem.subscriberWebhook.toString()),
+        webhookUrl: URL.fromString(subscriberWebhook.toString()),
+        // The team's only when both this create and the row say so.
+        isAddedByTeam: !signUp && createdItem.isAddedByTeam === true,
         payload: {
           eventType: "SubscriberSubscribed",
           statusPageId: createdItem.statusPageId.toString(),
@@ -3034,7 +3260,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     // if Microsoft Teams incoming webhook is provided and sendYouHaveSubscribedMessage is true, then send a message to the Teams channel.
     if (
-      createdItem.microsoftTeamsIncomingWebhookUrl &&
+      microsoftTeamsIncomingWebhookUrl &&
       createdItem.sendYouHaveSubscribedMessage
     ) {
       logger.debug("Sending Microsoft Teams notification for new subscriber.", {
@@ -3057,9 +3283,7 @@ export class Service extends ProjectReferencesService<Model> {
       } as LogAttributes);
 
       MicrosoftTeamsUtil.sendMessageToChannelViaIncomingWebhook({
-        url: URL.fromString(
-          createdItem.microsoftTeamsIncomingWebhookUrl.toString(),
-        ),
+        url: URL.fromString(microsoftTeamsIncomingWebhookUrl.toString()),
         text: teamsMessage,
       })
         .then(() => {
@@ -4309,7 +4533,9 @@ export class Service extends ProjectReferencesService<Model> {
    * Mint a token, from Node's CSPRNG like every other, for each of these
    * subscribers that has none, in one statement. Returns how many were given
    * one. `"unsubscribeToken" IS NULL` is checked again under each row's lock,
-   * so a token another writer stored first is kept.
+   * so a token another writer stored first is kept. Each is stored
+   * encrypted, as every write of the column stores it (#9012): this
+   * statement goes around DatabaseService, so it encrypts them itself.
    */
   private async fillMissingUnsubscribeTokens(
     subscriberIds: Array<string>,
@@ -4318,9 +4544,15 @@ export class Service extends ProjectReferencesService<Model> {
       return 0;
     }
 
-    const tokens: Array<string> = subscriberIds.map((): string => {
-      return StatusPageSubscriberUnsubscribeToken.generate();
-    });
+    const tokens: Array<string> = [];
+
+    for (let index: number = 0; index < subscriberIds.length; index++) {
+      tokens.push(
+        await Encryption.encrypt(
+          StatusPageSubscriberUnsubscribeToken.generate(),
+        ),
+      );
+    }
 
     return affectedRowCount(
       await this.getRepository().manager.query(
@@ -4511,23 +4743,7 @@ export class Service extends ProjectReferencesService<Model> {
         subscriberEmailNotificationFooterText: true,
         enableCustomSubscriberEmailNotificationFooterText: true,
         allowSubscribersToChooseEventTypes: true,
-        smtpConfig: {
-          _id: true,
-          transportType: true,
-          hostname: true,
-          port: true,
-          username: true,
-          password: true,
-          fromEmail: true,
-          fromName: true,
-          secure: true,
-          authType: true,
-          clientId: true,
-          clientSecret: true,
-          tokenUrl: true,
-          scope: true,
-          oauthProviderType: true,
-        },
+        smtpConfig: PROJECT_SMTP_CONFIG_SEND_SELECT,
         /*
          * The page's Twilio config, with every number it sends from - its SMS
          * numbers included, which subscriber SMS go out from when it has them.
@@ -4591,136 +4807,6 @@ export class Service extends ProjectReferencesService<Model> {
     logger.debug(statusPagesToNotify, {} as LogAttributes);
 
     return statusPagesToNotify;
-  }
-
-  @CaptureSpan()
-  public async testSubscriberWebhook(data: {
-    webhookUrl: string;
-    statusPageId: ObjectID;
-  }): Promise<void> {
-    // basic validation - must be a valid URL
-    let parsedUrl: URL;
-    try {
-      parsedUrl = URL.fromString(data.webhookUrl);
-    } catch {
-      throw new BadDataException("Invalid Webhook URL");
-    }
-
-    // get the status page info
-    const statusPage: StatusPage | null = await StatusPageService.findOneById({
-      id: data.statusPageId,
-      props: {
-        isRoot: true,
-      },
-      select: {
-        name: true,
-        pageTitle: true,
-        projectId: true,
-        _id: true,
-      },
-    });
-
-    if (!statusPage) {
-      throw new BadDataException("Status page not found");
-    }
-
-    const statusPageName: string =
-      statusPage.pageTitle || statusPage.name || "Status Page";
-    const statusPageURL: string = await StatusPageService.getStatusPageURL(
-      statusPage.id!,
-    );
-
-    try {
-      await StatusPageSubscriberWebhookUtil.sendWebhookNotification({
-        webhookUrl: parsedUrl,
-        payload: {
-          eventType: "TestNotification",
-          statusPageId: statusPage.id!.toString(),
-          statusPageName: statusPageName,
-          statusPageUrl: statusPageURL,
-          unsubscribeUrl: "",
-          data: {
-            message: `This is a test notification from ${ProductBrandingText.getProductName()}. Your webhook is configured correctly.`,
-          },
-        },
-      });
-    } catch (error) {
-      logger.error("Error sending test webhook notification:", {
-        projectId: statusPage?.projectId?.toString(),
-      } as LogAttributes);
-      logger.error(error, {
-        projectId: statusPage?.projectId?.toString(),
-      } as LogAttributes);
-      throw error;
-    }
-  }
-
-  @CaptureSpan()
-  public async testSlackWebhook(data: {
-    webhookUrl: string;
-    statusPageId: ObjectID;
-  }): Promise<void> {
-    // Validate the webhook URL
-    if (!data.webhookUrl.startsWith("https://hooks.slack.com/services/")) {
-      throw new BadDataException("Invalid Slack webhook URL");
-    }
-
-    // Get status page info
-    const statusPage: StatusPage | null = await StatusPageService.findOneById({
-      id: data.statusPageId,
-      props: {
-        isRoot: true,
-      },
-      select: {
-        name: true,
-        pageTitle: true,
-        projectId: true,
-        _id: true,
-      },
-    });
-
-    if (!statusPage) {
-      throw new BadDataException("Status page not found");
-    }
-
-    // Create test notification message
-    const statusPageName: string =
-      statusPage.pageTitle || statusPage.name || "Status Page";
-    const statusPageURL: string = await StatusPageService.getStatusPageURL(
-      statusPage.id!,
-    );
-
-    // Create markdown message for Slack: the page's name as text.
-    const markdownMessage: string =
-      mdText`## Test Notification - ${statusPageName}
-
-**This is a test notification from OneUptime.**
-
-You have successfully configured Slack notifications for this status page.
-
-You will receive real-time notifications for:
-- Incidents
-- Scheduled Maintenance Events
-- Status Updates
-- Announcements
-
-[View Status Page](${statusPageURL})`.toString();
-
-    // Send the test notification
-    try {
-      await SlackUtil.sendMessageToChannelViaIncomingWebhook({
-        url: URL.fromString(data.webhookUrl),
-        text: SlackUtil.convertMarkdownToSlackRichText(markdownMessage),
-      });
-    } catch (error) {
-      logger.error("Error sending test Slack notification:", {
-        projectId: statusPage?.projectId?.toString(),
-      } as LogAttributes);
-      logger.error(error, {
-        projectId: statusPage?.projectId?.toString(),
-      } as LogAttributes);
-      throw error;
-    }
   }
 }
 

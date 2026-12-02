@@ -62,6 +62,33 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   };
 });
 
+// The group Overview's Monitoring card: none of its monitors to count here.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupMonitoringAPI",
+  () => {
+    return {
+      __esModule: true,
+      fetchMonitorGroupMonitoringSummary: (): Promise<unknown> => {
+        return Promise.resolve({ monitorCount: 0, monitoringOffCount: 0 });
+      },
+      setMonitorGroupMonitoring: jest.fn(),
+    };
+  },
+);
+
+// No uptime summary (issue #6886): the graph is drawn from the group's rows.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/MonitorGroup/MonitorGroupUptimeSummaryAPI",
+  () => {
+    return {
+      __esModule: true,
+      fetchMonitorGroupUptimeSummary: (): Promise<null> => {
+        return Promise.resolve(null);
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
   return {
     __esModule: true,

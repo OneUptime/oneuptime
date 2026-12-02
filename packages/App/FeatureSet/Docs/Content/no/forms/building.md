@@ -39,7 +39,7 @@ Dra et kort i håndtaket for å flytte det, eller bruk **Flytt opp** og **Flytt 
 
 ### Lagre skjemaet
 
-**Lagre endringer** lagrer alle endringer på én gang. Til du lagrer, sier byggeren **Ulagrede endringer** og tilbyr **Forkast endringer**, og nettleseren spør før du forlater siden.
+**Lagre endringer** lagrer alle endringer på én gang. Til du lagrer, sier byggeren **Ulagrede endringer** og tilbyr **Forkast endringer**. Å forlate byggeren før du har lagret, spør først. En lenke i sidemenyen, brødsmulestien eller topplinjen, eller nettleserens Tilbake- og Fremover-knapper, åpner **Forlate uten å lagre?** med tre valg: **Lagre endringer** lagrer spørsmålene og går deretter videre til siden du var på vei til, **Fortsett å redigere** blir i byggeren med endringene dine, og **Forkast endringer** går videre uten å lagre. Lukker eller laster du inn fanen på nytt, spør nettleseren med sin egen dialog.
 :::
 
 - **Skjemaets overskrift** viser navnet og beskrivelsen slik den offentlige siden vil gjøre. **Rediger navn og beskrivelse** endrer dem.
@@ -57,7 +57,7 @@ Sammenfoldet viser seksjonen **Logo** og **Favicon** — vist som angitt så sna
 | Felt | Hva det er |
 | --- | --- |
 | **Logo** | Vises øverst på skjemaets side, over navnet, i stedet for OneUptimes logo. Et PNG-, JPEG-, GIF-, WebP- eller SVG-bilde på høyst 512 KB. Fjern den for å gå tilbake til OneUptimes logo. |
-| **Logo Alt Text** | Hva logoen sier, lest opp av skjermlesere: vanligvis navnet på organisasjonen din. Spørres om så snart det finnes en logo. La den stå tom, så hopper skjermlesere over logoen — skjemaets navn kommer etter den uansett. Å fjerne logoen tømmer også denne. |
+| **Alternativ tekst for logo** | Hva logoen sier, lest opp av skjermlesere: vanligvis navnet på organisasjonen din. Spørres om så snart det finnes en logo. La den stå tom, så hopper skjermlesere over logoen — skjemaets navn kommer etter den uansett. Å fjerne logoen tømmer også denne. |
 | **Favicon** | Ikonet i nettleserfanen mens skjemaet er åpent, i stedet for OneUptimes favikon. Et PNG-, JPEG-, GIF-, WebP-, SVG- eller ICO-bilde på høyst 128 KB; et kvadratisk PNG, SVG eller ICO fungerer best. Fjern det for å gå tilbake til OneUptimes favikon. |
 
 Logoen beholder høyden til OneUptime-logoen den erstatter, og en bred logo tilpasses sidens bredde. Hvert bilde sjekkes når det lagres — fra dashbordet, API-et, Terraform eller en arbeidsflyt: det må være lastet opp i skjemaets eget prosjekt, være av en av typene ovenfor og ikke være større enn grensen. En logo som ikke er et av de bildene, avvises med "The logo must be a PNG, JPEG, GIF, WebP or SVG image.", en som er for stor med "The logo must be 512 KB or smaller.", og en der opplastingen er borte — eller som ble lastet opp i et annet prosjekt — med "The logo's file could not be found. Upload the logo again." Et favikon avvises på samme måte, med "The favicon must be a PNG, JPEG, GIF, WebP, SVG or ICO image.", "The favicon must be 128 KB or smaller." og "The favicon's file could not be found. Upload the favicon again."
@@ -66,7 +66,7 @@ Logoen beholder høyden til OneUptime-logoen den erstatter, og en bred logo tilp
 
 ## Hva du kan legge til
 
-**Legg til et spørsmål** viser fire grupper: skjemaets egne **Spørsmål**, **Hendelsesfelt** eller **Felt for planlagt vedlikehold** for det skjemaet oppretter, **Egendefinerte felt** og **Innsender**.
+**Legg til et spørsmål** viser fire grupper: skjemaets egne **Spørsmål**, **Hendelsesfelt**, **Varselfelt** eller **Felt for planlagt vedlikehold** for det skjemaet oppretter, **Egendefinerte felt** og **Innsender**.
 
 ### Skjemaets egne spørsmål
 
@@ -92,7 +92,7 @@ Et spørsmål av typen **Fil** eller **Flere filer** tar filer fra innsenderens 
 
 ### Felt på det skjemaet oppretter
 
-Feltene på en hendelse, eller på en planlagt vedlikeholdsbegivenhet, som en innsender kan svare på. Svaret blir feltets verdi.
+Feltene på en hendelse, et varsel eller en vedlikeholdshendelse som en innsender kan svare på. Svaret blir feltets verdi.
 
 | Hendelsesfelt | Besvares med |
 | --- | --- |
@@ -100,6 +100,15 @@ Feltene på en hendelse, eller på en planlagt vedlikeholdsbegivenhet, som en in
 | **Beskrivelse** | Formatert tekst, opptil 20 000 tegn. |
 | **Alvorlighetsgrad** | En av alvorlighetsgradene dine for hendelser. |
 | **Monitorer** | Hvilke som helst av monitorene du tilbyr — hendelsens berørte monitorer. |
+| **Etiketter** | Hvilke som helst av etikettene du tilbyr. |
+| **Påvirkning startet** | En dato og et klokkeslett: når problemet startet, slik innsenderen husker det. |
+
+| Varselfelt | Besvares med |
+| --- | --- |
+| **Tittel** | Én linje, opptil 500 tegn. |
+| **Beskrivelse** | Formatert tekst, opptil 20 000 tegn. |
+| **Alvorlighetsgrad** | En av alvorlighetsgradene dine for varsler. |
+| **Monitor** | En av monitorene du tilbyr — varselets monitor. Et varsel gjelder én monitor. |
 | **Etiketter** | Hvilke som helst av etikettene du tilbyr. |
 | **Påvirkning startet** | En dato og et klokkeslett: når problemet startet, slik innsenderen husker det. |
 
@@ -115,11 +124,11 @@ Feltene på en hendelse, eller på en planlagt vedlikeholdsbegivenhet, som en in
 
 Hvert felt kan bare spørres om én gang; listen markerer de som allerede er på skjemaet, med **Lagt til**. Et felt skjemaet ikke spør om — eller som står tomt — fylles ut fra skjemaets [innstillinger Ved innsending](/docs/forms/on-submit).
 
-**Tilbudte valg.** En offentlig side skal ikke vise hele prosjektet ditt til fremmede, så et felt som besvares ved å velge poster, tilbyr bare de du velger. **Monitorer**, **Etiketter** og **Statussider** viser nøyaktig valgene du tilbyr, og spørres ikke om før du tilbyr minst ett. **Alvorlighetsgrad** tilbyr alle alvorlighetsgrader for hendelser med mindre du begrenser den, siden alvorlighetsgrader ikke er hemmelige. Svar utenfor de tilbudte valgene avvises.
+**Tilbudte valg.** En offentlig side skal ikke vise hele prosjektet ditt til fremmede, så et felt som besvares ved å velge poster, tilbyr bare de du velger. **Monitorer**, **Monitor**, **Etiketter** og **Statussider** viser nøyaktig valgene du tilbyr, og spørres ikke om før du tilbyr minst ett. **Alvorlighetsgrad** tilbyr alle alvorlighetsgrader for hendelser, eller alle alvorlighetsgrader for varsler i et varselskjema, med mindre du begrenser den, siden alvorlighetsgrader ikke er hemmelige. Svar utenfor de tilbudte valgene avvises.
 
 ### Egendefinerte felt
 
-Dine egendefinerte felt for hendelser — eller for planlagt vedlikehold, på et vedlikeholdsskjema — hvert et spørsmål der svaret blir feltets verdi. Spørsmålet tar typen og alternativene fra det egendefinerte feltet, og starter med navnet som spørsmål og beskrivelsen som hjelpetekst, som du kan endre. Et egendefinert felt av typen **Fil** eller **Flere filer** stilles som et filspørsmål, og filene havner i feltet.
+Dine egendefinerte felt for hendelser — eller for varsler, på et varselskjema, og for planlagt vedlikehold, på et vedlikeholdsskjema — hvert et spørsmål der svaret blir feltets verdi. Spørsmålet tar typen og alternativene fra det egendefinerte feltet, og starter med navnet som spørsmål og beskrivelsen som hjelpetekst, som du kan endre. Et egendefinert felt av typen **Fil** eller **Flere filer** stilles som et filspørsmål, og filene havner i feltet.
 
 Et skjema spør bare om de egendefinerte feltene du legger til det, uansett hva **Vis ved opprettelse** sier: hvert felt et skjema spør om, viser navnet, beskrivelsen og alternativene sine til alle med lenken. Når et egendefinert felt slettes, blir spørsmålet stående på skjemaet, men spørres ikke lenger om, og kortet sier det — slett spørsmålet. Et felt som opprettes igjen med samme navn, er et nytt felt: legg det til igjen.
 
@@ -133,7 +142,7 @@ E-posten må være én vanlig adresse, som `ada@example.com` — ikke et navn me
 
 ## Spørsmålene i et nytt skjema
 
-Et nytt skjema starter med spørsmålene det nesten alltid bør stille, så det fungerer i det øyeblikket det opprettes: **Tittel**, påkrevd; **Beskrivelse**; for et vedlikeholdsskjema **Begynner den** og **Slutter den**; og **Ditt navn** og **Din e-post**, påkrevd. Ordlyden er på dashbordets språk. Endre, skjul eller fjern dem som du vil — unntatt starten og slutten på en vedlikeholdsbegivenhet, uten dem kan ingen begivenhet planlegges. Når dine egne spørsmål sier alt, skjuler du **Beskrivelse** i stedet for å la en boks stå som ingen burde skrive i: se [Skjulte spørsmål](#skjulte-spørsmål).
+Et nytt skjema starter med spørsmålene det nesten alltid bør stille, så det fungerer i det øyeblikket det opprettes: **Tittel**, påkrevd; **Beskrivelse**; for et vedlikeholdsskjema **Begynner den** og **Slutter den**; og **Ditt navn** og **Din e-post**, påkrevd. Ordlyden er på dashbordets språk. Endre, skjul eller fjern dem som du vil — unntatt starten og slutten på en vedlikeholdshendelse, uten dem kan ingen begivenhet planlegges. Når dine egne spørsmål sier alt, skjuler du **Beskrivelse** i stedet for å la en boks stå som ingen burde skrive i: se [Skjulte spørsmål](#skjulte-spørsmål).
 
 ## Påkrevde spørsmål
 
@@ -151,7 +160,7 @@ Skjul et spørsmål når svaret er teamets å bestemme, ikke innsenderens:
 - **Et egendefinert felt som arbeidsflytene eller reglene dine leser**, som en varslingstype, satt av hver mal.
 - **Et av skjemaets egne spørsmål** der bare teamet ditt trenger svaret i det private notatet.
 
-Et skjult spørsmål beholder plassen, etiketten og innstillingene sine, så du kan vise det igjen når som helst. Et felt som skjemaets mål ikke kan opprettes uten — en vedlikeholdsbegivenhets **Begynner den** og **Slutter den** — kan ikke skjules. Et skjult spørsmåls svar sjekkes og lagres nøyaktig slik et skrevet svar ville bli, og beholdes med innsendingen.
+Et skjult spørsmål beholder plassen, etiketten og innstillingene sine, så du kan vise det igjen når som helst. Et felt som skjemaets mål ikke kan opprettes uten — en vedlikeholdshendelses **Begynner den** og **Slutter den** — kan ikke skjules. Et skjult spørsmåls svar sjekkes og lagres nøyaktig slik et skrevet svar ville bli, og beholdes med innsendingen.
 
 ## Maler
 
@@ -199,7 +208,7 @@ Ett hendelsesskjema kan dermed dekke begge tilfellene:
 | Berørte anlegg | Påkrevd | Valgfritt |
 | Dato for planlagt vedlikehold | Skjult | Påkrevd |
 
-Hvert spørsmål starter på **Skjemaets standard**, og det gjør også hvert spørsmål du senere legger til i skjemaet, i hver mal. En vedlikeholdsbegivenhets **Begynner den** og **Slutter den** spørres alltid om og er alltid påkrevd: ingen mal kan endre dem. En mal kan skjule alle andre spørsmål og svare på dem selv: lenken er da et skjema med én knapp, **Send inn** — praktisk for et tilfelle som **Tjeneste gjenopprettet**.
+Hvert spørsmål starter på **Skjemaets standard**, og det gjør også hvert spørsmål du senere legger til i skjemaet, i hver mal. En vedlikeholdshendelses **Begynner den** og **Slutter den** spørres alltid om og er alltid påkrevd: ingen mal kan endre dem. En mal kan skjule alle andre spørsmål og svare på dem selv: lenken er da et skjema med én knapp, **Send inn** — praktisk for et tilfelle som **Tjeneste gjenopprettet**.
 
 Siden følger malen innsenderen velger: å velge en annen tegner skjemaet på nytt med den malens spørsmål, og **Forhåndsvisning** gjør det samme. Serveren holder hver innsending opp mot spørsmålene malen den nevner stiller, uansett hva som sendte den: et spørsmål malen krever, må besvares, og et den skjuler, leses ikke fra forespørselen — malens eget svar brukes. En innsending som ikke nevner noen mal, eller en mal som er slettet siden, holdes opp mot skjemaets egne innstillinger. Et spørsmål skjemaet skjuler, vises bare for den offentlige siden når en mal spør om det.
 
@@ -231,7 +240,8 @@ Etter innsending sier siden "Takk — svaret ditt er sendt." og gir nummeret på
 | Svar | Grense |
 | --- | --- |
 | En hendelses **Tittel** | 500 tegn, uten å telle mellomrom i hver ende. |
-| En vedlikeholdsbegivenhets **Tittel** | 100 tegn. |
+| Et varsels **Tittel** | 500 tegn, uten å telle mellomrom i hver ende. |
+| En vedlikeholdshendelses **Tittel** | 100 tegn. |
 | **Beskrivelse** | 20 000 tegn. |
 | Et hvilket som helst annet tekstsvar | 10 000 tegn. |
 | Et flervalgssvar | 100 valg. |
@@ -245,7 +255,8 @@ En innsending som bryter en grense, utelater et påkrevd svar eller gir et svar 
 ## Neste steg
 
 :::cards
-- [Hva en innsending oppretter](/docs/forms/on-submit): Hvordan svarene og innstillingene Ved innsending blir til en hendelse eller en vedlikeholdsbegivenhet.
+- [Hva en innsending oppretter](/docs/forms/on-submit): Hvordan svarene og innstillingene Ved innsending blir til en hendelse eller en vedlikeholdshendelse.
+- [Følge opp en innsending](/docs/forms/follow-ups): Den som sender, følger forespørselen sin, skriver til teamet ditt og legger til andre.
 - [Deling og sikkerhet](/docs/forms/sharing-and-security): Del lenken, en lenke for hver mal, og hva som beskytter dem.
 - [Hendelsesinnstillinger og automatisering](/docs/incidents/settings): Egendefinerte felt og maler for hendelser.
 :::

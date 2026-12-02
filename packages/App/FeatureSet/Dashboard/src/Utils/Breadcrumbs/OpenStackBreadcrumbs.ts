@@ -33,7 +33,7 @@ export function getOpenStackBreadcrumbs(path: string): Array<Link> | undefined {
       "OpenStack",
       "View Cloud",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.OPENSTACK_CLOUD_VIEW_AI_AGENT, [
       "Project",
@@ -375,7 +375,7 @@ export function getOpenStackBreadcrumbs(path: string): Array<Link> | undefined {
       "OpenStack",
       "View Cloud",
       "AI",
-      "Logs",
+      "Activity",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.OPENSTACK_CLOUD_VIEW_AI_AGENT, [
       "Project",
@@ -396,6 +396,10 @@ export function getOpenStackBreadcrumbs(path: string): Array<Link> | undefined {
       "View Cloud",
       "Logs",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.OPENSTACK_CLOUD_VIEW_SECURITY_EVENTS,
+      ["Project", "OpenStack", "View Cloud", "Security Events"],
+    ),
     ...BuildBreadcrumbLinksByTitles(PageMap.OPENSTACK_CLOUD_VIEW_TRACES, [
       "Project",
       "OpenStack",
@@ -481,6 +485,10 @@ export function getOpenStackBreadcrumbs(path: string): Array<Link> | undefined {
       "Settings",
       "Label Rules",
     ]),
+    ...BuildBreadcrumbLinksByTitles(
+      PageMap.OPENSTACK_SETTINGS_RULES_AUDIT_LOGS,
+      ["Project", "OpenStack", "Settings", "Rule Audit Logs"],
+    ),
     ...BuildBreadcrumbLinksByTitles(
       PageMap.OPENSTACK_SETTINGS_LABEL_RULE_VIEW,
       ["Project", "OpenStack", "Settings", "Label Rules", "View Rule"],

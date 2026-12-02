@@ -150,6 +150,7 @@ import { ComponentType, NodeType } from "../../../Types/Workflow/Component";
 import { buildGraphForTemplate } from "../../../Types/Workflow/Templates";
 import Navigation from "../../../UI/Utils/Navigation";
 import { Edge, Node as FlowNode } from "reactflow";
+import { DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
 
 const WORKFLOW_ID: ObjectID = new ObjectID(
   "0198c8ec-2a1d-7f0c-9e75-384194161003",
@@ -668,9 +669,9 @@ describe("the Builder's add button: the page's primary button until the workflow
         addButton(),
         screen.getByTestId("run-workflow-button"),
       ]) {
-        // The button's md:ml-3 is there, and the inline margin overrides it.
-        expect(classesOf(button)).toContain("md:ml-3");
-        expect(button.style.marginInlineStart).toBe("0px");
+        // A Button has no margin of its own (#9128): the row's gap spaces them.
+        expect(button.className).not.toMatch(/(^|\s)(sm:|md:)?!?m[ls]-/u);
+        expect(button.style.marginInlineStart).toBe("");
       }
 
       cleanup();
@@ -920,29 +921,12 @@ describe("the Builder's add button in the Dashboard's languages", () => {
   });
 
   test("every Dashboard language is read", () => {
-    expect(LANGUAGES).toHaveLength(16);
+    expect(LANGUAGES).toHaveLength(17);
     expect(LANGUAGES).toContain("de");
     expect(LANGUAGES).toContain("zh-TW");
   });
 
-  test.each([
-    "da",
-    "de",
-    "es",
-    "fa",
-    "fr",
-    "hi",
-    "it",
-    "ja",
-    "ko",
-    "nl",
-    "no",
-    "pt",
-    "ru",
-    "sv",
-    "zh-CN",
-    "zh-TW",
-  ])(
+  test.each([...DASHBOARD_LANGUAGES])(
     "%s: the button says its language's Add Trigger, then its Add Component",
     async (language: string) => {
       const addTrigger: string = locales[language]!["Add Trigger"] as string;

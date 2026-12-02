@@ -1,4 +1,5 @@
 import { MicrosoftTeamsAlertActionType } from "./ActionTypes";
+import MicrosoftTeamsTimezone from "../MicrosoftTeamsTimezone";
 import ObjectID from "../../../../../Types/ObjectID";
 import AlertService from "../../../../Services/AlertService";
 import Alert from "../../../../../Models/DatabaseModels/Alert";
@@ -10,6 +11,10 @@ import OnCallDutyPolicyService from "../../../../Services/OnCallDutyPolicyServic
 import OnCallDutyPolicy from "../../../../../Models/DatabaseModels/OnCallDutyPolicy";
 import DatabaseCommonInteractionProps from "../../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import WorkspaceActionAuthorization from "../../WorkspaceActionAuthorization";
+import WorkspaceSharedNames, {
+  WorkspaceNamedOption,
+} from "../../WorkspaceSharedNames";
+import { getSharedNameSelect } from "../../../../../Types/Database/SharedNameMarks";
 import WorkspaceMemberActions, {
   WorkspaceEventRecord,
   WorkspaceEventStanding,
@@ -27,11 +32,16 @@ import { WorkspaceLatePress } from "../../WorkspaceActionAnswers";
 import FeedMarkdown, {
   mdText,
 } from "../../../../../Utils/Markdown/FeedMarkdown";
+import { OnCallPageRecordType } from "../../../../../Types/OnCallDutyPolicy/OnCallPagePassOn";
+import { getExecuteOnCallPolicyFormDescription } from "../../WorkspaceExecuteOnCallPolicyForm";
+import MicrosoftTeamsCardChoices, {
+  MICROSOFT_TEAMS_MAX_CHOICE_TITLE_LENGTH,
+} from "../MicrosoftTeamsCardChoices";
 
 export default class MicrosoftTeamsAlertActions {
   // What a change-state card says instead of opening with nothing to pick.
   public static readonly NO_STATES_MESSAGE: string =
-    "No alert states are available to you in this project. Ask a project admin for access to them.";
+    "No alert states are available to you in this project. Ask a Project Admin for access to them.";
 
   @CaptureSpan()
   public static isAlertAction(data: { actionType: string }): boolean {
@@ -205,7 +215,7 @@ export default class MicrosoftTeamsAlertActions {
 
       // The title and the state and severity names are plain text, escaped as MarkdownEscape says a title must be.
       const message: string =
-        mdText`**Alert Details**\n\n**Title:** ${alert.title}\n**Description:** ${FeedMarkdown.asChatMarkdown(alert.description || "No description")}\n**State:** ${alert.currentAlertState?.name || "Unknown"}\n**Severity:** ${alert.alertSeverity?.name || "Unknown"}\n**Created At:** ${alert.createdAt ? new Date(alert.createdAt).toLocaleString() : "Unknown"}`.toString();
+        mdText`**Alert Details**\n\n**Title:** ${alert.title}\n**Description:** ${FeedMarkdown.asChatMarkdown(alert.description || "No description")}\n**State:** ${alert.currentAlertState?.name || "Unknown"}\n**Severity:** ${alert.alertSeverity?.name || "Unknown"}\n**Created At:** ${alert.createdAt ? MicrosoftTeamsTimezone.formatForActivity(alert.createdAt, turnContext.activity) : "Unknown"}`.toString();
 
       await turnContext.sendActivity(message);
       return;
@@ -308,7 +318,7 @@ export default class MicrosoftTeamsAlertActions {
         );
       if (!card) {
         await turnContext.sendActivity(
-          "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call Duty > Policies, or ask a project admin for access to one.",
+          "No on-call policies are available to you in this project yet. Add one in the OneUptime Dashboard under On-Call > On-Call Policies, or ask a Project Admin for access to one.",
         );
         return;
       }
@@ -557,15 +567,24 @@ export default class MicrosoftTeamsAlertActions {
         select: {
           name: true,
           _id: true,
+          // What tells two policies of one name apart (#10314).
+          ...getSharedNameSelect(OnCallDutyPolicy),
         },
         limit: 50,
       });
 
-    const choices: Array<{ title: string; value: string }> = onCallPolicies
-      .map((policy: OnCallDutyPolicy) => {
+    // Two policies of one name told apart in their titles (#10314).
+    const choices: Array<{ title: string; value: string }> = (
+      await WorkspaceSharedNames.getOptions({
+        records: onCallPolicies,
+        readerUserId: props.userId,
+        maxLength: MICROSOFT_TEAMS_MAX_CHOICE_TITLE_LENGTH,
+      })
+    )
+      .map((option: WorkspaceNamedOption) => {
         return {
-          title: policy.name || "",
-          value: policy._id?.toString() || "",
+          title: option.label,
+          value: option.value,
         };
       })
       .filter((choice: { title: string; value: string }) => {
@@ -594,6 +613,10 @@ export default class MicrosoftTeamsAlertActions {
           style: "compact",
           choices: choices,
         },
+        // How long the policy pages, as the Dashboard's form says (#9006).
+        MicrosoftTeamsCardChoices.buildNoteElement(
+          getExecuteOnCallPolicyFormDescription(OnCallPageRecordType.Alert),
+        ),
       ],
       actions: [
         {

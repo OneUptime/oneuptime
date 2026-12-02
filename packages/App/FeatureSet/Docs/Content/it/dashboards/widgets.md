@@ -24,8 +24,10 @@ Parti dalla domanda a cui deve rispondere il riquadro:
 | Che cosa sta succedendo in questo momento? | **Flusso di log**, **Elenco delle tracce**, **Elenco incidenti** o **Elenco avvisi** |
 | I nostri siti sono tutti attivi? | **Elenco monitor** |
 | Stiamo mantenendo l'affidabilità che abbiamo promesso? | **SLO** o **Elenco SLO** |
+| Le persone completano un percorso, e tornano? | **Funnel** o **Fidelizzazione degli utenti** |
 | In che stato sono i nostri cluster e i nostri host? | Un widget del gruppo Infrastruttura |
 | Dove si trova nel mondo la nostra rete, e che cosa è inattivo? | **Mappa di rete** |
+| Quanto costano i nostri cloud, e quale team spende? | **Costo cloud** |
 | Un titolo, una nota, l'ora in un altro ufficio? | **Testo** o **Orologio** |
 | Dati conservati fuori da OneUptime? | Un widget del gruppo Fonti di dati esterne |
 | Qualcosa che nessun widget copre? | **HTML**, una volta sicuro che nessun altro widget lo faccia |
@@ -48,25 +50,29 @@ Questi quattro widget leggono una query di metriche, costruita come la costruisc
 
 ### Grafico
 
-Una serie temporale di una o più query di metriche nell'intervallo di tempo della dashboard. **Chart Type** la disegna come grafico a linee, a barre, ad aree, ad aree sovrapposte o a torta. **Additional Queries** sovrappone altre metriche sugli stessi assi, e **Formulas** le combina con `+`, `-`, `*`, `/`, `%`, `^` e parentesi, come in `(1 - a) * 100`. Le impostazioni di visualizzazione di ogni query aggiungono una legenda e un'unità, un colore, linee di avviso e critiche, e una frequenza al secondo per i contatori che crescono soltanto.
+Una serie temporale di una o più query di metriche nell'intervallo di tempo della dashboard. **Tipo di grafico** la disegna come grafico a linee, a barre, ad aree, ad aree sovrapposte o a torta. **Aggiungi query** aggiunge un'altra query di metriche, e **Aggiungi formula** una formula per combinarle con `+`, `-`, `*`, `/`, `%`, `^` e parentesi, come in `(1 - a) * 100`. Le **Impostazioni di visualizzazione** di ogni query aggiungono una legenda e un'unità, un colore, linee di avviso e critiche, e una frequenza al secondo per i contatori che crescono soltanto.
+
+Ogni query disegna un proprio grafico, uno sotto l'altro nel widget. Per disegnare invece una query sul grafico della query precedente, come altre linee sugli stessi assi, attiva **Sovrapponi alla query precedente** nelle sue **Impostazioni di visualizzazione**: per esempio `mem_used` e `mem_total` in un solo grafico. Ogni query dopo la prima ha questo interruttore, e ogni query che lo ha attivo si unisce allo stesso grafico, quindi tre o più query possono condividerne uno. Disattivalo per ridare alla query un grafico proprio.
+
+Un grafico sovrapposto prende il titolo, il tipo di grafico e l'asse dei valori di sinistra dalla sua prima query, quindi una query al suo interno si legge nell'unità di quella query quando è possibile. Una query in un'altra unità dello stesso tipo viene disegnata nell'unità del grafico, come megabyte su un grafico in gigabyte, o secondi su un grafico in millisecondi. Una query in un'unità di un altro tipo, come byte su un grafico in percentuale, viene disegnata su un secondo asse dei valori a destra del grafico, nella sua unità, e l'interruttore lo indica. La legenda sotto il grafico nomina l'unità di ciascun asse e l'asse su cui è disegnata ciascuna serie. Solo un terzo tipo di unità non rientra in nessuno dei due assi: viene disegnata su una scala propria, senza asse, e sia il grafico sia l'interruttore lo indicano. Leggi i suoi valori nella legenda e nel tooltip, oppure dai a una query del genere un grafico proprio per leggerla su un asse.
 
 Usalo quando è la forma della linea a raccontare la storia: latenza, errori, throughput o profondità di una coda.
 
 ### Valore
 
-Un grande numero con uno sparkline: il valore della query sull'intero intervallo di tempo, sommato per una somma o un conteggio, il più alto per un massimo, il più basso per un minimo, e la media negli altri casi. Una freccia confronta la seconda metà dell'intervallo con la prima, ciascuna metà calcolata allo stesso modo, colorata in base a **Trend Direction**: se un valore più alto è meglio o peggio, oppure dedotto dal nome della metrica. Punta il cursore sulla freccia per vedere il valore di ciascuna metà, e sullo sparkline per leggere valore e ora di qualsiasi punto. **Warning Threshold** rende lo sfondo giallo e **Critical Threshold** rosso quando il valore li raggiunge.
+Un grande numero con uno sparkline: il valore della query sull'intero intervallo di tempo, sommato per una somma o un conteggio, il più alto per un massimo, il più basso per un minimo, e la media negli altri casi. Una freccia confronta la seconda metà dell'intervallo con la prima, ciascuna metà calcolata allo stesso modo, colorata in base a **Direzione dell'andamento**: se un valore più alto è meglio o peggio, oppure dedotto dal nome della metrica. Punta il cursore sulla freccia per vedere il valore di ciascuna metà, e sullo sparkline per leggere valore e ora di qualsiasi punto. **Soglia di avviso** rende lo sfondo giallo e **Soglia critica** rosso quando il valore li raggiunge.
 
 Usalo quando un numero risponde alla domanda: il tasso di errori, la latenza P95 o le richieste servite oggi.
 
 ### Indicatore
 
-Un quadrante tra un minimo e un massimo, 0 e 100 se non li imposti, con una zona gialla a partire da **Warning Threshold** e una zona rossa a partire da **Critical Threshold**.
+Un quadrante tra un minimo e un massimo, 0 e 100 se non li imposti, con una zona gialla a partire da **Soglia di avviso** e una zona rossa a partire da **Soglia critica**.
 
 Usalo quando il valore vive in un intervallo noto: l'uso di CPU o disco in percentuale, o la capacità di una coda.
 
 ### Tabella
 
-Valori di metriche come righe. **Group By Attributes** dà una riga per valore, per esempio una per `host.name`; senza, ogni riga è un intervallo di tempo. **Metrics & Columns** imposta le colonne: metriche, e formule su di esse, come la disponibilità in percentuale. Quando raggruppi, **Reduce across time** trasforma la serie di ogni riga in un solo valore: l'ultimo valore, la media, la somma, il minimo o il massimo.
+Valori di metriche come righe. **Raggruppa per attributi** dà una riga per valore, per esempio una per `host.name`; senza, ogni riga è un intervallo di tempo. **Metriche e colonne** imposta le colonne: metriche, e formule su di esse, come la disponibilità in percentuale. Quando raggruppi, **Riduci nel tempo** trasforma la serie di ogni riga in un solo valore: l'ultimo valore, la media, la somma, il minimo o il massimo.
 
 Attiva **Colora in base alle soglie** in una colonna per colorarne i valori: un valore che raggiunge la **Soglia di avviso** diventa ambra, con un triangolo, e uno che raggiunge la **Soglia critica** diventa rosso e in grassetto, con un cerchio. Una colonna in percentuale parte da 80 e 90. Per una colonna in cui il problema sono i valori bassi, come lo spazio libero su disco, scegli **Più basso è peggio** in **Direzione**.
 
@@ -119,11 +125,11 @@ Il widget si ricarica ogni volta che la dashboard si aggiorna, quindi un widget 
 
 #### Autorizzazioni
 
-**Run JavaScript** (attivo per impostazione predefinita) esegue il tuo script. Disattivalo per rendere solo markup e stili: lo script viene allora escluso del tutto dal widget, anziché essere semplicemente bloccato.
+**Esegui JavaScript** (attivo per impostazione predefinita) esegue il tuo script. Disattivalo per rendere solo markup e stili: lo script viene allora escluso del tutto dal widget, anziché essere semplicemente bloccato.
 
-**Open links in a new tab** (attivo per impostazione predefinita) permette ai link e a `window.open` di aprire una scheda del browser. I link si aprono sempre in una nuova scheda; il widget non può mai far navigare la dashboard stessa.
+**Apri i link in una nuova scheda** (attivo per impostazione predefinita) permette ai link e a `window.open` di aprire una scheda del browser. I link si aprono sempre in una nuova scheda; il widget non può mai far navigare la dashboard stessa.
 
-**Allow forms to submit** (disattivato per impostazione predefinita) permette a un `<form>` dentro il widget di essere inviato.
+**Consenti l'invio dei moduli** (disattivato per impostazione predefinita) permette a un `<form>` dentro il widget di essere inviato.
 
 Chi può modificare la dashboard decide che cosa esegue questo widget, e tutti quelli che visualizzano la dashboard lo eseguono: su una dashboard pubblica, questo include i visitatori anonimi. Tratta l'accesso in modifica a una dashboard con un widget HTML come tratteresti l'accesso a qualsiasi altro codice che rilasci.
 
@@ -145,8 +151,8 @@ I widget delle tracce contano solo gli span radice, come fa l'esploratore delle 
 
 | Widget | Che cosa mostra | Filtri |
 | --- | --- | --- |
-| **Elenco incidenti** | Gli incidenti con il loro stato e la loro gravità. | Non risolti, presi in carico o risolti; gravità, stato, monitor ed etichette. |
-| **Elenco avvisi** | Gli avvisi con il loro stato e la loro gravità. | Non risolti, presi in carico o risolti; gravità, stato, monitor ed etichette. |
+| **Elenco incidenti** | Gli incidenti con il loro stato e la loro gravità. | Non risolti, riconosciuti o risolti; gravità, stato, monitor ed etichette. |
+| **Elenco avvisi** | Gli avvisi con il loro stato e la loro gravità. | Non risolti, riconosciuti o risolti; gravità, stato, monitor ed etichette. |
 | **Elenco monitor** | I monitor con il loro stato attuale. | Operativi o no, stato, tipo di monitor ed etichette, oppure una **Variabile etichetta** che i visualizzatori scelgono nella barra degli strumenti. |
 
 Come la maggior parte dei widget di elenco, questi tre possono disegnare un alveare di celle colorate per stato al posto di una tabella: sceglilo in **Modalità di visualizzazione**. Mostrano lo stato attuale, qualunque sia l'intervallo di tempo della dashboard.
@@ -159,7 +165,7 @@ Un singolo obiettivo del livello di servizio, disegnato come un solo numero o co
 
 **Impostazioni**: quale SLO, oppure lo SLO scelto in una variabile della dashboard; quale dei suoi tre numeri (SLI, Error Budget Remaining o Burn Rate); la visualizzazione Tile o Grafico; e un titolo facoltativo.
 
-- **Tile** mostra il numero attuale, più una seconda riga quando c'è: l'obiettivo sotto lo SLI, i minuti rimanenti sotto l'error budget. Un'etichetta di stato colora l'insieme.
+- **Riquadro** mostra il numero attuale, più una seconda riga quando c'è: l'obiettivo sotto lo SLI, i minuti rimanenti sotto l'error budget. Un'etichetta di stato colora l'insieme.
 - **Grafico** disegna lo stesso numero sull'intervallo di tempo della dashboard, con l'obiettivo segnato da una linea tratteggiata sulla serie dello SLI. Lo storico viene scritto ogni pochi minuti dal worker di valutazione, quindi uno SLO appena creato appare vuoto nel grafico finché non viene valutato per la prima volta.
 
 Usalo quando la dashboard risponde a "stiamo rispettando ciò che abbiamo promesso?" piuttosto che a "che cosa sta succedendo adesso?".
@@ -170,23 +176,34 @@ Il widget SLO funziona sulle [dashboard pubbliche](/docs/dashboards/sharing). Ci
 
 Ogni SLO con il suo stato, lo SLI, l'error budget e il burn rate, a partire da quello con meno budget rimasto. Filtralo per stato o etichette, oppure con una **Variabile etichetta** che i visualizzatori scelgono nella barra degli strumenti. [Metriche e dashboard degli SLO](/docs/slo/metrics) mostra entrambi i widget SLO all'opera.
 
+## Analisi del prodotto
+
+| Widget | Che cosa mostra |
+| --- | --- |
+| **Funnel** | Un funnel salvato nella pagina **Funnel** di un'applicazione RUM: delle persone che hanno fatto il suo primo passaggio nell'intervallo di tempo della dashboard, quante sono andate avanti a ogni passaggio successivo. |
+| **Fidelizzazione degli utenti** | Una tabella di fidelizzazione salvata nella sua pagina **Fidelizzazione degli utenti**: le persone raggruppate in base a quando hanno fatto per la prima volta il suo evento iniziale, e la quota di ogni gruppo tornata in ogni periodo successivo, con **Tutte le coorti** sopra. |
+
+Salva prima il funnel o la tabella di fidelizzazione nella sua pagina (vedi [Funnel e tabelle di fidelizzazione salvati](/docs/rum/product-analytics#funnel-e-tabelle-di-fidelizzazione-salvati)), poi sceglilo nelle impostazioni del widget. Il widget prende il suo nome come titolo, a meno che tu non gliene dia uno, e lo rilegge a ogni aggiornamento, così una modifica salvata nella pagina compare sulla dashboard. **Apri in Funnel** o **Apri in Fidelizzazione degli utenti** lo apre nella sua pagina, nell'intervallo di tempo della dashboard. Vederlo richiede ciò che richiede vedere la pagina. Una dashboard pubblica ne mostra solo il titolo: i suoi numeri contano gli utenti finali della tua applicazione. Un widget troppo stretto per tutti i periodi della sua tabella mostra i primi che ci stanno e indica sotto la tabella quanti altri ce ne sono; anche quella riga apre la tabella nella sua pagina.
+
 ## Infrastruttura
 
 Ognuno di questi widget elenca le risorse che un agent o un collector comunica a OneUptime. Restringili per cluster, host o namespace nei loro filtri, e mostrali come elenco o come alveare.
 
 | Gruppo | Widget | Alimentato da |
 | --- | --- | --- |
-| **Host** | **Host**, con il loro stato di connessione, sistema operativo, CPU e memoria | Qualsiasi collector OpenTelemetry che invii `host.name` |
+| **Host** | **Host**, con il loro stato di connessione, sistema operativo, CPU e memoria | Il collector su ogni host: vedi [Cosa conta come host](/docs/telemetry/hosts#cosa-conta-come-host) |
 | **Kubernetes** | **Pod**, **Nodi**, **Spazi dei nomi**, **Distribuzioni**, **StatefulSets**, **DaemonSets**, **Lavori**, **CronJobs** | L'[Agent Kubernetes](/docs/monitor/kubernetes-agent) |
 | **Docker** | **Host**, **Contenitori**, **Immagini**, **Reti**, **Volumi** | L'agent Docker |
 | **Docker Swarm** | **Nodi**, **Servizi** | L'agent Docker Swarm |
 | **Podman** | **Host**, **Contenitori**, **Immagini**, **Reti**, **Volumi** | L'agent Podman |
 | **Proxmox** | **Nodi**, **Guest** | L'agent Proxmox |
 | **VMware** | **Host**, **Macchine virtuali** | L'agent VMware, o un vCenter che colleghi |
+| **XCP-ng** | **Host**, **VM** | L'agent XCP-ng |
 | **Ceph** | **OSD**, come un muro colorato per stato, e **Pools** | L'agent Ceph |
 | **Array di storage** | **Volumi**, e **Hardware** come un muro colorato per stato | L'agent per array di storage |
+| **Costi cloud** | **Costo cloud**, un totale, un dettaglio o una tendenza della spesa | I costi che riportano i tuoi [account cloud](/docs/telemetry/cloud-accounts) |
 
-Usali per una pagina che unisca lo stato della tua infrastruttura alla telemetria dei carichi di lavoro che ci girano sopra.
+Usali per una pagina che unisca lo stato della tua infrastruttura alla telemetria dei carichi di lavoro che ci girano sopra. Il widget Costo cloud non è un elenco: vedi [Costi cloud](#costi-cloud).
 
 ### Network Map
 
@@ -199,6 +216,19 @@ Sopra la mappa indica quanti siti sono inattivi, perché un puntino rosso di due
 **Impostazioni**: titolo, vista mappa o elenco, numero massimo di siti disegnati, se stampare i nomi dei siti, e filtri per tipo di sito e per stato. I nomi dei siti si nascondono automaticamente quando la mappa diventa troppo affollata per leggerli; il tooltip continua a nominare ogni indicatore.
 
 Un sito compare solo se ha delle coordinate. Aggiungi latitudine e longitudine sul sito (o importale da un CSV) per fissarlo.
+
+## Costi cloud
+
+### Costo cloud
+
+Quanto costano i tuoi cloud, accanto ai servizi che spendono, per l'intervallo di tempo della dashboard. Legge le stesse cifre di **Cloud → Spesa → Costi** e della pagina di un gruppo di costi, sugli stessi giorni.
+
+- **Copre**: tutti gli account, un **Account**, un **Gruppo di costi** o una **Vista dei costi**. Scegli l'account, il gruppo o la vista nell'impostazione sottostante.
+- **Mostra**: un totale rispetto al periodo precedente, un dettaglio delle sue parti più grandi o una tendenza della spesa di ogni giorno.
+- **Dettaglia per**: servizi, regioni, account o risorse. Il dettaglio di una vista dei costi elenca i suoi gruppi, e ciò che nessun gruppo prende.
+- **Base di costo**: fatturato, ammortizzato o netto. Se vuota, è quella del progetto, con cui si apre Costi.
+
+Le cifre sono nella valuta in cui è fatturata la maggior parte dei tuoi account. Vederlo richiede ciò che richiede vedere Costi: ogni utente vede ciò che può leggere. Una dashboard pubblica mostra solo il titolo. Vedi [Costi e risparmi del cloud](/docs/telemetry/cloud-costs#report-ed-esportazioni) per i report e le esportazioni delle stesse cifre.
 
 ## Fonti di dati esterne
 
@@ -235,8 +265,8 @@ Tramite l'API e Terraform, l'ordine è l'`arguments.sort` del widget: una colonn
 
 Una [dashboard pubblica](/docs/dashboards/sharing) disegna la maggior parte dei widget per i suoi visitatori, e ciascuno mostra solo ciò per cui è stato configurato. Alcuni non possono essere mostrati senza una sessione con accesso:
 
-- **Grafico dei log**, **Grafico delle tracce**, **Tabella delle tracce**, **Eventi di sicurezza** e **Flusso degli eventi di sicurezza** indicano al loro posto che non sono disponibili sulle dashboard pubbliche.
-- I widget di Fonti di dati esterne vengono esclusi del tutto da una dashboard pubblica, perché le loro impostazioni sono la query stessa.
+- **Grafico dei log**, **Grafico delle tracce**, **Tabella delle tracce**, **Eventi di sicurezza**, **Flusso degli eventi di sicurezza**, **Funnel**, **Fidelizzazione degli utenti** e **Costo cloud** indicano al loro posto che non sono disponibili sulle dashboard pubbliche.
+- I widget di Fonti di dati esterne mostrano i loro dati quando leggono **Metriche di questo progetto (PromQL)**, mai le loro query. Un widget con un'origine dati esterna viene escluso del tutto da una dashboard pubblica.
 
 ## Quando un widget non può essere mostrato
 

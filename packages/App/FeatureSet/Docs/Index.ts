@@ -1,9 +1,11 @@
 import { ContentPath, StaticPath, ViewsPath } from "./Utils/Config";
+import { cachedManifest, withScreenAddresses } from "./Screens/DocsScreenFiles";
 import {
   addEnglishAnchorAliases,
   getEnglishAnchorAliases,
 } from "./Utils/AnchorAliases";
 import LlmsTxtUtil from "./Utils/LlmsTxt";
+import DocsGlossaryData, { DocsGlossary } from "./Utils/Glossary";
 import DocsNav, { NavGroup, NavLink } from "./Utils/Nav";
 import DocsRender from "./Utils/Render";
 import DocsSearchIndex, {
@@ -11,6 +13,16 @@ import DocsSearchIndex, {
   summarizeDocsPage,
 } from "./Utils/SearchIndex";
 import DocsSitemap from "./Utils/Sitemap";
+import DocsSearch, { DocsSearchAnswer } from "./Utils/DocsSearch";
+import DocsFeedback, {
+  DocsFeedbackAnswer,
+  DocsPageFeedback,
+} from "./Utils/DocsFeedback";
+import DocsSearchReport, {
+  DocsSearchFoundNothing,
+} from "./Utils/DocsSearchReport";
+import DocsAIReader from "./Utils/AIDocsReader";
+import AIDocsLibrary from "Common/Server/Utils/AI/Docs/AIDocsLibrary";
 import DocsTranslations from "./Utils/Translations";
 import { DocsPageSeo, getDocsPageSeo } from "./Utils/Seo";
 import {
@@ -32,10 +44,14 @@ import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, {
   ExpressApplication,
   ExpressRequest,
+  ExpressJson,
   ExpressResponse,
   ExpressStatic,
   NextFunction,
+  RequestHandler,
 } from "Common/Server/Utils/Express";
+import RequestBodyParser from "Common/Server/Middleware/RequestBodyParser";
+import { DOCS_REPORT_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import DocsPlaceholders from "./Utils/Placeholders";
 import Response from "Common/Server/Utils/Response";
 import LocalFile from "Common/Server/Utils/LocalFile";
@@ -46,6 +62,8 @@ import {
 } from "Common/Server/Utils/Sitemap";
 import "ejs";
 import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
+import DocsSiteLinksStore from "Common/Server/Utils/HelpAndSupport/DocsSiteLinksStore";
+import { DocsSiteLinks } from "Common/Types/HelpAndSupport/HelpAndSupport";
 import {
   DocsTailwindSite,
   getDocsTailwindSite,
@@ -160,13 +178,18 @@ function pickLanguage(req: ExpressRequest): string {
 /*
  * The docs' own 404 page, in the given language: a 404 status, with the
  * sidebar and the search box, so the reader can find the page they were
- * after.
+ * after. Its header follows this server's Help and Support settings, as
+ * every docs page's does (#10940).
  */
-function renderNotFound(
+async function renderNotFound(
   req: ExpressRequest,
   res: ExpressResponse,
   lang: string,
-): void {
+): Promise<void> {
+  // Null without the App's reader: the header is as it always was.
+  const helpLinks: DocsSiteLinks | null =
+    await DocsSiteLinksStore.getLinks(req);
+
   res.status(404);
   return res.render(`${ViewsPath}/NotFound`, {
     nav: getLocalizedNav(lang),
@@ -177,12 +200,35 @@ function renderNotFound(
     enableGoogleTagManager: GoogleTagManagerEnabled,
     link: null,
     currentPath: req.originalUrl,
+    // A search that finds nothing is reported where analytics is set up (#7207).
+    searchReport: DocsSearchReport.isReported(),
+    helpLinks: helpLinks,
   });
 }
+
+/*
+ * The body of "Was this page helpful?" and of a search that found nothing: a
+ * few dozen bytes, held to 2 KB (DOCS_REPORT_REQUEST_BODY_LIMIT). StartServer
+ * holds both routes to it before routing (RequestBodyLimit, #10672), whatever
+ * the body's encoding: one sent uncompressed it parses, a gzip one it only
+ * inflates, and this parses it from those bytes (RequestBodyParser), held to
+ * the same 2 KB. body-parser alone read the spent stream again, and answered
+ * a valid gzip body 500 (#10643).
+ */
+const readSmallJsonBody: RequestHandler = RequestBodyParser.create(
+  ExpressJson,
+  { limit: DOCS_REPORT_REQUEST_BODY_LIMIT.bytes },
+);
 
 const DocsFeatureSet: FeatureSet = {
   init: async (): Promise<void> => {
     const app: ExpressApplication = Express.getExpressApp();
+
+    /*
+     * Ask AI answers "how do I...?" from these docs (issue #6828): its
+     * docs tools (Common's Toolbox/DocsTools) read them through this.
+     */
+    AIDocsLibrary.setReader(new DocsAIReader());
 
     /*
      * The docs' built Tailwind stylesheet, when the image built one: the
@@ -282,11 +328,101 @@ const DocsFeatureSet: FeatureSet = {
     );
 
     /*
-     * The search index for one language: every page's title, group,
-     * summary and section headings (Utils/SearchIndex.ts). The search box
-     * fetches it the first time it opens. Registered before the two-segment
+     * Docs search, for one language: the results for ?q= (and at most
+     * ?limit= of them), read from every page in full, forgiving typos and a
+     * reader's other words (Utils/DocsSearch.ts). The docs' search box asks
+     * it as the reader types, and so does Search (Cmd/Ctrl+K) in the
+     * Dashboard for its Docs group. Registered before the two-segment
      * legacy redirect below, which would otherwise take the address for a
      * page called "<lang>.json".
+     */
+    app.get(
+      "/docs/search/:lang.json",
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const lang: string = req.params["lang"] || "";
+          const query: string =
+            typeof req.query["q"] === "string" ? req.query["q"] : "";
+          const limit: number = Number(req.query["limit"]);
+
+          if (!isSupportedDocsLanguage(lang)) {
+            res.status(404);
+            return res.json({ query: "", results: [], words: [] });
+          }
+
+          const answer: DocsSearchAnswer = query.trim()
+            ? await DocsSearch.search({
+                query,
+                language: lang,
+                limit: Number.isFinite(limit) && limit > 0 ? limit : undefined,
+              })
+            : { query: "", results: [], words: [] };
+
+          res.setHeader("Cache-Control", "public, max-age=300");
+          return res.json(answer);
+        } catch (err) {
+          logger.error(err);
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * "Was this page helpful?": a page's answer, which goes on to product
+     * analytics only where it is set up (OneUptime Cloud), and is kept for
+     * this server's admins only where a master admin switched that on
+     * (#7209, Utils/DocsFeedbackStore.ts). Anywhere else the page never
+     * posts here, and an answer that arrives is dropped: it answers 204
+     * either way, and 400 for anything that is not an answer
+     * (Utils/DocsFeedback.ts). Its body is a few dozen bytes.
+     */
+    app.post(
+      "/docs/feedback",
+      readSmallJsonBody,
+      async (req: ExpressRequest, res: ExpressResponse) => {
+        const answer: DocsFeedbackAnswer | null = DocsFeedback.read(req.body);
+
+        if (!answer) {
+          return res.status(400).json({});
+        }
+
+        await DocsFeedback.take(answer);
+
+        return res.status(204).end();
+      },
+    );
+
+    /*
+     * A docs search that found nothing (#7207), as the search box reports
+     * it once it settled: sent on to product analytics only where it is set
+     * up (OneUptime Cloud) - the box posts nothing anywhere else - with no
+     * word that could name or reach a person (Utils/DocsSearchReport.ts).
+     * It answers 204 either way, and 400 for anything that is not one.
+     */
+    app.post(
+      "/docs/search/found-nothing",
+      readSmallJsonBody,
+      async (req: ExpressRequest, res: ExpressResponse) => {
+        const report: DocsSearchFoundNothing | null = DocsSearchReport.read(
+          req.body,
+        );
+
+        if (!report) {
+          return res.status(400).json({});
+        }
+
+        await DocsSearchReport.send(report);
+
+        return res.status(204).end();
+      },
+    );
+
+    /*
+     * The headings index for one language: every page's title, group,
+     * summary and section headings (Utils/SearchIndex.ts), for tools that
+     * want the docs' outline. The search box asks /docs/search instead.
+     * Registered before the two-segment legacy redirect below, which would
+     * otherwise take the address for a page called "<lang>.json".
      */
     app.get(
       "/docs/search-index/:lang.json",
@@ -301,6 +437,34 @@ const DocsFeatureSet: FeatureSet = {
             await DocsSearchIndex.getIndex(lang);
           res.setHeader("Cache-Control", "public, max-age=600");
           return res.json(index);
+        } catch (err) {
+          logger.error(err);
+          return next(err);
+        }
+      },
+    );
+
+    /*
+     * The Glossary as data, for one language: each term with its id (its
+     * English anchor, the same in every language), its definition, the other
+     * names it goes by and the pages that cover it (Utils/Glossary.ts). The
+     * Dashboard shows a term's definition where the word is used, and Ask AI
+     * reads it. Registered before the two-segment legacy redirect below,
+     * like the search index.
+     */
+    app.get(
+      "/docs/glossary/:lang.json",
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const lang: string = req.params["lang"] || "";
+          if (!isSupportedDocsLanguage(lang)) {
+            res.status(404);
+            return res.json({ lang: lang, entries: [] });
+          }
+          const glossary: DocsGlossary =
+            await DocsGlossaryData.getGlossary(lang);
+          res.setHeader("Cache-Control", "public, max-age=600");
+          return res.json(glossary);
         } catch (err) {
           logger.error(err);
           return next(err);
@@ -689,7 +853,11 @@ const DocsFeatureSet: FeatureSet = {
           return Response.sendMarkdownResponse(
             req,
             res,
-            DocsPlaceholders.render(content.markdown, lang),
+            withScreenAddresses(
+              DocsPlaceholders.render(content.markdown, lang),
+              content.lang,
+              cachedManifest(),
+            ),
           );
         } catch (err) {
           logger.error(err);
@@ -719,7 +887,11 @@ const DocsFeatureSet: FeatureSet = {
           return Response.sendMarkdownResponse(
             req,
             res,
-            DocsPlaceholders.render(content.markdown, DEFAULT_DOCS_LANGUAGE),
+            withScreenAddresses(
+              DocsPlaceholders.render(content.markdown, DEFAULT_DOCS_LANGUAGE),
+              content.lang,
+              cachedManifest(),
+            ),
           );
         } catch (err) {
           logger.error(err);
@@ -874,6 +1046,25 @@ const DocsFeatureSet: FeatureSet = {
             translatedLanguages: await DocsTranslations.getLanguages(fullPath),
           });
 
+          /*
+           * Where this server sends its people for help (Admin Dashboard >
+           * Settings > Help and Support, #10940): the header's GitHub,
+           * "Edit on GitHub" and a no's "Tell us on GitHub" go with
+           * OneUptime's GitHub links. Where the answer to "Was this page
+           * helpful?" would go nowhere - nothing posted, and no GitHub to
+           * tell - the page does not ask.
+           */
+          const helpLinks: DocsSiteLinks | null =
+            await DocsSiteLinksStore.getLinks(req);
+          const feedback: DocsPageFeedback | null =
+            DocsFeedback.getPageFeedback({
+              page: fullPath,
+              title: currentNavLink.title,
+              lang: lang,
+              mode: await DocsFeedback.getMode(),
+              isGitHubShown: !helpLinks || helpLinks.isGitHubShown,
+            });
+
           return res.render(`${ViewsPath}/Index`, {
             nav: localizedNav,
             t: t,
@@ -893,7 +1084,12 @@ const DocsFeatureSet: FeatureSet = {
             pageDescription: summarizeDocsPage(content.markdown).description,
             markdownUrl: `/docs/as-markdown/${lang}/${fullPath}`,
             githubPath: fullPath,
+            // "Was this page helpful?" (Views/Partials/PageFeedback.ejs, Utils/DocsFeedback.ts).
+            feedback: feedback,
+            helpLinks: helpLinks,
             enableGoogleTagManager: GoogleTagManagerEnabled,
+            // A search that finds nothing is reported where analytics is set up (#7207).
+            searchReport: DocsSearchReport.isReported(),
             prevLink: prevRaw ? translateFlatLink(prevRaw) : null,
             nextLink: nextRaw ? translateFlatLink(nextRaw) : null,
             currentPath: req.originalUrl,

@@ -1,13 +1,17 @@
 # OneUptime MCP Server
 
-A Model Context Protocol (MCP) server that exposes OneUptime to AI agents. It lets MCP-compatible clients (Claude, VS Code with Copilot, Cursor, and others) manage incidents, alerts, monitors, status pages, on-call, and telemetry through about 290 tools.
+A Model Context Protocol (MCP) server that exposes OneUptime to AI agents. It lets MCP-compatible clients (Claude, VS Code with Copilot, Cursor, and others) manage incidents, alerts, monitors, SLOs, on-call schedules, workflows, runbooks, status pages, services, hosts, and telemetry.
+
+By default, `/mcp` lists a curated **`core` toolset** (under 60 tools, under 60 KB) so IDE clients such as Cursor and VS Code stay well within tool-count and token budgets. Append `?toolsets=core,incidents,monitors,telemetry` (or `?toolsets=all` for the full 400+ tool catalog) to customize which tool groups are exposed. The ChatGPT plugin and the coding agent plugin connect with no `?toolsets=`, so `core` holds every tool their skills and ChatGPT's review test cases call, and their tests fail on one it is missing.
 
 ## How it works
 
 - **Transport**: Streamable HTTP at `/mcp`. The server is **stateless** — no session IDs are issued or required, so it is safe behind load balancers and multi-replica deployments.
-- **Hosted endpoint**: `https://oneuptime.com/mcp`
+- **Hosted endpoint**: `https://oneuptime.com/mcp` (or `https://oneuptime.com/mcp?toolsets=core,incidents,monitors,telemetry`)
 - **Self-hosted endpoint**: `https://<your-host>/mcp` (served by the App container behind Nginx)
-- **Auth**: sign in with OneUptime (OAuth 2.1, per the MCP authorization specification), or a per-request API key via the `x-api-key` header or `Authorization: Bearer <key>` (scheme is case-insensitive). There is no environment-variable API key — every request carries its own credential.
+- **Toolsets**: `?toolsets=` accepts comma-separated profiles: `core` (default), `incidents`, `alerts`, `monitors`, `telemetry`, `on-call`, `status-pages`, `slos`, `workflows`, `infrastructure`, `security`, `data-security`, `data-observability`, `cloud-costs`, `setup`, and `all`.
+- **Auth**: sign in with OneUptime (OAuth 2.1, per the MCP authorization specification), or a per-request API key via the `x-api-key` header or `Authorization: Bearer <key>` (scheme is case-insensitive). There is no environment-variable API key — every request carries its own credential. On OneUptime Cloud, connecting a new MCP client and using API keys require the **Growth** plan or higher; already-connected OAuth clients act as the signed-in user and keep working.
+- **Plain Date & Color inputs**: DateTime and Color fields accept plain ISO-8601 strings (`"2026-07-04T00:00:00Z"`) and hex color strings (`"#ff0000"`, `"#f00"`) in addition to OneUptime's `{ "_type": "DateTime"|"Color", "value": ... }` envelopes, normalized automatically on the server.
 
 ## Connecting a client
 
@@ -111,7 +115,7 @@ The code is in `OAuth/`; each file opens with the reasoning behind it. The shape
 
 - **One issuer under `/mcp`.** `https://<host>/mcp` is both the protected resource (RFC 9728) and the authorization server's issuer (RFC 8414). Every endpoint sits under `/mcp/oauth`, and every URL is built from `HOST` / `HTTP_PROTOCOL`, never from the request.
 - **Lazy, at the HTTP layer.** `OAuth/RequestGate` runs before the MCP SDK sees a request. `initialize`, `tools/list` and the public tools pass with no credential; a call to a tool that needs an identity is refused `401` (or `403 insufficient_scope` for a read-only grant calling a write tool) with a Bearer challenge. It cannot live in a tool handler: a refusal from inside the SDK is a `200`, and a client only starts signing its user in on a real `401`.
-- **Clients identify themselves.** A Client ID Metadata Document (`OAuth/ClientIdMetadataDocument`, fetched through the egress guard with private addresses always blocked) or Dynamic Client Registration (`OAuth/RegistrationEndpoint`). Nobody registers a client by hand.
+- **Clients identify themselves.** A Client ID Metadata Document (`OAuth/ClientIdMetadataDocument`, fetched through the egress guard with private addresses always blocked) or Dynamic Client Registration (`OAuth/RegistrationEndpoint`). Nobody registers a client by hand. A client with a metadata document is public, so its document has to let it authenticate with `none`, in `token_endpoint_auth_method` or in `token_endpoint_auth_methods_supported`: ChatGPT's names `private_key_jwt` in the first and lists `none` in the second.
 - **Authorization code + PKCE (S256 only)**, resource indicators (RFC 8707), `iss` in the authorization response (RFC 9207), rotating refresh tokens with reuse detection, revocation (RFC 7009).
 - **Opaque tokens, stored as hashes.** `oumcp_ac_…` / `oumcp_at_…` / `oumcp_rt_…`; only the SHA-256 is kept (`McpOAuthToken`). A grant (`McpOAuthGrant`) is one member letting one client act for them in one project; revoking is deleting the grant, which cascades to its tokens.
 - **Only an access token is a credential.** `x-api-key` carries an API key and nothing else; `Authorization` carries an API key or an access token. Any other `oumcp_` secret presented in either header — a refresh token, a code, a client secret, or an access token in `x-api-key` — is refused `401 invalid_token` by `OAuth/RequestGate` and is never passed on to the API as an API key.
@@ -126,9 +130,9 @@ Two settings: `DISABLE_MCP_OAUTH=true` switches the whole thing off (the routes 
 
 ### Database resources — full CRUD
 
-Each of these 27 models gets six tools: `create_`, `get_`, `list_`, `update_`, `delete_`, `count_` (e.g. `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident`, `count_incidents`):
+Each of the 66 `@EnableMCP()` database models gets six tools: `create_`, `get_`, `list_`, `update_`, `delete_`, `count_` (e.g. `create_incident`, `get_incident`, `list_incidents`, `update_incident`, `delete_incident`, `count_incidents`), including core SRE models such as Incident, Alert, Monitor, Status Page, Scheduled Maintenance Event, Team, On-Call Policy, On-Call Schedule, Service Level Objective, Service, Host, Workflow, Runbook, Label, plus Security, Data Security, Data Observability, and Cloud Cost models.
 
-Incident, Alert, Incident Alert, Monitor, Status Page, Scheduled Maintenance Event, Team, Monitor Status, On-Call Policy, Incident State, Incident Severity, Alert State, Alert Severity, Incident State Timeline, Alert State Timeline, Incident Public Note, Incident Internal Note, Alert Internal Note, Status Page Announcement, Scheduled Maintenance State, Scheduled Maintenance State Timeline, Label, Monitor Status Event, Security Case, Security Case Note, Security Detection, Security Playbook.
+A model none of whose fields can be changed once it is made, such as Incident Alert (an incident's link to an alert), gets no `update_` tool: it would take an `id` and change nothing, which OpenAI's plugin review flags as a tool claiming what it cannot do.
 
 ### Telemetry resources — read-only
 
@@ -143,21 +147,44 @@ Purpose-built shortcuts for incident/alert response (`packages/App/FeatureSet/MC
 - `add_incident_note` (with `visibility: "internal" | "public"` — public notes post to the status page)
 - `add_alert_note`
 - `get_data_table_freshness` — whether a table Data Observability watches is fresh: fresh or late by its own rhythm, when it last changed, its open alerts, and its writers' latest runs (read-only)
+- `get_data_table_lineage` — what a table Data Observability watches is built from and what is built from it, up to five steps each way (`depth`, three by default): the tables that are late, dropped, have open alerts or whose pipeline failed first, nearest first, then the rest, the pipelines that load it from outside and the BI dashboards built on it (read-only)
 - `oneuptime_whoami` — returns the project (ID and name) the credential belongs to; for an OAuth sign-in, also who is signed in, through which client, and whether the connection is read-only
+- `get_setup_health` — returns project Setup Health findings (misconfigurations such as unrouted monitors or unverified notification channels) and recommended fixes (read-only)
+- `oneuptime_move_in_list` — moves a row of an ordered list (an incident or alert severity or state, a monitor status, a maintenance state, a postmortem or security case status, a security case priority) to another row's place, as a drag in the dashboard does: `{ resource, id, placeOfId }`, sent as the API's `POST <list>/:id/move`, answered with each row whose number changed (`Tools/MoveInList.ts`). A write of a row's number with its `update_` tool places only that row since #9650, so this is how an agent moves a row past others. One tool for every list, which takes every model with MCP tools whose rows the move request answers for; `oneuptime_list_resources` and `oneuptime_describe_resource` name it among each such resource's tools
+
+### Setup tools
+
+Ask AI's setup actions, one call each, for what a person sets up rather than one table at a time (`packages/App/FeatureSet/MCP/Tools/SetupTools.ts`, #7241, #10041):
+
+- `set_up_website_monitoring` — a Website monitor (or an API monitor, with `isApi`) for an address, with the criteria the website guided setup gives it: an incident when the address does not answer or answers with an error, checked from the locations a new monitor starts with. The person owns it. An address a monitor already checks gets no second one. It is open-world: the monitor checks an address outside OneUptime.
+- `set_up_service_monitor` — one of the monitors the telemetry guided setup recommends for a service that sends telemetry (`errors`, `slow_requests`, `exceptions` or `error_logs`), the one its Recommendations tab makes: it opens an alert for the team. One that reads data the project does not send yet is refused, and so is one the service has already.
+- `set_up_paging` — in a project that pages nobody yet, the on-call policy "Default on-call policy", paging the person and the members and teams named for every new incident and alert, with who is paged next (`escalateTo`, `afterMinutes`) and repeats (`repeatTimes`). A project that pages people already is refused: it keeps its own policies.
+- `add_to_on_call_policy` — members and teams added to a policy the project has, as the on-call guided setup's "Who else is on call?" adds them: to one of its levels (the first by default), or as a new level after its last, paged when nobody acknowledges within `afterMinutes`, which then sets how long the level before it waits. Someone a level pages already is left as they are, so a second identical call adds nobody and makes no second level; the run reads the level again before it writes, so a row is never made twice. Someone invited to the project who has not joined yet is added by the address they were invited at, and paged once they join; an address with no invitation to the project is never added.
+- `invite_people` — people invited to the project by email, as Invite User does: each joins the project's members team and is emailed an invitation in the name of the person signed in. An address in the project already, invited or a member, is not invited again. It is open-world: it emails addresses outside the project.
+- `set_how_to_reach_me` — the person's own How to Reach Me ladder ("text me, then call me after five minutes"), for every incident and alert at every severity, mapped to their verified methods. It replaces how pages reach them now; a ladder that reaches them this way already is left as it is.
+- `publish_status_page` — a public status page that shows the monitors named, by name or the address they check.
+- `add_monitors_to_status_page` — monitors put on a status page the project has, as its Add Multiple Monitors puts them.
+- `who_is_told` — who is told when a monitor goes down, and what would stop them being reached (read-only).
+
+They build nothing in the MCP layer. Each call is `POST /api/setup-actions/run` with `{ action, arguments }` (`Common/Server/API/SetupActionAPI`), which runs Ask AI's own tool through `Common/Server/Utils/AI/Toolbox/SetupActionRunner`: the same prepare, the same checks Ask AI makes before its approval card (permissions, the products switched on, the plan, what is missing), then the same writes as the person - so an agent and Ask AI make the same records for the same arguments. There is no approval card: a client asks before a tool that is not read-only, so each tool's description says what the card would have said first - what it makes or replaces, the email an invitation sends, what a new monitor costs on OneUptime Cloud's Free plan, what a second identical call does - and its answer says what was made (`made`, `details` in the card's words, `message`, `record`). A refusal is an error of its own status: `403` for a permission or a product switched off, `402` for the plan, `409` for a record that moved on before it ran (a level made since the call was prepared), `400` for what is missing.
+
+The route takes only the arguments each action's schema takes. What its prepare works out from them - the record each name stands for, by id, the team an invitation joins, who a level pages already - is the action's own, read as the person, so a caller's own ids never run unseen.
+
+They act as the person signed in with OAuth: the monitor is theirs, the policy pages them, an invitation names them, and How to Reach Me is their own. A project API key is not a person, so it is refused the eight that make something, in words that say why for each (`getSetupActionApiKeyRefusal` in `Common/Types/AI/AISetupActions.ts`) and what to do instead; `who_is_told` reads for a key too. A connection authorized read-only is refused them as every write is.
 
 ### Helper and public tools
 
 - `oneuptime_help`, `oneuptime_list_resources`
 - `oneuptime_describe_resource` — one resource's fields: what each means, the filter operators its type takes, and whether it can be sorted or must be selected. Accepts the resource's name or any of its tool names (`Incident`, `list_incidents`).
-- No credential needed: `get_public_status_page_overview`, `get_public_status_page_incidents`, `get_public_status_page_scheduled_maintenance`, `get_public_status_page_announcements`
+- No credential needed: `search_docs`, `read_docs` (search and read OneUptime's built-in documentation), `get_public_status_page_overview`, `get_public_status_page_incidents`, `get_public_status_page_scheduled_maintenance`, `get_public_status_page_announcements`
 
 ### Annotations and results
 
 Every tool has a title and states all three MCP hints, set in `Tools/ToolAnnotations.ts`, so clients can auto-approve safe calls and confirm the rest:
 
-- `readOnlyHint: true` on the tools that change nothing: `get_`, `list_`, `count_`, `oneuptime_whoami`, the helper tools and the public status page tools.
-- `destructiveHint: true` on every tool that changes something: create, update and delete tools, acknowledging and resolving, and adding notes. Most writes overwrite or delete a record, change an incident's or alert's state, page someone on call or post to a status page, and the directories allow `false` only for a write that adds and sends nothing.
-- `openWorldHint: true` only on the public status page tools, which read any public status page on the instance. Every other tool stays inside the caller's project.
+- `readOnlyHint: true` on the tools that change nothing: `get_`, `list_`, `count_`, `oneuptime_whoami`, `who_is_told`, the helper tools and the public status page tools.
+- `destructiveHint: true` on every tool that changes something: create, update and delete tools, acknowledging and resolving, adding notes, and moving a row of a list. Most writes overwrite or delete a record, change an incident's or alert's state, page someone on call or post to a status page, and the directories allow `false` only for a write that adds and sends nothing.
+- `openWorldHint: true` on the tools that reach past the caller's project: the public status page tools, which read any public status page on the instance, and the writes that are published, shown on a status page and sent to its subscribers. Those are the create, update and delete tools of status pages, status page announcements, incidents, incident state timelines, incident public notes, scheduled maintenance events and their state timelines (`PUBLISHED_TABLE_NAMES` in `Tools/ToolAnnotations.ts`), and `acknowledge_incident`, `resolve_incident`, `add_incident_note`, `publish_status_page` and `add_monitors_to_status_page`. `invite_people` is open-world too: it emails addresses that need not be anyone in the project yet. So are the writes that point OneUptime at an address outside it: the create and update tools of monitors, data stores and BI tools (`OUTSIDE_ADDRESS_TABLE_NAMES` in `Tools/ToolAnnotations.ts`), since a monitor checks the website or host it is given and a data store or a BI tool is reached with the connection it is given, and `set_up_website_monitoring`. Deleting one reaches nothing outside, so the delete tools are not. Every other tool stays inside the caller's project.
 
 MCP directories require them: the Claude Connectors Directory flags any tool without a `title` or a `readOnlyHint`/`destructiveHint`, and ChatGPT's requires all three hints as booleans. `Tests/ToolAnnotationsForDirectories.test.ts` fails on a tool that lacks one, or that breaks the rules above. On the server itself, `MCP_ALLOW_DESTRUCTIVE=false` removes the delete tools only, and `MCP_READ_ONLY=true` removes every tool that is not read-only (`Tests/WritePolicy.test.ts`). Tool results include `structuredContent` alongside the JSON text. Errors come back as in-band tool results (`isError: true`) with `statusCode`, `details`, and a `suggestion` — not as protocol errors.
 
@@ -170,7 +197,7 @@ Many clients load every tool definition before the first question, so `tools/lis
 - `create_` tools explain only the fields a call cannot leave out, and `update_` tools name and type their fields without explaining them. Every field is still listed and typed, so a client that validates a call still can.
 - Tool names, titles and annotations are unchanged.
 
-`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and fails above 250,000 bytes, or for any tool above 5,000 bytes. A new model adds about 4 KB. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
+`Tests/ToolListBudget.test.ts` reads `tools/list` through the SDK's client and enforces BOTH the default `core` toolset budget (<= 60 tools, <= 60,000 bytes) AND the full `?toolsets=all` catalog budget (<= 357,000 bytes, <= 5,500 bytes per tool). A new model adds about 4–5 KB to `?toolsets=all`. When a change goes over, make the tools say less, or raise the budget in the same change and say why.
 
 ## Query, sort, select, and pagination
 

@@ -5,9 +5,12 @@ import DiscoveryImportRunner, {
   DISCOVERY_IMPORT_VIEW_SELECT,
   MAX_CONSECUTIVE_IDENTICAL_MONITOR_FAILURES,
   MAX_DISCOVERY_IMPORT_RESUMES,
+  MONITOR_SKIPPED_AMBIGUOUS_DEVICE,
+  MONITOR_SKIPPED_DEVICE_GONE,
   MONITOR_SKIPPED_DEVICE_NOT_IMPORTED,
   MONITOR_SKIPPED_MONITOR_BACKED,
 } from "../../../../Server/Utils/NetworkDiscovery/DiscoveryImportRunner";
+import { WhenReachUnknown } from "../../../../Utils/NetworkDevice/DeviceAddressScope";
 import Queue from "../../../../Server/Infrastructure/Queue";
 import Semaphore from "../../../../Server/Infrastructure/Semaphore";
 import MonitorService from "../../../../Server/Services/MonitorService";
@@ -30,17 +33,22 @@ import NotAuthorizedException from "../../../../Types/Exception/NotAuthorizedExc
 import { JSONObject } from "../../../../Types/JSON";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import {
+  DISCOVERY_IMPORT_AMBIGUOUS_DEVICE_REASON,
   DiscoveryImportAlerting,
   DiscoveryImportDeviceOutcome,
   DiscoveryImportHostResult,
   DiscoveryImportMonitorOutcome,
+  DiscoveryImportSource,
   DiscoveryImportStatus,
   DiscoveryImportView,
+  MAX_DEVICES_PER_MONITOR_CREATION,
   MAX_HOSTS_PER_DISCOVERY_IMPORT,
+  isHostResultRetryable,
   readDiscoveryImportHostResults,
 } from "../../../../Types/NetworkDevice/DiscoveryImport";
 import NetworkDeviceMonitoringMethod from "../../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import ObjectID from "../../../../Types/ObjectID";
+import URL from "../../../../Types/API/URL";
 import IP from "../../../../Types/IP/IP";
 import MonitorStep from "../../../../Types/Monitor/MonitorStep";
 import MonitorSteps from "../../../../Types/Monitor/MonitorSteps";
@@ -49,6 +57,11 @@ import {
   DEVICE_ADDRESS_MONITOR_TYPES,
   DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL,
 } from "../../../../Utils/Monitor/DeviceMonitorTemplateUtil";
+import {
+  DEVICE_MONITOR_BUSY_REASON,
+  DEVICE_MONITOR_LOCK_NAMESPACE,
+  deviceMonitorLockKey,
+} from "../../../../Server/Utils/NetworkDevice/DeviceMonitorDuplicateCheck";
 import Permission, {
   UserPermission,
   UserTenantAccessPermission,
@@ -99,6 +112,8 @@ jest.mock("../../../../Server/Services/NetworkDeviceService", () => {
     default: {
       create: jest.fn(),
       findOneBy: jest.fn(),
+      // Create Monitors reads the selected devices as the person (#10990).
+      findBy: jest.fn(),
       getDevicesByHostnames: jest.fn(),
     },
   };
@@ -107,12 +122,24 @@ jest.mock("../../../../Server/Services/NetworkDeviceService", () => {
 jest.mock("../../../../Server/Services/MonitorService", () => {
   return {
     __esModule: true,
-    default: { create: jest.fn(), findOneBy: jest.fn() },
+    default: { create: jest.fn(), findOneBy: jest.fn(), findBy: jest.fn() },
   };
 });
 
 jest.mock("../../../../Server/Services/MonitorTemplateService", () => {
   return { __esModule: true, default: { findOneBy: jest.fn() } };
+});
+
+// The monitors whose steps watch a device (issue #10990): none, unless a test says.
+jest.mock("../../../../Server/Services/MonitorNetworkDeviceService", () => {
+  return {
+    __esModule: true,
+    default: {
+      findMonitorIdsWatching: jest.fn(async (): Promise<Array<string>> => {
+        return [];
+      }),
+    },
+  };
 });
 
 jest.mock("../../../../Server/Infrastructure/Queue", () => {
@@ -261,6 +288,13 @@ interface FakeDatabase {
   devicesByHostname: Map<string, NetworkDevice>;
   createdDevices: Array<{ device: NetworkDevice; props: unknown }>;
   monitors: Map<string, Monitor>;
+  /*
+   * Monitors no template made for a device: the one bound to a
+   * monitor-backed device (NetworkDevice.monitorId), found by its id.
+   */
+  otherMonitors: Array<Monitor>;
+  // Monitors a person made and tied to a device (Monitor.networkDeviceId).
+  tiedMonitors: Array<Monitor>;
   createdMonitors: Array<{ monitor: Monitor; props: unknown }>;
   template: MonitorTemplate | null;
   writes: Array<{ id: string; data: JSONObject }>;
@@ -271,6 +305,24 @@ interface FakeDatabase {
   refuseMonitors: Error | null;
   // Devices that appear at an address as soon as a create there fails.
   appearsOnFailure: Map<string, NetworkDevice>;
+  /*
+   * Devices by id, beside the ones by address: Create Monitors (issue
+   * #10990) names devices, and two at one address are two devices.
+   */
+  devicesById: Map<string, NetworkDevice>;
+  // Devices the person's labels or ownership keep from them.
+  unreadableDeviceIds: Set<string>;
+}
+
+// The values an `_id: QueryHelper.any([...])` filter names.
+function idsNamedBy(filter: unknown): Array<string> {
+  const parameters: Record<string, Array<string>> = ((
+    filter as { objectLiteralParameters?: Record<string, Array<string>> }
+  ).objectLiteralParameters as Record<string, Array<string>>) || {};
+
+  return (Object.values(parameters)[0] || []).map((id: string): string => {
+    return id.toLowerCase();
+  });
 }
 
 let db: FakeDatabase;
@@ -312,6 +364,47 @@ function networkDeviceTemplate(): MonitorTemplate {
 
 function monitorKey(deviceId: unknown, templateId: unknown): string {
   return `${String(deviceId)}:${String(templateId)}`;
+}
+
+/*
+ * The monitors made for a device, as the duplicate check reads them: each
+ * stored under its (device, template) key, so its provenance and template
+ * are the key's when a test seeded only its id - of the import's template's
+ * kind, unless the test said otherwise.
+ */
+function monitorsMadeFor(deviceId: unknown): Array<Monitor> {
+  const found: Array<Monitor> = [];
+
+  for (const [key, stored] of db.monitors) {
+    const [keyDeviceId, keyTemplateId] = key.split(":");
+
+    if (keyDeviceId !== String(deviceId)) {
+      continue;
+    }
+
+    const read: Monitor = Object.assign(new Monitor(), stored);
+    read.id = stored.id;
+    const monitorType: MonitorType | undefined =
+      stored.monitorType || db.template?.monitorType;
+    const monitorTemplateId: ObjectID | undefined =
+      stored.monitorTemplateId ||
+      (keyTemplateId && keyTemplateId !== "undefined"
+        ? new ObjectID(keyTemplateId)
+        : undefined);
+
+    if (monitorType) {
+      read.monitorType = monitorType;
+    }
+
+    if (monitorTemplateId) {
+      read.monitorTemplateId = monitorTemplateId;
+    }
+
+    read.autoProvisionedNetworkDeviceId = new ObjectID(String(deviceId));
+    found.push(read);
+  }
+
+  return found;
 }
 
 function installFakes(): void {
@@ -428,11 +521,35 @@ function installFakes(): void {
   (NetworkDeviceService.findOneBy as jest.Mock).mockImplementation(
     async (data: { query: Record<string, unknown> }) => {
       return (
-        Array.from(db.devicesByHostname.values()).find(
-          (device: NetworkDevice): boolean => {
-            return device.id?.toString() === String(data.query["_id"]);
-          },
-        ) || null
+        [
+          ...Array.from(db.devicesById.values()),
+          ...Array.from(db.devicesByHostname.values()),
+        ].find((device: NetworkDevice): boolean => {
+          return device.id?.toString() === String(data.query["_id"]);
+        }) || null
+      );
+    },
+  );
+
+  /*
+   * The selected devices, read as the person (Create Monitors, #10990): the
+   * ones of the project they may read, not archived.
+   */
+  (NetworkDeviceService.findBy as jest.Mock).mockImplementation(
+    async (data: { query: Record<string, unknown> }) => {
+      const ids: Array<string> = idsNamedBy(data.query["_id"]);
+
+      return Array.from(db.devicesById.values()).filter(
+        (device: NetworkDevice): boolean => {
+          const id: string = device.id!.toString().toLowerCase();
+
+          return (
+            ids.includes(id) &&
+            !db.unreadableDeviceIds.has(id) &&
+            device.projectId?.toString() === String(data.query["projectId"]) &&
+            !device.isArchived
+          );
+        },
       );
     },
   );
@@ -467,6 +584,18 @@ function installFakes(): void {
 
   (MonitorService.findOneBy as jest.Mock).mockImplementation(
     async (data: { query: Record<string, unknown> }) => {
+      if (data.query["_id"]) {
+        const id: string = String(data.query["_id"]).toLowerCase();
+
+        return (
+          [...db.monitors.values(), ...db.otherMonitors].find(
+            (monitor: Monitor): boolean => {
+              return monitor.id?.toString().toLowerCase() === id;
+            },
+          ) || null
+        );
+      }
+
       return (
         db.monitors.get(
           monitorKey(
@@ -475,6 +604,23 @@ function installFakes(): void {
           ),
         ) || null
       );
+    },
+  );
+
+  (MonitorService.findBy as jest.Mock).mockImplementation(
+    async (data: { query: Record<string, unknown> }) => {
+      // The monitors a person tied to the device (issue #9545).
+      if (data.query["networkDeviceId"]) {
+        const deviceId: string = String(
+          data.query["networkDeviceId"],
+        ).toLowerCase();
+
+        return db.tiedMonitors.filter((monitor: Monitor): boolean => {
+          return monitor.networkDeviceId?.toString().toLowerCase() === deviceId;
+        });
+      }
+
+      return monitorsMadeFor(data.query["autoProvisionedNetworkDeviceId"]);
     },
   );
 
@@ -534,6 +680,8 @@ beforeEach(() => {
     devicesByHostname: new Map(),
     createdDevices: [],
     monitors: new Map(),
+    otherMonitors: [],
+    tiedMonitors: [],
     createdMonitors: [],
     template: networkDeviceTemplate(),
     writes: [],
@@ -541,6 +689,8 @@ beforeEach(() => {
     refuseDeviceAt: new Map(),
     refuseMonitors: null,
     appearsOnFailure: new Map(),
+    devicesById: new Map(),
+    unreadableDeviceIds: new Set(),
   };
 
   personProps = propsWith(FULL_IMPORTER);
@@ -833,13 +983,14 @@ describe("asking for an import", () => {
       "was not found",
     );
 
-    // A Website, API or SSL Certificate template checks a URL, not a device.
+    /*
+     * A DNS template checks a name and a Manual one nothing; a Website, API
+     * or SSL Certificate template checks a URL on each device since #9546.
+     */
     for (const monitorType of [
-      MonitorType.Website,
-      MonitorType.API,
-      MonitorType.SSLCertificate,
       MonitorType.DNS,
       MonitorType.Manual,
+      MonitorType.IncomingRequest,
     ]) {
       db.template = networkDeviceTemplate();
       db.template.monitorType = monitorType;
@@ -1053,7 +1204,21 @@ describe("importing the hosts", () => {
 
     expect(db.createdMonitors).toHaveLength(3);
     for (const created of db.createdMonitors) {
-      expect(created.props).toEqual({ isRoot: true, tenantId: PROJECT_ID });
+      /*
+       * Root, in the project, on the person's behalf: the database stamps
+       * them as the creator from these props (a creator a write in a project
+       * only names in its row is cleared), and none of their permissions
+       * ride along (OnBehalfOfProps).
+       */
+      expect(created.props).toMatchObject({
+        isRoot: true,
+        tenantId: PROJECT_ID,
+        userId: PERSON_ID,
+      });
+      expect(
+        (created.props as DatabaseCommonInteractionProps)
+          .userTenantAccessPermission,
+      ).toBeUndefined();
       expect(created.monitor.monitorType).toBe(MonitorType.NetworkDevice);
       expect(created.monitor.monitorTemplateId?.toString()).toBe(
         TEMPLATE_ID.toString(),
@@ -1381,7 +1546,11 @@ describe("a Ping, IP, Port or NTP template (issue #5145)", () => {
     }
 
     for (const create of monitorCreates()) {
-      expect(create.props).toEqual({ isRoot: true, tenantId: PROJECT_ID });
+      expect(create.props).toMatchObject({
+        isRoot: true,
+        tenantId: PROJECT_ID,
+        userId: PERSON_ID,
+      });
       // The probe that reached the address in the scan runs the check.
       expect(create.miscDataProps).toEqual({
         probes: [PROBE_ID.toString()],
@@ -1577,14 +1746,638 @@ describe("a Ping, IP, Port or NTP template (issue #5145)", () => {
       settings: WITH_TEMPLATE,
     });
 
-    db.template.monitorType = MonitorType.Website;
+    db.template.monitorType = MonitorType.DNS;
     await runAll();
 
     expect(stored(row).status).toBe(DiscoveryImportStatus.Failed);
     expect(stored(row).error).toBe(
-      "The monitor template this import uses was deleted, or is no longer a Network Device, Ping, IP, Port or NTP template. Start the import again with another template.",
+      "The monitor template this import uses was deleted, or is no longer a kind of template that can check a device. Start the import again with another template.",
     );
     expect(db.createdMonitors).toHaveLength(0);
+  });
+});
+
+/*
+ * NO SECOND MONITOR OF THE SAME KIND FOR A DEVICE (issue #9509).
+ *
+ * The report: adding a monitor for a discovered device twice, or importing
+ * it again, left two Ping monitors called WB1567KSK02 with the same labels,
+ * and one device. The import found a device's monitor by the (device,
+ * template) pair alone, so another Ping template - or the same template once
+ * the first monitor lost its link to it - made a second. These drive the
+ * import against a device that already has a monitor of each such kind.
+ */
+const OTHER_PING_TEMPLATE_ID: ObjectID = new ObjectID(
+  "ee000000-0000-4000-8000-000000000002",
+);
+const ALERT_PACK_TEMPLATE_ID: ObjectID = new ObjectID(
+  "ee000000-0000-4000-8000-000000000003",
+);
+
+// A device already in the inventory at this address.
+function deviceAt(
+  address: string,
+  fields: Partial<NetworkDevice> = {},
+): NetworkDevice {
+  const device: NetworkDevice = new NetworkDevice();
+  device.id = ObjectID.generate();
+  device.projectId = PROJECT_ID;
+  device.name = "WB1567KSK02";
+  device.hostname = address;
+  Object.assign(device, fields);
+  db.devicesByHostname.set(address, device);
+  return device;
+}
+
+// A monitor made for the device, from this template (none: its link is gone).
+function monitorMadeFor(data: {
+  device: NetworkDevice;
+  monitorType: MonitorType;
+  templateId?: ObjectID | undefined;
+  port?: number | undefined;
+}): Monitor {
+  const monitor: Monitor = new Monitor();
+  monitor.id = ObjectID.generate();
+  monitor.name = data.device.name || "";
+  monitor.monitorType = data.monitorType;
+  // Both templates are made with their steps.
+  monitor.monitorSteps = (
+    data.monitorType === MonitorType.NetworkDevice
+      ? networkDeviceTemplate()
+      : addressTemplate(data.monitorType, data.port ? { port: data.port } : {})
+  ).monitorSteps!;
+
+  if (data.templateId) {
+    monitor.monitorTemplateId = data.templateId;
+  }
+
+  db.monitors.set(monitorKey(data.device.id, data.templateId), monitor);
+  return monitor;
+}
+
+function deviceLockCalls(): Array<{ key: string; namespace: string }> {
+  return (Semaphore.lock as jest.Mock).mock.calls
+    .map((call: Array<unknown>) => {
+      return call[0] as { key: string; namespace: string };
+    })
+    .filter((lock: { namespace: string }): boolean => {
+      return lock.namespace === DEVICE_MONITOR_LOCK_NAMESPACE;
+    });
+}
+
+describe("no second monitor of the same kind for a device (issue #9509)", () => {
+  test("a device with a Ping monitor from another Ping template is not given a second", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    const earlier: Monitor = monitorMadeFor({
+      device: device,
+      monitorType: MonitorType.Ping,
+      templateId: OTHER_PING_TEMPLATE_ID,
+    });
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.AlreadyAdded,
+        monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+        monitorId: earlier.id!.toString(),
+      }),
+    );
+    expect(MonitorService.create).not.toHaveBeenCalled();
+    expect(stored(row).progress).toEqual(
+      expect.objectContaining({ monitorsCreated: 0, monitorsAlreadyThere: 1 }),
+    );
+  });
+
+  /*
+   * A template deleted (the link is set to null) or a monitor unlinked from
+   * it: the same template, picked again, no longer finds the pair.
+   */
+  test("a Ping monitor that lost its template still counts, so the template again makes none", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    const orphaned: Monitor = monitorMadeFor({
+      device: device,
+      monitorType: MonitorType.Ping,
+    });
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+        monitorId: orphaned.id!.toString(),
+      }),
+    );
+    expect(MonitorService.create).not.toHaveBeenCalled();
+  });
+
+  test("a monitor-backed device's bound Ping monitor is its Ping monitor", async () => {
+    const bound: Monitor = new Monitor();
+    bound.id = ObjectID.generate();
+    bound.name = "WB1567KSK02 Ping";
+    bound.monitorType = MonitorType.Ping;
+    bound.monitorSteps = addressTemplate(MonitorType.Ping).monitorSteps!;
+    db.otherMonitors.push(bound);
+    deviceAt("10.0.0.1", {
+      monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+      monitorId: bound.id,
+    });
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+        monitorId: bound.id.toString(),
+      }),
+    );
+    expect(MonitorService.create).not.toHaveBeenCalled();
+  });
+
+  test("importing the same hosts again - with the same or another Ping template - makes no second monitor", async () => {
+    db.template = addressTemplate(MonitorType.Ping);
+
+    await start({ settings: WITH_TEMPLATE });
+    await runAll();
+    expect(db.createdMonitors).toHaveLength(3);
+
+    const again: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+    });
+    await runAll();
+
+    const otherTemplate: MonitorTemplate = addressTemplate(MonitorType.Ping);
+    otherTemplate.id = OTHER_PING_TEMPLATE_ID;
+    db.template = otherTemplate;
+    const withAnother: NetworkDeviceDiscoveryImport = await start({
+      settings: {
+        ...WITH_TEMPLATE,
+        monitorTemplateId: OTHER_PING_TEMPLATE_ID.toString(),
+      },
+    });
+    await runAll();
+
+    expect(db.createdMonitors).toHaveLength(3);
+
+    for (const row of [again, withAnother]) {
+      for (const result of resultsOf(row)) {
+        expect(result.device).toBe(DiscoveryImportDeviceOutcome.AlreadyAdded);
+        expect(result.monitor).toBe(DiscoveryImportMonitorOutcome.AlreadyThere);
+        expect(
+          db.createdMonitors.some((created: { monitor: Monitor }): boolean => {
+            return created.monitor.id?.toString() === result.monitorId;
+          }),
+        ).toBe(true);
+      }
+    }
+  });
+
+  // The brief's own example: a Ping monitor alongside an SNMP one, on purpose.
+  test("a device with a Network Device monitor still gets the Ping template's: two kinds of check", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    monitorMadeFor({
+      device: device,
+      monitorType: MonitorType.NetworkDevice,
+      templateId: ALERT_PACK_TEMPLATE_ID,
+    });
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1").monitor).toBe(
+      DiscoveryImportMonitorOutcome.Created,
+    );
+    expect(db.createdMonitors).toHaveLength(1);
+    expect(db.createdMonitors[0]!.monitor.monitorType).toBe(MonitorType.Ping);
+  });
+
+  test("a Port template on another port than the device's Port monitor makes its own, and one on the same port makes none", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    const https: Monitor = monitorMadeFor({
+      device: device,
+      monitorType: MonitorType.Port,
+      templateId: OTHER_PING_TEMPLATE_ID,
+      port: 443,
+    });
+
+    db.template = addressTemplate(MonitorType.Port, { port: 22 });
+    const ssh: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(ssh, "10.0.0.1").monitor).toBe(
+      DiscoveryImportMonitorOutcome.Created,
+    );
+
+    // A third Port template, on the HTTPS monitor's port.
+    const sameAsHttps: MonitorTemplate = addressTemplate(MonitorType.Port, {
+      port: 443,
+    });
+    sameAsHttps.id = ALERT_PACK_TEMPLATE_ID;
+    db.template = sameAsHttps;
+    const onHttps: NetworkDeviceDiscoveryImport = await start({
+      settings: {
+        ...WITH_TEMPLATE,
+        monitorTemplateId: ALERT_PACK_TEMPLATE_ID.toString(),
+      },
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(onHttps, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+        monitorId: https.id!.toString(),
+      }),
+    );
+    expect(db.createdMonitors).toHaveLength(1);
+  });
+
+  test("each address monitor is checked and created under its device's lock, and the lock is given back", async () => {
+    (Semaphore.lock as jest.Mock).mockImplementation(
+      async (data: { key: string }) => {
+        return { key: data.key };
+      },
+    );
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1", "10.0.0.2"],
+    });
+    await runAll();
+
+    const keys: Array<string> = deviceLockCalls().map(
+      (lock: { key: string }): string => {
+        return lock.key;
+      },
+    );
+
+    expect(keys).toEqual([
+      deviceMonitorLockKey(resultAt(row, "10.0.0.1").deviceId!),
+      deviceMonitorLockKey(resultAt(row, "10.0.0.2").deviceId!),
+    ]);
+
+    for (const key of keys) {
+      expect(Semaphore.release).toHaveBeenCalledWith({ key: key });
+    }
+  });
+
+  test("a Network Device template takes no device lock: the unique (device, template) pair holds it", async () => {
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1").monitor).toBe(
+      DiscoveryImportMonitorOutcome.Created,
+    );
+    expect(deviceLockCalls()).toHaveLength(0);
+  });
+
+  /*
+   * An auto import rule gives the same device a Ping monitor from its own
+   * template while this import waits for the device's lock: inside the
+   * lock, the import asks again and finds it.
+   */
+  test("a monitor another path made while the import waited for the device is found, not duplicated", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    const theirs: Monitor = new Monitor();
+    theirs.id = ObjectID.generate();
+    theirs.monitorType = MonitorType.Ping;
+    theirs.monitorTemplateId = OTHER_PING_TEMPLATE_ID;
+
+    (Semaphore.lock as jest.Mock).mockImplementation(
+      async (data: { key: string; namespace: string }) => {
+        if (data.namespace === DEVICE_MONITOR_LOCK_NAMESPACE) {
+          db.monitors.set(
+            monitorKey(device.id, OTHER_PING_TEMPLATE_ID),
+            theirs,
+          );
+        }
+
+        return { key: data.key };
+      },
+    );
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+        monitorId: theirs.id.toString(),
+      }),
+    );
+    expect(MonitorService.create).not.toHaveBeenCalled();
+  });
+
+  test("another path holding the device the whole while leaves its monitor to a retry, with why", async () => {
+    (Semaphore.lock as jest.Mock).mockImplementation(
+      async (data: { key: string; namespace: string }) => {
+        if (data.namespace === DEVICE_MONITOR_LOCK_NAMESPACE) {
+          throw new Error("acquire timeout");
+        }
+
+        return { key: data.key };
+      },
+    );
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const first: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.2"],
+    });
+    await runAll();
+
+    const refused: DiscoveryImportHostResult = resultAt(first, "10.0.0.2");
+    expect(refused).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.Created,
+        monitor: DiscoveryImportMonitorOutcome.Failed,
+        monitorError: DEVICE_MONITOR_BUSY_REASON,
+      }),
+    );
+    expect(isHostResultRetryable(refused)).toBe(true);
+    expect(MonitorService.create).not.toHaveBeenCalled();
+
+    // The other path is done with the device.
+    installFakes();
+
+    const retry: NetworkDeviceDiscoveryImport =
+      await DiscoveryImportRunner.retry({
+        projectId: PROJECT_ID,
+        props: personProps,
+        importId: first.id!,
+      });
+    await runAll();
+
+    expect(resultAt(retry, "10.0.0.2").monitor).toBe(
+      DiscoveryImportMonitorOutcome.Created,
+    );
+    expect(db.createdMonitors).toHaveLength(1);
+  });
+});
+
+/*
+ * A DEVICE THAT WAS ALREADY ADDED, BUT HAS NO MONITOR (issue #9544).
+ *
+ * Review Results lets a host that is already a device - and has no monitor -
+ * be picked to give it one. The import finds the device at its address and
+ * gives it the template's monitor, through the same duplicate rule and lock
+ * as every other path; nothing else of the device is touched, and nothing is
+ * created twice.
+ */
+describe("an already-added device given a monitor (issue #9544)", () => {
+  test("gets the template's monitor, and only that: no device is created", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.AlreadyAdded,
+        deviceId: device.id!.toString(),
+        monitor: DiscoveryImportMonitorOutcome.Created,
+      }),
+    );
+    expect(db.createdDevices).toHaveLength(0);
+    expect(monitorCreates()).toHaveLength(1);
+
+    const created: Monitor = monitorCreates()[0]!.data;
+    expect(created.autoProvisionedNetworkDeviceId?.toString()).toBe(
+      device.id!.toString(),
+    );
+    expect(created.monitorTemplateId?.toString()).toBe(TEMPLATE_ID.toString());
+    expect(destinationOf(created)).toBe("10.0.0.1");
+    // Under the device's lock, as any Ping template's monitor.
+    expect(deviceLockCalls()).toHaveLength(1);
+    expect(stored(row).progress).toEqual(
+      expect.objectContaining({
+        devicesCreated: 0,
+        devicesAlreadyAdded: 1,
+        monitorsCreated: 1,
+      }),
+    );
+  });
+
+  test("is left as it was when the import asks for no monitors", async () => {
+    deviceAt("10.0.0.1");
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.AlreadyAdded,
+        monitor: DiscoveryImportMonitorOutcome.NotRequested,
+      }),
+    );
+    expect(db.createdDevices).toHaveLength(0);
+    expect(MonitorService.create).not.toHaveBeenCalled();
+  });
+
+  test("a new host and an already-added one in one import: one device created, two monitors", async () => {
+    deviceAt("10.0.0.1");
+    db.template = addressTemplate(MonitorType.Ping);
+    db.scan = scanWith([
+      { ...SWITCH, ipAddress: "10.0.0.1" },
+      { ...PRINTER, ipAddress: "10.0.0.2" },
+    ]);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1", "10.0.0.2"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")?.device).toBe(
+      DiscoveryImportDeviceOutcome.AlreadyAdded,
+    );
+    expect(resultAt(row, "10.0.0.2")?.device).toBe(
+      DiscoveryImportDeviceOutcome.Created,
+    );
+    expect(db.createdDevices).toHaveLength(1);
+    expect(
+      monitorCreates().map((create: { data: Monitor }): string => {
+        return destinationOf(create.data);
+      }),
+    ).toEqual(["10.0.0.1", "10.0.0.2"]);
+  });
+});
+
+/*
+ * A MONITOR A PERSON MADE AND TIED TO THE DEVICE (issue #9545) is one of the
+ * device's own: an import's Ping template finds the hand-made Ping monitor
+ * and reports it as Already monitored, linked, instead of making a second.
+ */
+describe("a monitor a person tied to the device (issue #9545)", () => {
+  test("a hand-made Ping monitor tied to the device is its Ping monitor", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    const handMade: Monitor = new Monitor();
+    handMade.id = ObjectID.generate();
+    handMade.name = "Printer ping";
+    handMade.monitorType = MonitorType.Ping;
+    handMade.monitorSteps = addressTemplate(MonitorType.Ping).monitorSteps!;
+    handMade.networkDeviceId = device.id!;
+    db.tiedMonitors.push(handMade);
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+        monitorId: handMade.id!.toString(),
+      }),
+    );
+    expect(MonitorService.create).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * A WEBSITE, API OR SSL CERTIFICATE TEMPLATE (issue #9546): each device
+ * imported gets a monitor of the template's URL with its own address as the
+ * host, from the scan's probe, under the device's lock.
+ */
+describe("a Website, API or SSL Certificate template (issue #9546)", () => {
+  function webTemplate(monitorType: MonitorType, url: string): MonitorTemplate {
+    const template: MonitorTemplate = addressTemplate(monitorType);
+    template.templateName = "Printer web UI";
+    template.monitorSteps!.data!.monitorStepsInstanceArray[0]!.setMonitorDestination(
+      URL.fromString(url),
+    );
+    return template;
+  }
+
+  test.each([
+    [
+      MonitorType.Website,
+      "https://printer:8443/hp/device/",
+      "https://10.0.0.1:8443/hp/device/",
+    ],
+    [MonitorType.API, "http://ups/api/status", "http://10.0.0.1/api/status"],
+    [MonitorType.SSLCertificate, "https://camera/", "https://10.0.0.1/"],
+  ] as Array<[MonitorType, string, string]>)(
+    "each device gets a %s monitor of the template's URL on its own address",
+    async (monitorType: MonitorType, templateUrl: string, expected: string) => {
+      db.template = webTemplate(monitorType, templateUrl);
+      db.scan = scanWith([{ ...PRINTER, ipAddress: "10.0.0.1" }]);
+
+      const row: NetworkDeviceDiscoveryImport = await start({
+        settings: WITH_TEMPLATE,
+        ipAddresses: ["10.0.0.1"],
+      });
+      await runAll();
+
+      expect(resultAt(row, "10.0.0.1")?.monitor).toBe(
+        DiscoveryImportMonitorOutcome.Created,
+      );
+
+      const create: { data: Monitor; miscDataProps?: JSONObject } =
+        monitorCreates()[0]!;
+      expect(create.data.monitorType).toBe(monitorType);
+      expect(destinationOf(create.data)).toBe(expected);
+      // From the scan's probe, which just reached the address.
+      expect(create.miscDataProps).toEqual({
+        probes: [PROBE_ID.toString()],
+      });
+      expect(deviceLockCalls()).toHaveLength(1);
+    },
+  );
+
+  test("a device whose Website monitor checks the same page is Already monitored", async () => {
+    const device: NetworkDevice = deviceAt("10.0.0.1");
+    const earlier: Monitor = monitorMadeFor({
+      device: device,
+      monitorType: MonitorType.Website,
+      templateId: OTHER_PING_TEMPLATE_ID,
+    });
+    earlier.monitorSteps!.data!.monitorStepsInstanceArray[0]!.setMonitorDestination(
+      URL.fromString("https://10.0.0.1:8443/hp/device/"),
+    );
+    db.template = webTemplate(
+      MonitorType.Website,
+      "https://printer:8443/hp/device/",
+    );
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+        monitorId: earlier.id!.toString(),
+      }),
+    );
+    expect(MonitorService.create).not.toHaveBeenCalled();
+  });
+
+  test("a template whose URL names its host with a variable fails each monitor with what to change", async () => {
+    const template: MonitorTemplate = webTemplate(
+      MonitorType.Website,
+      "https://printer/",
+    );
+    template.monitorSteps!.data!.monitorStepsInstanceArray[0]!.setMonitorDestination(
+      URL.fromStringLenient("https://{{monitorSecrets.host}}/"),
+    );
+    db.template = template;
+    db.scan = scanWith([{ ...PRINTER, ipAddress: "10.0.0.1" }]);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.Created,
+        monitor: DiscoveryImportMonitorOutcome.Failed,
+      }),
+    );
+    expect(resultAt(row, "10.0.0.1")?.monitorError).toContain(
+      "names its host with a variable",
+    );
   });
 });
 
@@ -2277,5 +3070,623 @@ describe("names: the device a row becomes is called what the row said", () => {
     await runAll();
 
     expect(createdAt("10.0.0.1").name).toBe("10.0.0.1");
+  });
+});
+
+/*
+ * TWO SITES' DEVICES AT ONE ADDRESS (OneUptime issue #9677).
+ *
+ * Every branch can have a 10.0.0.5. A scan's host is the device the scan's
+ * probe sees at its address: another branch's device there is not this host,
+ * so the host is imported as the new device it is - even when the two
+ * branches' routers share a name - and an address whose devices the probe
+ * cannot tell apart is left as a device, given no monitor.
+ */
+describe("a scan's host at an address another site's device has (issue #9677)", () => {
+  const BRANCH_A_PROBE_ID: ObjectID = new ObjectID(
+    "a2000000-0000-4000-8000-000000000001",
+  );
+
+  // The lookup answers only the devices the asking probe polls.
+  function lookupSeesOnlyItsOwnProbe(): void {
+    (
+      NetworkDeviceService.getDevicesByHostnames as jest.Mock
+    ).mockImplementation(
+      async (data: {
+        hostnames: Array<string>;
+        seenFrom?: { probeIds: Array<{ toString(): string }> };
+      }) => {
+        const probeIds: Array<string> = (data.seenFrom?.probeIds || []).map(
+          (probeId: { toString(): string }): string => {
+            return probeId.toString();
+          },
+        );
+        const found: Map<string, NetworkDevice> = new Map();
+
+        for (const hostname of data.hostnames) {
+          const device: NetworkDevice | undefined =
+            db.devicesByHostname.get(hostname);
+
+          if (device && probeIds.includes(device.probeId?.toString() || "")) {
+            found.set(hostname, device);
+          }
+        }
+
+        return found;
+      },
+    );
+  }
+
+  test("asks for the device at the address as the scan's probe sees it", async () => {
+    const row: NetworkDeviceDiscoveryImport = await start({
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")?.device).toBe(
+      DiscoveryImportDeviceOutcome.Created,
+    );
+
+    const lookup: {
+      hostnames: Array<string>;
+      seenFrom: { probeIds: Array<{ toString(): string }> };
+      ambiguousHostnames: Set<string>;
+    } = (NetworkDeviceService.getDevicesByHostnames as jest.Mock).mock
+      .calls[0]![0];
+
+    expect(lookup.hostnames).toEqual(["10.0.0.1"]);
+    expect(
+      lookup.seenFrom.probeIds.map((probeId: { toString(): string }) => {
+        return probeId.toString();
+      }),
+    ).toEqual([PROBE_ID.toString()]);
+    expect(lookup.seenFrom).toEqual(
+      expect.objectContaining({
+        whenReachUnknown: WhenReachUnknown.OnlyDeviceAnywhere,
+      }),
+    );
+    expect(lookup.ambiguousHostnames).toBeInstanceOf(Set);
+  });
+
+  test("is imported as a new device, not mistaken for branch A's router", async () => {
+    lookupSeesOnlyItsOwnProbe();
+    const branchARouter: NetworkDevice = deviceAt("10.0.0.1", {
+      probeId: BRANCH_A_PROBE_ID,
+    });
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    const result: DiscoveryImportHostResult = resultAt(row, "10.0.0.1");
+    expect(result.device).toBe(DiscoveryImportDeviceOutcome.Created);
+    expect(result.deviceId).not.toBe(branchARouter.id!.toString());
+    expect(result.monitor).toBe(DiscoveryImportMonitorOutcome.Created);
+    expect(db.createdDevices).toHaveLength(1);
+    // Branch A's router got no monitor from branch C's scan.
+    expect(
+      monitorCreates()[0]!.data.autoProvisionedNetworkDeviceId?.toString(),
+    ).not.toBe(branchARouter.id!.toString());
+  });
+
+  test("is imported under its address-suffixed name when branch A's router has its name", async () => {
+    lookupSeesOnlyItsOwnProbe();
+    deviceAt("10.0.0.1", { probeId: BRANCH_A_PROBE_ID, name: "core-sw-01" });
+    db.refuseDeviceNamed.set(
+      "core-sw-01",
+      new BadDataException("Network Device with the same name already exists."),
+    );
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.Created,
+        name: "core-sw-01 (10.0.0.1)",
+      }),
+    );
+  });
+
+  test("is left as a device, given no monitor, when the scan's probe cannot tell its devices apart", async () => {
+    (
+      NetworkDeviceService.getDevicesByHostnames as jest.Mock
+    ).mockImplementation(
+      async (data: {
+        hostnames: Array<string>;
+        ambiguousHostnames?: Set<string>;
+      }) => {
+        for (const hostname of data.hostnames) {
+          data.ambiguousHostnames?.add(hostname);
+        }
+
+        return new Map();
+      },
+    );
+    db.template = addressTemplate(MonitorType.Ping);
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      settings: WITH_TEMPLATE,
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    const result: DiscoveryImportHostResult = resultAt(row, "10.0.0.1");
+    expect(result).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.AlreadyAdded,
+        monitor: DiscoveryImportMonitorOutcome.Skipped,
+        monitorError: MONITOR_SKIPPED_AMBIGUOUS_DEVICE,
+      }),
+    );
+    expect(result.deviceId).toBeUndefined();
+    expect(db.createdDevices).toHaveLength(0);
+    expect(MonitorService.create).not.toHaveBeenCalled();
+    expect(MONITOR_SKIPPED_AMBIGUOUS_DEVICE).toBe(
+      DISCOVERY_IMPORT_AMBIGUOUS_DEVICE_REASON,
+    );
+  });
+
+  test("a host the import asks no monitor of is left as a device, its monitor not asked for", async () => {
+    (
+      NetworkDeviceService.getDevicesByHostnames as jest.Mock
+    ).mockImplementation(
+      async (data: {
+        hostnames: Array<string>;
+        ambiguousHostnames?: Set<string>;
+      }) => {
+        for (const hostname of data.hostnames) {
+          data.ambiguousHostnames?.add(hostname);
+        }
+
+        return new Map();
+      },
+    );
+
+    const row: NetworkDeviceDiscoveryImport = await start({
+      ipAddresses: ["10.0.0.1"],
+    });
+    await runAll();
+
+    expect(resultAt(row, "10.0.0.1")).toEqual(
+      expect.objectContaining({
+        device: DiscoveryImportDeviceOutcome.AlreadyAdded,
+        monitor: DiscoveryImportMonitorOutcome.NotRequested,
+      }),
+    );
+    expect(db.createdDevices).toHaveLength(0);
+  });
+});
+
+/*
+ * CREATE MONITORS FOR DEVICES ALREADY ADDED (OneUptime issue #10990).
+ *
+ * Network > Devices > Bulk Actions > Create Monitors: the selected devices -
+ * however they were added - each get the template's monitor, through the
+ * same import a scan's hosts go through, with nothing imported. A device
+ * that has a monitor the template's would duplicate keeps it; one that has
+ * other monitors gets the template's beside them; running it twice makes
+ * nothing twice. It asks the person to see the devices and to create
+ * monitors, never to create devices or to see scans.
+ */
+describe("Create Monitors for devices already added (issue #10990)", () => {
+  const MONITOR_CREATOR: Array<Permission> = [
+    Permission.ReadNetworkDevice,
+    Permission.CreateProjectMonitor,
+    Permission.ReadMonitorTemplate,
+  ];
+
+  // Two Meraki switches of the report, a monitor-backed camera.
+  const SWITCH_A: string = "aa100000-0000-4000-8000-000000000001";
+  const SWITCH_B: string = "aa100000-0000-4000-8000-000000000002";
+  const CAMERA: string = "aa100000-0000-4000-8000-000000000003";
+
+  function addDevice(data: {
+    id: string;
+    name: string;
+    hostname: string;
+    monitoringMethod?: NetworkDeviceMonitoringMethod | undefined;
+  }): NetworkDevice {
+    const device: NetworkDevice = new NetworkDevice();
+    device.id = new ObjectID(data.id);
+    device.projectId = PROJECT_ID;
+    device.name = data.name;
+    device.hostname = data.hostname;
+    device.probeId = PROBE_ID;
+    device.monitoringMethod =
+      data.monitoringMethod || NetworkDeviceMonitoringMethod.Probe;
+    device.isArchived = false;
+    db.devicesById.set(data.id, device);
+    return device;
+  }
+
+  beforeEach(() => {
+    db.scan = null;
+    personProps = propsWith(MONITOR_CREATOR);
+    addDevice({ id: SWITCH_A, name: "RRKLCRLANSWI01", hostname: "10.20.0.1" });
+    addDevice({ id: SWITCH_B, name: "RRKLCRLANSWI02", hostname: "10.20.0.2" });
+    addDevice({
+      id: CAMERA,
+      name: "LOBBY-CAM",
+      hostname: "10.20.0.9",
+      monitoringMethod: NetworkDeviceMonitoringMethod.Monitor,
+    });
+  });
+
+  async function createMonitors(
+    overrides: {
+      deviceIds?: unknown;
+      monitorTemplateId?: unknown;
+      props?: DatabaseCommonInteractionProps;
+    } = {},
+  ): Promise<NetworkDeviceDiscoveryImport> {
+    return await DiscoveryImportRunner.startFromDevices({
+      projectId: PROJECT_ID,
+      props: overrides.props || personProps,
+      deviceIds: overrides.deviceIds ?? [SWITCH_A, SWITCH_B],
+      monitorTemplateId: overrides.monitorTemplateId ?? TEMPLATE_ID.toString(),
+    });
+  }
+
+  function resultOf(
+    row: NetworkDeviceDiscoveryImport,
+    deviceId: string,
+  ): DiscoveryImportHostResult {
+    return resultsOf(row).find((result: DiscoveryImportHostResult): boolean => {
+      return result.existingDeviceId === deviceId;
+    })!;
+  }
+
+  test("records each device as already added, its monitor waiting, in the order selected, and queues the project's job", async () => {
+    const row: NetworkDeviceDiscoveryImport = await createMonitors({
+      deviceIds: [SWITCH_B, SWITCH_A, SWITCH_B],
+    });
+
+    expect(row.networkDeviceDiscoveryScanId).toBeUndefined();
+    expect(row.status).toBe(DiscoveryImportStatus.Queued);
+    expect(row.monitorTemplateName).toBe(db.template!.templateName);
+    expect(row.settings).toMatchObject({
+      alerting: DiscoveryImportAlerting.MonitorTemplate,
+      monitorTemplateId: TEMPLATE_ID.toString(),
+    });
+    expect(
+      resultsOf(row).map((result: DiscoveryImportHostResult) => {
+        return [
+          result.existingDeviceId,
+          result.deviceId,
+          result.name,
+          result.ipAddress,
+          result.device,
+          result.monitor,
+        ];
+      }),
+    ).toEqual([
+      [
+        SWITCH_B,
+        SWITCH_B,
+        "RRKLCRLANSWI02",
+        "10.20.0.2",
+        DiscoveryImportDeviceOutcome.AlreadyAdded,
+        DiscoveryImportMonitorOutcome.Pending,
+      ],
+      [
+        SWITCH_A,
+        SWITCH_A,
+        "RRKLCRLANSWI01",
+        "10.20.0.1",
+        DiscoveryImportDeviceOutcome.AlreadyAdded,
+        DiscoveryImportMonitorOutcome.Pending,
+      ],
+    ]);
+    expect(Queue.addJob).toHaveBeenCalledTimes(1);
+    expect(ActiveMonitorLimit.assertRoomFor).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+    });
+    expect(DiscoveryImportRunner.sourceOf(row)).toBe(
+      DiscoveryImportSource.Devices,
+    );
+  });
+
+  test("gives each device the template's monitor, made for it, and makes nothing on a second run", async () => {
+    const first: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    await runAll();
+
+    expect(stored(first).status).toBe(DiscoveryImportStatus.Completed);
+    expect(db.createdDevices).toHaveLength(0);
+    expect(db.createdMonitors).toHaveLength(2);
+
+    for (const deviceId of [SWITCH_A, SWITCH_B]) {
+      const result: DiscoveryImportHostResult = resultOf(first, deviceId);
+      expect(result.monitor).toBe(DiscoveryImportMonitorOutcome.Created);
+
+      const made: Monitor = db.createdMonitors.find(
+        (created: { monitor: Monitor }): boolean => {
+          return (
+            created.monitor.autoProvisionedNetworkDeviceId?.toString() ===
+            deviceId
+          );
+        },
+      )!.monitor;
+
+      expect(made.monitorTemplateId?.toString()).toBe(TEMPLATE_ID.toString());
+      expect(result.monitorId).toBe(made.id!.toString());
+      // The person's: OneUptime writes the provenance after their own check.
+      expect(made.createdByUserId?.toString()).toBe(PERSON_ID.toString());
+    }
+
+    const second: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    await runAll();
+
+    expect(db.createdMonitors).toHaveLength(2);
+    expect(
+      resultsOf(second).map((result: DiscoveryImportHostResult) => {
+        return result.monitor;
+      }),
+    ).toEqual([
+      DiscoveryImportMonitorOutcome.AlreadyThere,
+      DiscoveryImportMonitorOutcome.AlreadyThere,
+    ]);
+  });
+
+  test("a device with the template's monitor keeps it, and one with a monitor of another kind gets the template's too", async () => {
+    const existing: Monitor = new Monitor();
+    existing.id = ObjectID.generate();
+    db.monitors.set(monitorKey(SWITCH_A, TEMPLATE_ID), existing);
+
+    // A Ping monitor a person tied to the other switch (issue #9545).
+    const ping: Monitor = new Monitor();
+    ping.id = ObjectID.generate();
+    ping.monitorType = MonitorType.Ping;
+    ping.networkDeviceId = new ObjectID(SWITCH_B);
+    db.tiedMonitors.push(ping);
+
+    const row: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    await runAll();
+
+    expect(resultOf(row, SWITCH_A)).toMatchObject({
+      monitor: DiscoveryImportMonitorOutcome.AlreadyThere,
+      monitorId: existing.id.toString(),
+    });
+    expect(resultOf(row, SWITCH_B).monitor).toBe(
+      DiscoveryImportMonitorOutcome.Created,
+    );
+    expect(db.createdMonitors).toHaveLength(1);
+  });
+
+  test("a device that takes its status from a bound monitor gets no Network Device monitor, and says why", async () => {
+    const row: NetworkDeviceDiscoveryImport = await createMonitors({
+      deviceIds: [CAMERA],
+    });
+
+    await runAll();
+
+    expect(resultOf(row, CAMERA)).toMatchObject({
+      device: DiscoveryImportDeviceOutcome.AlreadyAdded,
+      monitor: DiscoveryImportMonitorOutcome.Skipped,
+      monitorError: MONITOR_SKIPPED_MONITOR_BACKED,
+    });
+    expect(db.createdMonitors).toHaveLength(0);
+  });
+
+  test("a device deleted or archived since it was selected is skipped, and says so", async () => {
+    const row: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    db.devicesById.delete(SWITCH_A);
+    db.devicesById.get(SWITCH_B)!.isArchived = true;
+
+    await runAll();
+
+    for (const deviceId of [SWITCH_A, SWITCH_B]) {
+      expect(resultOf(row, deviceId)).toMatchObject({
+        monitor: DiscoveryImportMonitorOutcome.Skipped,
+        monitorError: MONITOR_SKIPPED_DEVICE_GONE,
+      });
+    }
+
+    expect(db.createdMonitors).toHaveLength(0);
+  });
+
+  test("two devices at one address, in two sites, are two results and get a monitor each", async () => {
+    const branchSwitch: string = "aa100000-0000-4000-8000-000000000004";
+    addDevice({ id: branchSwitch, name: "BRANCH-SW", hostname: "10.20.0.1" });
+
+    const row: NetworkDeviceDiscoveryImport = await createMonitors({
+      deviceIds: [SWITCH_A, branchSwitch],
+    });
+
+    await runAll();
+
+    expect(resultsOf(row)).toHaveLength(2);
+    expect(resultOf(row, SWITCH_A).monitor).toBe(
+      DiscoveryImportMonitorOutcome.Created,
+    );
+    expect(resultOf(row, branchSwitch).monitor).toBe(
+      DiscoveryImportMonitorOutcome.Created,
+    );
+    expect(db.createdMonitors).toHaveLength(2);
+  });
+
+  test("gives monitors only to the devices the person may read", async () => {
+    db.unreadableDeviceIds.add(SWITCH_B);
+
+    const row: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    expect(
+      resultsOf(row).map((result: DiscoveryImportHostResult) => {
+        return result.existingDeviceId;
+      }),
+    ).toEqual([SWITCH_A]);
+  });
+
+  test("refuses when the person may read none of the devices, or none is there any more", async () => {
+    db.unreadableDeviceIds.add(SWITCH_A);
+    db.unreadableDeviceIds.add(SWITCH_B);
+
+    await expect(createMonitors()).rejects.toThrow(
+      "None of the selected devices are in the Devices list any more. Refresh the list and select them again.",
+    );
+    expect(Queue.addJob).not.toHaveBeenCalled();
+  });
+
+  test("needs no right to create devices or to see scans: the right to see devices and create monitors", async () => {
+    await expect(createMonitors()).resolves.toBeDefined();
+
+    await expect(
+      createMonitors({
+        props: propsWith([
+          Permission.ReadNetworkDevice,
+          Permission.ReadMonitorTemplate,
+        ]),
+      }),
+    ).rejects.toThrow(NotAuthorizedException);
+
+    await expect(
+      createMonitors({
+        props: propsWith([
+          Permission.CreateProjectMonitor,
+          Permission.ReadMonitorTemplate,
+        ]),
+      }),
+    ).rejects.toThrow(
+      "You may not read this project's network devices, so you cannot give them monitors.",
+    );
+  });
+
+  test("the worker, too, asks only to see devices and to create monitors", async () => {
+    const row: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    await runAll();
+
+    expect(stored(row).status).toBe(DiscoveryImportStatus.Completed);
+    expect(stored(row).error).toBeFalsy();
+  });
+
+  test("refuses no devices, too many, no template, and a template no device's monitor can be made from", async () => {
+    await expect(createMonitors({ deviceIds: [] })).rejects.toThrow(
+      "Select the devices to create monitors for.",
+    );
+    await expect(createMonitors({ deviceIds: ["not-an-id"] })).rejects.toThrow(
+      "Select the devices to create monitors for.",
+    );
+
+    const tooMany: Array<string> = [];
+
+    for (
+      let index: number = 0;
+      index <= MAX_DEVICES_PER_MONITOR_CREATION;
+      index++
+    ) {
+      tooMany.push(ObjectID.generate().toString());
+    }
+
+    await expect(createMonitors({ deviceIds: tooMany })).rejects.toThrow(
+      `Monitors are created for up to ${MAX_DEVICES_PER_MONITOR_CREATION.toLocaleString("en-US")} devices at a time`,
+    );
+
+    await expect(createMonitors({ monitorTemplateId: "" })).rejects.toThrow(
+      "Pick the monitor template to create the monitors from.",
+    );
+
+    db.template!.monitorType = MonitorType.Logs;
+
+    await expect(createMonitors()).rejects.toThrow(
+      DEVICE_MONITOR_TEMPLATE_TYPE_REFUSAL,
+    );
+    expect(Queue.addJob).not.toHaveBeenCalled();
+  });
+
+  test("tries again only the devices whose monitor failed, as Create Monitors", async () => {
+    db.refuseMonitors = new BadDataException(
+      "This project has reached its plan's limit of 10 active monitors.",
+    );
+
+    const first: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    await runAll();
+
+    expect(
+      resultsOf(first).every((result: DiscoveryImportHostResult): boolean => {
+        return result.monitor === DiscoveryImportMonitorOutcome.Failed;
+      }),
+    ).toBe(true);
+
+    db.refuseMonitors = null;
+
+    const retried: NetworkDeviceDiscoveryImport =
+      await DiscoveryImportRunner.retry({
+        projectId: PROJECT_ID,
+        props: personProps,
+        importId: first.id!,
+      });
+
+    expect(DiscoveryImportRunner.sourceOf(retried)).toBe(
+      DiscoveryImportSource.Devices,
+    );
+
+    await runAll();
+
+    expect(
+      resultsOf(retried).map((result: DiscoveryImportHostResult) => {
+        return result.monitor;
+      }),
+    ).toEqual([
+      DiscoveryImportMonitorOutcome.Created,
+      DiscoveryImportMonitorOutcome.Created,
+    ]);
+  });
+
+  test("reads as Create Monitors to the Dashboard, with or without its hosts", async () => {
+    const row: NetworkDeviceDiscoveryImport = await createMonitors();
+
+    const view: DiscoveryImportView = DiscoveryImportRunner.toView({
+      row: stored(row),
+      userId: PERSON_ID,
+    });
+
+    expect(view.source).toBe(DiscoveryImportSource.Devices);
+    expect(view.scanId).toBe("");
+    expect(view.progress).toMatchObject({
+      hosts: 2,
+      devicesAlreadyAdded: 2,
+      monitorsRequested: 2,
+    });
+
+    // As the API reads it: without its hosts.
+    const withoutHosts: NetworkDeviceDiscoveryImport = Object.assign(
+      new NetworkDeviceDiscoveryImport(),
+      stored(row),
+    );
+    delete withoutHosts.hosts;
+
+    expect(DiscoveryImportRunner.sourceOf(withoutHosts)).toBe(
+      DiscoveryImportSource.Devices,
+    );
+  });
+
+  test("leaves a scan's import and the Discovered Devices list's as they were", async () => {
+    db.scan = scanWith([SWITCH]);
+
+    const fromScan: NetworkDeviceDiscoveryImport = await start({
+      props: propsWith(FULL_IMPORTER),
+      ipAddresses: ["10.0.0.1"],
+    });
+
+    expect(DiscoveryImportRunner.sourceOf(fromScan)).toBe(
+      DiscoveryImportSource.Scan,
+    );
+    expect(
+      DiscoveryImportRunner.sourceOf({
+        hosts: [],
+        results: [],
+      } as unknown as NetworkDeviceDiscoveryImport),
+    ).toBe(DiscoveryImportSource.DiscoveredDevices);
   });
 });

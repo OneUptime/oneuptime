@@ -20,12 +20,15 @@ flowchart TB
     open -->|Ja| join["Ansluter till den"]
     open -->|Nej| reopen(["En som löstes inom<br/>återöppningsfönstret?"])
     reopen -->|Ja| reopened["Öppnar den igen"]
-    reopen -->|Nej| created["Öppnar en<br/>ny episod"]
+    reopen -->|Nej| enough(["Pågår tillräckligt<br/>många matchande larm?"])
+    enough -->|Ja| created["Öppnar en ny episod<br/>med alla larmen"]
+    enough -->|Inte än| waits["Väntar ensamt"]
 ```
 
 - **Regelns villkor** avgör vilka larm den gäller för. En regel utan villkor gäller för varje nytt larm.
-- **Grupperingsnyckeln** avgör vilka larm som delar en episod: de med samma monitor, samma allvarlighetsgrad, samma titel, eller den kombination som regeln grupperar efter. En regel som inte grupperar efter något lägger varje larm som den matchar i en enda episod.
+- **Grupperingsnyckeln** avgör vilka larm som delar en episod: de med samma monitor, samma allvarlighetsgrad, samma titel, de i tjänster som anropar varandra på tjänstekartan, eller den kombination som regeln grupperar efter. En regel som inte grupperar efter något lägger varje larm som den matchar i en enda episod.
 - **Tidsfönstret** avgör hur länge en episod fortsätter att ta emot larm. När det är påslaget ansluter ett larm bara om det kommer inom fönstret efter episodens senaste larm. När det är avslaget fortsätter matchande larm att ansluta tills episoden är löst.
+- **Vänta på fler larm** avgör när en ny episod öppnas. När det är avslaget, som en ny regel börjar på, öppnar det första matchande larmet en. När det är påslaget väntar ett larm ensamt tills så många matchande larm i dess grupp som du har angett pågår, och då öppnas en enda episod med alla larmen. Se [Öppna en episod bara för flera larm](#öppna-en-episod-bara-för-flera-larm).
 
 Gruppering sker när ett larm skapas. En regel som du lägger till i dag grupperar larmen som skapas efter den; den grupperar inte om de som redan finns.
 
@@ -38,12 +41,13 @@ Gå till **Larm → Regler → Grupperingsregler**. Avsnittet **Regler** i sidom
 
 ### Börja från en mall
 
-Ett projekt utan grupperingsregler ser fyra färdiga regler i stället för en tom lista; när du har regler öppnar **Skapa från mall** på kortet dem. **Lägg till regel** sparar en med ett enda klick, aktiverad, sist i listen och gällande för varje nytt larm. Redigera den efteråt som vilken annan regel som helst.
+Ett projekt utan grupperingsregler ser fem färdiga regler i stället för en tom lista; när du har regler öppnar **Skapa från mall** på kortet dem. **Lägg till regel** sparar en med ett enda klick, aktiverad, sist i listen och gällande för varje nytt larm. Redigera den efteråt som vilken annan regel som helst.
 
 | Mall                                          | Grupperar                                                                     | Tidsfönster |
 | --------------------------------------------- | ----------------------------------------------------------------------------- | ----------- |
-| **Gruppera larm från samma övervakare**       | En episod per monitor                                                         | 30 minuter  |
+| **Gruppera larm från samma monitor**       | En episod per monitor                                                         | 30 minuter  |
 | **Gruppera larm som sker samtidigt**          | En gemensam episod, oavsett monitor                                           | 10 minuter  |
+| **Gruppera larm i anslutna tjänster** | En episod för tjänster som anropar varandra på tjänstekartan | 30 minuter  |
 | **Gruppera larm efter allvarlighetsgrad**     | En episod per allvarlighetsgrad                                               | 30 minuter  |
 | **Gruppera upprepningar av samma larm**       | En episod per larmtitel, utan hänsyn till siffror och skiftläge               | 1 timme     |
 
@@ -52,7 +56,7 @@ Ett projekt utan grupperingsregler ser fyra färdiga regler i stället för en t
 :::steps
 #### Svara på hur det ska grupperas
 
-Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa grupperingsregel för larm** på kortet när du har regler. I steget **Gruppering** ställer **Gruppera larm efter** en enda fråga: **Övervakning**, **Allt tillsammans**, **Allvarlighetsgrad**, **Titel** eller **Anpassad**. **Namn** följer ditt svar tills du skriver ett eget.
+Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa grupperingsregel för larm** på kortet när du har regler. I steget **Gruppering** ställer **Gruppera larm efter** en enda fråga: **Monitor**, **Allt tillsammans**, **Anslutna tjänster**, **Allvarlighetsgrad**, **Titel** eller **Anpassad**. **Namn** följer ditt svar tills du skriver ett eget.
 
 #### Ställ in tidsfönstret
 
@@ -60,7 +64,7 @@ Klicka på **Skapa anpassad regel** under mallarna, eller på **Skapa gruppering
 
 #### Kombinera fält, för Anpassad
 
-**Anpassad** lägger till ett steg **Gruppera efter** med fem reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter** och **Gruppera efter övervakningsetiketter**. Etiketter grupperar efter sin exakta uppsättning.
+**Anpassad** lägger till ett steg **Gruppera efter** med sex reglage: **Gruppera efter övervakning**, **Gruppera efter larmallvarlighetsgrad**, **Gruppera efter larmtitel**, **Gruppera efter larmetiketter**, **Gruppera efter övervakningsetiketter** och **Gruppera efter anslutna tjänster**. Etiketter grupperar efter sin exakta uppsättning.
 
 #### Avgränsa den
 
@@ -72,10 +76,32 @@ Allt annat som en regel kan göra är hopfällt under **Fler fält** i slutet av
 | Grupp                     | Inställningar                                                                                              |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | **Jour och ägarskap**     | **Jourpolicyer** som ska köras när regeln öppnar en episod, och **Episodägare**.                           |
-| **Episodens livscykel**   | **Återöppna nyligen lösta episoder**, **Vänta innan en episod löses** och **Lös tysta episoder**, vart och ett ett reglage med sina minuter. |
+| **Episodens livscykel**   | **Vänta på fler larm**, ett reglage med ett antal, sedan **Återöppna nyligen lösta episoder**, **Vänta innan en episod löses** och **Lös tysta episoder**, vart och ett ett reglage med sina minuter. |
 | **Detaljer**              | Regelns **Beskrivning**, **Mall för episodtitel**, **Mall för episodbeskrivning** och **Episodetiketter**. |
 
-Regler kontrolleras uppifrån och ned i listan, och den första matchningen vinner: Dra en regel för att ändra dess plats. Placera specifika regler ovanför breda. Listans kolumn **Gruppering** säger i en mening vad varje regel gör, till exempel "En episod per övervakare".
+Regler kontrolleras uppifrån och ned i listan, och den första matchningen vinner: Dra en regel för att ändra dess plats. Placera specifika regler ovanför breda. Listans kolumn **Gruppering** säger i en mening vad varje regel gör, till exempel "En episod per monitor".
+
+### Öppna en episod bara för flera larm
+
+**Vänta på fler larm**, under **Episodens livscykel**, håller ett ensamt larm utanför en episod. Slå på det och ange hur många: **Öppna en episod när 3 matchande larm pågår**, från 2 till 100.
+
+- **Till dess väntar varje larm ensamt.** Ett larm som inte hittar någon öppen episod i sin grupp att ansluta till, och ingen löst episod att öppna igen, öppnar ingenting och kör bara sina egna jourpolicyer, precis som ett larm som ingen regel matchar.
+- **Sedan öppnas en enda episod med alla larmen.** Larmet som fyller antalet öppnar episoden med varje larm som väntade. Episoden tar sin titel, monitor och allvarlighetsgrad från det första av dem och stiger till den allvarligaste, och larmen efter dem ansluter till den som vanligt.
+- **Bara pågående larm räknas.** Ett larm som har lösts under tiden är över, så en monitor som hela tiden fallerar och återhämtar sig öppnar aldrig en episod på egen hand. Medan **Gruppera bara larm som kommer tätt efter varandra** är påslaget måste larmen också ha kommit inom dess fönster från varandra.
+- **Det räknas per grupp.** Med **Allt tillsammans** räknas alla matchande larm, så en episod öppnas bara vid ett avbrott som utlöser flera monitorer på en gång. Med **Monitor** öppnas en monitors episod när den monitorn har flera pågående larm.
+
+Listans kolumn **Gruppering** säger "Öppnar en episod när 3 matchande larm pågår". Via API:et och Terraform heter det `enableMinimumAlertCount` och `minimumAlertCount`.
+
+### Gruppera larm i anslutna tjänster
+
+När en tjänst fallerar börjar tjänsterna som anropar den också att fallera, och var och en utlöser ett larm på sin egen övervakning. **Anslutna tjänster** samlar de larmen i en episod med hjälp av [tjänstekartan](/docs/telemetry/topology) som OneUptime ritar utifrån dina spår.
+
+- Ett larms tjänster är de som är kopplade till det under **Berörda resurser**, och de som är kopplade till dess övervakning.
+- Ett larm går in i en öppen episod för regeln när en av dess tjänster är, anropar eller anropas av en tjänst för ett larm som redan finns i den, så att ett fel som sprider sig håller sig till en episod.
+- Ansluten betyder ett anrop bort: två tjänster som bara anropar samma databas eller externa API är inte anslutna, annars skulle ett beroende som hälften av dina tjänster anropar lägga varje larm i en episod.
+- Ett larm utan tjänst grupperas efter sin övervakning, så som **Monitor** grupperar.
+
+Ett anrop som inte har setts på 30 dagar försvinner från tjänstekartan, och anslutningen med det. Listans kolumn **Gruppering** säger "Larm i anslutna tjänster delar en episod". Via API:et och Terraform heter det `groupByConnectedServices`.
 
 ## Episodtitlar
 
@@ -115,14 +141,15 @@ flowchart TB
     grouped -->|"Ansluter till en episod"| none["Inget mer körs"]
 ```
 
-- **En ny episod** kör regelns **Jourpolicyer**, plus de från varje matchande regel på fliken **Episode Rules** under **Larm → Regler → Jourregler**.
+- **En ny episod** kör regelns **Jourpolicyer**, plus de från varje matchande regel på fliken **Episodregler** under **Larm → Regler → Jourregler**.
 - **Ett larm som ansluter till en öppen episod** kör bara sina egna policyer. Episodens körs inte igen.
+- **Ett larm som väntar på fler larm** kör också bara sina egna policyer. När **Vänta på fler larm** är påslaget och regelns policyer är de enda som larmar, larmar ett ensamt larm ingen förrän tillräckligt många av dem pågår.
 - **Att svara på en episods larmanrop** bekräftar episoden, och därmed varje larm i den.
 
 > [!TIP]
 > För att larma en gång per problem i stället för en gång per larm lägger du jourpolicyer på dina grupperingsregler och håller dem borta från larmen: från monitorns kriterier, från formuläret för att skapa och från dina jourregler för larm.
 
-Episodens ägare får också veta det: **Larmepisod skapad**, **Tillstånd för larmepisod ändrades** och **Larm tillagt i larmepisod** är påslagna via e-post som standard, under **Användarinställningar → Aviseringsinställningar**, på fliken **Larm**. Regelns **Episodägare** blir ägare till varje episod som den öppnar, och meddelas som alla andra ägare.
+Episodens ägare får också veta det: **Larmepisod skapad**, **Tillstånd för larmepisod ändrades** och **Larm tillagt i larmepisod** är påslagna via e-post som standard, under **Användarinställningar → Aviseringsinställningar**, på fliken **Larm**. Regelns **Episodägare** blir ägare till varje episod som den öppnar, och meddelas som alla andra ägare. De är på plats innan Slack och Microsoft Teams får veta om episoden, så att en aviseringsregel som frågar vem som äger en episod publicerar dess skapandemeddelande.
 
 ## Skapa en episod manuellt
 
@@ -139,7 +166,7 @@ I **Episoddetaljer** fyller du i **Titel** och, om du vill, en **Larmallvar** oc
 
 I **Jour och ägare** väljer du en **Jourpolicy** som ska köras när episoden skapas, och dess **Ägare**. Klicka sedan på **Skapa episod**.
 
-Varje team du är medlem i är ett klick bort under **Ägare**, och sammanfattningen nämner ägarreglerna som lägger till fler.
+Varje team du är medlem i är ett klick bort under **Ägare**, och sammanfattningen nämner ägarreglerna som lägger till fler. Ägarna du väljer, de som ägarreglerna lägger till och etiketterna från matchande etikettregler är på plats innan Slack och Microsoft Teams får veta om episoden, så att en aviseringsregel som frågar vem som äger en episod, eller vilka etiketter den har, också publicerar den.
 
 ### Lägg till larmen
 
@@ -152,15 +179,14 @@ En episod som du skapar har ingen grupperingsregel, så listan visar dess **Grup
 
 | Avsnitt i sidomenyn    | Sidor                                                                       |
 | ---------------------- | --------------------------------------------------------------------------- |
-| **Översikt** | **Översikt**, **Tillståndstidslinje** |
-| **Utredning** | **Beskrivning**, **Rotorsak**, **Åtgärdsanteckningar** |
-| **Team** | **Ägare** |
-| **Larm** | **Medlemslarm** |
-| **Anteckningar** | **Privata anteckningar** |
-| **Utvecklare** | **Terraform**, **API**, **CLI**, **AI-assistenter** |
+| **Översikt** | **Översikt**, **Tillståndstidslinje**, **Medlemslarm**, **Ägare** |
+| **Utredning** | **Beskrivning**, **Rotorsak**, **Åtgärd**, **Privata anteckningar** |
+| **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI**, **AI-assistenter** |
 | **Avancerad** | **Granskningsloggar**, **Ta bort episod** |
 
-**Utvecklare** och **Avancerad** börjar hopfällda. På **Översikt** nämner sidhuvudet episodens **Ägare**, team först, och den första rutan, **Skapad**, säger när episoden skapades — **Automatiskt**, när en grupperingsregel öppnade den. Kortet **Vad som hände** står överst på sidan — episodens beskrivning och dess **Rotorsak** — sedan **Alerts in this episode** och **Episodflöde**, bredvid kortet **Episoddetaljer**: dess nummer, tillstånd, allvarlighetsgrad, antal larm, grupperingsregel och jourpolicyer. Dess sidhuvud har **Bekräfta** och **Lös**, och **Flytta episoden till** i menyn **⋯**.
+**Utvecklare** och **Avancerad** börjar hopfällda. På **Översikt** nämner sidhuvudet episodens **Ägare**, team först, och den första rutan, **Skapad**, säger när episoden skapades — **Automatiskt**, när en grupperingsregel öppnade den. Kortet **Vad som hände** står överst på sidan — episodens beskrivning och dess **Rotorsak** — sedan **Larm i den här episoden** och **Episodflöde**, bredvid kortet **Episoddetaljer**: dess nummer, tillstånd, allvarlighetsgrad, antal larm, grupperingsregel och jourpolicyer. Dess sidhuvud har **Bekräfta** och **Lös**, och **Flytta episoden till** i menyn **⋯**.
+
+Sidan **Rotorsak** visar mätvärdena bakom episoden bredvid dess rotorsak: dem från dess första larm, det som skapades först, så som telemetrikortet på dess **Översikt** visar dem, kring när episoden började och med dess ögonblick markerade, så att du kan läsa dem över vilket intervall som helst kring den medan du skriver ner varför den inträffade. När det larmet inte har sparat någon ögonblicksbild av en mätvärdeskontroll (ett som skapats för hand på en mätvärdesmonitor, till exempel), visar sidan den monitorns mätvärden så som monitorn läser dem nu, och säger det.
 
 **Larm → Aktiva episoder** listar de episoder som inte är lösta ännu, och märket bredvid räknar dem.
 

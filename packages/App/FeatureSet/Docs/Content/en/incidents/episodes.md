@@ -25,7 +25,7 @@ Both take up to 100 selected incidents. The result says how many were added, how
 
 ## What adding does
 
-- **One entry on the episode's feed** names every incident added: the first 20 by number and title, then how many more. It is posted once to the episode's Slack or Microsoft Teams channel, not once per incident. A private incident is named by its number only.
+- **One entry on the episode's feed** names every incident added: the first 20 by number and title, then how many more. It is posted once to the episode's Slack or Microsoft Teams channel, not once per incident, and for an episode created with them it follows the episode's created message there. A private incident is named by its number only.
 - **Each incident's own feed** says which episode it was added to.
 - **The episode's severity** is raised to the most severe incident added to an existing episode, and never lowered. A new episode starts at the severity you pick.
 - **A resolved episode stays resolved.** Adding to it does not reopen it, and adding never changes the state of an incident.
@@ -51,7 +51,7 @@ Turning it on takes no incident out of an episode: an incident that is in severa
 
 ## Who can add
 
-Adding needs permission to add incidents to an episode, which the Project Owner, Project Admin, Project Member, Incident Admin and Incident Member roles have, as does a custom role with Create Incident Episode Member. You can only add incidents you can see: a private incident can be added only by its owners and by the project's owners and admins. Add to New Episode also needs permission to create an episode. When you cannot use an action, it is locked, and its tooltip names the permission that is missing.
+Adding needs permission to add incidents to an episode, which the Project Owner, Project Admin, Project Member, Incident Admin and Incident Member roles have, as does a custom role with Create Incident Episode Member. You can only add incidents you can see: a private incident can be added only by its owners and by Project Owners and Project Admins. Add to New Episode also needs permission to create an episode. When you cannot use an action, it is locked, and its tooltip names the permission that is missing.
 
 ## With the API
 
@@ -85,3 +85,11 @@ The answer names each incident sent, once: added, already in the episode, or not
 In a project that allows an incident in only one episode, an incident that is in another episode comes back in `notAdded`, with `Already in another episode. An incident can be in only one episode in this project.` as its reason.
 
 For alerts, send `alertEpisodeId` and `alertIds` to `/api/alert-episode-member/add-alerts`. To create an episode with incidents in it, send their ids with the episode's create request, `POST /api/incident-episode`, as `{ "data": { "title": "Checkout outage" }, "miscDataProps": { "incidentIdsToAdd": ["<incident id>"] } }`; for an alert episode, `POST /api/alert-episode` with `alertIdsToAdd`. If any of them cannot be added, no episode is created.
+
+## Who leads an incident episode
+
+An incident episode's **Overview** names its **Incident Commander** in the header, whoever holds your project's primary role in the episode's **Episode Roles**, beside its **Owners**. While nobody holds that role and the episode is open, **Assign** opens a list of your project's people right under it. While the episode is open, the commander's name hands the role on: point at it and **Click to reassign** shows under it, then click it, or press Enter on it, and whoever you pick takes the role over in one step, on the episode and on every incident in it. Handing a role on needs permission to change the episode's roles: the **Project Owner**, **Project Admin**, **Project Member**, **Incident Admin** and **Incident Member** roles, or **Edit Incident Episode Role Member** in a custom role, when their permission reaches this episode. To anyone else, and on a resolved episode, the name is plain text. Alert episodes have no roles.
+
+## Writing down the root cause
+
+An episode's **Root Cause** page is where you write down why it happened, once for every incident in it. Beside the root cause it charts the metrics behind the episode: those of its first incident, the earliest declared, as the telemetry card on the episode's **Overview** charts them, around when the episode started and with the episode's own moments marked. Pick another time range, drag across a chart to zoom in, or change and add metrics right there; the page's address keeps what you changed, so a link to it opens the same charts. When that incident kept no snapshot of a metric check (one declared by hand on a metrics monitor, say), the page charts that monitor's metrics as the monitor reads them now, and says so. An episode whose first incident has no metrics behind it shows the root cause alone.

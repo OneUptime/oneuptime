@@ -6,9 +6,13 @@ import {
   DASHBOARD_COMPONENT_EXAMPLE,
   DASHBOARD_VIEW_CONFIG_EXAMPLE,
 } from "../Utils/DashboardDataTypeExamples";
-import { buildRenderContext } from "../Utils/RenderContext";
+import {
+  ReferencePageRenderContext,
+  buildPageRenderContext,
+} from "../Utils/RenderContext";
 import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
 import Dictionary from "Common/Types/Dictionary";
+import RollingTimeUtil from "Common/Types/RollingTime/RollingTimeUtil";
 
 const Resources: Array<ModelDocumentation> = ResourceUtil.getResources();
 const DataTypes: Array<DataTypeDocumentation> = DataTypeUtil.getDataTypes();
@@ -433,7 +437,14 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "string",
         required: false,
         description:
-          "The HTTP request body. Used for API monitors with POST, PUT, or PATCH methods. Typically a JSON string.",
+          'The HTTP request body, as text. Used for API monitors with POST, PUT, or PATCH methods. Any JSON value - an object, an array or a single value - or, when requestBodyFormat is "text", any text.',
+      },
+      {
+        name: "requestBodyFormat",
+        type: 'string ("json" | "text")',
+        required: false,
+        description:
+          'How an API monitor sends requestBody. "json", the default when left out, sends any JSON value as written. "text" sends the body exactly as written and never reads it as JSON - XML, plain text or form fields such as a=1&b=2 - under the Content-Type in requestHeaders, or text/plain.',
       },
       {
         name: "doNotFollowRedirects",
@@ -518,7 +529,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "MonitorStepExceptionMonitor",
         required: false,
         description:
-          "Configuration for exception-based monitoring. Required for Exceptions monitor type. Defines exception class, message filters, service IDs, deployment environments (environments: an array of exact environment names, empty for all), and the time window to evaluate.",
+          "Configuration for exception-based monitoring. Required for Exceptions monitor type. Defines exception class, message filters, service IDs, deployment environments (environments: an array of exact environment names, empty for all), the exception types to leave out (excludedExceptionTypes: an array of exact type names, empty for none), whether to count only unhandled exceptions (unhandledOnly: true or false, false by default), and the time window to evaluate.",
       },
       {
         name: "snmpMonitor",
@@ -958,14 +969,14 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "EventInterval (enum)",
         required: true,
         description:
-          "The unit of the interval. Possible values: Hour, Day, Week, Month, Year.",
+          'The unit of the interval. Possible values: Hour, Day, Week, Month, Year. An on-call schedule layer\'s rotation spelled any other way ("Weekly", "week") is refused with a 400.',
       },
       {
         name: "intervalCount",
         type: "PositiveNumber",
         required: true,
         description:
-          "How many units between each recurrence. For example, intervalCount=2 with intervalType=Day means every 2 days.",
+          "How many units between each recurrence: a whole number, 1 or more. For example, intervalCount=2 with intervalType=Day means every 2 days. Left out of a layer's rotation, it is 1; a layer's rotation with a count under another key (\"interval\") is refused.",
       },
     ],
     values: [],
@@ -984,7 +995,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
   "restriction-times": {
     title: "RestrictionTimes",
     description:
-      "Object describing on-call duty time restrictions (daily or weekly windows).",
+      "When an on-call schedule layer is on call (its active hours), or when an on-call rule waits for working hours: around the clock, a window every day, or windows of the week, read in the schedule's (or the rule's) time zone. A write that would leave a layer on call at no time without saying so is refused with a 400 that names the key: a restriction type that is missing, is not None, Daily or Weekly, or is named differently under restrictionType and restictionType; a Daily restriction without a window, or with times that are a time of day alone (\"09:00\"); a Weekly one without its list of windows; and a window that opens and closes at the same time. A layer's write is also refused for a weekly window whose startTime or endTime falls on another day than its startDay or endDay names. So is a write of an on-call rule's working hours or a monitor criteria's active hours, read in the rule's or the criteria's time zone.",
     isEnum: false,
     properties: [
       {
@@ -992,21 +1003,21 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "RestrictionType (enum)",
         required: true,
         description:
-          "The type of restriction. Possible values: None, Daily, Weekly. 'None' means the policy is always active.",
+          'The type of restriction: None (on call around the clock), Daily or Weekly. It can also be written under restictionType, its older spelling without the second "r", which every OneUptime version reads; responses carry the type under both. restictionType in responses is deprecated: they carry it until the first major version released on or after 1 June 2027, and writes always read it. An update that sends both with different values takes the one that differs from the layer\'s current type, as a client that read the layer and changed one of them meant.',
       },
       {
         name: "dayRestrictionTimes",
         type: "StartAndEndTime | null",
         required: false,
         description:
-          "For Daily restriction type. An object with startTime (HH:MM) and endTime (HH:MM) defining the active window each day.",
+          'For Daily: the window the layer is on call each day, { startTime, endTime }, each a DateTime such as { "_type": "DateTime", "value": "2026-01-05T17:00:00+01:00" }. Only the time of day counts, read in the schedule\'s time zone; an endTime earlier in the day than startTime ends the next morning (17:00 to 07:00).',
       },
       {
         name: "weeklyRestrictionTimes",
         type: "Array<WeeklyRestriction>",
         required: false,
         description:
-          "For Weekly restriction type. An array of objects each specifying a startDay, startTime, endDay, and endTime.",
+          "For Weekly: the windows of the week the layer is on call, each { startDay, startTime, endDay, endTime }. A window is on call on the days it names: startTime and endTime are DateTimes read in the schedule's time zone, and each must fall on the day startDay or endDay names there, or the write is refused with a 400 that names the window and gives a time on the named day to send instead. A day left out is the day its time falls on, and a window sent back as the layer holds it is not judged again. An on-call rule's working hours are held to their days the same way in workingHoursTimezone, and a monitor criteria's active hours in activeHoursTimezone; a window the rule, the monitor or its template holds already is not judged again, as stored or moved to a new zone with the hours kept on its clock. A window is continuous from its start to its end; an empty list restricts nothing.",
       },
     ],
     values: [],
@@ -1015,8 +1026,14 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         _type: "RestrictionTimes",
         value: {
           restrictionType: "Daily",
-          dayRestrictionTimes: { startTime: "09:00", endTime: "17:00" },
-          weeklyRestrictionTimes: null,
+          dayRestrictionTimes: {
+            startTime: {
+              _type: "DateTime",
+              value: "2026-01-05T17:00:00+01:00",
+            },
+            endTime: { _type: "DateTime", value: "2026-01-05T07:00:00+01:00" },
+          },
+          weeklyRestrictionTimes: [],
         },
       },
       null,
@@ -1315,6 +1332,40 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
           { label: "CriteriaAlert", path: "criteria-alert" },
           { label: ">", path: "" },
         ],
+      },
+      {
+        name: "recoveryFilters",
+        type: "Array<CriteriaFilter>",
+        required: false,
+        description:
+          "When this criteria recovers, if not as soon as its filters stop matching: CriteriaFilter objects like those in filters, such as Response Time (in ms) Less Than 300 with evaluateOverTime over 10 minutes. Once the criteria has acted - the monitor has its status, or an incident or alert it opened is still open - it keeps acting on every check until these filters match, then its records resolve as usual. On a monitor that judges each series on its own (a Group By, or a '*' disk or interface), each series recovers on its own. Leave it out to recover as soon as the filters stop matching.",
+        typeLinks: [
+          { label: "Array<", path: "" },
+          { label: "CriteriaFilter", path: "criteria-filter" },
+          { label: ">", path: "" },
+        ],
+      },
+      {
+        name: "recoveryFilterCondition",
+        type: "FilterCondition (enum)",
+        required: false,
+        description:
+          "How to combine recoveryFilters: 'All' (the default) or 'Any'. See FilterCondition.",
+        typeLinks: [{ label: "FilterCondition", path: "filter-condition" }],
+      },
+      {
+        name: "activeHours",
+        type: "RestrictionTimes (object)",
+        required: false,
+        description:
+          "The days of the week and the times of day this criteria is judged in, as an on-call rule's working hours are kept: { _type: 'RestrictionTimes', value: { restrictionType: 'Weekly', weeklyRestrictionTimes: [{ startDay, endDay, startTime, endTime }] } }, read on the clock of activeHoursTimezone. A window is on the days it names: its startTime and endTime must fall on its startDay and endDay in activeHoursTimezone, or the write is refused with a 400 that names the criteria and the window and gives a time on the named day to send; a day left out is filled in from its time. Outside them the criteria is skipped as a disabled criteria is, so what it opened resolves. Leave it out to judge it on every check. The type can also be written under restictionType, its older spelling, and a monitor read back carries it under both.",
+      },
+      {
+        name: "activeHoursTimezone",
+        type: "string",
+        required: false,
+        description:
+          "The IANA time zone activeHours are read in, such as 'Europe/Oslo'. Required with activeHours: a project has no time zone of its own.",
       },
     ],
     values: [],
@@ -1786,7 +1837,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
   "in-between": {
     title: "InBetween",
     description:
-      "A query filter that matches objects where a field value is between two specified values (inclusive).",
+      "A query filter that matches objects where a field value is between two specified values, both included unless includesEnd is false.",
     isEnum: false,
     properties: [
       {
@@ -1799,7 +1850,15 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         name: "endValue",
         type: "string | number | Date",
         required: true,
-        description: "The upper bound of the range (inclusive).",
+        description:
+          "The upper bound of the range: included, unless includesEnd is false.",
+      },
+      {
+        name: "includesEnd",
+        type: "boolean",
+        required: false,
+        description:
+          "Whether a value equal to endValue matches. Left out, or true, it does. False matches from startValue up to, but not including, endValue, as a telemetry monitor's check reads its window.",
       },
     ],
     values: [],
@@ -2082,7 +2141,7 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         type: "object",
         required: false,
         description:
-          "Configuration for time-based evaluation. Contains 'timeValueInMinutes' (number of minutes to evaluate), 'evaluateOverTimeType' (aggregation: 'Average', 'Sum', 'Maximum Value', 'Minimum Value', 'All Values', 'Any Value'), and 'onNoDataPolicy' ('Ignore' (default), 'Treat As Zero' or 'Trigger') which decides what happens while the window does not hold enough data to judge the filter. Note that 'All Values' only matches once the window is actually covered by data, so a monitor that has just been created waits for the window to fill instead of matching on its first check; give it a window longer than the monitoring interval, since a window no longer than the interval holds a single check. The true/false checks ('Is Online', 'DNS Is Online', 'SNMP Device Is Online', 'External Status Page Is Online', 'Database Is Online', 'NTP Is Online', 'NTP Is Synchronized') only support 'All Values' and 'Any Value'; any other aggregation on them is evaluated as 'All Values'. So do the checks nothing records as a series, which are judged from a record of whether the filter matched on each check: 'Response Body', 'Response Header', 'Response Header Value', 'JavaScript Expression' and 'Is Request Timeout' on Website and API monitors, and 'Is Request Timeout' on Ping, IP and Port monitors. With 'All Values' such a filter matches only once it has matched on every check of the window, which keeps a restarting application's placeholder page from firing it; with 'Any Value', once it matched on any check of the window.",
+          "Configuration for time-based evaluation. Contains 'timeValueInMinutes' (number of minutes to evaluate: up to 1440 in the Dashboard, and up to 10080, a week, for the counts and 'Previous Check'), 'evaluateOverTimeType' (aggregation: 'Average', 'Sum', 'Maximum Value', 'Minimum Value', 'Percentile', 'All Values', 'Any Value', 'Count', 'Percentage', 'Status Changes' or 'Previous Check'), 'percentile' (for 'Percentile': above 0 and below 100, 95 when unset), 'countFilterType' and 'countValue' (for 'Count', 'Percentage' and 'Status Changes': how the number of the window's checks that met the filter's condition - their share in %, or the times they changed between met and not met - is compared, such as 'Greater Than' 30; 'Greater Than' 0 when unset; counted per probe), 'changeType' and 'changeValue' (for 'Previous Check' on a measured value: how far this check's value must be from the previous check's, in the direction of the filter's own comparison - above it for 'Greater Than' and 'Greater Than Or Equal To', below it for 'Less Than' and 'Less Than Or Equal To' - as an 'Amount' in the check's own unit or a 'Percentage' of the previous value, such as 'Percentage' 50 for 'more than 50% above the previous check'; an 'Amount' of 0 when unset; 'Equal To' and 'Not Equal To' compare with the previous value itself, and the filter's own 'value' is not read), and 'onNoDataPolicy' ('Ignore' (default), 'Treat As Zero' or 'Trigger') which decides what happens while the window does not hold enough data to judge the filter. 'Previous Check' compares each check with the previous check of the same probe, at most 'timeValueInMinutes' old: a measured value against a threshold made from the previous value, and a true/false check or a check judged from its match history by whether it started to meet the filter's condition on this check (the previous check did not); with no previous check in the window - the first check, or one after a gap longer than the window - 'onNoDataPolicy' decides, and 'Treat As Zero' compares with a previous value of 0. Note that 'All Values' only matches once the window is actually covered by data, so a monitor that has just been created waits for the window to fill instead of matching on its first check; give it a window longer than the monitoring interval, since a window no longer than the interval holds a single check. The true/false checks ('Is Online', 'DNS Is Online', 'SNMP Device Is Online', 'External Status Page Is Online', 'Database Is Online', 'NTP Is Online', 'NTP Is Synchronized') take 'All Values', 'Any Value', the counts and 'Previous Check'; any other aggregation on them is evaluated as 'All Values'. So do the checks nothing records as a series, which are judged from a record of whether the filter matched on each check: 'Response Body', 'Response Header', 'Response Header Value', 'JavaScript Expression' and 'Is Request Timeout' on Website and API monitors, and 'Is Request Timeout' on Ping, IP and Port monitors. With 'All Values' such a filter matches only once it has matched on every check of the window, which keeps a restarting application's placeholder page from firing it; with 'Any Value', once it matched on any check of the window.",
       },
       {
         name: "serverMonitorOptions",
@@ -2586,6 +2645,11 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         value: "Is Not A Valid Certificate",
         description:
           "Whether the SSL certificate is invalid. Use with 'True' or 'False'. Applies to: SSL Certificate monitors.",
+      },
+      {
+        value: "Is Revoked Certificate",
+        description:
+          "Whether the certificate's issuer has revoked the SSL certificate, as an OCSP response or a CRL the issuer signed says. Use with 'True' or 'False'. A certificate whose revocation could not be checked counts as not revoked. A revoked certificate is also not valid, so 'Is Not A Valid Certificate' catches it too. Applies to: SSL Certificate monitors.",
       },
       {
         value: "Result Value",
@@ -3119,6 +3183,20 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         description:
           "The time window in seconds. Only spans from the last X seconds are evaluated. For example, 600 means the last 10 minutes.",
       },
+      {
+        name: "minimumDurationInMs",
+        type: "number",
+        required: false,
+        description:
+          "Only spans that took at least this many milliseconds are included, which is how a Trace monitor alerts on slow operations: for example 5000 with spanName 'AppStart' counts the app starts of five seconds or more. Leave it out to include spans of any duration.",
+      },
+      {
+        name: "groupByAttributes",
+        type: "Array<string>",
+        required: false,
+        description:
+          "Span attribute keys to count by: one count, and one alert or incident, per combination of their values, such as ['resource.app.installation.id'] for one per install of a mobile app. When a criteria can match 0 spans, a group that sent spans in the week before the window and none in it is counted as 0. Leave it out to count every matching span together.",
+      },
     ],
     values: [],
     jsonExample: JSON.stringify(
@@ -3155,15 +3233,24 @@ const dataTypeDetails: Dictionary<DataTypePageData> = {
         name: "metricViewConfig",
         type: "object",
         required: true,
+        /*
+         * How a formula reads a query with no data point in a bucket is
+         * the worker's (MetricZeroFill, issue #6761): what an API caller's
+         * monitor alerts on.
+         */
         description:
-          "The metric query configuration. Contains 'queryConfigs' (array of metric queries with name, query, and formula) and 'formulaConfigs' (array of formulas that combine queries).",
+          "The metric query configuration. Contains 'queryConfigs' (array of metric queries with name, query, and formula) and 'formulaConfigs' (array of formulas that combine queries, bucket by bucket). A formula reads a query that counts what happened - the Sum or Count of a counter or a histogram, as the metric's type says - as 0 in a bucket it has no data point in, once the bucket has been over for a minute, so a failure share is 0% where nothing failed. Any other query with no data point in a bucket - a gauge, an average, a percentile - leaves the bucket out of the formula.",
       },
       {
         name: "rollingTime",
         type: "string",
         required: true,
-        description:
-          "The time window for metric evaluation. Possible values: 'Past 1 Minute', 'Past 5 Minutes', 'Past 10 Minutes', 'Past 15 Minutes', 'Past 30 Minutes', 'Past 1 Hour', 'Past 3 Hours', 'Past 6 Hours', 'Past 12 Hours', 'Past 1 Day'.",
+        /*
+         * Every value, from the enum: a list written out by hand missed
+         * five of them, and a caller who wrote a window its own way
+         * ("15 minutes") had it stored as no window at all.
+         */
+        description: `How far back each check looks. One of ${RollingTimeUtil.getValuesText()}. A length written another way that is exactly as long as one of them - "15 minutes", "1h", "PT15M" - is stored as that one; any other value is refused.`,
       },
     ],
     values: [],
@@ -3396,7 +3483,7 @@ export default class ServiceHandler {
     req: ExpressRequest,
     res: ExpressResponse,
   ): Promise<void> {
-    const ctx: ReturnType<typeof buildRenderContext> = buildRenderContext(req);
+    const ctx: ReferencePageRenderContext = await buildPageRenderContext(req);
     const page: string | undefined = req.params["page"];
 
     if (!page) {

@@ -120,17 +120,24 @@ jest.mock("../../../UI/Utils/Navigation", () => {
 
 /*
  * The translations the page is drawn with: none by default, so every string
- * reads as its English key; a test may hand it a real locale file.
+ * reads as its English key; a test may hand it a real locale file, and the
+ * language it is (its plurals, its list separator). Every text the page
+ * looks up is kept, so a test can say each one is a key (#11523).
  */
 let mockTranslations: Record<string, string> = {};
+let mockLanguage: string = "en";
+const mockLookups: Array<string> = [];
 
 jest.mock("react-i18next", () => {
   return {
     useTranslation: () => {
       return {
         t: (key: string, options?: { defaultValue?: string }): string => {
+          mockLookups.push(key);
+
           return mockTranslations[key] ?? options?.defaultValue ?? key;
         },
+        i18n: { language: mockLanguage, resolvedLanguage: mockLanguage },
       };
     },
   };
@@ -168,6 +175,7 @@ import RouteMap, {
   RouteUtil,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -770,7 +778,7 @@ describe("setup checklist page - acting on a step", () => {
     expect(
       screen.getByTestId("setup-checklist-detail-channels-enabled"),
     ).toHaveTextContent(
-      "A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Settings",
+      "A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels",
     );
   });
 
@@ -1491,7 +1499,7 @@ describe("setup checklist page - blocked steps are reconciled with the bar", () 
     await settle();
 
     expect(screen.getByTestId("setup-checklist-blocked-note").textContent).toBe(
-      "1 more step needs a project owner, a Billing Admin or someone with Manage Billing, so it is not counted here.",
+      "1 more step needs a Project Owner, a Billing Admin or someone with Manage Billing, so it is not counted here.",
     );
   });
 
@@ -1509,7 +1517,7 @@ describe("setup checklist page - who can turn a channel on", () => {
   /*
    * Only a project owner, a Billing Admin or someone with Manage Billing
    * may switch a project's SMS, call, WhatsApp or Telegram channel on - the step used to
-   * say "Ask a project admin", who may not. So someone who may is sent
+   * say "Ask a Project Admin", who may not. So someone who may is sent
    * straight to the switches, and everyone else is told exactly who can.
    */
   const ONLY_SMS_VERIFIED: JSONObject = readinessJson({
@@ -1545,12 +1553,12 @@ describe("setup checklist page - who can turn a channel on", () => {
   };
 
   test.each([
-    ["a project owner", [Permission.ProjectOwner], false],
+    ["a Project Owner", [Permission.ProjectOwner], false],
     ["someone with Manage Billing", [Permission.ManageProjectBilling], false],
     ["a Billing Admin", [Permission.BillingAdmin], false],
     ["a master admin", [], true],
   ] as Array<[string, Array<Permission>, boolean]>)(
-    "%s gets the step as their own, opening Project Settings → Notifications → Notification Settings",
+    "%s gets the step as their own, opening Project Settings → Notifications → Notification Channels",
     async (
       _who: string,
       permissions: Array<Permission>,
@@ -1569,13 +1577,13 @@ describe("setup checklist page - who can turn a channel on", () => {
       expect(step).toHaveAttribute("data-status", "Incomplete");
       expect(step).toHaveAttribute("role", "button");
       expect(step).toHaveTextContent(
-        "Go to Project Settings → Notifications → Notification Settings →",
+        "Go to Project Settings → Notifications → Notification Channels →",
       );
       expect(
         screen.getByTestId("setup-checklist-detail-channels-enabled")
           .textContent,
       ).toBe(
-        "Every method you have verified is on a channel this project has switched off. Turn it on in Project Settings → Notifications → Notification Settings, or add an email or push device instead.",
+        "Every method you have verified is on a channel this project has switched off. Turn it on in Project Settings → Notifications → Notification Channels, or add an email or push device instead.",
       );
 
       // Nothing is somebody else's to do, so nothing is said about it.
@@ -1597,7 +1605,7 @@ describe("setup checklist page - who can turn a channel on", () => {
   );
 
   test.each([
-    ["a project admin", [Permission.ProjectAdmin]],
+    ["a Project Admin", [Permission.ProjectAdmin]],
     ["someone who may edit the project", [Permission.EditProject]],
     ["a project member", [Permission.ProjectMember]],
   ] as Array<[string, Array<Permission>]>)(
@@ -1621,14 +1629,14 @@ describe("setup checklist page - who can turn a channel on", () => {
           .textContent || "";
 
       expect(detail).toBe(
-        "Every method you have verified is on a channel this project has switched off. A project owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Settings, or you can add an email or push device instead.",
+        "Every method you have verified is on a channel this project has switched off. A Project Owner, a Billing Admin or someone with Manage Billing can turn it on in Project Settings → Notifications → Notification Channels, or you can add an email or push device instead.",
       );
-      expect(detail.toLowerCase()).not.toContain("project admin");
+      expect(detail.toLowerCase()).not.toContain("Project Admin");
       expect(within(step).getByText("Needs someone else")).toBeInTheDocument();
       expect(
         screen.getByTestId("setup-checklist-blocked-note").textContent,
       ).toBe(
-        "1 more step needs a project owner, a Billing Admin or someone with Manage Billing, so it is not counted here.",
+        "1 more step needs a Project Owner, a Billing Admin or someone with Manage Billing, so it is not counted here.",
       );
 
       fireEvent.click(step);
@@ -1689,7 +1697,7 @@ describe("setup checklist page - who can turn a channel on", () => {
 
     expect(step).toHaveAttribute("data-status", "Incomplete");
     expect(step).toHaveTextContent(
-      "Go to Project Settings → Notifications → Notification Settings →",
+      "Go to Project Settings → Notifications → Notification Channels →",
     );
     expect(screen.queryByText("Needs someone else")).not.toBeInTheDocument();
   });
@@ -1867,4 +1875,274 @@ describe("setup checklist page - what it never does", () => {
     );
     expect(screen.getByText("Nothing can reach you yet")).toBeInTheDocument();
   });
+});
+
+describe("setup checklist page - what is left to do, in the reader's language", () => {
+  /*
+   * #11523: the tile drew each step's detail by looking it up, and the
+   * details that name a count, a severity or a channel were English
+   * sentences glued from their values, which no locale has a key for - nor
+   * had the fixed ones. So every language read them in English. Each is a
+   * sentence of the locales now, drawn whole in the reader's language, its
+   * values in their words too: a column of Notification Settings as that
+   * page draws it, a severity OneUptime named in their language.
+   */
+  const ISOLATES: RegExp = /[⁦-⁩]/g;
+
+  // What no detail may say in another language: the English's own words.
+  const ENGLISH_PHRASES: ReadonlyArray<string> = [
+    "still waiting to be verified",
+    "has no rule",
+    "have no rule",
+    "This project has no",
+    "You switched on",
+    "No channel is switched on",
+    "You have no",
+    "is not linked yet",
+  ];
+
+  // Forms of a language's other plural categories, looked up and not kept.
+  const OTHER_PLURAL_FORM: RegExp = /_(?:zero|two|few|many)$/;
+
+  type ShowEveryDetailFunction = (unverified: number) => void;
+
+  /*
+   * Unverified methods, a severity of the project's own with no rule (Sev2),
+   * OneUptime's two default alert severities with none (High, Low), no
+   * episode severities at all, SMS and Call switched on with nothing behind
+   * them, no channel for the roster's notification, inbound calls with no
+   * number of the reader's, and Slack with their account not linked.
+   */
+  const showEveryDetail: ShowEveryDetailFunction = (
+    unverified: number,
+  ): void => {
+    const methods: JSONArray = [
+      {
+        methodId: "m-email",
+        methodType: "Email",
+        maskedIdentifier: "a•••@•••.com",
+        isVerified: true,
+      },
+    ];
+
+    for (let index: number = 0; index < unverified; index++) {
+      methods.push({
+        methodId: `m-sms-${index}`,
+        methodType: "SMS",
+        maskedIdentifier: "+44 ••• ••• 0123",
+        isVerified: false,
+      });
+    }
+
+    respondWithProject({ enableAllChannels: true });
+    respondWithReadiness(
+      readinessJson({
+        status: "PartiallyReady",
+        methods: methods,
+        coverage: [
+          {
+            ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+            severityId: SEVERITY_ONE,
+            severityName: "Sev1",
+            hasRule: true,
+            isOptOut: false,
+          },
+          {
+            ruleType: NotificationRuleType.ON_CALL_EXECUTED_INCIDENT,
+            severityId: SEVERITY_TWO,
+            severityName: "Sev2",
+            hasRule: false,
+            isOptOut: false,
+          },
+          {
+            ruleType: NotificationRuleType.ON_CALL_EXECUTED_ALERT,
+            severityId: ALERT_SEVERITY,
+            severityName: "High",
+            hasRule: false,
+            isOptOut: false,
+          },
+          {
+            ruleType: NotificationRuleType.ON_CALL_EXECUTED_ALERT,
+            severityId: SEVERITY_ONE,
+            severityName: "Low",
+            hasRule: false,
+            isOptOut: false,
+          },
+        ],
+        reachedVia: ["Schedule"],
+      }),
+    );
+
+    probes.notificationSettings = [
+      makeSetting({
+        eventType:
+          NotificationSettingEventType.SEND_INCIDENT_CREATED_OWNER_NOTIFICATION,
+        alertBySMS: true,
+        alertByCall: true,
+      }),
+    ];
+    probes.incomingCallPolicyCount = 1;
+    probes.incomingCallNumberCount = 0;
+    probes.slackProjectCount = 1;
+    probes.slackUserCount = 0;
+  };
+
+  type InLanguageFunction = (language: string) => Record<string, string>;
+
+  const inLanguage: InLanguageFunction = (
+    language: string,
+  ): Record<string, string> => {
+    const words: Record<string, string> = readDashboardLocale(language);
+
+    mockTranslations = language === "en" ? {} : words;
+    mockLanguage = language;
+
+    return words;
+  };
+
+  type DetailTextFunction = (key: string) => string;
+
+  const detailText: DetailTextFunction = (key: string): string => {
+    return (
+      screen.getByTestId(`setup-checklist-detail-${key}`).textContent || ""
+    ).replace(ISOLATES, "");
+  };
+
+  afterEach((): void => {
+    mockTranslations = {};
+    mockLanguage = "en";
+    mockLookups.length = 0;
+  });
+
+  test.each(["de", "zh-CN", "ru", "ar"])(
+    "in %s: every detail the page draws reads the language, with no English left in it",
+    async (language: string): Promise<void> => {
+      const words: Record<string, string> = inLanguage(language);
+
+      showEveryDetail(2);
+      renderChecklist();
+      await settle();
+
+      const details: Array<HTMLElement> = screen.getAllByTestId(
+        /^setup-checklist-detail-/,
+      );
+
+      // Methods, the rule types, the roster, the switches, inbound calls, Slack.
+      expect(details.length).toBeGreaterThanOrEqual(9);
+
+      for (const detail of details) {
+        const text: string = (detail.textContent || "").replace(ISOLATES, "");
+
+        for (const phrase of ENGLISH_PHRASES) {
+          expect({
+            language,
+            text,
+            phrase,
+            says: text.includes(phrase),
+          }).toEqual({ language, text, phrase, says: false });
+        }
+      }
+
+      // The two columns as Notification Settings draws them, never "Call".
+      expect(detailText("deliverable-settings")).toContain(
+        words["Call (phone call)"]!,
+      );
+      // OneUptime's own severities in the language; the project's as written.
+      expect(detailText("alert-rules")).toContain(words["High"]!);
+      expect(detailText("alert-rules")).toContain(words["Low"]!);
+      expect(detailText("incident-rules")).toContain("Sev2");
+      expect(detailText("alert-episode-rules")).toBe(
+        words["This project has no alert episode severities yet."],
+      );
+    },
+  );
+
+  test("in German: each sentence whole, in its form for the count", async (): Promise<void> => {
+    inLanguage("de");
+    showEveryDetail(2);
+    renderChecklist();
+    await settle();
+
+    expect(detailText("verify-methods")).toBe(
+      "2 Methoden warten noch auf die Verifizierung.",
+    );
+    expect(detailText("incident-rules")).toBe("Sev2 hat keine Regel.");
+    expect(detailText("alert-rules")).toBe(
+      "Hoch und Niedrig haben keine Regel.",
+    );
+    expect(detailText("deliverable-settings")).toBe(
+      "Sie haben SMS und Anruf eingeschaltet, haben dort aber keine verifizierte Methode, daher werden diese Benachrichtigungen nicht gesendet.",
+    );
+
+    cleanup();
+    showEveryDetail(1);
+    renderChecklist();
+    await settle();
+
+    expect(detailText("verify-methods")).toBe(
+      "1 Methode wartet noch auf die Verifizierung.",
+    );
+  });
+
+  test.each([
+    [1, "1 метод ещё ожидает подтверждения."],
+    [2, "Методов, ожидающих подтверждения: 2."],
+    [5, "Методов, ожидающих подтверждения: 5."],
+    [21, "21 метод ещё ожидает подтверждения."],
+  ])(
+    "in Russian, %i unverified: %s",
+    async (count: number, expected: string): Promise<void> => {
+      inLanguage("ru");
+      showEveryDetail(count);
+      renderChecklist();
+      await settle();
+
+      expect(detailText("verify-methods")).toBe(expected);
+    },
+  );
+
+  test("in English: word for word as before", async (): Promise<void> => {
+    showEveryDetail(2);
+    renderChecklist();
+    await settle();
+
+    expect(detailText("verify-methods")).toBe(
+      "2 methods are still waiting to be verified.",
+    );
+    expect(detailText("alert-rules")).toBe("High and Low have no rule.");
+    expect(detailText("deliverable-settings")).toBe(
+      "You switched on SMS and Call, but have no verified method there, so those updates are not sent.",
+    );
+  });
+
+  /*
+   * The guard: a sentence glued in code before it is looked up is no key,
+   * and reads English in every language. Every text this page hands its
+   * translator is a key of the English locale (or a plural category's form
+   * a language has none of).
+   */
+  test.each(["en", "de"])(
+    "in %s: every text the page looks up is a key of the English locale",
+    async (language: string): Promise<void> => {
+      const english: Record<string, string> = readDashboardLocale("en");
+
+      inLanguage(language);
+      mockLookups.length = 0;
+      showEveryDetail(2);
+      renderChecklist();
+      await settle();
+
+      const looked: Array<string> = Array.from(new Set(mockLookups));
+      const noKeys: Array<string> = looked.filter((text: string): boolean => {
+        return (
+          !Object.prototype.hasOwnProperty.call(english, text) &&
+          !OTHER_PLURAL_FORM.test(text) &&
+          !text.endsWith("_sameAsEnglish")
+        );
+      });
+
+      expect(looked.length).toBeGreaterThan(20);
+      expect(noKeys).toEqual([]);
+    },
+  );
 });

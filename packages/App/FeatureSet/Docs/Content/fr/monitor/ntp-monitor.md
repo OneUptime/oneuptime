@@ -33,7 +33,7 @@ Un serveur qui répond n'est pas interrogé à nouveau, même s'il répond sans 
 
 ## Avant de commencer
 
-- **Un rôle autorisé à créer des moniteurs** : Project Owner, Project Admin, Project Member, Monitor Admin ou Monitor Member, ou un rôle personnalisé disposant de l'autorisation Create Monitor.
+- **Un rôle autorisé à créer des moniteurs** : Propriétaire du projet, Administrateur du projet, Membre du projet, Administrateur des moniteurs ou Membre des moniteurs, ou un rôle personnalisé disposant de l'autorisation Create Monitor.
 - **Une sonde qui joint le port UDP 123 du serveur.** N'importe quelle sonde peut vérifier un serveur de temps public. Pour un serveur sur un réseau privé, utilisez une [sonde personnalisée](/docs/probe/custom-probe) dans ce réseau. Un pare-feu devant le serveur doit laisser passer l'UDP, pas seulement le TCP, depuis les [adresses IP des sondes de OneUptime Cloud](/docs/configuration/ip-addresses) ou depuis votre sonde personnalisée.
 
 ## Créer un moniteur NTP
@@ -43,21 +43,21 @@ Un serveur qui répond n'est pas interrogé à nouveau, même s'il répond sans 
 
 Allez dans **Moniteurs** et cliquez sur **Créer un moniteur**. Sous **Type de moniteur**, tapez `ntp` dans la zone de recherche et choisissez **NTP**. Le type figure aussi sous **Plus de types de moniteurs**, dans le groupe Réseau.
 
-### Le nommer
-
-Saisissez un **Nom**, par exemple `Serveur de temps GPS`, puis cliquez sur **Suivant**.
-
 ### Saisir le serveur
 
-Dans **Serveur NTP**, saisissez le nom d'hôte ou l'adresse IP du serveur, par exemple `time.example.com` ou `192.168.1.10`. La requête part vers le port 123. Pour utiliser un autre port, ouvrez **Plus de champs** et renseignez **Port**.
+Dans **Serveur NTP**, saisissez le nom d'hôte ou l'adresse IP du serveur, par exemple `time.example.com` ou `192.168.1.10`. La requête part vers le port 123.
+
+### Le nommer
+
+Le **Nom** se remplit à partir de ce que vous avez saisi, par exemple `time.example.com`. Gardez-le ou saisissez le vôtre, comme `Serveur de temps GPS`, puis cliquez sur **Suivant**.
 
 ### Le tester
 
-Cliquez sur **Tester le moniteur**, choisissez une sonde sous **Sélectionner la sonde** et cliquez sur **Exécuter le test**. **Résultat du test du moniteur** indique si le serveur a répondu, s'il est synchronisé, sa strate et l'écart de son horloge.
+Pour utiliser un autre port, ouvrez **Plus de champs** sous **Cible du moniteur** et renseignez **Port**. Cliquez sur **Tester le moniteur** : le test démarre sur une sonde qui vérifie le moniteur. Choisissez-en une autre sous **Sélectionner la sonde** si vous le souhaitez, puis cliquez sur **Exécuter le test**. **Résultat du test du moniteur** indique si le serveur a répondu, s'il est synchronisé, sa strate et l'écart de son horloge. Il dit aussi à quel critère la réponse correspond et ce qui s'ensuivrait : le statut, l'incident ou l'alerte, et qui est prévenu.
 
 ### Vérifier les critères
 
-**Critères du moniteur** commence par les [critères par défaut](#critères-par-défaut) : hors ligne quand le serveur ne fournit pas une heure fiable, en ligne quand il en fournit une. Modifiez-les si besoin, puis cliquez sur **Suivant**.
+**Critères** commence par les [critères par défaut](#critères-par-défaut) : hors ligne quand le serveur ne fournit pas une heure fiable, en ligne quand il en fournit une. Modifiez-les si besoin, puis cliquez sur **Suivant**.
 
 ### Choisir les sondes et créer
 
@@ -112,14 +112,14 @@ Avec deux filtres ou plus, **Condition de correspondance** décide si **Tous** d
 
 Un nouveau moniteur NTP commence avec deux critères :
 
-- **Hors ligne** — le serveur ne répond pas, n'est pas synchronisé, ou son horloge est à `1000` ms ou plus de celle de la sonde. Le moniteur est marqué **Hors ligne** et un incident nommé « _nom du moniteur_ is not serving good time » est créé. Il se résout de lui-même quand le serveur fournit de nouveau une heure fiable.
+- **Hors ligne** — le serveur ne répond pas, n'est pas synchronisé, ou son horloge est à `1000` ms ou plus de celle de la sonde. Le moniteur est marqué **Hors ligne** et un incident nommé « _nom du moniteur_ ne fournit pas d'heure fiable » est créé. Il se résout de lui-même quand le serveur fournit de nouveau une heure fiable.
 - **En ligne** — le serveur répond, est synchronisé et son horloge est à moins de `1000` ms de celle de la sonde. Le moniteur est marqué **Opérationnel**.
 
 Les critères sont évalués de haut en bas, et le premier qui correspond décide de ce qui se passe. Un serveur qui répond avec une mauvaise heure est volontairement considéré comme en panne : chaque client qui le suit prendrait cette heure à son tour.
 
 ### Évaluer sur une période
 
-**Évaluer ce critère sur une période donnée** est une case à cocher sous chaque filtre NTP. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière seule : choisissez une agrégation sous **Évaluer** et une fenêtre de 2 à 60 minutes sous **Pour les dernières (en minutes)**. Seules les vérifications auxquelles le serveur a répondu ont une strate, un décalage et une dispersion racine ; une fenêtre sans réponse n'a donc pas de données pour ces filtres, et **En l'absence de données** décide de ce qui se passe.
+**Évaluer ce critère sur une période donnée** est une case à cocher sous chaque filtre NTP. Activez-la pour juger une fenêtre de vérifications passées au lieu de la dernière seule : choisissez une agrégation sous **Évaluer** et une fenêtre de 2 minutes à 24 heures sous **Pour les dernières**. Seules les vérifications auxquelles le serveur a répondu ont une strate, un décalage et une dispersion racine ; une fenêtre sans réponse n'a donc pas de données pour ces filtres, et **En l'absence de données** décide de ce qui se passe.
 
 ### Exemples de critères
 

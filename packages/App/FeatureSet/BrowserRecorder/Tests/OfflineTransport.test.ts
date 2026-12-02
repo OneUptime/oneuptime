@@ -12,7 +12,6 @@ import Transport, {
   MAX_QUEUED_PAYLOAD_CHARS,
   OFFLINE_POLL_MS,
   OFFLINE_RETRY_MS,
-  RETRY_BACKOFF_MS,
 } from "../src/Transport";
 import {
   databaseNames,
@@ -215,8 +214,12 @@ describe("Transport offline mode", (): void => {
       await transport.send(testEnvelope({ chunkIndex: 0 }), "[{}]");
       expect(transport.getFlushFailureCount()).toBe(1);
 
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[0]!);
-      await jest.advanceTimersByTimeAsync(RETRY_BACKOFF_MS[1]!);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
 
       expect(transport.getFlushFailureCount()).toBe(
         SESSION_REPLAY_MAX_FLUSH_FAILURES,
@@ -290,11 +293,19 @@ describe("Transport offline mode", (): void => {
         await jest.advanceTimersByTimeAsync(dueIn);
       }
 
-      expect(waits).toEqual([
+      const expectedBases: Array<number> = [
         ...OFFLINE_RETRY_MS,
-        OFFLINE_RETRY_MS[OFFLINE_RETRY_MS.length - 1],
-        OFFLINE_RETRY_MS[OFFLINE_RETRY_MS.length - 1],
-      ]);
+        OFFLINE_RETRY_MS[OFFLINE_RETRY_MS.length - 1]!,
+        OFFLINE_RETRY_MS[OFFLINE_RETRY_MS.length - 1]!,
+      ];
+
+      expect(waits).toHaveLength(expectedBases.length);
+      waits.forEach((wait: number, idx: number): void => {
+        const base: number = expectedBases[idx]!;
+        const maxJitter: number = Math.min(Math.round(base * 0.25), 15_000);
+        expect(wait).toBeGreaterThanOrEqual(base);
+        expect(wait).toBeLessThan(base + maxJitter);
+      });
       expect(OFFLINE_RETRY_MS[OFFLINE_RETRY_MS.length - 1]).toBe(5 * 60_000);
     });
 
@@ -396,7 +407,9 @@ describe("Transport offline mode", (): void => {
 
       expect(network.postedIndexes()).toEqual([]);
 
-      await jest.advanceTimersByTimeAsync(60_000);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
 
       expect(network.postedIndexes()).toEqual([0]);
     });
@@ -415,15 +428,16 @@ describe("Transport offline mode", (): void => {
       }
 
       /*
-       * The first few chunks land, then the project's per-minute rate is
-       * spent - every device came back at once - and the server throttles.
+       * The first batch of 8 chunks [1..8] lands, then the project's
+       * per-minute rate is spent on the second batch [9, 10] and the server
+       * throttles.
        */
       let answered: number = 0;
 
       network.answer.mockImplementation((): Response => {
         answered++;
 
-        return answered === 4
+        return answered === 2
           ? respond(429, "", { "retry-after": "30" })
           : respond(202);
       });
@@ -432,10 +446,12 @@ describe("Transport offline mode", (): void => {
       transport.resume();
       await jest.advanceTimersByTimeAsync(0);
 
-      expect(network.postedIndexes()).toEqual([0, 1, 2, 3]);
-      expect(transport.getQueueDepth()).toBe(7);
+      expect(network.postedIndexes()).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+      expect(transport.getQueueDepth()).toBe(2);
 
-      await jest.advanceTimersByTimeAsync(30_000);
+      await jest.advanceTimersByTimeAsync(
+        transport.getRetryDueAtUnixMs() - Date.now(),
+      );
 
       expect(network.postedIndexes()).toEqual([
         0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,

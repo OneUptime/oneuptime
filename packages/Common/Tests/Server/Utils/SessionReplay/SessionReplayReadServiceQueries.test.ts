@@ -32,6 +32,7 @@ import BadDataException from "../../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { escapeRegExp } from "../../../../Utils/RegExpEscape";
 import {
   MAX_SESSION_REPLAY_CHUNKS_PER_SESSION,
   MAX_SESSION_REPLAY_READ_BYTES,
@@ -732,11 +733,28 @@ describe("SessionReplayReadService statements", () => {
       const query: string = await listQuery({ urlPrefix: "/checkout" });
       const having: string = havingSection(query);
 
+      /* "{P}" is the bound prefix. */
+      const urlArms: (url: string) => string = (url: string): string => {
+        return [
+          `startsWith(${url}, {P})`,
+          `startsWith(path(${url}), {P})`,
+          `startsWith(if(startsWith(fragment(${url}), '!/'), substring(fragment(${url}), 2), fragment(${url})), {P})`,
+        ].join(" OR ");
+      };
+      const predicate: string = `AND (arrayExists(r -> ${urlArms("r")}, aggRoutes) OR ${urlArms("aggEntryUrl")})`;
+
       expect(having).toMatch(
-        /AND \(arrayExists\(r -> startsWith\(r, \{p\d+:String\}\) OR startsWith\(path\(r\), \{p\d+:String\}\), aggRoutes\) OR startsWith\(aggEntryUrl, \{p\d+:String\}\) OR startsWith\(path\(aggEntryUrl\), \{p\d+:String\}\)\)/,
+        new RegExp(
+          predicate
+            .split("{P}")
+            .map((part: string): string => {
+              return escapeRegExp(part);
+            })
+            .join("\\{p\\d+:String\\}"),
+        ),
       );
       expect(query).toContain("argMax(routes, version) AS aggRoutes");
-      /* Bound four times, never interpolated. */
+      /* Bound six times, never interpolated. */
       expect(query).not.toContain("'/checkout'");
       expect(
         boundValues(statementOf(headerQuerySpy)).filter(
@@ -744,7 +762,66 @@ describe("SessionReplayReadService statements", () => {
             return value === "/checkout";
           },
         ),
-      ).toHaveLength(4);
+      ).toHaveLength(6);
+    });
+
+    /*
+     * #7877: one page can be written several ways ("/caf%c3%a9",
+     * "/caf%C3%A9", "/cafe%CC%81"), and a session recorded before the
+     * scrubber stored one spelling holds whichever the browser had. A prefix
+     * that can be spelled more ways than one is also matched in one
+     * spelling, on each stored path and hash route with an escape. A plain
+     * prefix is matched as written (above), with nothing more to read.
+     */
+    test("urlPrefix with an escape also matches each stored spelling of the path", async () => {
+      const query: string = await listQuery({ urlPrefix: "/caf%C3%A9" });
+      const having: string = havingSection(query);
+
+      /* "{P}" is the bound prefix. */
+      const spelled: (expression: string) => string = (
+        expression: string,
+      ): string => {
+        return `normalizeUTF8NFC(toValidUTF8(decodeURLComponent(replaceRegexpAll(${expression}, '%([0-7][0-9A-Fa-f])', '%EF%BF%BF%\\\\1'))))`;
+      };
+      const hashPath: (url: string) => string = (url: string): string => {
+        return `if(startsWith(fragment(${url}), '!/'), substring(fragment(${url}), 2), fragment(${url}))`;
+      };
+      const urlArms: (url: string) => string = (url: string): string => {
+        return [
+          `startsWith(${url}, {P})`,
+          `startsWith(path(${url}), {P})`,
+          `startsWith(${hashPath(url)}, {P})`,
+          `(position(${url}, '%') > 0 AND (startsWith(${spelled(`path(${url})`)}, ${spelled("{P}")}) OR startsWith(${spelled(hashPath(url))}, ${spelled("{P}")})))`,
+        ].join(" OR ");
+      };
+      const predicate: string = `AND (arrayExists(r -> ${urlArms("r")}, aggRoutes) OR ${urlArms("aggEntryUrl")})`;
+
+      expect(having).toMatch(
+        new RegExp(
+          predicate
+            .split("{P}")
+            .map((part: string): string => {
+              return escapeRegExp(part);
+            })
+            .join("\\{p\\d+:String\\}"),
+        ),
+      );
+      /* Bound ten times, never interpolated. */
+      expect(query).not.toContain("'/caf%C3%A9'");
+      expect(
+        boundValues(statementOf(headerQuerySpy)).filter(
+          (value: unknown): boolean => {
+            return value === "/caf%C3%A9";
+          },
+        ),
+      ).toHaveLength(10);
+
+      // A plain prefix reads no spelling.
+      headerQuerySpy.mockClear();
+
+      expect(await listQuery({ urlPrefix: "/checkout" })).not.toContain(
+        "normalizeUTF8NFC",
+      );
     });
 
     test("tags require every pair through mapContains over the argMax'd map", async () => {
@@ -857,6 +934,43 @@ describe("SessionReplayReadService statements", () => {
         /AND has\(aggRoutes, \{p\d+:String\}\)/,
       );
     });
+
+    /*
+     * Issue #6443: "sessions where Payment failed fired". Exact membership
+     * over the argMax'd names, bound as a parameter, never the raw column
+     * (which would match a superseded header version).
+     */
+    test("the application's own signal filter is exact membership over the names alias", async () => {
+      const query: string = await listQuery({
+        customSignalName: "Payment failed",
+      });
+      expect(havingSection(query)).toMatch(
+        /AND has\(aggCustomSignalNames, \{p\d+:String\}\)/,
+      );
+      expect(query).toContain(
+        "argMax(customSignalNames, version) AS aggCustomSignalNames",
+      );
+      expect(query).not.toContain("Payment failed");
+      expect(whereSection(query)).not.toContain("customSignalNames");
+    });
+
+    test("frustration counts the application's own frustration signals, never the marker-only ones", async () => {
+      const frustrated: string = await listQuery({ hasFrustration: true });
+      expect(havingSection(frustrated)).toContain(
+        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount) > 0",
+      );
+      expect(havingSection(frustrated)).not.toContain("aggCustomSignalCount");
+      expect(frustrated).toContain(
+        "toFloat64(argMax(customSignalFrustrationCount, version)) AS aggCustomSignalFrustrationCount",
+      );
+
+      headerQuerySpy.mockClear();
+
+      const calm: string = await listQuery({ hasFrustration: false });
+      expect(havingSection(calm)).toContain(
+        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount) = 0",
+      );
+    });
   });
 
   describe("list sort and cursor", () => {
@@ -870,7 +984,7 @@ describe("SessionReplayReadService statements", () => {
       ["errorCount", "aggErrorCount"],
       [
         "frustration",
-        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount)",
+        "(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount)",
       ],
     ] as Array<[SessionReplaySortBy, string]>)(
       "sortBy %s orders by its alias with a sessionId tiebreak",
@@ -1010,6 +1124,9 @@ describe("SessionReplayReadService statements", () => {
             aggFirstErrorOffsetMs: "12000",
             aggExpiresAt: 1700604800000,
             aggTags: { build: "1.2.3" },
+            aggCustomSignalCount: "3",
+            aggCustomSignalFrustrationCount: 2,
+            aggCustomSignalNames: ["Help opened", "Payment failed"],
           },
         ]) as never,
       );
@@ -1018,6 +1135,9 @@ describe("SessionReplayReadService statements", () => {
         await SessionReplayReadService.listSessions(listRequest());
       const item: SessionReplayListItem = result.sessions[0]!;
 
+      expect(item.customSignalCount).toBe(3);
+      expect(item.customSignalFrustrationCount).toBe(2);
+      expect(item.customSignalNames).toEqual(["Help opened", "Payment failed"]);
       expect(item.routes).toHaveLength(MAX_LIST_ROUTES);
       expect(item.routes[0]).toBe("/a");
       expect(item.traceCount).toBe(3);
@@ -1828,7 +1948,46 @@ describe("SessionReplayReadService statements", () => {
       },
       aggIdentifiedUserKey: "hmac-key",
       aggVisitorId: "0123456789abcdef0123456789abcdef",
+      aggCustomSignalCount: 4,
+      aggCustomSignalFrustrationCount: 1,
+      aggCustomSignalNames: ["Checkout error"],
     };
+
+    test("carries the application's own signals to the player, none for an older session", async () => {
+      headerQuerySpy.mockResolvedValue(fakeResultSet([headerRow]) as never);
+
+      const header: SessionReplaySessionHeader | null =
+        await SessionReplayReadService.getSessionHeader({
+          projectId: projectId,
+          sessionId: "s-1",
+        });
+
+      expect(header!.customSignalCount).toBe(4);
+      expect(header!.customSignalFrustrationCount).toBe(1);
+      expect(header!.customSignalNames).toEqual(["Checkout error"]);
+
+      headerQuerySpy.mockResolvedValue(
+        fakeResultSet([
+          {
+            sessionId: "s-1",
+            headerProjectId: "p",
+            applicationId: "a",
+            aggStartTime: 1700000000000,
+            aggEndTime: 1700000060000,
+          },
+        ]) as never,
+      );
+
+      const older: SessionReplaySessionHeader | null =
+        await SessionReplayReadService.getSessionHeader({
+          projectId: projectId,
+          sessionId: "s-1",
+        });
+
+      expect(older!.customSignalCount).toBe(0);
+      expect(older!.customSignalFrustrationCount).toBe(0);
+      expect(older!.customSignalNames).toEqual([]);
+    });
 
     test("never names the identity columns and pins the application only when given one", async () => {
       headerQuerySpy.mockResolvedValue(fakeResultSet([headerRow]) as never);
@@ -2158,7 +2317,7 @@ describe("SessionReplayReadService statements", () => {
         "toFloat64(max(aggStartTime)) AS rollupLastSeenUnixMs",
         "toFloat64(sum(aggDurationMs)) AS rollupTotalDurationMs",
         "toFloat64(sum(aggErrorCount)) AS rollupErrorCount",
-        "toFloat64(sum(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount)) AS rollupFrustrationCount",
+        "toFloat64(sum(aggRageClickCount + aggDeadClickCount + aggErrorClickCount + aggRefreshRageCount + aggCustomSignalFrustrationCount)) AS rollupFrustrationCount",
         "toFloat64(countIf(aggHasError)) AS rollupErrorSessionCount",
         "toFloat64(sum(aggPageCount)) AS rollupPageCount",
         "argMax(sessionId, aggStartTime) AS rollupLastSessionId",
@@ -2528,6 +2687,9 @@ describe("SessionReplayReadService statements", () => {
         deadClickCount: 0,
         errorClickCount: 0,
         refreshRageCount: 0,
+        customSignalCount: 0,
+        customSignalFrustrationCount: 0,
+        customSignalNames: [],
         pageCount: 1,
         triggerReason: "always",
         maskingMode: "MaskAllText",
@@ -2628,6 +2790,37 @@ describe("SessionReplayReadService statements", () => {
       expect(manifest.tabs[1]!.firstChunkStartOffsetMs).toBe(134000);
       expect(manifest.tabs[0]!.chunks[1]!.clickCount).toBe(1);
       expect(manifest.tabs[0]!.chunks[1]!.url).toBe("https://a/checkout");
+    });
+
+    test("projects each chunk's own-signal counts, so the timeline and the tabs count them before decoding (issue #6443)", async () => {
+      chunkQuerySpy.mockResolvedValue(
+        fakeResultSet([
+          {
+            ...chunkRows[0],
+            customSignalCount: "3",
+            customSignalFrustrationCount: 2,
+          },
+          chunkRows[1] as JSONObject,
+        ]) as never,
+      );
+
+      const manifest: SessionReplayManifest =
+        await SessionReplayReadService.getManifest({
+          header: header({ isFinalized: true, durationMs: 30000 }),
+          projectId: projectId,
+          rumApplicationId: rumApplicationId,
+          sessionId: "s-1",
+        });
+
+      const query: string = statementOf(chunkQuerySpy).query;
+      expect(query).toContain("customSignalCount");
+      expect(query).toContain("customSignalFrustrationCount");
+
+      expect(manifest.tabs[0]!.chunks[0]!.customSignalCount).toBe(3);
+      expect(manifest.tabs[0]!.chunks[0]!.customSignalFrustrationCount).toBe(2);
+      /* A row from before the columns reads as the column default: none. */
+      expect(manifest.tabs[0]!.chunks[1]!.customSignalCount).toBe(0);
+      expect(manifest.tabs[0]!.chunks[1]!.customSignalFrustrationCount).toBe(0);
     });
 
     test("a finalized header is returned untouched", async () => {

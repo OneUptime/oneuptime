@@ -56,8 +56,9 @@ import {
 import i18next from "i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
+import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationCoverage } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
-import de from "../../../App/FeatureSet/Dashboard/src/Locales/de.json";
 import KubernetesLayout from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Layout";
 import KubernetesOverview from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Index";
 import KubernetesEventsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Kubernetes/View/Events";
@@ -69,13 +70,16 @@ import KubernetesRecommendations from "../../../App/FeatureSet/Dashboard/src/Pag
 import { getKubernetesWarningEventsTemplate } from "Common/Types/Monitor/KubernetesEventAlertTemplates";
 import RouteMap from "../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import PageMap from "../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
+import KubernetesCostAllocation from "Common/Models/AnalyticsModels/KubernetesCostAllocation";
 import Log from "Common/Models/AnalyticsModels/Log";
 import Project from "Common/Models/DatabaseModels/Project";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import NotNull from "Common/Types/BaseDatabase/NotNull";
 import StartsWith from "Common/Types/BaseDatabase/StartsWith";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import API from "Common/UI/Utils/API/API";
@@ -764,10 +768,22 @@ function valuesOf(value) {
   return [String(plain(value))];
 }
 
-// A query's plain values and its Includes must match, as the server would.
+/*
+ * A query's plain values, its Includes and its NotNull must match, as the
+ * server would. NotNull holds a column to rows that have a value in it: the
+ * cluster's recommendations count the nodes whose row holds an image disk
+ * reading (KubernetesImageDisk), and these nodes keep their images on their
+ * root filesystem, as most nodes do, so their rows hold none.
+ */
 function matches(record, query) {
   for (const [field, wanted] of Object.entries(query || {})) {
     if (field === "projectId") {
+      continue;
+    }
+    if (wanted instanceof NotNull) {
+      if (record[field] === undefined || record[field] === null) {
+        return false;
+      }
       continue;
     }
     if (wanted instanceof Includes) {
@@ -821,29 +837,30 @@ const alertStates = [
 
 /*
  * The Logs monitor the cluster's Warning Events recommendation creates
- * (KubernetesEventAlertTemplates), as a monitor list returns it: what
- * ?alerting=on puts on the project, and ?alerting=disabled turns off.
+ * (KubernetesEventAlertTemplates), its steps as the server reads them (a
+ * MonitorSteps): what ?alerting=on puts on the project, and
+ * ?alerting=disabled turns off.
  */
+const warningEventsSteps = new MonitorSteps();
+warningEventsSteps.data = {
+  monitorStepsInstanceArray: [
+    getKubernetesWarningEventsTemplate().getMonitorStep({
+      clusterIdentifier: CLUSTER_IDENTIFIER,
+      onlineMonitorStatusId: new ObjectID(uuid("55000000", 1)),
+      offlineMonitorStatusId: new ObjectID(uuid("55000000", 2)),
+      defaultIncidentSeverityId: new ObjectID(uuid("56000000", 2)),
+      defaultAlertSeverityId: new ObjectID(uuid("57000000", 2)),
+      monitorName: CLUSTER_NAME,
+    }),
+  ],
+  defaultMonitorStatusId: new ObjectID(uuid("55000000", 1)),
+};
 const warningEventsMonitor = {
   _id: uuid("58000000", 1),
   name: `${CLUSTER_NAME} - Warning Events`,
   monitorType: "Logs",
   disableActiveMonitoring: ALERTING === "disabled",
-  monitorSteps: {
-    data: {
-      monitorStepsInstanceArray: [
-        getKubernetesWarningEventsTemplate().getMonitorStep({
-          clusterIdentifier: CLUSTER_IDENTIFIER,
-          onlineMonitorStatusId: new ObjectID(uuid("55000000", 1)),
-          offlineMonitorStatusId: new ObjectID(uuid("55000000", 2)),
-          defaultIncidentSeverityId: new ObjectID(uuid("56000000", 2)),
-          defaultAlertSeverityId: new ObjectID(uuid("57000000", 2)),
-          monitorName: CLUSTER_NAME,
-        }),
-      ],
-      defaultMonitorStatusId: new ObjectID(uuid("55000000", 1)),
-    },
-  },
+  monitorSteps: warningEventsSteps,
 };
 
 /*
@@ -870,9 +887,11 @@ const store = {
   Alert: [],
   ScheduledMaintenance: [],
   /*
-   * What the Recommendations menu item and page, and the Events page's last
-   * line, read: no monitors - or, with ?alerting=, the Warning Events
-   * recommendation's Logs monitor - and nothing dismissed.
+   * The project's monitors - none, or with ?alerting= the Warning Events
+   * recommendation's Logs monitor - which the Events page's last line
+   * reads, and the Recommendations menu item and page ask the server covers
+   * their recommendations (POST /monitor/recommendation-coverage); and
+   * nothing dismissed.
    */
   Monitor: ALERTING === "off" ? [] : [warningEventsMonitor],
   RecommendationDismissal: [],
@@ -1213,6 +1232,11 @@ AnalyticsModelAPI.getList = async (options) => {
     return listEventLogs(options);
   }
 
+  // The Cost card's newest hour, for how it was priced: none (isCostRead).
+  if (isCostRead(modelName)) {
+    return { data: [], count: 0, skip: 0, limit: options.limit || 10 };
+  }
+
   fixture.unhandled.push({ kind: "analytics.getList", modelName });
   return { data: [], count: 0, skip: 0, limit: 0 };
 };
@@ -1291,8 +1315,16 @@ const METRIC_SERIES = {
   "k8s.node.allocatable_cpu": nodeSeries(() => {
     return 3.86;
   }),
+  // What the Memory tile measures the working set against (#9113).
+  "k8s.node.allocatable_memory": nodeSeries(() => {
+    return 12.6 * GIB;
+  }),
   "k8s.node.memory.usage": nodeSeries((time, phase) => {
     return wave(time, 7.2 * GIB, 0.6 * GIB, 31, phase);
+  }),
+  // The Overview's Memory: usage less the page cache the kernel frees.
+  "k8s.node.memory.working_set": nodeSeries((time, phase) => {
+    return wave(time, 5.1 * GIB, 0.5 * GIB, 31, phase);
   }),
   "k8s.node.filesystem.usage": nodeSeries(() => {
     return 41 * GIB;
@@ -1374,6 +1406,16 @@ function generateMetricRows(aggregateBy) {
   return rows;
 }
 
+/*
+ * The Overview's Cost card reads the cost agent's hourly allocations
+ * (KubernetesCostAllocation): this cluster has sent none yet, so each sum
+ * comes back empty, as the server answers it, and the card says how to turn
+ * cost monitoring on.
+ */
+function isCostRead(modelName) {
+  return modelName === tableName(KubernetesCostAllocation);
+}
+
 AnalyticsModelAPI.aggregate = async (options) => {
   const modelName = tableName(options.modelType);
   const aggregateBy = options.aggregateBy;
@@ -1382,6 +1424,10 @@ AnalyticsModelAPI.aggregate = async (options) => {
     name: aggregateBy?.query?.name,
     attributes: serialize(aggregateBy?.query?.attributes),
   });
+
+  if (isCostRead(modelName)) {
+    return { data: [] };
+  }
 
   const data = modelName.startsWith("Metric")
     ? generateMetricRows(aggregateBy || {})
@@ -1452,7 +1498,9 @@ async function handleApi(method, options) {
 
   if (
     method === "POST" &&
-    parsed.pathname.includes("/openstack-resource/placement-of-kubernetes-node/")
+    parsed.pathname.includes(
+      "/openstack-resource/placement-of-kubernetes-node/",
+    )
   ) {
     return ok({ placement: null });
   }
@@ -1540,6 +1588,21 @@ async function handleApi(method, options) {
     });
   }
 
+  /*
+   * Which of the cluster's recommended monitors a monitor covers already,
+   * for its Recommendations page and the menu's count (#11074): answered
+   * from the project's monitors - with ?alerting=, the Warning Events one.
+   */
+  const coverage = answerRecommendationCoverage({
+    method,
+    url,
+    body,
+    monitors: store.Monitor,
+  });
+  if (coverage) {
+    return coverage;
+  }
+
   fixture.unhandled.push({ kind: "api", method, url: parsed.pathname });
   return new HTTPErrorResponse(404, { message: "Not modelled." }, {});
 }
@@ -1566,13 +1629,27 @@ function subscribe() {
 Realtime.listenToAnalyticsModelEvent = subscribe;
 Realtime.listenToModelEvent = subscribe;
 
+/*
+ * English, the fallback, is in the bundle; German is a chunk of its own,
+ * loaded only by a page drawn in that language, as the Dashboard loads a
+ * locale (src/Utils/I18nLocaleLoader.ts), and built as the Dashboard ships
+ * them (server.js, SuiteHelpers/FixtureLocalesBuild.js). Imported whole,
+ * they were parsed on every page load of every test (#8366).
+ */
+const LOCALE_LOADERS = {
+  de: () => {
+    return import("../../../App/FeatureSet/Dashboard/src/Locales/de.json");
+  },
+};
+
 await i18next.use(initReactI18next).init({
   lng: LANGUAGE,
   fallbackLng: "en",
-  resources: {
-    en: { translation: en },
-    de: { translation: de },
-  },
+  resources: await localeResources({
+    language: LANGUAGE,
+    english: en,
+    loaders: LOCALE_LOADERS,
+  }),
   interpolation: { escapeValue: false },
 });
 // Dates in the reader's language ("vor 2 Stunden"), as Utils/i18n.ts sets them.

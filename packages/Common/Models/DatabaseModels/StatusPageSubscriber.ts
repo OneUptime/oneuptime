@@ -16,6 +16,7 @@ import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import Email from "../../Types/Email";
@@ -94,6 +95,7 @@ import StatusPageEventType from "../../Types/StatusPage/StatusPageEventType";
 })
 @Index(["statusPageId", "subscriberEmail"]) // Dedupe lookup on email subscribe
 @Index(["statusPageId", "subscriberPhone"]) // Dedupe lookup on phone subscribe
+@Index(["statusPageId", "createdAt"]) // Paginated subscribers list per status page (#11747)
 export default class StatusPageSubscriber extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -369,18 +371,31 @@ export default class StatusPageSubscriber extends BaseModel {
       Permission.EditStatusPageSubscriber,
     ],
   })
+  /*
+   * A webhook's address is a credential in its own right: whoever holds it
+   * can post to the endpoint as this status page. Kept encrypted at rest
+   * (`encrypted: true`): DatabaseService encrypts the address the column's
+   * transformer writes on every write, and decrypts it before the
+   * transformer reads it, so every read - the senders' included - gets the
+   * URL back (EncryptedColumnValue). The EncryptWebhookAddresses data
+   * migration encrypts the addresses stored before. Text, which a
+   * ciphertext fits: a type with a width would hold the ciphertext to it,
+   * and refuse an address of 48 characters.
+   */
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.ShortURL,
+    type: TableColumnType.LongURL,
     title: "Webhook",
-    description: "Webhook to ping when events happen on Status Page",
+    description:
+      "Webhook to ping when events happen on Status Page. Kept encrypted at rest.",
     example: "https://example.com/webhook",
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortURL,
-    transformer: URL.getDatabaseTransformer(),
+    type: ColumnType.LongURL,
+    transformer: URL.getEncryptedDatabaseTransformer(),
   })
   public subscriberWebhook?: URL = undefined;
 
@@ -397,18 +412,20 @@ export default class StatusPageSubscriber extends BaseModel {
     read: [],
     update: [],
   })
+  // Its path is its secret: kept encrypted at rest, as subscriberWebhook is.
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
-    type: TableColumnType.ShortURL,
+    type: TableColumnType.LongURL,
     title: "Slack Incoming Webhook URL",
     description:
-      "Slack incoming webhook URL to send notifications to Slack channel",
+      "Slack incoming webhook URL to send notifications to Slack channel. Write-only: kept encrypted and never returned by the API.",
   })
   @Column({
     nullable: true,
-    type: ColumnType.ShortURL,
-    transformer: URL.getDatabaseTransformer(),
+    type: ColumnType.LongURL,
+    transformer: URL.getEncryptedDatabaseTransformer(),
   })
   public slackIncomingWebhookUrl?: URL = undefined;
 
@@ -468,18 +485,20 @@ export default class StatusPageSubscriber extends BaseModel {
     read: [],
     update: [],
   })
+  // Its path is its secret: kept encrypted at rest, as subscriberWebhook is.
   @TableColumn({
     secret: true,
+    encrypted: true,
     required: false,
     type: TableColumnType.LongURL,
     title: "Microsoft Teams Incoming Webhook URL",
     description:
-      "Microsoft Teams incoming webhook URL to send notifications to Teams channel",
+      "Microsoft Teams incoming webhook URL to send notifications to Teams channel. Write-only: kept encrypted and never returned by the API.",
   })
   @Column({
     nullable: true,
     type: ColumnType.LongURL,
-    transformer: URL.getDatabaseTransformer(),
+    transformer: URL.getEncryptedDatabaseTransformer(),
   })
   public microsoftTeamsIncomingWebhookUrl?: URL = undefined;
 
@@ -655,61 +674,6 @@ export default class StatusPageSubscriber extends BaseModel {
   public createdByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
-    create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.StatusPageAdmin,
-      Permission.StatusPageMember,
-      Permission.StatusPageViewer,
-      Permission.ReadStatusPageSubscriber,
-    ],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -745,6 +709,7 @@ export default class StatusPageSubscriber extends BaseModel {
     description:
       "Has subscriber confirmed their subscription? (for example, by clicking on a confirmation link in an email)",
     defaultValue: false,
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -771,6 +736,7 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Subscription Confirmation Token",
     description:
       "Token used to confirm subscription. This is a random token that is sent to the subscriber's email address to confirm their subscription.",
+    serverOwned: ServerOwned.Always,
   })
   @Column({
     type: ColumnType.ShortText,
@@ -813,6 +779,7 @@ export default class StatusPageSubscriber extends BaseModel {
     title: "Is Unsubscribed",
     description: "Is Subscriber Unsubscribed?",
     defaultValue: false,
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.Boolean,
@@ -870,10 +837,11 @@ export default class StatusPageSubscriber extends BaseModel {
    * 32 random bytes as hex, minted by StatusPageSubscriberService when the
    * subscriber is created; rows that predate it were backfilled by the
    * migration that added it. It is computed so a create from the dashboard or
-   * the API passes the column check (which exempts computed columns only on
-   * create) while the service overwrites anything a client sends, and nobody
-   * can read or change it: it only ever leaves the server inside a link sent
-   * to the subscription's own contact.
+   * the API passes the column check with the token the service minted (the
+   * check takes a computed column the create's own steps wrote as theirs),
+   * while a token a client sends is refused, and nobody can read or change
+   * it: it only ever leaves the server inside a link sent to the
+   * subscription's own contact.
    */
   @ColumnAccessControl({
     create: [],
@@ -882,6 +850,8 @@ export default class StatusPageSubscriber extends BaseModel {
   })
   @TableColumn({
     secret: true,
+    encrypted: true,
+    presentedKey: true,
     computed: true,
     hideColumnInDocumentation: true,
     required: false,
@@ -891,8 +861,7 @@ export default class StatusPageSubscriber extends BaseModel {
       "Random secret in this subscriber's unsubscribe link. Generated by OneUptime; never readable through the API.",
   })
   @Column({
-    type: ColumnType.ShortText,
-    length: ColumnLength.ShortText,
+    type: ColumnType.VeryLongText,
     nullable: true,
   })
   public unsubscribeToken?: string = undefined;
@@ -1061,7 +1030,7 @@ export default class StatusPageSubscriber extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Is Subscribed to All Event Types",
     description:
-      "Is Subscriber Subscribed to All Event Types (like Incidents, Scheduled Events, Announcements) on this status page?",
+      "Is Subscriber Subscribed to All Event Types (like Incidents, Maintenance Events, Announcements) on this status page?",
     defaultValue: true,
   })
   @Column({
@@ -1160,7 +1129,7 @@ export default class StatusPageSubscriber extends BaseModel {
     type: TableColumnType.JSON,
     title: "Subscribed to Event Types",
     description:
-      "Which event types is the subscriber subscribed to (like Incidents, Scheduled Events, Announcements)",
+      "Which event types is the subscriber subscribed to (like Incidents, Maintenance Events, Announcements)",
   })
   @Column({
     type: ColumnType.JSON,

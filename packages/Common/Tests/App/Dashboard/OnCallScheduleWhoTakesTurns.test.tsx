@@ -13,6 +13,7 @@ import { UserEvent } from "@testing-library/user-event/dist/types/setup/setup";
 import React from "react";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -41,6 +42,24 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  */
 
 let permissionsForTest: Array<string> = [];
+
+/*
+ * The list asks the server which of its records share a name (#9746,
+ * Components/SharedName): none here.
+ */
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/SharedName/SharedNamesApi",
+  () => {
+    return {
+      __esModule: true,
+      default: {
+        read: async (): Promise<{ groups: Array<Array<string>> }> => {
+          return { groups: [] };
+        },
+      },
+    };
+  },
+);
 
 jest.mock("../../../UI/Utils/Permission", () => {
   return {
@@ -166,10 +185,12 @@ import { readScheduleFirstLayer } from "../../../Types/OnCallDutyPolicy/Schedule
 import Permission from "../../../Types/Permission";
 import { DropdownOption } from "../../../UI/Components/Dropdown/Dropdown";
 import { FormType } from "../../../UI/Components/Forms/ModelForm";
+import { loadPeoplePicker } from "../../../UI/Components/PeoplePicker/LazyPeoplePicker";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
 import TimezoneUtil from "../../../UI/Utils/Timezone";
+import UniqueNamesApi from "../../../UI/Utils/UniqueNamesApi";
 import { getJestSpyOn } from "../../Spy";
 import {
   getByTextOutsideFoldedHeaders,
@@ -229,6 +250,15 @@ function member(id: string, name: string, email: string): TeamMember {
   return teamMember;
 }
 
+/*
+ * A form draws its people picker from a file of its own, loaded by the first
+ * form that has one (LazyPeoplePicker). Loaded once here, as on a page where
+ * a form with one has been drawn before, so the picker is there with the form.
+ */
+beforeAll(async () => {
+  await loadPeoplePicker();
+});
+
 beforeEach(() => {
   permissionsForTest = [Permission.ProjectAdmin];
   navigateCalls = [];
@@ -246,6 +276,16 @@ beforeEach(() => {
       navigateCalls.push(String(route));
     },
   );
+
+  /*
+   * Once typing stops, the form asks the server whether another schedule
+   * has the name typed (DuplicateNameNotice, #10761): none has it here.
+   */
+  getJestSpyOn(UniqueNamesApi, "check").mockResolvedValue({
+    isRequired: false,
+    takenBy: null,
+    isTakenByUnreadable: false,
+  });
 
   getListMock.mockImplementation(async (params: any): Promise<any> => {
     const query: Record<string, unknown> = params.query || {};

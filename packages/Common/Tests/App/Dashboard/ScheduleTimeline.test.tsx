@@ -17,6 +17,11 @@ import {
   within,
 } from "@testing-library/react";
 import React, { ReactElement } from "react";
+import {
+  chooseDropdownOption,
+  getShownDropdownPlaceholder,
+  listDropdownOptions,
+} from "../../DropdownPicks";
 import { MemoryRouter } from "react-router-dom";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
@@ -512,15 +517,15 @@ describe("first load", () => {
 
     const summary: HTMLElement = screen.getByTestId("timeline-summary");
 
-    expect(summary).toHaveTextContent("3schedules");
+    expect(summary).toHaveTextContent("3 schedules");
     expect(
       screen.getByTestId("timeline-summary-covered-now"),
-    ).toHaveTextContent("1covered now");
+    ).toHaveTextContent("1 covered now");
     expect(
       screen.getByTestId("timeline-summary-uncovered-now"),
-    ).toHaveTextContent("2with no one on call now");
+    ).toHaveTextContent("2 with no one on call now");
     expect(screen.getByTestId("timeline-summary-gaps")).toHaveTextContent(
-      "2with coverage gaps this week",
+      "2 with coverage gaps this week",
     );
   });
 
@@ -727,17 +732,19 @@ describe("filters", () => {
     renderTimeline();
     await loaded();
 
-    const select: HTMLSelectElement = screen.getByTestId(
-      "timeline-team-filter",
-    ) as HTMLSelectElement;
+    const select: HTMLElement = within(
+      screen.getByTestId("timeline-team-filter"),
+    ).getByRole("combobox", { name: "Filter by team" });
 
-    expect(
-      Array.from(select.options).map((option: HTMLOptionElement) => {
-        return option.textContent;
-      }),
-    ).toEqual(["All teams", "My teams", "Payments", "SRE"]);
+    // "All teams" is the placeholder, and clearing the filter returns to it.
+    expect(getShownDropdownPlaceholder(select)).toBe("All teams");
+    expect(await listDropdownOptions(select)).toEqual([
+      "My teams",
+      "Payments",
+      "SRE",
+    ]);
 
-    fireEvent.change(select, { target: { value: "t-sre" } });
+    chooseDropdownOption(select, "SRE");
 
     // Only the chosen team's group, even though SRE primary is co-owned.
     expect(rowIds()).toEqual(["s-sre"]);
@@ -749,7 +756,7 @@ describe("filters", () => {
         }),
     ).toEqual(["SRE1Your team"]);
 
-    fireEvent.change(select, { target: { value: "t-pay" } });
+    chooseDropdownOption(select, "Payments");
 
     expect(rowIds()).toEqual(["s-pay", "s-sre"]);
   });
@@ -758,9 +765,10 @@ describe("filters", () => {
     renderTimeline();
     await loaded();
 
-    fireEvent.change(screen.getByTestId("timeline-team-filter"), {
-      target: { value: "__my_teams__" },
-    });
+    chooseDropdownOption(
+      within(screen.getByTestId("timeline-team-filter")).getByRole("combobox"),
+      "My teams",
+    );
 
     expect(rowIds()).toEqual(["s-sre"]);
     expect(
@@ -804,7 +812,7 @@ describe("filters", () => {
     // The counts do not move under the reader's feet.
     expect(
       screen.getByTestId("timeline-summary-covered-now"),
-    ).toHaveTextContent("1covered now");
+    ).toHaveTextContent("1 covered now");
 
     fireEvent.click(chip);
 
@@ -1355,13 +1363,13 @@ describe("attention filters", () => {
     // Next week has no gaps at all; the chip must stay, at zero and pressed.
     await waitFor(() => {
       expect(screen.getByTestId("timeline-summary-gaps")).toHaveTextContent(
-        "0with coverage gaps this week",
+        "0 with coverage gaps this week",
       );
     });
 
     const chip: HTMLElement = screen.getByTestId("timeline-summary-gaps");
 
-    expect(chip).toHaveTextContent("0with coverage gaps this week");
+    expect(chip).toHaveTextContent("0 with coverage gaps this week");
     expect(chip).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByTestId("timeline-no-matches")).toBeInTheDocument();
 

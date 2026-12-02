@@ -40,6 +40,7 @@ import {
   isSameStatusList,
 } from "./StatusPageDisplaySettingsCopy";
 import { getPlanNeededToChange } from "./StatusPageSwitchRow";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * Which monitor statuses count as downtime on a status page - in every
@@ -323,7 +324,9 @@ const StatusPageDowntimeStatusesSetting: FunctionComponent<ComponentProps> = (
             {updateGate.isAllowed ? (
               picker
             ) : (
-              <Tooltip text={updateGate.disabledReason}>{picker}</Tooltip>
+              <Tooltip text={updateGate.disabledReason} isTextTranslated={true}>
+                {picker}
+              </Tooltip>
             )}
             <SaveStatus
               state={setting.saveState}
@@ -342,7 +345,7 @@ const StatusPageDowntimeStatusesSetting: FunctionComponent<ComponentProps> = (
               role="alert"
               data-testid={`${props.dataTestId}-error`}
             >
-              {setting.error}
+              <ErrorInSentence message={setting.error} showWhereToLook={true} />
             </p>
           ) : (
             <></>
@@ -353,7 +356,7 @@ const StatusPageDowntimeStatusesSetting: FunctionComponent<ComponentProps> = (
               role="alert"
               data-testid={`${props.dataTestId}-load-error`}
             >
-              {loadError}
+              <ErrorInSentence message={loadError} showWhereToLook={true} />
             </p>
           ) : (
             <></>
@@ -365,6 +368,7 @@ const StatusPageDowntimeStatusesSetting: FunctionComponent<ComponentProps> = (
               text={translator.translateTemplate("{{planName}} Plan", {
                 planName: planNeeded,
               })}
+              isUserContent={true}
               color={Yellow}
             />
           </div>

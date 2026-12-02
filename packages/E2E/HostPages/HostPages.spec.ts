@@ -4,7 +4,10 @@ import fsPromises from "fs/promises";
 import path from "path";
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
+import { shownDropdownValueOf } from "../SuiteHelpers/Dropdowns";
 
 /*
  * The Hosts product's pages, in a browser, against the offline fixture
@@ -121,6 +124,17 @@ function isolated(value: string): string {
 
 // A Latin digit, which a Persian count should not mix with its own.
 const LATIN_DIGIT: RegExp = /[0-9]/;
+
+// An uptime chip that names seconds beside a day count: "Up 41d 7s".
+const DAYS_WITH_SECONDS: RegExp = /^Up \d+d \d+s$/;
+
+// The marks a sentence sets its values apart with (LRI, RLI, FSI and PDI).
+const ISOLATE_MARKS: RegExp = /[\u2066-\u2069]/g;
+
+// Text as read, without the marks that set its values apart (FSI ... PDI).
+function withoutIsolateMarks(text: string): string {
+  return text.replace(ISOLATE_MARKS, "");
+}
 
 interface Recorded {
   apiRequests: Array<{ method: string; url: string }>;
@@ -446,11 +460,14 @@ test.describe("the Hosts list", () => {
       tableRow(page, "edge-01").getByTestId("host-usage-cpu"),
     ).toHaveAttribute("data-tone", "warning");
 
-    // The name, the host name under it and what it runs.
+    /*
+     * The name, the host name under it and what it runs: its OS as people
+     * write it, not as os.type spells it (#9804).
+     */
     await expect(db01.getByTestId("host-identifier")).toHaveText(
       "db-01.prod.internal",
     );
-    await expect(db01.getByTestId("host-os")).toHaveText("linux amd64");
+    await expect(db01.getByTestId("host-os")).toHaveText("Linux amd64");
 
     /*
      * Whether OneUptime hears from a host is the Connection filter: a
@@ -626,11 +643,12 @@ test.describe("the Hosts list", () => {
         "host-fleet-attention-reason",
       ),
     ).toHaveText([
+      // German's own percent, as the tiles write theirs (#7106).
       fill(GERMAN, "{{mount}} {{percent}} full", {
         mount: "/var/lib/postgresql",
-        percent: "96%",
+        percent: withUnit(96, "%"),
       }),
-      fill(GERMAN, "Memory {{percent}} used", { percent: "92%" }),
+      fill(GERMAN, "Memory {{percent}} used", { percent: withUnit(92, "%") }),
     ]);
     await expect(
       attentionRow(card, HOST_IDS["web03"]!).getByTestId(
@@ -693,14 +711,17 @@ test.describe("the Hosts list", () => {
     expect(summary).toContain("۲");
     expect(summary).not.toMatch(LATIN_DIGIT);
 
-    // The mount and the share set apart from the Persian sentence around them.
+    /*
+     * The mount and the share set apart from the Persian sentence around
+     * them, the share in Persian digits and Persian's percent sign (#7106).
+     */
     const reasons: Array<string> = await attentionRow(card, HOST_IDS["db01"]!)
       .getByTestId("host-fleet-attention-reason")
       .allTextContents();
     expect(reasons[0]).toBe(
       fill(PERSIAN, "{{mount}} {{percent}} full", {
         mount: isolated("/var/lib/postgresql"),
-        percent: isolated("96%"),
+        percent: isolated("۹۶٪"),
       }),
     );
     // A host's name reads the way it is written.
@@ -718,11 +739,11 @@ test.describe("the Hosts list", () => {
     await expect(
       tableRow(page, "Payments database").getByTestId("host-os"),
     ).toHaveAttribute("dir", "ltr");
-    // "of 64 GiB": the size set apart, so it never reads "GiB 64".
+    // "of 64 GiB" in Persian digits, set apart, so it never reads "GiB 64".
     await expect(
       tableRow(page, "Payments database").getByTestId("host-usage-memory"),
     ).toContainText(
-      fill(PERSIAN, "of {{total}}", { total: isolated("64 GiB") }),
+      fill(PERSIAN, "of {{total}}", { total: isolated("۶۴ GiB") }),
     );
 
     await expectNoSidewaysScroll(page);
@@ -832,8 +853,15 @@ test.describe("a host's Overview", () => {
     // Whether OneUptime hears from it, then how it is.
     const health: Locator = page.getByTestId("host-hero-health");
     await expect(health).toHaveText("Unhealthy");
-    await expect(health).toHaveAttribute("data-health", "unhealthy");
+    // Said as every resource hero's health pill says it (ResourceHealthPill).
+    await expect(health).toHaveAttribute("data-health", "Unhealthy");
+    /*
+     * Up 41 days and 7 seconds, and more by the time it is drawn: its
+     * largest unit and the next one down only, never days with seconds
+     * (issue #7306), so this holds however long the page took to draw.
+     */
     await expect(page.getByText("Up 41d", { exact: true })).toBeVisible();
+    await expect(page.getByText(DAYS_WITH_SECONDS)).toHaveCount(0);
 
     // The filesystem first (critical), then the host's own memory.
     const card: Locator = page.getByTestId("host-needs-attention");
@@ -1103,23 +1131,88 @@ test.describe("a host's Overview", () => {
     ).toHaveText("/var/lib/postgresql");
     /*
      * The Filesystem tile named it "var/lib/postgresql/", and the
-     * Filesystems table its mounts, devices and "472 GiB / 500 GiB" the
-     * other way round: each reads left to right now.
+     * Filesystems table its mounts, devices and sizes the other way round:
+     * each reads left to right now - the mount, its device, and what its
+     * storage bar says is used, its Free and its Size (#9647).
      */
     const tileMount: Locator = goldenTile(page, PERSIAN["Filesystem"] as string)
       .getByTestId("golden-metric-tile-sublabel")
       .locator("bdi");
     await expect(tileMount).toHaveText("/var/lib/postgresql");
     expect(await drawnDirection(tileMount)).toBe("ltr");
-    for (const testId of [
-      "host-filesystem-mount",
-      "host-filesystem-device",
-      "host-filesystem-used",
-    ]) {
+    for (const [value, locator] of [
+      ["mount", page.getByTestId("host-filesystem-mount")],
+      ["device", page.getByTestId("host-filesystem-device")],
+      ["used", page.getByTestId("host-filesystem-usage").locator("bdi")],
+      ["free", page.getByTestId("host-filesystem-free")],
+      ["size", page.getByTestId("host-filesystem-size").locator("bdi")],
+    ] as Array<[string, Locator]>) {
       expect({
-        testId: testId,
-        direction: await drawnDirection(page.getByTestId(testId).first()),
-      }).toEqual({ testId: testId, direction: "ltr" });
+        value: value,
+        direction: await drawnDirection(locator.first()),
+      }).toEqual({ value: value, direction: "ltr" });
+    }
+    /*
+     * Its figures in Persian digits beyond the tiles too (#7106): the
+     * reasons' shares, the cached process count in Details, and the
+     * memory's size set apart, "۶۴ GiB" and never "GiB ۶۴".
+     */
+    const hostReasons: Array<string> = await attentionRow(
+      page.getByTestId("host-needs-attention"),
+      "host",
+    )
+      .getByTestId("host-needs-attention-reason")
+      .allTextContents();
+    expect(hostReasons.join(" ")).toContain("۹۲٪");
+    expect(hostReasons.join(" ")).not.toMatch(LATIN_DIGIT);
+    const details: Locator = page.getByTestId("detail-field");
+    await expect(
+      details
+        .filter({ hasText: PERSIAN["Process Count (cached)"] as string })
+        .getByTestId("detail-value"),
+    ).toHaveText("۲۱۴");
+    await expect(
+      details
+        .filter({ hasText: PERSIAN["Total Memory"] as string })
+        .getByTestId("detail-value")
+        .locator("bdi"),
+    ).toHaveText("۶۴ GiB");
+    await expect(
+      goldenTile(page, PERSIAN["Filesystem"] as string)
+        .getByTestId("golden-metric-tile-value")
+        .locator("bdi"),
+    ).toHaveText(/^[۰-۹٫]+٪$/);
+    /*
+     * How long it has been up, in Persian: its largest unit alone, "۴۱
+     * روز", never days with seconds whatever the second it was drawn in
+     * (#7306). And its auto-refresh interval as Persian writes a duration,
+     * "هر ۳۰ ثانیه", never English's "30s" (#7303).
+     */
+    const upSince: string = (PERSIAN["Up {{duration}}"] as string).split(
+      "{{duration}}",
+    )[0] as string;
+    expect(upSince.trim()).not.toBe("");
+    const uptime: string = withoutIsolateMarks(
+      (await page.getByText(upSince.trim()).first().textContent()) || "",
+    );
+    expect(uptime).toBe(
+      fill(PERSIAN, "Up {{duration}}", { duration: withUnit("۴۱", "روز") }),
+    );
+    expect(uptime).not.toMatch(LATIN_DIGIT);
+    const interval: Locator = page.getByRole("combobox", {
+      name: PERSIAN["Auto-refresh"] as string,
+    });
+    expect(
+      withoutIsolateMarks(
+        (await shownDropdownValueOf(interval).textContent()) || "",
+      ),
+    ).toBe(
+      fill(PERSIAN, "Every {{interval}}", {
+        interval: withUnit("۳۰", "ثانیه"),
+      }),
+    );
+    for (const option of await interval.locator("option").allTextContents()) {
+      expect(option).not.toMatch(LATIN_DIGIT);
     }
     await expectNoSidewaysScroll(page);
     await screenshot(page, "host-overview-persian");
@@ -1128,4 +1221,57 @@ test.describe("a host's Overview", () => {
     await expectNoSidewaysScroll(page);
     await screenshot(page, "host-overview-persian-phone");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German and Persian whole, parsed on every page load of every test. English
+ * is in the bundle now, and each other language a chunk of its own, loaded
+ * only by a page drawn in it (SuiteHelpers/FixtureLocales.js), built as the
+ * Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa"],
+  address: (language: string): string => {
+    return language === "en" ? HOSTS_PATH : `${HOSTS_PATH}?lang=${language}`;
+  },
+});
+
+/*
+ * While the pages load (#9220): every read is held (hold=1), and each page
+ * draws the shapes of its content - the list's table rows, the overview's
+ * page skeleton - never the grey bar, at a desktop's width and a phone's, in
+ * both themes.
+ */
+test.describe("while the host pages load", () => {
+  for (const theme of ["light", "dark"]) {
+    for (const width of [1280, 390]) {
+      test(`they draw skeletons at ${width} pixels, ${theme}`, async ({
+        page,
+      }: {
+        page: Page;
+      }) => {
+        await page.setViewportSize({ width: width, height: 900 });
+        const query: string = `hold=1${theme === "dark" ? "&theme=dark" : ""}`;
+
+        for (const [name, address] of [
+          ["list", `${HOSTS_PATH}?${query}`],
+          ["overview", `${hostPath(HOST_IDS["db01"]!)}?${query}`],
+        ] as Array<[string, string]>) {
+          await page.goto(address);
+
+          const loading: Locator = page.getByRole("status", {
+            name: "Loading",
+          });
+          await expect(loading.first()).toBeVisible();
+          for (const status of await loading.all()) {
+            await expect(status).toHaveAttribute("aria-busy", "true");
+          }
+          await expect(page.getByTestId("bar-loader")).toHaveCount(0);
+          await expectNoSidewaysScroll(page);
+          await screenshot(page, `hosts-loading-${name}-${width}-${theme}`);
+        }
+      });
+    }
+  }
 });

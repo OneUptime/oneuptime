@@ -4,6 +4,12 @@ import {
   PROBE_INGEST_URL,
 } from "../../Config";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeCronJitter, {
+  PROBE_CRON_JITTER_5M_MAX_MS,
+} from "../../Utils/ProbeCronJitter";
+import ProbePendingWorkGate from "../../Utils/ProbePendingWorkGate";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ServerBusy from "../../Utils/ServerBusy";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -28,11 +34,25 @@ import {
   DataSecurityProbeStoreWork,
   isValidProbeConnectionVariable,
   readProbeStoreWork,
+  SEARCH_PROBE_ENGINE,
 } from "Common/Server/Utils/DataSecurity/DataSecurityProbeScan";
+import {
+  sampleSearchStore,
+  SearchStoreConnection,
+} from "Common/Server/Utils/DataSecurity/Content/SearchStoreSampler";
+import { getSearchConnectionSecrets } from "Common/Server/Utils/DataSecurity/Content/SearchStoreConnection";
+import { createProbeSearchTransport } from "Common/Server/Utils/DataSecurity/Content/SearchStoreHttp";
+import { DataStorePostureReadFrom } from "Common/Types/DataSecurity/DataStorePosture";
 import {
   ContentScanOptions,
   ContentScanResult,
 } from "Common/Server/Utils/DataSecurity/DataSecurityScanTypes";
+import {
+  CONTENT_STORE_KEY,
+  createModelScanContext,
+  getModelWarnings,
+  ModelScanContext,
+} from "Common/Server/Utils/DataSecurity/Model/ModelScan";
 
 /*
  * THE PROBE'S HALF OF SCANNING DATABASES FOR DATA SECURITY, EVERY FIVE
@@ -43,9 +63,18 @@ import {
  *      its connection string;
  *   2. read the connection string from that variable - a name that is not
  *      an upper-case shell variable's, or one of the probe's own settings,
- *      is refused - and sample the database read-only (DatabaseSampler);
+ *      is refused - and sample the database read-only (DatabaseSampler),
+ *      or an Elasticsearch or OpenSearch cluster with GET requests only
+ *      (SearchStoreSampler, #11140), asking it, without credentials, whether
+ *      it answers anyone who reaches it;
  *   3. report what was found: findings by column, never a value, never the
  *      connection string.
+ *
+ * When the project has names and addresses on, the probe reads free-text
+ * columns with the model in its own image (Common/Server/Utils/
+ * DataSecurity/Model), in its own process: no value leaves the probe for
+ * it, and nothing is downloaded. A probe whose image has no model scans
+ * without it, and its report's warnings say so.
  *
  * Every store handed out is answered: a variable the probe does not have,
  * a database it cannot reach, become a report of the error, so the store
@@ -56,13 +85,27 @@ import {
 // How long one result upload may take.
 export const RESULT_UPLOAD_TIMEOUT_IN_MS: number = 2 * 60 * 1000;
 
+// The work the work request hands out, as a busy answer names it (ServerBusy).
+const DATA_SECURITY_WORK: string = "Data Security scans";
+
 // What a scan needs; replaced in tests.
 export interface ScanDatabasesDependencies {
   sample: (
     connection: DatabaseConnection,
     options: ContentScanOptions,
   ) => Promise<ContentScanResult>;
+  // A search cluster's sampler, from inside the customer's network (#11140).
+  sampleSearch?:
+    | ((
+        store: SearchStoreConnection,
+        options: ContentScanOptions,
+      ) => Promise<ContentScanResult>)
+    | undefined;
   environment: Record<string, string | undefined>;
+  // The names-and-addresses model for one scan, when the project has it on.
+  createModelContext?:
+    | ((isEnabled: boolean) => Promise<ModelScanContext | undefined>)
+    | undefined;
 }
 
 const DEFAULT_DEPENDENCIES: ScanDatabasesDependencies = {
@@ -72,8 +115,29 @@ const DEFAULT_DEPENDENCIES: ScanDatabasesDependencies = {
   ): Promise<ContentScanResult> => {
     return sampleDatabase(connection, options);
   },
+  sampleSearch: (
+    store: SearchStoreConnection,
+    options: ContentScanOptions,
+  ): Promise<ContentScanResult> => {
+    return sampleSearchStore(store, options, {
+      transport: createProbeSearchTransport(),
+      readFrom: DataStorePostureReadFrom.Network,
+    });
+  },
   environment: process.env,
+  createModelContext: (
+    isEnabled: boolean,
+  ): Promise<ModelScanContext | undefined> => {
+    return createModelScanContext({
+      isEnabled,
+      scope: "content",
+      place: "probe",
+    });
+  },
 };
+
+// The most warnings a report carries, as the sampler bounds its own.
+const MAX_REPORT_WARNINGS: number = 50;
 
 let isTickInProgress: boolean = false;
 
@@ -99,6 +163,11 @@ export async function fetchDataSecurityWork(): Promise<
     DATA_SECURITY_PROBE_WORK_ROUTE,
   );
 
+  // The server asked this probe to wait (ServerBusy): it asks later.
+  if (ServerBusy.isBackingOff(DATA_SECURITY_WORK)) {
+    return [];
+  }
+
   try {
     const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
       await API.fetch<JSONObject>({
@@ -108,6 +177,15 @@ export async function fetchDataSecurityWork(): Promise<
         headers: {},
         options: ProbeAPIRequest.getDefaultRequestOptions(url),
       });
+
+    /*
+     * Too busy to hand out stores now (issue #8051): nothing was claimed,
+     * they stay due, and this probe asks again at a later tick.
+     */
+    if (ServerBusy.isBusyAnswer(result)) {
+      ServerBusy.note(DATA_SECURITY_WORK, result);
+      return [];
+    }
 
     if (result instanceof HTTPErrorResponse) {
       logger.warn(
@@ -214,17 +292,45 @@ export async function scanStore(
   }
 
   try {
-    const result: ContentScanResult = await dependencies.sample(
-      { engine: work.engine, connectionString: connectionString.trim() },
-      buildProbeScanOptions(work),
-    );
+    const options: ContentScanOptions = buildProbeScanOptions(work);
+
+    options.model = dependencies.createModelContext
+      ? await dependencies.createModelContext(work.findNamesAndAddresses)
+      : undefined;
+
+    const result: ContentScanResult =
+      work.engine === SEARCH_PROBE_ENGINE
+        ? await (
+            dependencies.sampleSearch || DEFAULT_DEPENDENCIES.sampleSearch!
+          )(
+            { kind: work.kind, connectionString: connectionString.trim() },
+            options,
+          )
+        : await dependencies.sample(
+            { engine: work.engine, connectionString: connectionString.trim() },
+            options,
+          );
+
+    for (const warning of getModelWarnings(options.model, CONTENT_STORE_KEY)) {
+      if (
+        result.warnings.length < MAX_REPORT_WARNINGS &&
+        !result.warnings.includes(warning)
+      ) {
+        result.warnings.push(warning);
+      }
+    }
 
     return { dataStoreId: work.dataStoreId, startedAt, result };
   } catch (err) {
     return {
       dataStoreId: work.dataStoreId,
       startedAt,
-      error: sanitizeErrorMessage(err, getConnectionSecrets(connectionString)),
+      error: sanitizeErrorMessage(
+        err,
+        work.engine === SEARCH_PROBE_ENGINE
+          ? getSearchConnectionSecrets(connectionString)
+          : getConnectionSecrets(connectionString),
+      ),
     };
   }
 }
@@ -293,8 +399,20 @@ const InitJob: VoidFunction = (): void => {
     options: {
       schedule: EVERY_FIVE_MINUTE,
       runOnStartup: false,
+      jitterMs: ProbeCronJitter.getOffsetMs(
+        "Probe:DataSecurityScanDatabases",
+        PROBE_CRON_JITTER_5M_MAX_MS,
+      ),
     },
     runFunction: async () => {
+      if (
+        !ProbePendingWorkGate.shouldPoll(ProbePendingWorkFeature.DataSecurity)
+      ) {
+        return;
+      }
+
+      ProbePendingWorkGate.markPolled(ProbePendingWorkFeature.DataSecurity);
+
       try {
         await runDataSecurityScanTick();
       } catch (err) {

@@ -90,9 +90,16 @@ jest.mock(
 jest.mock("../../../UI/Components/Pill/Pill", () => {
   return {
     __esModule: true,
-    default: (props: { text: string; tooltip?: string }): ReactElement => {
+    default: (props: {
+      text: string;
+      tooltip?: string;
+      dataTestId?: string;
+    }): ReactElement => {
       return (
-        <span data-testid="pill" data-tooltip={props.tooltip || ""}>
+        <span
+          data-testid={props.dataTestId || "pill"}
+          data-tooltip={props.tooltip || ""}
+        >
           {props.text}
         </span>
       );
@@ -129,6 +136,7 @@ import { JSONObject } from "../../../Types/JSON";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
 import OnCallDutyPolicyStatus from "../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const POLICY_ID: string = "dddddddd-0000-4000-8000-000000000001";
@@ -562,6 +570,8 @@ describe("a run's timeline", () => {
   function line(data: {
     hasPolicy?: boolean;
     hasRule?: boolean;
+    // The line names its rule, which the reader may not read.
+    hasRuleId?: boolean;
     teamName?: string;
     hasUser?: boolean;
     hasSchedule?: boolean;
@@ -571,6 +581,10 @@ describe("a run's timeline", () => {
 
     if (data.hasPolicy) {
       timeline.onCallDutyPolicyId = new ObjectID(POLICY_ID);
+    }
+
+    if (data.hasRule || data.hasRuleId) {
+      timeline.onCallDutyPolicyEscalationRuleId = new ObjectID(RULE_ID);
     }
 
     if (data.hasRule) {
@@ -617,10 +631,22 @@ describe("a run's timeline", () => {
     expect(said).not.toContain("No escalation rule found.");
   });
 
-  test("a policy's line whose rule is gone still says so", () => {
+  test("a policy's line whose rule the reader may not read still says so", () => {
+    expect(
+      cellText(
+        table(),
+        "Escalation Rule",
+        line({ hasPolicy: true, hasRuleId: true }),
+      ),
+    ).toBe("No escalation rule found.");
+    expect(screen.queryByTestId("on-call-direct-page")).toBeNull();
+  });
+
+  // OnCallHistoryWithDeletedSettings.test.tsx has the rest (issue #9036).
+  test("a policy's line whose rule was deleted says so, and is no direct page", () => {
     expect(
       cellText(table(), "Escalation Rule", line({ hasPolicy: true })),
-    ).toBe("No escalation rule found.");
+    ).toBe("Deleted escalation rule");
     expect(screen.queryByTestId("on-call-direct-page")).toBeNull();
   });
 
@@ -718,7 +744,7 @@ describe("a run's timeline", () => {
             "Notification Sent To",
             line(teamName === undefined ? {} : { teamName: teamName }),
           ),
-        ).toBe("-");
+        ).toBe(QUIET_DASH_TEXT);
       },
     );
 
@@ -747,6 +773,8 @@ describe("User Settings > Notification Logs", () => {
     hasPolicy?: boolean;
     policyIsReadable?: boolean;
     hasRule?: boolean;
+    // The page names its rule, which the reader may not read.
+    hasRuleId?: boolean;
   }): UserOnCallLog {
     const log: UserOnCallLog = new UserOnCallLog();
 
@@ -756,6 +784,10 @@ describe("User Settings > Notification Logs", () => {
       if (data.policyIsReadable !== false) {
         log.onCallDutyPolicy = policy();
       }
+    }
+
+    if (data.hasRule || data.hasRuleId) {
+      log.onCallDutyPolicyEscalationRuleId = new ObjectID(RULE_ID);
     }
 
     if (data.hasRule) {
@@ -780,7 +812,9 @@ describe("User Settings > Notification Logs", () => {
     expect(cellText(recordedTable, "On-Call Policy", item)).toContain(
       "Direct page",
     );
-    expect(cellText(recordedTable, "Escalation Rule", item)).toBe("-");
+    expect(cellText(recordedTable, "Escalation Rule", item)).toBe(
+      QUIET_DASH_TEXT,
+    );
   });
 
   test("a page whose policy or rule the reader may not read still says so", () => {
@@ -788,6 +822,7 @@ describe("User Settings > Notification Logs", () => {
     const item: UserOnCallLog = page({
       hasPolicy: true,
       policyIsReadable: false,
+      hasRuleId: true,
     });
 
     expect(cellText(recordedTable, "On-Call Policy", item)).toBe(

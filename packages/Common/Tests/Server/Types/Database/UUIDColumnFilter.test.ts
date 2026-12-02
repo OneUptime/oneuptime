@@ -19,8 +19,10 @@ import Includes from "../../../../Types/BaseDatabase/Includes";
 import IncludesAll from "../../../../Types/BaseDatabase/IncludesAll";
 import IncludesAnyOfGroups from "../../../../Types/BaseDatabase/IncludesAnyOfGroups";
 import IncludesNone from "../../../../Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "../../../../Types/BaseDatabase/IncludesNoneOrNull";
 import IsNull from "../../../../Types/BaseDatabase/IsNull";
 import NotEqual from "../../../../Types/BaseDatabase/NotEqual";
+import NotEqualOrNull from "../../../../Types/BaseDatabase/NotEqualOrNull";
 import NotNull from "../../../../Types/BaseDatabase/NotNull";
 import Search from "../../../../Types/BaseDatabase/Search";
 import StartsWith from "../../../../Types/BaseDatabase/StartsWith";
@@ -320,6 +322,11 @@ describe("serializeQuery — a serialized ObjectID is the id it holds", () => {
     ["EqualTo", EqualTo, "Incident.currentIncidentStateId = :"],
     ["NotEqual", NotEqual, "Incident.currentIncidentStateId != :"],
     ["EqualToOrNull", EqualToOrNull, "IS NULL"],
+    [
+      "NotEqualOrNull",
+      NotEqualOrNull,
+      "OR Incident.currentIncidentStateId IS NULL",
+    ],
   ])(
     "binds the id, not [object Object], for a serialized ObjectID inside %s",
     (_name: string, Operator: any, sql: string) => {
@@ -470,6 +477,25 @@ describe("serializeQuery — ids that already worked are unchanged", () => {
     expect(params(result["createdByUserId"])).toEqual([[STATE_ID]]);
   });
 
+  // A list's "is not" of several (#10581): the ids checked, the empty kept.
+  it("reads IncludesNoneOrNull of ids, ObjectIDs and text alike", () => {
+    for (const ids of [
+      [new ObjectID(STATE_ID), new ObjectID(OTHER_STATE_ID)],
+      [STATE_ID, OTHER_STATE_ID],
+    ] as Array<Array<ObjectID> | Array<string>>) {
+      const result: Record<string, any> = serialize(Incident, {
+        incidentSeverityId: new IncludesNoneOrNull(ids),
+      });
+
+      expect(params(result["incidentSeverityId"])).toEqual([
+        [STATE_ID, OTHER_STATE_ID],
+      ]);
+      expect(rawSql(result["incidentSeverityId"], "x")).toContain(
+        "or x IS NULL",
+      );
+    }
+  });
+
   it("still compares ids with GreaterThan and InBetween", () => {
     const result: Record<string, any> = serialize(Incident, {
       _id: new GreaterThan(STATE_ID),
@@ -584,9 +610,11 @@ describe("serializeQuery — anything else on a uuid column is refused", () => {
     ["a list", [STATE_ID, {}]],
     ["Includes", new Includes([STATE_ID, "abc"])],
     ["IncludesNone", new IncludesNone(["abc"])],
+    ["IncludesNoneOrNull", new IncludesNoneOrNull([STATE_ID, "abc"])],
     ["IncludesAll", new IncludesAll(["abc"])],
     ["EqualTo", new EqualTo("abc")],
     ["NotEqual", new NotEqual("")],
+    ["NotEqualOrNull", new NotEqualOrNull("abc")],
     ["EqualToOrNull", new EqualToOrNull("[object Object]")],
     ["GreaterThan", new GreaterThan(5)],
     ["InBetween", new InBetween(STATE_ID, "abc")],
@@ -682,6 +710,7 @@ describe("serializeQuery — the ids of a relation filter", () => {
   it.each([
     ["EqualTo", new EqualTo("abc")],
     ["NotEqual", new NotEqual("[object Object]")],
+    ["NotEqualOrNull", new NotEqualOrNull("[object Object]")],
     ["EqualToOrNull", new EqualToOrNull(UNRESOLVED_REFERENCE)],
     ["GreaterThan", new GreaterThan(42)],
     ["InBetween", new InBetween(STATE_ID, "abc")],
@@ -733,6 +762,10 @@ describe("serializeQuery — the ids of a relation filter", () => {
     ["a list of records", { monitors: [{ name: "api" }] }],
     ["Includes", { monitors: new Includes(["abc"]) }],
     ["IncludesNone", { labels: new IncludesNone(["abc"]) }],
+    [
+      "IncludesNoneOrNull",
+      { currentIncidentState: new IncludesNoneOrNull(["abc"]) },
+    ],
     ["IncludesAll", { labels: new IncludesAll([UNRESOLVED_REFERENCE]) }],
     ["IncludesAnyOfGroups", { labels: new IncludesAnyOfGroups([["abc"]]) }],
   ])(
@@ -749,6 +782,16 @@ describe("serializeQuery — the ids of a relation filter", () => {
  * a filter that matches nothing, not an error. Every ObjectID column of every
  * model is a uuid today; a model that stored ids as text would make the
  * refusal wrong for it, so it fails here first.
+ *
+ * But a key presented to OneUptime that is kept in one (#9012:
+ * TableColumnMetadata.presentedKey) - a monitor's secret keys, a workflow's
+ * email key, an ingestion key, a device's credential: it is kept encrypted,
+ * as its ciphertext, which is no uuid, so its column is text
+ * (PresentedKeysEncryptedColumns1809182900000,
+ * MonitorKeysEncryptedColumns1809182930000). No filter names it by its
+ * value but DatabaseService.findOneByPresentedKey's, for a key still stored
+ * as written, which it asks for only when the key is a uuid, as every such
+ * key was written. So the rule is right for these columns too.
  */
 describe("every ObjectID column is a Postgres uuid", () => {
   const columnArgs: Array<ColumnMetadataArgs> = getMetadataArgsStorage()
@@ -798,8 +841,9 @@ describe("every ObjectID column is a Postgres uuid", () => {
     expect(getColumnType(Incident, "_id")).toBe("uuid");
   });
 
-  it("has no ObjectID column stored as anything but a uuid", () => {
+  it("has no ObjectID column stored as anything but a uuid, but a presented key kept encrypted, as text", () => {
     const offenders: Array<string> = [];
+    const keptEncrypted: Array<string> = [];
     let scanned: number = 0;
 
     for (const modelType of AllModelTypes as Array<DatabaseBaseModelType>) {
@@ -822,6 +866,17 @@ describe("every ObjectID column is a Postgres uuid", () => {
 
         scanned++;
 
+        // Its ciphertext, in a text column: see above.
+        if (column.presentedKey && column.encrypted) {
+          keptEncrypted.push(`${modelType.name}.${columnName}`);
+
+          if (columnType !== "text") {
+            offenders.push(`${modelType.name}.${columnName} (${columnType})`);
+          }
+
+          continue;
+        }
+
         if (columnType !== "uuid") {
           offenders.push(`${modelType.name}.${columnName} (${columnType})`);
         }
@@ -830,6 +885,17 @@ describe("every ObjectID column is a Postgres uuid", () => {
 
     expect(scanned).toBeGreaterThan(1000);
     expect(offenders).toEqual([]);
+    // The presented keys kept in one: a new one is a decision someone made.
+    expect(keptEncrypted.sort()).toEqual(
+      [
+        "IoTDeviceCredential.secretKey",
+        "Monitor.incomingEmailSecretKey",
+        "Monitor.incomingRequestSecretKey",
+        "Monitor.serverMonitorSecretKey",
+        "TelemetryIngestionKey.secretKey",
+        "Workflow.incomingEmailSecretKey",
+      ].sort(),
+    );
   });
 });
 

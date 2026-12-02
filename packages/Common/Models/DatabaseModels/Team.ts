@@ -60,11 +60,19 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
     Permission.ProjectAdmin,
     Permission.DeleteProjectTeam,
   ],
+  /*
+   * A team's own columns - its name, description and custom fields - are
+   * changed with Edit Team alone. Invite New Members and Edit Team
+   * Permissions change the team's members and permissions, which are rows
+   * of their own (TeamMember, TeamPermission): listed here they let no
+   * column of the team be changed, but a grant of either over the whole
+   * project kept Edit Team scoped to the teams someone owns from narrowing
+   * which teams they could rename (OwnedScopePermission reads the rows that
+   * grant the operation).
+   */
   update: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
-    Permission.InviteProjectTeamMembers,
-    Permission.EditProjectTeamPermissions,
     Permission.EditProjectTeam,
   ],
 })
@@ -349,53 +357,6 @@ export default class Team extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f12345678901",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -550,4 +511,45 @@ export default class Team extends BaseModel {
     nullable: true,
   })
   public customFields?: JSONObject = undefined;
+
+  /*
+   * WHEN A SCIM IDENTITY PROVIDER TOOK THIS TEAM AS ONE OF ITS GROUPS
+   * (#9743): it pushed the group that made or adopted the team, or it has
+   * since read or changed the team by its id - which only a provider that
+   * holds it as a group does. A pushed group whose name reads like this
+   * team's but is spelled another way is then another group of the
+   * provider, and gets a team of its own: two groups of the provider are
+   * never made one team. Empty for a team no provider has taken.
+   *
+   * Set by SCIM, as OneUptime; nobody writes it.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ProjectUser,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadProjectTeam,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Date,
+    computed: true,
+    hideColumnInDocumentation: true,
+    required: false,
+    title: "Identity Provider Group Since",
+    description:
+      "When a SCIM identity provider first took this team as one of its groups. Empty for a team no identity provider has taken.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public scimGroupLinkedAt?: Date = undefined;
 }

@@ -1,6 +1,7 @@
 import { expect, Locator, Page, test } from "@playwright/test";
 import path from "path";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
+import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
 
 /*
  * The AI context (issue #5198), end to end in a browser, on the real pages
@@ -757,16 +758,24 @@ test.describe("what a run read, in its details", () => {
     await line.getByTestId("ai-context-activity-view-button").click();
     await expect(dialog(page)).toContainText("AI context this run read");
 
+    /*
+     * Eight searches: with starting and the line, ten rows, two more than
+     * the eight the feed draws - so the line goes under "Show 2 earlier
+     * steps". A search is one row: the model call that chose it answered,
+     * and is no row of its own (issue #6437).
+     */
     await page.evaluate(() => {
       (
         window as unknown as {
           __aiContextFixture: { addSteps: (count: number) => void };
         }
-      ).__aiContextFixture.addSteps(6);
+      ).__aiContextFixture.addSteps(8);
     });
 
     // The line has left the feed; the notes are still open, whole.
-    await expect(page.getByTestId("live-steps")).toContainText("earlier step");
+    await expect(
+      page.getByTestId("live-steps").getByTestId("activity-show-earlier"),
+    ).toHaveText("Show 2 earlier steps");
     await expect(line).toHaveCount(0);
     await expect(dialog(page)).toBeVisible();
     await expect(
@@ -836,4 +845,18 @@ test.describe("what a run read, in its details", () => {
 
     await shoot(page, "run-dialog-fa");
   });
+});
+
+/*
+ * The fixture loads its locales as the Dashboard does (#8645). It imported
+ * German, Persian and Japanese whole, parsed on every page load of every
+ * test. English is in the bundle now, and each other language a chunk of its
+ * own, loaded only by a page drawn in it (SuiteHelpers/FixtureLocales.js),
+ * built as the Dashboard ships it (SuiteHelpers/FixtureLocalesBuild.js).
+ */
+describePageLanguages({
+  languages: ["de", "fa", "ja"],
+  address: (language: string): string => {
+    return language === "en" ? "/" : `/?lang=${language}`;
+  },
 });

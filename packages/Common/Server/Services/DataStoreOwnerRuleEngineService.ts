@@ -19,18 +19,24 @@ import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../Utils/Rules/RuleEngineLim
 import { RuleCriteriaMatcher } from "../../Utils/Rules/RuleCriteriaMatcher";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import OwnerRuleAssignment, {
+  OwnersAdded,
   OwnersToAssign,
 } from "../Utils/Rules/OwnerRuleAssignment";
+import OwnerRuleFeed from "../Utils/Rules/OwnerRuleFeed";
 import {
   ApplyRulesToExistingResourceData,
   RuleApplicationResult,
   RuleApplicationResultUtil,
   RuleRunEngine,
+  RuleRunWriteProps,
 } from "../Utils/Rules/RuleRun/RuleApplication";
+import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import RuleFeedMarkdown from "../Utils/Rules/RuleFeedMarkdown";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
 import { RuleEvaluation } from "../Utils/PatternWorkScope";
+import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
+import QueryHelper from "../Types/Database/QueryHelper";
 
 class DataStoreOwnerRuleEngineServiceClass
   implements RuleRunEngine<DataStore, DataStoreOwnerRule>
@@ -114,6 +120,7 @@ class DataStoreOwnerRuleEngineServiceClass
         dataStore: data.resource,
         rules: data.rules,
         allowOwnerNotification: data.allowOwnerNotification,
+        props: data.props,
       });
     } catch (error) {
       logger.error(`Error running data store owner rules: ${error}`, {
@@ -130,6 +137,8 @@ class DataStoreOwnerRuleEngineServiceClass
     dataStore: DataStore;
     rules: Array<DataStoreOwnerRule>;
     allowOwnerNotification: boolean;
+    // Who ran the rule (Run now); none for a rule applied on create.
+    props?: DatabaseCommonInteractionProps | undefined;
   }): Promise<RuleApplicationResult> {
     const { dataStore, rules } = data;
 
@@ -162,7 +171,7 @@ class DataStoreOwnerRuleEngineServiceClass
       [false, new Set()],
     ]);
 
-    const matchedRuleNames: Array<string> = [];
+    const matchedRules: Array<DataStoreOwnerRule> = [];
     const allUserIds: Set<string> = new Set();
     const allTeamIds: Set<string> = new Set();
     let anyRuleMatched: boolean = false;
@@ -177,9 +186,7 @@ class DataStoreOwnerRuleEngineServiceClass
         (rule.ownerUsers || []).length > 0 ||
         (rule.ownerTeams || []).length > 0
       ) {
-        matchedRuleNames.push(
-          rule.name || rule.id?.toString() || "Unnamed rule",
-        );
+        matchedRules.push(rule);
       }
       const notify: boolean =
         rule.notifyOwners !== false && data.allowOwnerNotification;
@@ -230,7 +237,13 @@ class DataStoreOwnerRuleEngineServiceClass
       }),
     );
 
-    let ownersAdded: number = 0;
+    /*
+     * What the adds did: the owners written, and the ones skipped and why -
+     * a user who has left the project, a team that is not one of its teams
+     * (#9933). The count, the result and the rules credited are made from
+     * these.
+     */
+    const outcome: OwnersAdded = OwnerRuleAssignment.noOwnersAdded();
 
     /*
      * The notifying set goes first, so an owner two matching rules disagree
@@ -254,15 +267,16 @@ class DataStoreOwnerRuleEngineServiceClass
         owner.projectId = dataStore.projectId;
         owner.userId = new ObjectID(userId);
         owner.isOwnerNotified = !notify;
-        if (
-          await OwnerRuleAssignment.createOwner({
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "userId",
+          id: new ObjectID(userId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: DataStoreOwnerUserService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
 
       for (const teamId of teamIds) {
@@ -271,21 +285,42 @@ class DataStoreOwnerRuleEngineServiceClass
         owner.projectId = dataStore.projectId;
         owner.teamId = new ObjectID(teamId);
         owner.isOwnerNotified = !notify;
-        if (
-          await OwnerRuleAssignment.createOwner({
+        OwnerRuleAssignment.recordOutcome({
+          into: outcome,
+          ownerColumn: "teamId",
+          id: new ObjectID(teamId),
+          outcome: await OwnerRuleAssignment.createOwnerWithOutcome({
             ownerService: DataStoreOwnerTeamService,
             owner: owner,
-            props: { isRoot: true },
-          })
-        ) {
-          ownersAdded++;
-        }
+            props: RuleRunWriteProps.get(data.props),
+          }),
+        });
       }
     }
 
+    const ownersAdded: number = outcome.userIds.length + outcome.teamIds.length;
+
+    OwnerRuleFeed.logSkipped({
+      engine: "DataStoreOwnerRuleEngine",
+      record: `data store ${dataStore.id.toString()}`,
+      outcome: outcome,
+      logAttributes: {
+        projectId: dataStore.projectId.toString(),
+      } as LogAttributes,
+    });
+
+    /*
+     * Nothing added. When every owner its rules name was skipped, the run
+     * could not update this resource: never "already applied", which would
+     * say it has owners it does not (OwnerRuleFeed.getResult).
+     */
     if (ownersAdded === 0) {
-      return RuleApplicationResultUtil.alreadyApplied();
+      return OwnerRuleFeed.getResult(outcome);
     }
+
+    // Credited: the rules that brought an owner this run added (#9933).
+    const rulesThatAdded: Array<DataStoreOwnerRule> =
+      OwnerRuleFeed.getRulesThatAdded(matchedRules, outcome);
 
     /*
      * The individual OwnerUserAdded / OwnerTeamAdded items say who was added;
@@ -301,14 +336,130 @@ class DataStoreOwnerRuleEngineServiceClass
         mdText`👥 Owners were added to ${await DataStoreService.getDataStoreMarkdownLink(
           dataStore.projectId,
           dataStore.id,
-        )} by ${matchedRuleNames.length} owner ${matchedRuleNames.length === 1 ? "rule" : "rules"}.`.toString(),
+        )} by ${rulesThatAdded.length} owner ${rulesThatAdded.length === 1 ? "rule" : "rules"}.`.toString(),
       moreInformationInMarkdown: RuleFeedMarkdown.matchedRulesLine({
         ruleKind: "Owner",
-        ruleNames: matchedRuleNames,
+        ruleNames: rulesThatAdded.map((rule: DataStoreOwnerRule): string => {
+          return rule.name || rule.id?.toString() || "Unnamed rule";
+        }),
       }).toString(),
     });
 
     return RuleApplicationResultUtil.updated(ownersAdded);
+  }
+
+  /*
+   * The project's stores a rule matches now, as this engine matches one -
+   * for a rule that does not exist yet as for one that does: every store
+   * that is not archived, each read once (#10374's preview, and the stores
+   * an approved rule is run on). One rule's evaluation, so its patterns'
+   * questions share one allowance, as applyRules' do.
+   */
+  @CaptureSpan()
+  @RuleEvaluation()
+  public async getStoresMatchingRule(data: {
+    projectId: ObjectID;
+    rule: DataStoreOwnerRule;
+  }): Promise<Array<DataStore>> {
+    const readsLabels: boolean = (data.rule.matchLabels || []).length > 0;
+    const stores: Array<DataStore> = await DataStoreService.findBy({
+      query: { projectId: data.projectId, isArchived: false },
+      select: {
+        _id: true,
+        name: true,
+        description: true,
+        cloudTags: true,
+        ...(readsLabels ? { labels: { _id: true } } : {}),
+      },
+      skip: 0,
+      limit: LIMIT_PER_PROJECT,
+      props: { isRoot: true },
+    });
+
+    return stores.filter((store: DataStore): boolean => {
+      return this.doesMatchRule(store, data.rule);
+    });
+  }
+
+  /*
+   * What a rule would do now, before it exists (#10374): the stores it
+   * matches, and which of those have owners already - so a proposal can
+   * say "This rule would set Payments as the owner of 14 stores, 3 of
+   * which already have owners."
+   */
+  @CaptureSpan()
+  public async previewRule(data: {
+    projectId: ObjectID;
+    rule: DataStoreOwnerRule;
+  }): Promise<{ matching: Array<DataStore>; ownedStoreIds: Set<string> }> {
+    const matching: Array<DataStore> = await this.getStoresMatchingRule(data);
+    const ownedStoreIds: Set<string> = await this.getOwnedStoreIds({
+      projectId: data.projectId,
+      dataStoreIds: matching
+        .map((store: DataStore): ObjectID | undefined => {
+          return store.id || undefined;
+        })
+        .filter((id: ObjectID | undefined): id is ObjectID => {
+          return Boolean(id);
+        }),
+    });
+
+    return { matching, ownedStoreIds };
+  }
+
+  // Which of these stores have an owner, a person or a team.
+  public async getOwnedStoreIds(data: {
+    projectId: ObjectID;
+    dataStoreIds: Array<ObjectID>;
+  }): Promise<Set<string>> {
+    const owned: Set<string> = new Set();
+    const chunkSize: number = 500;
+
+    for (
+      let index: number = 0;
+      index < data.dataStoreIds.length;
+      index += chunkSize
+    ) {
+      const chunk: Array<ObjectID> = data.dataStoreIds.slice(
+        index,
+        index + chunkSize,
+      );
+      const [users, teams]: [
+        Array<DataStoreOwnerUser>,
+        Array<DataStoreOwnerTeam>,
+      ] = await Promise.all([
+        DataStoreOwnerUserService.findBy({
+          query: {
+            projectId: data.projectId,
+            dataStoreId: QueryHelper.any(chunk),
+          },
+          select: { dataStoreId: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: { isRoot: true },
+        }),
+        DataStoreOwnerTeamService.findBy({
+          query: {
+            projectId: data.projectId,
+            dataStoreId: QueryHelper.any(chunk),
+          },
+          select: { dataStoreId: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: { isRoot: true },
+        }),
+      ]);
+
+      for (const row of [...users, ...teams]) {
+        const id: string = row.dataStoreId?.toString().toLowerCase() || "";
+
+        if (id) {
+          owned.add(id);
+        }
+      }
+    }
+
+    return owned;
   }
 
   private doesMatchRule(

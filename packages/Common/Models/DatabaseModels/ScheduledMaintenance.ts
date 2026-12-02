@@ -1,4 +1,5 @@
 import CephCluster from "./CephCluster";
+import CloudResource from "./CloudResource";
 import StorageArray from "./StorageArray";
 import DatabaseServer from "./DatabaseServer";
 import DockerHost from "./DockerHost";
@@ -10,6 +11,7 @@ import Monitor from "./Monitor";
 import MonitorStatus from "./MonitorStatus";
 import Project from "./Project";
 import ProxmoxCluster from "./ProxmoxCluster";
+import XcpNgPool from "./XcpNgPool";
 import OpenStackCloud from "./OpenStackCloud";
 import { OpenStackMaintenancePart } from "../../Types/OpenStack/OpenStackMaintenancePart";
 import VMwareVCenter from "./VMwareVCenter";
@@ -37,6 +39,7 @@ import MultiTenentQueryAllowed from "../../Types/Database/MultiTenentQueryAllowe
 import SlugifyColumn from "../../Types/Database/SlugifyColumn";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
+import ServerOwned from "../../Types/Database/ServerOwned";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
@@ -103,6 +106,7 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 @Entity({
   name: "ScheduledMaintenance",
 })
+@Index(["projectId", "createdAt"])
 @EnableWorkflow({
   create: true,
   delete: true,
@@ -111,11 +115,29 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @EnableAuditLog()
 @TableMetadata({
-  singularName: "Scheduled Maintenance Event",
-  pluralName: "Scheduled Maintenance Events",
+  singularName: "Maintenance Event",
+  pluralName: "Maintenance Events",
+  // Was "Scheduled Maintenance Event" (#6817): oneuptime_scheduled_maintenance_event stays.
+  apiSingularName: "Scheduled Maintenance Event",
+  apiPluralName: "Scheduled Maintenance Events",
   icon: IconProp.Clock,
   tableName: "ScheduledMaintenance",
-  tableDescription: "Manage scheduled maintenance event for your project",
+  tableDescription: "Manage maintenance events for your project",
+  /*
+   * A maintenance event starts and ends on its own, at the times it was
+   * scheduled for (the workers move its state), and the menus count the
+   * ones in progress (Ongoing Maintenance Events, the Scheduled Maintenance
+   * count of a resource's menu) beside the lists that show them. So every
+   * event created, changed or deleted is announced, and those counts and
+   * lists follow at once (UseLiveCount, UseLiveRows) instead of waiting for
+   * a reload (#6918). Events are written a few times in their life - a
+   * state change, a notification sent - so this costs next to nothing.
+   */
+  enableRealtimeEventsOn: {
+    create: true,
+    update: true,
+    delete: true,
+  },
 })
 export default class ScheduledMaintenance extends BaseModel {
   @ColumnAccessControl({
@@ -399,53 +421,6 @@ export default class ScheduledMaintenance extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    title: "Deleted by User",
-    modelType: User,
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      cascade: false,
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: [],
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-    example: "b2c3d4e5-f6a7-8901-bcde-f2345678901a",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -770,6 +745,60 @@ export default class ScheduledMaintenance extends BaseModel {
     },
   })
   public proxmoxClusters?: Array<ProxmoxCluster> = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.ScheduledMaintenanceAdmin,
+      Permission.ScheduledMaintenanceMember,
+      Permission.CreateProjectScheduledMaintenance,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ScheduledMaintenanceAdmin,
+      Permission.ScheduledMaintenanceMember,
+      Permission.ScheduledMaintenanceViewer,
+      Permission.ReadProjectScheduledMaintenance,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.ScheduledMaintenanceAdmin,
+      Permission.ScheduledMaintenanceMember,
+      Permission.EditProjectScheduledMaintenance,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: XcpNgPool,
+    title: "XCP-ng Pools",
+    description: "List of XCP-ng pools affected by this event.",
+  })
+  @ManyToMany(
+    () => {
+      return XcpNgPool;
+    },
+    { eager: false },
+  )
+  @JoinTable({
+    name: "ScheduledMaintenanceXcpNgPool",
+    inverseJoinColumn: {
+      name: "xcpNgPoolId",
+      referencedColumnName: "_id",
+    },
+    joinColumn: {
+      name: "scheduledMaintenanceId",
+      referencedColumnName: "_id",
+    },
+  })
+  public xcpNgPools?: Array<XcpNgPool> = undefined;
 
   @ColumnAccessControl({
     create: [
@@ -1215,6 +1244,70 @@ export default class ScheduledMaintenance extends BaseModel {
   })
   public databaseServers?: Array<DatabaseServer> = undefined;
 
+  /*
+   * The cloud resources the event holds - an RDS database being upgraded,
+   * a load balancer being replaced. While the event is in progress the
+   * monitors that watch one (those its Recommendations created, and those
+   * built from its metrics, which name it in their own configuration)
+   * open no incident or alert, as a held database's do
+   * (MonitorMaintenanceSuppression); their status still follows what they
+   * read.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.ScheduledMaintenanceAdmin,
+      Permission.ScheduledMaintenanceMember,
+      Permission.CreateProjectScheduledMaintenance,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ScheduledMaintenanceAdmin,
+      Permission.ScheduledMaintenanceMember,
+      Permission.ScheduledMaintenanceViewer,
+      Permission.ReadProjectScheduledMaintenance,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.ScheduledMaintenanceAdmin,
+      Permission.ScheduledMaintenanceMember,
+      Permission.EditProjectScheduledMaintenance,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.EntityArray,
+    modelType: CloudResource,
+    title: "Cloud Resources",
+    description:
+      "List of cloud resources affected by this event. Their monitors open no incident or alert while it is in progress.",
+  })
+  @ManyToMany(
+    () => {
+      return CloudResource;
+    },
+    { eager: false },
+  )
+  @JoinTable({
+    name: "ScheduledMaintenanceCloudResource",
+    inverseJoinColumn: {
+      name: "cloudResourceId",
+      referencedColumnName: "_id",
+    },
+    joinColumn: {
+      name: "scheduledMaintenanceId",
+      referencedColumnName: "_id",
+    },
+  })
+  public cloudResources?: Array<CloudResource> = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -1439,6 +1532,7 @@ export default class ScheduledMaintenance extends BaseModel {
     modelType: Label,
     title: "Labels",
     description: "Labels to group and filter by.",
+    serverOwned: ServerOwned.Shared,
   })
   @ManyToMany(
     () => {
@@ -1546,6 +1640,7 @@ export default class ScheduledMaintenance extends BaseModel {
     description:
       "Scheduled Maintenance State ID. The state the event currently is in.",
     example: "c3d4e5f6-a7b8-9012-cdef-3456789012ab",
+    serverOwned: ServerOwned.AfterCreate,
   })
   @Column({
     type: ColumnType.ObjectID,
@@ -1733,15 +1828,17 @@ export default class ScheduledMaintenance extends BaseModel {
   })
   public endsAt?: Date = undefined;
 
+  /*
+   * Whether the subscribers were told the event was scheduled, and how it
+   * went (subscriberNotificationStatusMessage below): OneUptime's record of
+   * the notification, so nobody may give a new event either (#8907). The
+   * create decides it from shouldStatusPageSubscribersBeNotifiedOnEventCreated
+   * - queued, or skipped saying why - and the job that sends it writes the
+   * rest. Editors may still write it back to Pending: that is how the
+   * dashboard sends it again.
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.ScheduledMaintenanceAdmin,
-      Permission.ScheduledMaintenanceMember,
-      Permission.CreateProjectScheduledMaintenance,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -1781,14 +1878,7 @@ export default class ScheduledMaintenance extends BaseModel {
     undefined;
 
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.ScheduledMaintenanceAdmin,
-      Permission.ScheduledMaintenanceMember,
-      Permission.CreateProjectScheduledMaintenance,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -1963,6 +2053,7 @@ export default class ScheduledMaintenance extends BaseModel {
     type: TableColumnType.JSON,
     title: "Custom Fields",
     description: "Custom Fields on this resource.",
+    serverOwned: ServerOwned.Shared,
   })
   @Column({
     type: ColumnType.JSON,
@@ -2080,6 +2171,7 @@ export default class ScheduledMaintenance extends BaseModel {
     isDefaultValueColumn: false,
     title: "Next subscriber notification before the event at?",
     description: "When will the next notification to subscribers be sent out?",
+    serverOwned: ServerOwned.Always,
   })
   @Index()
   @Column({
@@ -2088,15 +2180,13 @@ export default class ScheduledMaintenance extends BaseModel {
   })
   public nextSubscriberNotificationBeforeTheEventAt?: Date = undefined;
 
+  /*
+   * The event's number in its project: taken from the project's counter on
+   * every create (ScheduledMaintenanceService.onBeforeCreate), so nobody may
+   * give a new event one (#8907), as for an incident's.
+   */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.ScheduledMaintenanceAdmin,
-      Permission.ScheduledMaintenanceMember,
-      Permission.CreateProjectScheduledMaintenance,
-    ],
+    create: [],
     read: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -2299,7 +2389,7 @@ export default class ScheduledMaintenance extends BaseModel {
     type: TableColumnType.Boolean,
     title: "Send Reminders?",
     description:
-      "Should reminder notifications be sent to owners while this scheduled maintenance event is still not complete? Reminders are sent based on the reminder rules configured for this project.",
+      "Should reminder notifications be sent to owners while this maintenance event is still not complete? Reminders are sent based on the reminder rules configured for this project.",
     defaultValue: true,
   })
   @Column({
@@ -2330,7 +2420,7 @@ export default class ScheduledMaintenance extends BaseModel {
     isDefaultValueColumn: false,
     title: "Next Reminder Notification At",
     description:
-      "When will the next reminder notification be sent to owners of this scheduled maintenance event? This is set automatically based on the reminder rules configured for this project.",
+      "When will the next reminder notification be sent to owners of this maintenance event? This is set automatically based on the reminder rules configured for this project.",
   })
   @Column({
     type: ColumnType.Date,
@@ -2358,7 +2448,7 @@ export default class ScheduledMaintenance extends BaseModel {
     isDefaultValueColumn: false,
     title: "Reminder Notifications Sent Count",
     description:
-      "How many reminder notifications have been sent to owners of this scheduled maintenance event so far.",
+      "How many reminder notifications have been sent to owners of this maintenance event so far.",
   })
   @Column({
     type: ColumnType.Number,

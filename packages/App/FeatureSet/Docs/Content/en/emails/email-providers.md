@@ -1,0 +1,292 @@
+# Email Providers
+
+Send OneUptime's email through an email provider's HTTPS API instead of an SMTP server: Amazon SES, SendGrid, Mailgun, Postmark or Resend. A project picks one for an SMTP config, and a self-hosted installation can send all of its own email through one. The API is reached over HTTPS on port 443, so email still goes out from networks that block the SMTP ports, and each provider's key is stored encrypted.
+
+:::cards
+- [Amazon SES](#amazon-ses): An IAM access key, an IAM role in your AWS account or the server's own IAM role, and the Region your sender is verified in.
+- [SendGrid](#sendgrid): An API key with Mail Send access.
+- [Mailgun](#mailgun): An API key, the sending domain and its region.
+- [Postmark](#postmark): The server's API token.
+- [Resend](#resend): An API key with sending access.
+- [Environment variables](#set-the-servers-email-with-environment-variables): Set a self-hosted server's email from Helm values or `config.env`.
+- [Troubleshooting](#troubleshooting): What each provider's refusal means.
+:::
+
+## Choosing a provider
+
+:::tabs
+@tab Project
+On **Project Settings > Notifications > Notification Channels**, open **More settings** and click **Create SMTP Config** in the **Custom SMTP Configs** card. On the **Provider** step, enter a **Name** and pick the provider. The next step asks for that provider's settings, and the **Sender** step for the **From Email** and **From Name**. Once saved, **Send Test Email** on the config's row checks that it works.
+@tab Self-hosted instance
+In the Admin Dashboard, open **Settings**, then **Notifications > Emails**. In the **Email Server Settings** card, click **Edit Server** and pick the provider as the **Email Server Type**. The provider's card appears below it, such as **Amazon SES Settings**: click its edit button, such as **Edit Amazon SES**, and fill in the provider's settings and the **Sender** step. Until it has everything it needs, the card says what is missing, and each email is refused with the setting to fill in. A server deployed from code can set them with environment variables instead: see [Set the server's email with environment variables](#set-the-servers-email-with-environment-variables).
+:::
+
+| Provider   | What it asks for                         | Where OneUptime sends                                    |
+| ---------- | ---------------------------------------- | -------------------------------------------------------- |
+| Amazon SES | Access Key ID, Secret Access Key, Region | `https://email.<region>.amazonaws.com` (SES API v2)      |
+| SendGrid   | API Key                                  | `https://api.sendgrid.com/v3/mail/send`                  |
+| Mailgun    | API Key, Domain, Region                  | `https://api.mailgun.net` or `https://api.eu.mailgun.net` |
+| Postmark   | Server API Token                         | `https://api.postmarkapp.com/email`                      |
+| Resend     | API Key                                  | `https://api.resend.com/emails`                          |
+
+Every email goes with its text part and its images (OneUptime's logo, screenshots) as inline attachments. When a provider limits how fast you send, or fails on its own side, OneUptime tries again after the wait the provider asks for; any other refusal is kept in the notification logs, with what the provider said.
+
+## Amazon SES
+
+:::steps
+### Verify the sender
+
+In the [Amazon SES console](https://console.aws.amazon.com/ses/), in the Region you will send from, verify the address you send from or its domain under **Identities**. While your account is in the SES sandbox, verify each recipient too, or request production access.
+
+### Create an access key
+
+Create an IAM user for OneUptime with a policy that allows `ses:SendEmail` on your identity, then create an access key for it:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "ses:SendEmail",
+      "Resource": "arn:aws:ses:us-east-1:123456789012:identity/example.com"
+    }
+  ]
+}
+```
+
+A self-hosted installation on AWS can skip the key and [sign in with the server's IAM role](#sign-in-with-the-servers-iam-role) instead, with the same policy. A project's config can skip it too, and [sign in with an IAM role in your AWS account](#sign-in-with-an-iam-role-in-your-aws-account).
+
+### Fill in the Amazon SES step
+
+Keep **Access Key** as the **Authentication Type**, and enter the **Access Key ID**, the **Secret Access Key** and the **Region** your identity is verified in, such as `us-east-1`.
+:::
+
+### Sign in with the server's IAM role
+
+A self-hosted installation can send its own email as an IAM role, with no access key stored in OneUptime: on AWS, the role AWS gives the server; anywhere else, a role it signs in to with IAM Roles Anywhere. The credentials expire within hours, and OneUptime fetches new ones before they do. This is for the server's own email only: the server's role is the server's own AWS identity, not a project's. A project's Amazon SES config signs in with an access key, or with [an IAM role in your AWS account](#sign-in-with-an-iam-role-in-your-aws-account).
+
+Give the role the policy above, then run OneUptime as it:
+
+:::tabs
+@tab Amazon EKS
+With IAM roles for service accounts, create the role with a trust policy for your cluster's OIDC provider, and have the Helm chart create a service account with the role's ARN. OneUptime's app and worker pods run as it:
+
+```yaml title="values.yaml"
+serviceAccount:
+  create: true
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/oneuptime-ses
+```
+
+With EKS Pod Identity, create a pod identity association between the role and that service account instead, and leave out the annotation.
+@tab Amazon ECS
+Set the role as the **Task role** of OneUptime's task definition.
+@tab Amazon EC2
+Attach the role to the instance as its instance profile. With OneUptime in Docker on the instance, raise the instance metadata's hop limit to 2, so the containers can reach it:
+
+```bash
+aws ec2 modify-instance-metadata-options --instance-id <instance-id> --http-put-response-hop-limit 2 --http-endpoint enabled
+```
+@tab IAM Roles Anywhere
+Off AWS, on your own servers or in another cloud, the server signs in as a role through IAM Roles Anywhere, which trades an X.509 certificate for the role's credentials. In IAM Roles Anywhere, create a trust anchor for your certificate authority and a profile for the role. Then put AWS's credential helper, `aws_signing_helper`, in a folder with the certificate, its private key and an AWS config file whose profile runs the helper as its `credential_process`:
+
+```ini title="aws/config"
+[profile oneuptime]
+credential_process = /etc/oneuptime/aws/aws_signing_helper credential-process --certificate /etc/oneuptime/aws/certificate.pem --private-key /etc/oneuptime/aws/private-key.pem --trust-anchor-arn arn:aws:rolesanywhere:us-east-1:123456789012:trust-anchor/TRUST_ANCHOR_ID --profile-arn arn:aws:rolesanywhere:us-east-1:123456789012:profile/PROFILE_ID --role-arn arn:aws:iam::123456789012:role/oneuptime-ses
+```
+
+With Docker Compose, mount the folder read-only and name the file and the profile in `docker-compose.override.yml`, next to `docker-compose.yml`:
+
+```yaml title="docker-compose.override.yml"
+services:
+  app:
+    environment:
+      AWS_CONFIG_FILE: /etc/oneuptime/aws/config
+      AWS_PROFILE: oneuptime
+    volumes:
+      - ./aws:/etc/oneuptime/aws:ro
+```
+
+With the Helm chart, mount the config, the certificate and its key from a Secret with `extraVolumes` and `extraVolumeMounts`, set `AWS_CONFIG_FILE` and `AWS_PROFILE` with `extraEnv`, and put the helper in an image built on OneUptime's: a Secret holds at most 1 MB. OneUptime runs the helper with no shell, by its full path, for at most 30 seconds, and only from a config file it cannot change: one it could write is refused.
+:::
+
+Then, in the Admin Dashboard, click **Edit Amazon SES**, pick **This Server's IAM Role** as the **Authentication Type**, and enter the **Region**. Saving it removes any access key stored before.
+
+OneUptime looks for the server's credentials where the AWS SDKs do, in this order: `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in its environment, the AWS profile that `AWS_PROFILE`, `AWS_CONFIG_FILE` or `AWS_SHARED_CREDENTIALS_FILE` names (its keys, or its `credential_process`), a web identity token (`AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`), the container credentials endpoint of Amazon ECS and EKS Pod Identity, then the EC2 instance metadata service (IMDSv2). With none of the three set, OneUptime reads no AWS config file.
+
+### Sign in with an IAM role in your AWS account
+
+A project's Amazon SES config can sign in with an IAM role in your own AWS account, so no key is stored in OneUptime. OneUptime signs in to the role with its own AWS identity and an external ID that only your project's email uses, and each session lasts an hour. Give the role the policy above, and a trust policy that lets OneUptime's AWS account in with that external ID:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::123456789012:root" },
+      "Action": "sts:AssumeRole",
+      "Condition": {
+        "StringEquals": {
+          "sts:ExternalId": "oneuptime-0123456789abcdef0123456789abcdef"
+        }
+      }
+    }
+  ]
+}
+```
+
+On the config's **Amazon SES** step, pick **IAM Role in Your AWS Account** as the **Authentication Type**. Under the **Role ARN**, **Set Up the Role in AWS** shows your project's **External ID** and this trust policy with OneUptime's account and your ID in it, ready to copy. Create the role with it, enter its **Role ARN** and the **Region**, then click **Send Test Email** on the config's row. Saving the role removes any access key stored before.
+
+OneUptime checks the role before it sends through it, and never signs in to:
+
+- A role whose trust policy does not require your project's external ID: any project that knows its ARN could send email through your account. Add the `sts:ExternalId` condition and send a test email, which checks the role again at once. The check runs about once a day, and shows in the role's CloudTrail as an `AccessDenied` for `sts:AssumeRole`.
+- A role in OneUptime's own AWS account, whatever its trust policy says. To send the server's own email through the account it runs in, use [the server's IAM role](#sign-in-with-the-servers-iam-role) instead.
+
+The external ID is your project's own, and is not a secret. Cloud Connect's IAM roles use another one, so a role made for one is never signed in to by the other. A server with no AWS identity of its own, neither a Cloud Connect access key nor AWS credentials, cannot sign in to a role, and the step says so.
+
+## SendGrid
+
+In SendGrid, open **Settings > API Keys** and create a key with **Mail Send** access, and verify the address you send from (Single Sender Verification) or its domain (Domain Authentication). Enter the key as the **API Key** on the **SendGrid** step.
+
+## Mailgun
+
+In Mailgun, add and verify your sending domain, such as `mg.example.com`, then create a sending key for it, or use your account's API key. On the **Mailgun** step, enter the **API Key** and the **Domain**, and pick the **Region** the domain was created in: `EU` for a domain in Mailgun's EU region, `US` for the others. The **From Email** must be an address at that domain. A sandbox domain sends only to its authorized recipients.
+
+## Postmark
+
+In Postmark, open the server that sends, then its **API Tokens** tab, and copy the server API token: an account token does not send. Enter it as the **Server API Token** on the **Postmark** step. The **From Email** must be a confirmed sender signature, or an address at a verified domain. Until Postmark approves your account, it sends only to addresses at your own domain.
+
+## Resend
+
+In Resend, add and verify your domain under **Domains**, then create an API key with sending access under **API Keys**. Enter it as the **API Key** on the **Resend** step, with a **From Email** at your verified domain. Resend's own test domain sends only to your own address.
+
+## Set the server's email with environment variables
+
+A self-hosted server deployed from code can come up sending email, with nothing to set up by hand: set its email with environment variables, from Terraform or whatever deploys OneUptime. Once `GLOBAL_EMAIL_SERVER_TYPE` is set, the server sends its own email the way the variables describe. The settings saved in the Admin Dashboard under **Settings**, then **Notifications > Emails**, are not used, and that page shows these read-only, each field with the variable that sets it. Leave `GLOBAL_EMAIL_SERVER_TYPE` empty to set email up in the Admin Dashboard instead. A project's SMTP configs are not affected.
+
+| Variable | Helm value | What it holds |
+| --- | --- | --- |
+| `GLOBAL_EMAIL_SERVER_TYPE` | `email.serverType` | `custom-smtp`, `sendgrid`, `amazon-ses`, `mailgun`, `postmark` or `resend`. Setting it is what makes OneUptime read the other variables |
+| `GLOBAL_EMAIL_FROM_EMAIL` | `email.fromEmail` | The address every email comes from |
+| `GLOBAL_EMAIL_FROM_NAME` | `email.fromName` | The name every email comes from. Required for `custom-smtp` and `sendgrid` |
+| `GLOBAL_EMAIL_SMTP_TRANSPORT` | `email.smtp.transport` | `smtp` (also when empty), or `microsoft-graph` to send through Microsoft Graph with the OAuth app |
+| `GLOBAL_EMAIL_SMTP_HOST` | `email.smtp.host` | The mail server, such as `smtp.example.com` |
+| `GLOBAL_EMAIL_SMTP_PORT` | `email.smtp.port` | Its port, such as `587` |
+| `GLOBAL_EMAIL_SMTP_REQUIRE_TLS` | `email.smtp.requireTls` | `true` to send only over an encrypted connection with a valid certificate, or `false` (also when empty) |
+| `GLOBAL_EMAIL_SMTP_AUTH_TYPE` | `email.smtp.authType` | `username-and-password` (also when empty), `oauth` or `none` |
+| `GLOBAL_EMAIL_SMTP_USERNAME` | `email.smtp.username` | The mailbox to sign in as, also for `oauth`. Leave it and the password empty to send without signing in |
+| `GLOBAL_EMAIL_SMTP_PASSWORD` | `email.smtp.password`, or a Secret named in `email.existingSecret.name` | Its password |
+| `GLOBAL_EMAIL_SMTP_OAUTH_PROVIDER_TYPE` | `email.smtp.oauth.providerType` | `client-credentials` (also when empty) or `jwt-bearer` |
+| `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_ID` | `email.smtp.oauth.clientId` | The OAuth app's client ID |
+| `GLOBAL_EMAIL_SMTP_OAUTH_CLIENT_SECRET` | `email.smtp.oauth.clientSecret`, or a Secret named in `email.existingSecret.name` | Its client secret; for `jwt-bearer`, its private key in PEM format |
+| `GLOBAL_EMAIL_SMTP_OAUTH_TOKEN_URL` | `email.smtp.oauth.tokenUrl` | Its token URL |
+| `GLOBAL_EMAIL_SMTP_OAUTH_SCOPE` | `email.smtp.oauth.scope` | Its scope |
+| `GLOBAL_EMAIL_SENDGRID_API_KEY` | `email.sendgrid.apiKey`, or a Secret named in `email.existingSecret.name` | SendGrid's API key |
+| `GLOBAL_EMAIL_AMAZON_SES_AUTHENTICATION_TYPE` | `email.amazonSes.authenticationType` | `access-key` (also when empty), or `server-iam-role` to sign in as the server's IAM role |
+| `GLOBAL_EMAIL_AMAZON_SES_ACCESS_KEY_ID` | `email.amazonSes.accessKeyId` | The access key ID |
+| `GLOBAL_EMAIL_AMAZON_SES_SECRET_ACCESS_KEY` | `email.amazonSes.secretAccessKey`, or a Secret named in `email.existingSecret.name` | Its secret access key |
+| `GLOBAL_EMAIL_AMAZON_SES_REGION` | `email.amazonSes.region` | The Region your sender is verified in, such as `us-east-1` |
+| `GLOBAL_EMAIL_MAILGUN_API_KEY` | `email.mailgun.apiKey`, or a Secret named in `email.existingSecret.name` | Mailgun's API key |
+| `GLOBAL_EMAIL_MAILGUN_DOMAIN` | `email.mailgun.domain` | The sending domain, such as `mg.example.com` |
+| `GLOBAL_EMAIL_MAILGUN_REGION` | `email.mailgun.region` | `us` (also when empty) or `eu` |
+| `GLOBAL_EMAIL_POSTMARK_SERVER_TOKEN` | `email.postmark.serverToken`, or a Secret named in `email.existingSecret.name` | Postmark's server API token |
+| `GLOBAL_EMAIL_RESEND_API_KEY` | `email.resend.apiKey`, or a Secret named in `email.existingSecret.name` | Resend's API key |
+
+Only the variables the server type reads are used: the `GLOBAL_EMAIL_SMTP_` ones for `custom-smtp`, and a provider's own for that provider. The server's log and the Admin Dashboard name any other that is set, as unused.
+
+With Helm, set them under `email` in your values. To keep the password or key out of the values Helm stores with every release, put it in a Secret of your own and name that Secret in `email.existingSecret.name`. The chart reads it from the key named in `email.existingSecret.key`, or else from the key named for it: `smtpPassword`, `smtpOAuthClientSecret`, `sendgridApiKey`, `amazonSesSecretAccessKey`, `mailgunApiKey`, `postmarkServerToken` or `resendApiKey`.
+
+```bash
+kubectl create secret generic oneuptime-email --namespace oneuptime \
+  --from-literal=smtpPassword=YOUR_SMTP_PASSWORD
+```
+
+```yaml
+email:
+  serverType: custom-smtp
+  fromEmail: alerts@example.com
+  fromName: OneUptime
+  smtp:
+    host: smtp.example.com
+    port: 587
+    requireTls: true
+    username: alerts@example.com
+  existingSecret:
+    name: oneuptime-email
+```
+
+The chart refuses other `email` values without `email.serverType`, settings without the password or key they read, a password or key given both in the values and in a Secret, and a Secret the settings read nothing from. With Terraform, set the same values on a `helm_release`, the password or key as a sensitive value.
+
+With Docker Compose, set the `GLOBAL_EMAIL_` settings in `config.env`, then run `npm run start` to recreate the containers.
+
+OneUptime reads the variables when it starts. If one is wrong, such as a port that is not a number or a missing password, the server sends no email until it is fixed; the server's log, the Admin Dashboard's email settings and the checklist at `/admin/setup` name the variable. Passwords and keys are never shown. To change the settings, change the variables and restart OneUptime: the Admin Dashboard does not change them.
+
+## See what the server sent
+
+On a self-hosted server, **Settings > Notifications > Emails** in the Admin Dashboard ends with the **Email Log** card. It lists every email the server sent through its own settings that belongs to no project, such as a password reset, a sign-in link or an invitation, and every email it failed to send, a project's too: who it went to, when, what it was, and what the mail service answered.
+
+- Turn on **Failed emails only** to see only the emails that did not go out.
+- A project's email that went out is in that project's own logs, not here. One sent through a project's own mail server never is.
+- The log never keeps the message itself, because a password reset or a sign-in link lets whoever holds it in. A link in a subject is kept as `[link]`.
+- Only master admins can read it. Each email is kept for 30 days.
+
+## Be told when email or the probes stop
+
+When the server's email stops working, every global probe stops reporting, a global probe falls behind (its monitors checked, or its network devices polled, less often than set), or the App replicas stop handing the probes their work (they answer most probe requests for it busy, for minutes), OneUptime tells the master admins, and once more when it is right again. A server whose probes are all custom ones is told of the App replicas too. Choose where in the **Outage Notifications** card on the same page:
+
+- **Push to Master Admins' Devices** sends a push notification to every device a master admin signed in to the OneUptime app on. It is on until you turn it off.
+- **Text This Number** sends an SMS through the server's own SMS settings.
+- The **Admin Notification Email** hears about the probes too.
+
+A message never goes through the channel that stopped, so a message about email never goes by email, and never through a channel the server can't send through right now. Only a change is told, at most once an hour for each, and project members are never told.
+
+A message about the App replicas names them, says for how long they have refused the probes their work, and how many probes they refused. They are said to hand the work out again only once none has refused for half an hour, so a replica that keeps stopping and starting is told of once. OneUptime Health in the Admin Dashboard lists them under **Probe scheduling**, with when they began, in your time zone and on your clock.
+
+## Troubleshooting
+
+A test email that does not go says why. For any other email, open the **Email** tab of **Project Settings > Notifications > Notification Logs** and select **View Status Message** on its row.
+
+:::details "Amazon SES needs a verified identity in …"
+The **From Email**, or its domain, is not verified in the Region set on the config, or the account is in the SES sandbox and the recipient is not verified. Verify it in that Region, or request production access.
+:::
+
+:::details "Amazon SES does not recognize the access key" or "did not accept the request's signature"
+Check the **Access Key ID**, that the key is active in IAM, and that the **Secret Access Key** is the one created with it. A signature is also refused when the server's clock is wrong.
+:::
+
+:::details "The access key may not send with Amazon SES"
+The IAM user's policy does not allow `ses:SendEmail` on your identity. Add the policy above.
+:::
+
+:::details "This server has no AWS credentials"
+The server signs in with its IAM role, but AWS gives it none. Run it as the role, as [Sign in with the server's IAM role](#sign-in-with-the-servers-iam-role) shows, then restart OneUptime's pods or tasks: a pod gets its role's settings when it starts. In Docker on Amazon EC2, the message also says when the instance metadata's hop limit is too low.
+:::
+
+:::details "This server's IAM role may not send with Amazon SES" or "did not let this server assume the role"
+The role's policy does not allow `ses:SendEmail` on your identity: add the policy above. Or, on Amazon EKS, the role's trust policy does not allow `sts:AssumeRoleWithWebIdentity` for your cluster's OIDC provider and OneUptime's service account.
+:::
+
+:::details "This role lets OneUptime sign in without this config's external ID" or "This role is in this OneUptime's own AWS account"
+OneUptime does not send through the role, as [Sign in with an IAM role in your AWS account](#sign-in-with-an-iam-role-in-your-aws-account) says. Add the `sts:ExternalId` condition that the config's **Set Up the Role in AWS** shows to the role's trust policy, or create the role in your own AWS account, then send a test email.
+:::
+
+:::details "Mailgun has no domain … in its US region"
+The domain is not in the region the config sends to. Check the **Domain**, and set the **Region** to `EU` if the domain was created there.
+:::
+
+:::details "is not a confirmed sender signature in Postmark" or "is not a verified domain in Resend"
+Confirm the **From Email** as a sender, or verify its domain, in the provider's dashboard.
+:::
+
+:::details "did not accept the API key" or "did not accept the server API token"
+Check the key on the config: SendGrid's needs Mail Send access, Mailgun's sending key works only for its own domain, Postmark needs the server's token, and Resend's needs sending access.
+:::
+
+## Next steps
+
+:::cards
+- [SMTP](/docs/emails/smtp): Send through your own mail server or Microsoft 365 instead.
+- [Subscribers & Announcements](/docs/status-pages/subscribers): Send a status page's subscriber email through a project's SMTP config.
+:::

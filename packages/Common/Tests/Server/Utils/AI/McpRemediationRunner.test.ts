@@ -2,6 +2,9 @@ import McpRemediationRunner, {
   McpFixTarget,
 } from "../../../../Server/Utils/AI/Remediation/McpRemediationRunner";
 import RemediationExecutionRunner from "../../../../Server/Utils/AI/Remediation/RemediationExecutionRunner";
+import ExternalMcpToolReadOnlyMarkService from "../../../../Server/Services/ExternalMcpToolReadOnlyMarkService";
+import { EXPLAIN_NO_FIX_RULE } from "../../../../Server/Utils/AI/Remediation/RemediationRoundRun";
+import { EXPLAIN_NO_FIX_TOOL_NAME } from "../../../../Types/AutoRemediation/RemediationRound";
 import AIInvestigationEngine, {
   InvestigationRequest,
 } from "../../../../Server/Utils/AI/SRE/AIInvestigationEngine";
@@ -14,6 +17,7 @@ import AIRunService from "../../../../Server/Services/AIRunService";
 import AutoRemediationRuleService from "../../../../Server/Services/AutoRemediationRuleService";
 import AutoRemediationSuggestionService from "../../../../Server/Services/AutoRemediationSuggestionService";
 import ExternalMcpServerService from "../../../../Server/Services/ExternalMcpServerService";
+import ProjectService from "../../../../Server/Services/ProjectService";
 import IncidentFeedService from "../../../../Server/Services/IncidentFeedService";
 import IncidentService from "../../../../Server/Services/IncidentService";
 import Semaphore, {
@@ -44,6 +48,8 @@ import FakeMcpServer, {
   LocalMcpHttpTransport,
 } from "../../../Helpers/FakeMcpServer";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import ReadAudienceReader from "../../../../Server/Utils/ReadAudience/ReadAudienceReader";
+import { readAudienceOf } from "../../../Helpers/ReadAudienceFixtures";
 
 /*
  * A FIX THROUGH THE PROJECT'S EXTERNAL MCP SERVERS, AGAINST A FAKE MCP
@@ -93,6 +99,8 @@ let feedItems: Array<string> = [];
 let ruleRow: Record<string, unknown> | null = null;
 let servers: Array<ExternalMcpServer> = [];
 let autoExecutedInLastHour: number = 0;
+// Project.requireTwoApprovalsForRiskierFixes as each read gives it.
+let isTwoApprovalsRuleOn: boolean | "unreadable" = false;
 
 function storedServer(
   id: ObjectID,
@@ -192,6 +200,22 @@ function changingCalls(): Array<string> {
     });
 }
 
+/*
+ * Who reads what the run posts (#9612), stubbed as a project whose roles
+ * narrow nobody: the run reads as it did. The readers' own suites
+ * (ReadAudienceReader, RemediationReadAudience, the runners' read-audience
+ * suites) hold what narrows them.
+ */
+beforeEach(() => {
+  jest
+    .spyOn(ReadAudienceReader, "forSubject")
+    .mockResolvedValue(readAudienceOf({ projectId: PROJECT_ID }));
+  // No Project Admin has marked a tool read-only (#11081: McpRunToolkitMarks).
+  jest
+    .spyOn(ExternalMcpToolReadOnlyMarkService, "findMarksOfServer")
+    .mockResolvedValue([]);
+});
+
 beforeEach(() => {
   clearMcpSignInCachesForTests();
   writtenPlans = [];
@@ -201,6 +225,20 @@ beforeEach(() => {
   servers = [];
   autoExecutedInLastHour = 0;
   suggestionRow();
+  isTwoApprovalsRuleOn = false;
+
+  // Whether the project asks two people to approve a riskier fix: off unless a test says.
+  jest
+    .spyOn(ProjectService, "findOneById")
+    .mockImplementation(async (): Promise<never> => {
+      if (isTwoApprovalsRuleOn === "unreadable") {
+        throw new Error("the database is not reachable");
+      }
+
+      return {
+        requireTwoApprovalsForRiskierFixes: isTwoApprovalsRuleOn,
+      } as never;
+    });
 
   const realFromServer: typeof ExternalMcpServerConnection.fromServer =
     ExternalMcpServerConnection.fromServer.bind(ExternalMcpServerConnection);
@@ -501,6 +539,41 @@ describe("which servers a fix may use, and whether it asks", () => {
     ).toBe("Propose");
   });
 
+  /*
+   * Where the project asks two people to approve a riskier fix (#6421), a
+   * change through an MCP server is one: a rule that fixes without asking
+   * proposes its changes instead, for two approvals. A rule nobody could
+   * read proposes too.
+   */
+  test.each([true, "unreadable" as const])(
+    "a rule that fixes without asking proposes where the project asks two people to approve a riskier fix (rule: %s)",
+    async (rule: boolean | "unreadable") => {
+      suggestionRow({
+        autoRemediationRuleId: RULE_ID,
+        executionMode: AutoRemediationExecutionMode.FullAuto,
+      });
+      ruleRow = {
+        id: RULE_ID,
+        projectId: PROJECT_ID,
+        isEnabled: true,
+        executionMode: AutoRemediationExecutionMode.FullAuto,
+        externalMcpServers: [{ _id: SERVER_ID.toString() }],
+      };
+      isTwoApprovalsRuleOn = rule;
+
+      expect(
+        ((await McpRemediationRunner.getTarget(asSuggestion())) as McpFixTarget)
+          .mode,
+      ).toBe("Propose");
+      expect(ProjectService.findOneById).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: PROJECT_ID,
+          select: { _id: true, requireTwoApprovalsForRiskierFixes: true },
+        }),
+      );
+    },
+  );
+
   test("a failed limit check proposes", async () => {
     suggestionRow({
       autoRemediationRuleId: RULE_ID,
@@ -692,6 +765,66 @@ describe("a fix that asks first", () => {
     expect(calls[1]!.errorMessage).toContain("an earlier change failed");
     expect(feedItems[feedItems.length - 1]).toContain("did not complete");
     expect(feedItems[feedItems.length - 1]).toContain("⚠️");
+  });
+
+  /*
+   * Issue #10879: Enable AI is read before each change is sent, as an
+   * approved command plan's commands are never handed to an agent once it
+   * is off (AiCommandKillSwitch).
+   */
+  test("Enable AI turned off after the approval: no change is sent, and the feed says the fix did not complete", async () => {
+    await startFake();
+    servers = [storedServer(SERVER_ID)];
+    suggestionRow({
+      status: AutoRemediationSuggestionStatus.Approved,
+      verificationStatus: AutoRemediationVerificationStatus.Pending,
+      mcpToolCallPlan: ExternalMcpToolCallPlanUtil.toJSON({
+        calls: [
+          proposedCall(1, "scale_service", { service: "api", count: 3 }),
+          proposedCall(2, "restart_service", { service: "api" }),
+        ],
+      }),
+    });
+    jest
+      .spyOn(ProjectService, "findOneById")
+      .mockResolvedValue({ enableAi: false } as never);
+
+    await McpRemediationRunner.executeApprovedCalls({
+      suggestionId: SUGGESTION_ID,
+    });
+
+    expect(changingCalls()).toEqual([]);
+    const calls: Array<ExternalMcpToolCall> = lastPlan().calls;
+    expect(calls[0]!.status).toBe(ExternalMcpToolCallStatus.Failed);
+    expect(calls[0]!.errorMessage).toContain(
+      "OneUptime AI is turned off for this project (Enable AI",
+    );
+    expect(calls[1]!.status).toBe(ExternalMcpToolCallStatus.Skipped);
+    expect(feedItems[feedItems.length - 1]).toContain("did not complete");
+  });
+
+  test("Enable AI that cannot be read sends no change either", async () => {
+    await startFake();
+    servers = [storedServer(SERVER_ID)];
+    suggestionRow({
+      status: AutoRemediationSuggestionStatus.Approved,
+      verificationStatus: AutoRemediationVerificationStatus.Pending,
+      mcpToolCallPlan: ExternalMcpToolCallPlanUtil.toJSON({
+        calls: [proposedCall(1, "restart_service", { service: "api" })],
+      }),
+    });
+    jest
+      .spyOn(ProjectService, "findOneById")
+      .mockRejectedValue(new Error("the database is not reachable") as never);
+
+    await McpRemediationRunner.executeApprovedCalls({
+      suggestionId: SUGGESTION_ID,
+    });
+
+    expect(changingCalls()).toEqual([]);
+    expect(lastPlan().calls[0]!.errorMessage).toBe(
+      "OneUptime could not confirm that OneUptime AI is on for this project (Enable AI), so nothing was sent to the MCP server.",
+    );
   });
 
   test("a server turned off since is never reached", async () => {
@@ -973,6 +1106,53 @@ describe("a fix with nothing to do", () => {
     expect(row["status"]).toBe(AutoRemediationSuggestionStatus.NoneApplicable);
     expect(row["rationaleMarkdown"]).toContain("the API service is down");
   });
+
+  /*
+   * Issue #6436: "No safe fix found" said nothing about why. A fix that
+   * changes nothing says why, and which fixes it ruled out, with
+   * explain_no_fix - whether it asks first or not.
+   */
+  test.each([
+    ["asks first", false, "This fix asks first"],
+    ["does not ask", true, "This fix runs without asking"],
+  ])(
+    "a fix that %s is offered explain_no_fix and told to call it when it changes nothing",
+    async (_label: string, isWithoutAsking: boolean, briefLine: string) => {
+      await startFake();
+      servers = [storedServer(SERVER_ID)];
+
+      if (isWithoutAsking) {
+        suggestionRow({
+          autoRemediationRuleId: RULE_ID,
+          executionMode: AutoRemediationExecutionMode.FullAuto,
+        });
+        ruleRow = {
+          id: RULE_ID,
+          projectId: PROJECT_ID,
+          isEnabled: true,
+          executionMode: AutoRemediationExecutionMode.FullAuto,
+          externalMcpServers: [{ _id: SERVER_ID.toString() }],
+        };
+      }
+
+      const { requests } = playModel(async () => {
+        // Changes nothing.
+      });
+
+      await runFix();
+
+      expect(requests).toHaveLength(1);
+      expect(requests[0]!.contextSummary).toContain(briefLine);
+      expect(
+        (requests[0]!.extraTools || []).map(
+          (tool: ObservabilityAssistantExtraTool): string => {
+            return tool.definition.name;
+          },
+        ),
+      ).toContain(EXPLAIN_NO_FIX_TOOL_NAME);
+      expect(requests[0]!.personaOverride).toContain(EXPLAIN_NO_FIX_RULE);
+    },
+  );
 });
 
 describe("the remediation queue", () => {

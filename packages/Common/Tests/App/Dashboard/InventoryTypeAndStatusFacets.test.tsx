@@ -8,6 +8,15 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import {
+  chooseDropdownOption,
+  closeDropdown,
+  openDropdown,
+} from "../../DropdownPicks";
+import {
+  FILTER_OPERATOR_LABELS,
+  FilterOperator,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import userEvent from "@testing-library/user-event";
 import React, { ReactElement } from "react";
 import { BrowserRouter, MemoryRouter } from "react-router-dom";
@@ -39,7 +48,7 @@ import useResourceOwners, {
 import InventoryItem from "../../../Models/DatabaseModels/InventoryItem";
 import Route from "../../../Types/API/Route";
 import Includes from "../../../Types/BaseDatabase/Includes";
-import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "../../../Types/BaseDatabase/IncludesNoneOrNull";
 import IsNull from "../../../Types/BaseDatabase/IsNull";
 import LessThan from "../../../Types/BaseDatabase/LessThan";
 import { JSONObject } from "../../../Types/JSON";
@@ -228,11 +237,12 @@ const setOperator: SetOperatorFunction = (
   label: string,
   operator: string,
 ): void => {
-  fireEvent.change(
+  // The operator is the shared Dropdown (#9294), its options in their words.
+  chooseDropdownOption(
     within(openFacet(label)).getByRole("combobox", {
       name: `${label} operator`,
     }),
-    { target: { value: operator } },
+    FILTER_OPERATOR_LABELS[operator as FilterOperator],
   );
 };
 
@@ -248,8 +258,9 @@ const expectIncluded: ExpectIncludedFunction = (
   excluded: boolean = false,
 ): void => {
   const value: unknown = getTable().query[field];
-  expect(value).toBeInstanceOf(excluded ? IncludesNone : Includes);
-  expect((value as Includes | IncludesNone).values).toEqual(values);
+  // "Is not" keeps the resources with no value (#10581).
+  expect(value).toBeInstanceOf(excluded ? IncludesNoneOrNull : Includes);
+  expect((value as Includes | IncludesNoneOrNull).values).toEqual(values);
 };
 
 beforeEach(() => {
@@ -498,13 +509,16 @@ describe("inventory Type and Status facet controls", () => {
       name: "Status operator",
     });
 
+    openDropdown(operator);
+
     expect(
-      within(operator)
+      within(document.querySelector(".ou-select__menu") as HTMLElement)
         .getAllByRole("option")
         .map((option: HTMLElement): string => {
-          return (option as HTMLOptionElement).value;
+          return option.textContent || "";
         }),
-    ).toEqual(["is", "is_not"]);
+    ).toEqual(["is", "is not"]);
+    closeDropdown(operator);
     expect(within(dialog).getByRole("listbox")).toHaveAttribute(
       "aria-multiselectable",
       "true",
@@ -641,7 +655,7 @@ describe("inventory facet persistence and embedded scopes", () => {
         new Includes([EntityType.Host, EntityType.KubernetesPod]),
       );
       expect(query["inventoryStatus"]).toEqual(
-        new IncludesNone(["live", "recent"]),
+        new IncludesNoneOrNull(["live", "recent"]),
       );
     }
     expect(
@@ -814,6 +828,7 @@ describe("each view's empty state", () => {
     expect(getTable().query["isArchived"]).toBe(true);
     expect(getTable().cardProps).toEqual({
       title: "Archived Items",
+      titleGlossaryTerm: "inventory",
       description:
         "Items you have archived. They are hidden from the main list, but nothing is stopped or deleted: they keep their identity and keep collecting telemetry. Select items to unarchive them.",
     });

@@ -11,6 +11,8 @@ import Query from "../Types/AnalyticsDatabase/Query";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import { getQuerySettings } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import ResourceEntityFilter from "../Utils/Telemetry/ResourceEntityFilter";
+import HashedAddressSearch from "../Utils/Telemetry/HashedAddressSearch";
+import { HashedAddressSignal } from "../../Types/Telemetry/HashedAddressSearch";
 import TelemetryRowRetention from "../Utils/Telemetry/TelemetryRowRetention";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
@@ -19,7 +21,25 @@ import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject } from "../../Types/JSON";
 import { ResponseJSON } from "@clickhouse/client";
 import ObjectID from "../../Types/ObjectID";
+import InBetween from "../../Types/BaseDatabase/InBetween";
+import Includes from "../../Types/BaseDatabase/Includes";
+import MinuteRollupRange, {
+  MinuteRollupEdge,
+  MinuteRollupSplit,
+} from "../Utils/AnalyticsDatabase/MinuteRollupRange";
 import { SECURITY_LOG_PREFILTER } from "../../Utils/SecurityEvent/LogParsers/SecurityLogParser";
+
+/**
+ * Columns the proj_severity_histogram_v2 projection can answer with. If a
+ * non-exact count query touches only these columns, we route it through the
+ * projection instead of scanning the raw LogItemV3 table.
+ */
+const LOG_PROJECTION_ELIGIBLE_KEYS: Set<string> = new Set([
+  "projectId",
+  "time",
+  "primaryEntityId",
+  "severityText",
+]);
 
 /*
  * Group values longer than this are cut, in the query itself so that two
@@ -120,13 +140,23 @@ export class LogService extends AnalyticsDatabaseService<Log> {
   }
 
   /*
-   * The prefilter as a ClickHouse condition on the body, every word bound as
-   * a parameter: a line holds one of `anyOf`, or matches one of the groups.
+   * The prefilter as a ClickHouse condition on the body, its words bound as
+   * parameters: a line holds one of `anyOf`, or matches one of the groups.
+   * Every word is kept out of the query's plan (Statement's keepOutOfPlan):
+   * sent hex encoded and decoded only as the query runs. ClickHouse writes
+   * a failed query down, and its planner prints the condition it moves to
+   * PREWHERE or caches, constants and all, at Trace or Debug; the scan
+   * reads the logs those lines are written in - where its own words, all
+   * together, would pass this very filter (issues #6419 and #10571). Each
+   * list of words is one parameter, however many words it holds: a
+   * parameter a word took the read past the 1,000 fields ClickHouse 26.7
+   * takes in a request, and it read nothing (issue #10520).
    */
   public static buildSecurityLogPrefilter(): Statement {
     const statement: Statement = SQL`(multiSearchAnyCaseInsensitive(body, ${{
       type: TableColumnType.ArrayText,
       value: [...SECURITY_LOG_PREFILTER.anyOf],
+      keepOutOfPlan: true,
     }})`;
 
     for (const group of SECURITY_LOG_PREFILTER.groups) {
@@ -134,9 +164,26 @@ export class LogService extends AnalyticsDatabaseService<Log> {
         SQL` OR (positionCaseInsensitive(body, ${{
           type: TableColumnType.Text,
           value: group.requires,
-        }}) > 0 AND multiSearchAnyCaseInsensitive(body, ${{
+          keepOutOfPlan: true,
+        }}) > 0`,
+      );
+
+      // One of several words besides: a sensitive path's (#10745).
+      if (group.requiresAnyOf && group.requiresAnyOf.length > 0) {
+        statement.append(
+          SQL` AND multiSearchAnyCaseInsensitive(body, ${{
+            type: TableColumnType.ArrayText,
+            value: [...group.requiresAnyOf],
+            keepOutOfPlan: true,
+          }})`,
+        );
+      }
+
+      statement.append(
+        SQL` AND multiSearchAnyCaseInsensitive(body, ${{
           type: TableColumnType.ArrayText,
           value: [...group.anyOf],
+          keepOutOfPlan: true,
         }})`,
       );
 
@@ -145,6 +192,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
           SQL` AND (NOT multiSearchAnyCaseInsensitive(body, ${{
             type: TableColumnType.ArrayText,
             value: [...group.noneOf],
+            keepOutOfPlan: true,
           }})`,
         );
 
@@ -153,6 +201,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
             SQL` OR multiSearchAnyCaseInsensitive(body, ${{
               type: TableColumnType.ArrayText,
               value: [...group.unlessAnyOf],
+              keepOutOfPlan: true,
             }})`,
           );
         }
@@ -254,6 +303,238 @@ export class LogService extends AnalyticsDatabaseService<Log> {
   }
 
   /*
+   * A search for an IP address also finds the logs whose address an IP
+   * Address rule hashed, by the project's token for it (#10418): every
+   * read of logs - the explorer's list, total, monitors and their
+   * previews, dashboards - takes it (AnalyticsDatabaseService.bindReadQuery).
+   */
+  protected override async bindReadQuery(data: {
+    query: Query<Log>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Query<Log>> {
+    return await HashedAddressSearch.bindQuery({
+      query: data.query,
+      props: data.props,
+      signal: HashedAddressSignal.Logs,
+    });
+  }
+
+  private static coerceToDate(value: unknown): Date | null {
+    if (value instanceof Date) {
+      return isNaN(value.getTime()) ? null : value;
+    }
+    if (typeof value === "string" || typeof value === "number") {
+      const parsed: Date = new Date(value);
+      return isNaN(parsed.getTime()) ? null : parsed;
+    }
+    return null;
+  }
+
+  /**
+   * Route eligible non-exact log count queries through the
+   * proj_severity_histogram_v2 projection (projectId,
+   * toStartOfInterval(time, INTERVAL 1 MINUTE), primaryEntityId, severityText).
+   * Mirrors SpanService.toCountStatement: exact counts and queries filtering on
+   * columns not stored in the projection fall back to the base table.
+   */
+  public override toCountStatement(countBy: CountBy<Log>): Statement {
+    if (countBy.exact) {
+      return super.toCountStatement(countBy);
+    }
+
+    const projectionStatement: Statement | null =
+      this.tryBuildProjectionCountStatement(countBy);
+    if (projectionStatement) {
+      return projectionStatement;
+    }
+    return super.toCountStatement(countBy);
+  }
+
+  private tryBuildProjectionCountStatement(
+    countBy: CountBy<Log>,
+  ): Statement | null {
+    if (countBy.groupBy && Object.keys(countBy.groupBy).length > 0) {
+      return null;
+    }
+
+    const query: Record<string, unknown> = (countBy.query ||
+      {}) as unknown as Record<string, unknown>;
+
+    for (const key of Object.keys(query)) {
+      if (query[key] === undefined) {
+        continue;
+      }
+      if (!LOG_PROJECTION_ELIGIBLE_KEYS.has(key)) {
+        return null;
+      }
+    }
+
+    const projectId: ObjectID | undefined = query["projectId"] as
+      | ObjectID
+      | undefined;
+    const timeFilter: unknown = query["time"];
+
+    if (!projectId || !(timeFilter instanceof InBetween)) {
+      return null;
+    }
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    const startValue: Date | null = LogService.coerceToDate(
+      timeFilter.startValue,
+    );
+    const endValue: Date | null = LogService.coerceToDate(timeFilter.endValue);
+    if (!startValue || !endValue) {
+      return null;
+    }
+
+    const split: MinuteRollupSplit | null = MinuteRollupRange.split(timeFilter);
+
+    if (!MinuteRollupRange.canServe(timeFilter) && !split) {
+      return null;
+    }
+
+    const projectionFilter: Statement | null =
+      LogService.toProjectionFilter(query);
+
+    if (!projectionFilter) {
+      return null;
+    }
+
+    if (split) {
+      return this.toSplitProjectionCountStatement({
+        databaseName: databaseName,
+        projectId: projectId,
+        query: query,
+        split: split,
+        projectionFilter: projectionFilter,
+      });
+    }
+
+    const statement: Statement = SQL`SELECT count() AS count FROM ${databaseName}.${this.model.tableName} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: projectId,
+    }} AND toStartOfInterval(time, INTERVAL 1 MINUTE) >= toStartOfInterval(${{
+      type: TableColumnType.Date,
+      value: startValue,
+    }}, INTERVAL 1 MINUTE) AND toStartOfInterval(time, INTERVAL 1 MINUTE) `;
+    statement.append(MinuteRollupRange.getEndOperator(timeFilter));
+    statement.append(
+      SQL` toStartOfInterval(${{
+        type: TableColumnType.Date,
+        value: endValue,
+      }}, INTERVAL 1 MINUTE)`,
+    );
+    statement.append(projectionFilter);
+    statement.append(LogService.getProjectionCountSettings());
+
+    return statement;
+  }
+
+  private static toProjectionFilter(
+    query: Record<string, unknown>,
+  ): Statement | null {
+    const filter: Statement = new Statement();
+
+    const primaryEntityIdValue: unknown = query["primaryEntityId"];
+    if (primaryEntityIdValue instanceof ObjectID) {
+      filter.append(
+        SQL` AND primaryEntityId = ${{
+          type: TableColumnType.ObjectID,
+          value: primaryEntityIdValue,
+        }}`,
+      );
+    } else if (primaryEntityIdValue instanceof Includes) {
+      filter.append(
+        SQL` AND primaryEntityId IN (${{
+          type: TableColumnType.ObjectID,
+          value: primaryEntityIdValue,
+        }})`,
+      );
+    } else if (primaryEntityIdValue !== undefined) {
+      return null;
+    }
+
+    const severityTextValue: unknown = query["severityText"];
+    if (typeof severityTextValue === "string") {
+      filter.append(
+        SQL` AND severityText = ${{
+          type: TableColumnType.Text,
+          value: severityTextValue,
+        }}`,
+      );
+    } else if (severityTextValue instanceof Includes) {
+      filter.append(
+        SQL` AND severityText IN (${{
+          type: TableColumnType.Text,
+          value: severityTextValue,
+        }})`,
+      );
+    } else if (severityTextValue !== undefined) {
+      return null;
+    }
+
+    return filter;
+  }
+
+  private static getProjectionCountSettings(): string {
+    return getQuerySettings({
+      maxExecutionTimeInSeconds: 45,
+      timeoutOverflowMode: "break",
+      additionalSettings: { optimize_use_projections: 1 },
+    });
+  }
+
+  private toSplitProjectionCountStatement(data: {
+    databaseName: string;
+    projectId: ObjectID;
+    query: Record<string, unknown>;
+    split: MinuteRollupSplit;
+    projectionFilter: Statement;
+  }): Statement {
+    const statement: Statement = SQL`SELECT sum(part) AS count FROM (SELECT count() AS part FROM ${data.databaseName}.${this.model.tableName} WHERE projectId = ${{
+      type: TableColumnType.ObjectID,
+      value: data.projectId,
+    }} AND toStartOfInterval(time, INTERVAL 1 MINUTE) >= toStartOfInterval(${{
+      type: TableColumnType.Date,
+      value: data.split.wholeFrom,
+    }}, INTERVAL 1 MINUTE) AND toStartOfInterval(time, INTERVAL 1 MINUTE) < toStartOfInterval(${{
+      type: TableColumnType.Date,
+      value: data.split.wholeTo,
+    }}, INTERVAL 1 MINUTE)`;
+    statement.append(data.projectionFilter);
+
+    for (const edge of MinuteRollupRange.getEdges(data.split)) {
+      statement
+        .append(
+          SQL` UNION ALL SELECT count() AS part FROM ${data.databaseName}.${this.model.tableName} WHERE TRUE `,
+        )
+        .append(this.toEdgeWhereStatement(data.query, edge))
+        .append(this.getRetentionReadFilter());
+    }
+
+    statement.append(`)`);
+    statement.append(LogService.getProjectionCountSettings());
+
+    return statement;
+  }
+
+  private toEdgeWhereStatement(
+    query: Record<string, unknown>,
+    edge: MinuteRollupEdge,
+  ): Statement {
+    return this.statementGenerator.toWhereStatement({
+      ...query,
+      time: new InBetween<Date>(edge.from, edge.to, {
+        includesEnd: false,
+      }),
+    } as unknown as Query<Log>);
+  }
+
+  /*
    * Count the logs a query matches once per distinct combination of the
    * given attributes' values - a grouped Logs monitor's evaluation, one
    * count per IPsec tunnel rather than one for the whole monitor.
@@ -281,7 +562,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
     const permission: CheckReadPermissionType<Log> =
       await ModelPermission.checkReadPermission(
         this.modelType,
-        countBy.query,
+        await this.bindReadQueryOf(countBy.query, input.props),
         null,
         input.props,
       );
@@ -462,7 +743,7 @@ export class LogService extends AnalyticsDatabaseService<Log> {
       const permission: CheckReadPermissionType<Log> =
         await ModelPermission.checkReadPermission(
           this.modelType,
-          countBy.query,
+          await this.bindReadQueryOf(countBy.query, input.props),
           null,
           input.props,
         );

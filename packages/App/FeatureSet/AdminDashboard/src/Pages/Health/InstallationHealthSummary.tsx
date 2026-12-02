@@ -1,0 +1,333 @@
+import PageMap from "../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import Route from "Common/Types/API/Route";
+import URL from "Common/Types/API/URL";
+import OneUptimeDate from "Common/Types/Date";
+import IconProp from "Common/Types/Icon/IconProp";
+import InstallationHealthUtil, {
+  INSTALLATION_HEALTH_ALL_RIGHT,
+  InstallationHealthAnswer,
+  InstallationHealthFinding,
+  InstallationHealthLevel,
+  InstallationHealthPlural,
+} from "Common/Types/InstallationHealth/InstallationHealth";
+import { JSONObject } from "Common/Types/JSON";
+import {
+  composedValue,
+  TemplateValues,
+  translationKey,
+} from "Common/Types/Translator";
+import Card from "Common/UI/Components/Card/Card";
+import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import WhereToLookWords from "Common/UI/Components/ErrorMessage/WhereToLookWords";
+import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
+import Link from "Common/UI/Components/Link/Link";
+import { APP_API_URL } from "Common/UI/Config";
+import API from "Common/UI/Utils/API/API";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useEffect,
+  useState,
+} from "react";
+
+/*
+ * WHAT NEEDS ATTENTION ON THIS SERVER, AT THE TOP OF ONEUPTIME HEALTH (#6826).
+ *
+ * The same findings `npm run doctor` prints and diagnose.sh prints on
+ * Kubernetes (Common/Types/InstallationHealth): PostgreSQL, ClickHouse and
+ * Valkey, the migrations, ClickHouse's disk, the queues, the version, and the
+ * server setup checklist's open steps, worst first, each with its fix. This
+ * card reads them with a GET of /admin/health/doctor, as a master admin; those
+ * two ask with a POST and the cluster key. Every edition: the yes/no answers
+ * and their fixes are not an upsell; the live charts and the deep pages below
+ * keep their edition rules.
+ *
+ * The checklist's steps are said in its own words and fixed on its own page
+ * (/admin/setup): this card does not become a second checklist.
+ *
+ * A finding's counts and times are written the reader's way here
+ * (getReaderValues): "behind by 11 hours" in their language, "since" in
+ * their zone and on their clock. The terminals read the server's English.
+ */
+
+export const INSTALLATION_HEALTH_API_ROUTE: string = "/admin/health/doctor";
+
+export const INSTALLATION_HEALTH_COPY: {
+  title: string;
+  description: string;
+  allRight: string;
+  loadError: string;
+  loadFailed: string;
+  readTheGuide: string;
+} = {
+  title: translationKey("What needs attention"),
+  description: translationKey(
+    "Checked just now, worst first. On the server, npm run doctor also checks the containers, the address and the certificate.",
+  ),
+  allRight: INSTALLATION_HEALTH_ALL_RIGHT,
+  // What a page that is not the doctor's answer (a proxy's, say) is said as.
+  loadError: translationKey(
+    "What needs attention could not be read. Reload the page to try again.",
+  ),
+  // What failed, first, when the server's own answer explains why.
+  loadFailed: translationKey("What needs attention could not be read."),
+  readTheGuide: translationKey("Read the guide"),
+};
+
+/*
+ * The card's state: still loading, the answer, or a read that failed, with
+ * what to say: the server's answer as API.getFriendlyMessage words it, so a
+ * failure nobody explained gives its reference and, on a self-hosted
+ * server, where to look (ErrorExplanation).
+ */
+export type InstallationHealthState =
+  | { kind: "loading" }
+  | { kind: "answer"; answer: InstallationHealthAnswer }
+  | { kind: "failed"; message: string };
+
+export const readInstallationHealth: () => Promise<InstallationHealthState> =
+  async (): Promise<InstallationHealthState> => {
+    try {
+      const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+        await API.get<JSONObject>({
+          url: URL.fromString(APP_API_URL.toString()).addRoute(
+            INSTALLATION_HEALTH_API_ROUTE,
+          ),
+        });
+
+      if (response instanceof HTTPErrorResponse) {
+        return { kind: "failed", message: API.getFriendlyMessage(response) };
+      }
+
+      const answer: InstallationHealthAnswer | null =
+        InstallationHealthUtil.parseAnswer(response.data);
+
+      return answer
+        ? { kind: "answer", answer: answer }
+        : { kind: "failed", message: INSTALLATION_HEALTH_COPY.loadError };
+    } catch (err) {
+      return { kind: "failed", message: API.getFriendlyMessage(err) };
+    }
+  };
+
+// A step of the server setup checklist: fixed on its page.
+export const isServerSetupFinding: (
+  finding: InstallationHealthFinding,
+) => boolean = (finding: InstallationHealthFinding): boolean => {
+  return finding.id.startsWith("setup-");
+};
+
+/*
+ * A finding's values as its reader reads them: a count in their language's
+ * plural ("seit 11 Stunden", #11543), a time in their zone and on their
+ * clock (#10304), and every other value as the server wrote it. A count is
+ * worded with the translator its sentence is filled with, so a sentence
+ * still in English says its count in English too.
+ */
+export const getReaderValues: (
+  finding: InstallationHealthFinding,
+) => TemplateValues = (finding: InstallationHealthFinding): TemplateValues => {
+  const values: TemplateValues = { ...finding.values };
+
+  for (const [key, plural] of Object.entries(finding.plurals || {})) {
+    const count: InstallationHealthPlural = plural;
+
+    values[key] = composedValue((sentence: Translator): string => {
+      return sentence.translatePlural(
+        { one: count.one, other: count.other },
+        count.count,
+      );
+    });
+  }
+
+  for (const [key, time] of Object.entries(finding.times || {})) {
+    values[key] = OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+      OneUptimeDate.fromString(time),
+    );
+  }
+
+  return values;
+};
+
+export const FindingRow: FunctionComponent<{
+  finding: InstallationHealthFinding;
+}> = (props: { finding: InstallationHealthFinding }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const finding: InstallationHealthFinding = props.finding;
+  const isFix: boolean = finding.level === InstallationHealthLevel.Fix;
+  const title: string = translator.translateTemplate(finding.title);
+  const values: TemplateValues = getReaderValues(finding);
+  const fix: string | null = finding.fix
+    ? translator.translateTemplate(finding.fix, values)
+    : null;
+
+  /*
+   * The title on a line of its own, then what is wrong, then the fix: run
+   * together, "Email Not set up yet: ..." read as one sentence, in every
+   * language. A word too long for the line - a migration's name, a disk's -
+   * breaks rather than run out of the card on a phone.
+   */
+  return (
+    <li
+      className="flex items-start gap-3 px-4 py-3"
+      data-testid={`installation-health-${finding.id}`}
+      data-level={finding.level}
+    >
+      <Icon
+        icon={isFix ? IconProp.CircleClose : IconProp.ExclaimationCircle}
+        size={SizeProp.Regular}
+        className={`mt-0.5 h-5 w-5 flex-shrink-0 ${isFix ? "text-red-500" : "text-amber-500"}`}
+      />
+      <div className="min-w-0 flex-1 space-y-1 break-words text-sm">
+        <p
+          className="font-semibold text-gray-900"
+          data-testid="installation-health-finding-title"
+        >
+          {finding.adminPath && !isServerSetupFinding(finding) ? (
+            <Link
+              to={new Route(finding.adminPath)}
+              className="text-indigo-600 hover:underline"
+            >
+              {title}
+            </Link>
+          ) : (
+            title
+          )}
+        </p>
+        <p
+          className="text-gray-700"
+          data-testid="installation-health-finding-words"
+        >
+          {translator.translateTemplate(finding.words, values)}
+        </p>
+        {fix && isServerSetupFinding(finding) ? (
+          <Link
+            to={RouteUtil.populateRouteParams(
+              RouteMap[PageMap.SERVER_SETUP] as Route,
+            )}
+            className="text-indigo-600 hover:underline"
+          >
+            {fix}
+          </Link>
+        ) : fix ? (
+          <p className="text-gray-600">{fix}</p>
+        ) : (
+          <></>
+        )}
+        {finding.guidePath && !isServerSetupFinding(finding) ? (
+          <Link
+            to={new Route(finding.guidePath)}
+            openInNewTab={true}
+            className="block text-indigo-600 hover:underline"
+          >
+            {translator.translateTemplate(
+              INSTALLATION_HEALTH_COPY.readTheGuide,
+            )}
+          </Link>
+        ) : (
+          <></>
+        )}
+      </div>
+    </li>
+  );
+};
+
+const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
+  const translator: Translator = useTranslator();
+  const [state, setState] = useState<InstallationHealthState>({
+    kind: "loading",
+  });
+  // Bumped by Try again: the card reads the answer again, and stays while it does.
+  const [attempt, setAttempt] = useState<number>(0);
+
+  useEffect(() => {
+    let isCurrent: boolean = true;
+
+    readInstallationHealth()
+      .then((next: InstallationHealthState): void => {
+        if (isCurrent) {
+          setState(next);
+        }
+      })
+      .catch((err: unknown): void => {
+        if (isCurrent) {
+          setState({ kind: "failed", message: API.getFriendlyMessage(err) });
+        }
+      });
+
+    return (): void => {
+      isCurrent = false;
+    };
+  }, [attempt]);
+
+  if (state.kind === "loading") {
+    return <></>;
+  }
+
+  return (
+    <Card
+      title={INSTALLATION_HEALTH_COPY.title}
+      description={
+        /*
+         * The doctor's command drawn as one, with a copy button (#7539), in
+         * the reader's language around it.
+         */
+        <p data-testid="installation-health-description">
+          <WhereToLookWords
+            text={translator.translateTemplate(
+              INSTALLATION_HEALTH_COPY.description,
+            )}
+          />
+        </p>
+      }
+    >
+      <div data-testid="installation-health">
+        {state.kind === "failed" ? (
+          /*
+           * What failed, then the server's own answer: why and what to do,
+           * and for a failure nobody explained, its reference and where to
+           * look. Try again reads it again.
+           */
+          <ErrorMessage
+            message={state.message}
+            whatFailed={translator.translateTemplate(
+              INSTALLATION_HEALTH_COPY.loadFailed,
+            )}
+            onRefreshClick={(): void => {
+              setAttempt((count: number): number => {
+                return count + 1;
+              });
+            }}
+          />
+        ) : state.answer.findings.length === 0 ? (
+          <div
+            className="flex items-center gap-2 text-sm text-gray-700"
+            data-testid="installation-health-all-right"
+          >
+            <Icon
+              icon={IconProp.CheckCircle}
+              size={SizeProp.Regular}
+              className="h-5 w-5 flex-shrink-0 text-green-500"
+            />
+            {translator.translateTemplate(INSTALLATION_HEALTH_COPY.allRight)}
+          </div>
+        ) : (
+          <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+            {state.answer.findings.map(
+              (finding: InstallationHealthFinding): ReactElement => {
+                return <FindingRow key={finding.id} finding={finding} />;
+              },
+            )}
+          </ul>
+        )}
+      </div>
+    </Card>
+  );
+};
+
+export default InstallationHealthSummary;

@@ -41,6 +41,8 @@ import {
   resolveDatabaseCallTarget,
 } from "../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 import { ExtractedEntity } from "./TelemetryEntity";
+import { readOwnValue, writeOwnValue } from "../../../Utils/LookupTable";
+import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
 
 export { isLoopbackHost, normalizeHost };
 
@@ -93,6 +95,21 @@ export const PARENT_LOOKBACK_MINUTES: number = 5;
 
 export const QUERY_SETTINGS: string =
   "SETTINGS max_execution_time = 60, timeout_overflow_mode = 'break', max_memory_usage = 2000000000, max_bytes_before_external_group_by = 1000000000, max_bytes_before_external_sort = 1000000000";
+
+/*
+ * Scan-memory-bounded settings for service-dependency discovery reads: keeps
+ * the 60s background cap and 2 GiB memory ceiling while bounding per-thread
+ * block reads and attaching background read guardrails.
+ */
+export const SERVICE_DEPENDENCY_QUERY_SETTINGS: string = getQuerySettings({
+  maxExecutionTimeInSeconds: 60,
+  timeoutOverflowMode: "break",
+  maxMemoryUsageInBytes: 2000000000,
+  maxBytesBeforeExternalGroupByInBytes: 1000000000,
+  maxBytesBeforeExternalSortInBytes: 1000000000,
+  boundScanMemory: true,
+  tier: "background",
+}).trimStart();
 
 const UUID_REGEX: RegExp =
   /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
@@ -377,6 +394,7 @@ export function buildTraceLinkedDependencySql(
       WHERE ${projectAndServiceFilter(window)}
         AND startTime >= ${window.startSql}
         AND startTime < ${window.endSql}
+        AND retentionDate >= now()
         AND kind IN ${ENTRY_KINDS_SQL}
         AND parentSpanId IS NOT NULL
         AND parentSpanId != ''
@@ -396,18 +414,19 @@ export function buildTraceLinkedDependencySql(
       WHERE ${projectAndServiceFilter(window)}
         AND startTime >= ${window.startSql} - INTERVAL ${PARENT_LOOKBACK_MINUTES} MINUTE
         AND startTime < ${window.endSql}
-        AND (traceId, spanId) IN (
+        AND retentionDate >= now()
+        AND (traceId, spanId) GLOBAL IN (
           SELECT traceId, parentSpanId FROM (${entrySpans})
         )
     ) AS caller
-    INNER JOIN
+    GLOBAL INNER JOIN
     (${entrySpans}
     ) AS callee
     ON caller.traceId = callee.traceId AND caller.spanId = callee.parentSpanId
     WHERE caller.primaryEntityId != callee.primaryEntityId
     GROUP BY callerServiceId, calleeServiceId
     LIMIT ${window.maxRows}
-    ${QUERY_SETTINGS}
+    ${SERVICE_DEPENDENCY_QUERY_SETTINGS}
   `;
 }
 
@@ -521,14 +540,16 @@ export function buildClientSpanDependencySql(
       WHERE ${projectAndServiceFilter(window)}
         AND startTime >= ${window.startSql}
         AND startTime < ${window.endSql}
+        AND retentionDate >= now()
         AND kind IN ${OUTBOUND_KINDS_SQL}
         AND NOT ${clientSocketPortSql("serverPort")}
-        AND (traceId, spanId) NOT IN (
+        AND (traceId, spanId) GLOBAL NOT IN (
           SELECT traceId, parentSpanId
           FROM ${SPAN_TABLE}
           WHERE projectId = '${escapeSql(window.projectId)}'
             AND startTime >= ${window.startSql}
             AND startTime < ${window.endSql} + INTERVAL ${PARENT_LOOKBACK_MINUTES} MINUTE
+            AND retentionDate >= now()
             AND kind IN ${CALL_KINDS_SQL}
             AND parentSpanId IS NOT NULL
             AND parentSpanId != ''
@@ -538,7 +559,7 @@ export function buildClientSpanDependencySql(
     GROUP BY callerServiceId, dbSystem, dbNamespace, messagingSystem, peerService, rpcSystem, rpcService, serverAddress, isHttp
     ORDER BY callCount DESC
     LIMIT ${window.maxRows}
-    ${QUERY_SETTINGS}
+    ${SERVICE_DEPENDENCY_QUERY_SETTINGS}
   `;
 }
 
@@ -582,13 +603,14 @@ export function buildServiceGraphMetricSql(data: {
         AND name IN ('${SERVICE_GRAPH_REQUEST_TOTAL_METRIC}', '${SERVICE_GRAPH_REQUEST_FAILED_METRIC}')
         AND time >= ${data.startSql}
         AND time < ${data.endSql}
+        AND retentionDate >= now()
         AND attributes['client'] != ''
         AND attributes['server'] != ''
       GROUP BY metricName, client, server, clientNamespace, serverNamespace, seriesId
     )
     GROUP BY client, server, clientNamespace, serverNamespace
     LIMIT ${data.maxRows}
-    ${QUERY_SETTINGS}
+    ${SERVICE_DEPENDENCY_QUERY_SETTINGS}
   `;
 }
 
@@ -861,7 +883,7 @@ function resolveDependencyDatabaseTarget(data: {
     scope: DatabaseEndpointScope;
   } | null = resolveDatabaseCallTarget({
     getAttribute: (key: string): unknown => {
-      return attributes[key];
+      return readOwnValue(attributes, key);
     },
     caller: caller,
   });
@@ -1050,12 +1072,13 @@ export function mergeDependencyEntityDescriptions(
   const after: Record<string, string> = later.descriptiveAttributes || {};
 
   const merged: Record<string, string> = {};
+  // A description key is the producer's (entity_refs), so each the merge's own.
   for (const [key, value] of Object.entries({ ...before, ...after })) {
     if (
       key !== DATABASE_ENDPOINT_DESCRIPTIVE_ATTRIBUTE &&
       key !== DATABASE_PORT_DESCRIPTIVE_ATTRIBUTE
     ) {
-      merged[key] = value;
+      writeOwnValue(merged, key, value);
     }
   }
 

@@ -25,7 +25,7 @@ flowchart TB
 
 ## Bevor Sie beginnen
 
-- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadmins können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
+- **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
 - **Ihre Splunk-On-Call-API-ID und ein schreibgeschützter API-Schlüssel.** Beide finden Sie in Splunk On-Call unter **Integrations** > **API**. Der Import schreibt nie in Splunk On-Call, daher genügt ein schreibgeschützter Schlüssel.
 
 ## Ihr Splunk-On-Call-Konto importieren
@@ -54,16 +54,16 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | In Splunk On-Call | In OneUptime | Wie |
 | --- | --- | --- |
 | Users | Projektmitglieder | Abgleich über die E-Mail-Adresse. Wer noch nicht im Projekt ist, wird in das gewählte Team eingeladen. |
-| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. |
-| Rotations | Bereitschaftspläne | Jede Rotation wird zu einem Plan im Besitz ihres Teams, und jede ihrer Schichten zu einer Ebene mit denselben Personen, demselben Beginn, derselben Übergabe und denselben Bereitschaftstagen und -stunden. Wer in Splunk On-Call jetzt Bereitschaft hat, hat sie auch in OneUptime. |
-| Escalation Policies | Bereitschaftsrichtlinien | Gehören dem Team der Richtlinie. Jeder Schritt wird zu einer Eskalationsregel, die dieselben Rotationen und Benutzer alarmiert. Das Timeout eines Schritts wird zur Wartezeit davor, und Schritte ohne Timeout dazwischen alarmieren gemeinsam. |
+| Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. Haben zwei Teams denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Platform 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Rotations | Bereitschaftspläne | Jede Rotation wird zu einem Plan im Besitz ihres Teams, und jede ihrer Schichten zu einer Ebene mit denselben Personen, demselben Beginn, derselben Übergabe und denselben Bereitschaftstagen und -stunden. Wer in Splunk On-Call jetzt Bereitschaft hat, hat sie auch in OneUptime. Haben zwei Rotations denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Escalation Policies | Bereitschaftsrichtlinien | Gehören dem Team der Richtlinie. Jeder Schritt wird zu einer Eskalationsregel, die dieselben Rotationen und Benutzer alarmiert. Das Timeout eines Schritts wird zur Wartezeit davor, und Schritte ohne Timeout dazwischen alarmieren gemeinsam. Haben zwei Escalation Policies denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 
 Schichten einer Rotation, die gleichzeitig Bereitschaft haben, werden jeweils zu einem eigenen OneUptime-Plan, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die die Rotation alarmiert hat, alarmiert alle davon. Der Plan behält die Zeitzone der ersten Schicht der Rotation, und bei einer Schicht in einer anderen Zeitzone werden die Stunden in diese umgerechnet.
 
 ## Was nicht übernommen wird
 
-- **Vorfälle, Alarme und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Vorfällen.
-- **Integrationen, Routing Keys und Alert Rules.** Richten Sie stattdessen Ihre Monitore und Alarmquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
+- **Vorfälle, Warnungen und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Vorfällen.
+- **Integrationen, Routing Keys und Alert Rules.** Richten Sie stattdessen Ihre Monitore und Warnungsquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
 - **Geplante Überschreibungen.** Legen Sie die Überschreibungen, die Sie noch brauchen, nach dem Import in OneUptime an.
 - **Die Paging Policy der einzelnen Personen.** Personen wählen in ihren eigenen **Benutzereinstellungen**, wie sie alarmiert werden, sobald sie ihre Einladung annehmen.
 - **Schritte, für die OneUptime keine genaue Entsprechung hat.** Ein Schritt, der einen Webhook aufruft oder an eine andere Eskalationsrichtlinie weiterleitet, wird weggelassen, ebenso ein Schritt, der eine E-Mail an eine Adresse sendet, die keiner der übernommenen Personen gehört. Ein Schritt, der alarmiert, wer als Nächstes oder zuvor Bereitschaft hat, alarmiert, wer jetzt Bereitschaft hat, und die Vorschau sagt, was sich ändert.
@@ -74,22 +74,25 @@ Ein Import erstellt höchstens 2.000 Datensätze: höchstens 500 Personen, 200 T
 
 In OneUptime Cloud werden Datensätze, die Ihr Tarif nicht enthält, als nicht übernommen angezeigt, mit dem Tarif, den sie brauchen.
 
-Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadmins sehen den Fortschritt und den Bericht jedes Imports.
+Eine Vorschau wird einen Tag lang aufbewahrt. Nur die Person, die das Konto eingelesen hat, kann auswählen und den Import starten. Projektinhaber und Projektadministratoren sehen den Fortschritt und den Bericht jedes Imports.
 
 ## Den Wechsel abschließen
 
 :::steps
 ### Die Bereitschaftspläne prüfen
-Öffnen Sie jeden Plan unter **Bereitschaftsdienst** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
+Öffnen Sie jeden Plan unter **Bereitschaft** > **Bereitschaftspläne** und prüfen Sie, wer jetzt und wer als Nächstes Bereitschaft hat.
 
 ### Sicherstellen, dass alle alarmiert werden können
-Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaftsdienst** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+Eingeladene Personen nehmen ihre Einladung an und fügen dann eine Telefonnummer, eine E-Mail-Adresse oder die mobile App hinzu, über die sie alarmiert werden. **Bereitschaft** > **Einsatzbereitschaft** zeigt, wer noch nicht erreichbar ist.
+
+### Test-Alarmierung senden
+Wählen Sie im Bericht **Diese Richtlinie testen**, um eine übernommene Richtlinie einmal ohne Vorfall zu alarmieren: Jede Nachricht sagt TEST. Bei mehreren Richtlinien wählen Sie zuerst eine aus.
 
 ### Ihre Vorfallnummern fortsetzen
 Wenn Ihr Team Vorfälle bei ihrer Nummer nennt, lassen Sie die Nummern von OneUptime nach Ihrer letzten in Splunk On-Call beginnen: Setzen Sie unter **Vorfälle** > **Einstellungen** > **Nummerierung** auf der Karte **Nächste Nummer** die **Nächste Vorfallnummer** auf die Nummer danach. Eine Nummer bezeichnet dann nie zwei verschiedene Vorfälle.
 
-### Alarme an OneUptime senden
-Richten Sie Ihre Monitore und die Tools, die Alarme auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
+### Warnungen an OneUptime senden
+Richten Sie Ihre Monitore und die Tools, die Warnungen auslösen, auf OneUptime aus, und alarmieren Sie sich zum Test einmal selbst.
 
 ### Die Alarmierung in Splunk On-Call ausschalten
 Sobald OneUptime die richtigen Personen alarmiert, schalten Sie die Benachrichtigungen in Splunk On-Call aus, damit niemand doppelt alarmiert wird.

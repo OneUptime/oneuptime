@@ -1,12 +1,21 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as React from "react";
-import { describe, expect, test } from "@jest/globals";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import CappedListServer from "./CappedListServer";
 import NotificationRuleConditionsElement from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleForm/NotificationRuleConditions";
 import NotificationRuleViewConditionElement from "../../../../App/FeatureSet/Dashboard/src/Components/Workspace/NotificationRuleViewElement/NotificationRuleViewCondition";
 import NotificationRuleEventType from "../../../Types/Workspace/NotificationRules/EventType";
 import NotificationRuleCondition, {
   ConditionType,
+  getCheckOnLabel,
   NotificationRuleConditionCheckOn,
   NotificationRuleConditionUtil,
 } from "../../../Types/Workspace/NotificationRules/NotificationRuleCondition";
@@ -20,6 +29,8 @@ import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import ScheduledMaintenanceState from "../../../Models/DatabaseModels/ScheduledMaintenanceState";
 import SecurityCasePriority from "../../../Models/DatabaseModels/SecurityCasePriority";
 import SecurityCaseStatus from "../../../Models/DatabaseModels/SecurityCaseStatus";
+import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import SloErrorBudgetPolicyChange from "../../../Types/ServiceLevelObjective/SloErrorBudgetPolicyChange";
 import SecurityCasePriorityLevel from "../../../Types/SecurityCase/SecurityCasePriorityLevel";
 import SecurityCaseStage from "../../../Types/SecurityCase/SecurityCaseStage";
 import {
@@ -51,12 +62,26 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 // react-select's own empty-list message, i.e. the bug as it appeared.
 const NO_OPTIONS: string = "No options";
 
+// How a text field compares, in the words of a sentence.
+const TEXT_OPERATOR_WORDS: Array<string> = [
+  "equals",
+  "does not equal",
+  "contains",
+  "does not contain",
+  "starts with",
+  "ends with",
+];
+
 const PAYMENTS_LABEL_ID: string = "a1a1a1a1a1a1a1a1a1a1a1a1";
 const SEARCH_LABEL_ID: string = "b2b2b2b2b2b2b2b2b2b2b2b2";
 
 // A priority and a status of the project's own, beside a new project's.
 const EMERGENCY_PRIORITY_ID: string = "c1000000-0000-4000-8000-0000000000e1";
 const ERADICATING_STATUS_ID: string = "c2000000-0000-4000-8000-0000000000e2";
+
+// Two of the project's SLOs, for an SLO rule's SLOs condition.
+const CHECKOUT_SLO_ID: string = "d1000000-0000-4000-8000-0000000000d1";
+const SEARCH_SLO_ID: string = "d2000000-0000-4000-8000-0000000000d2";
 
 function named<T extends { _id?: string; name?: string }>(
   model: T,
@@ -86,6 +111,7 @@ function lookupProps(): {
   scheduledMaintenanceStates: Array<ScheduledMaintenanceState>;
   securityCasePriorities: Array<SecurityCasePriority>;
   securityCaseStatuses: Array<SecurityCaseStatus>;
+  serviceLevelObjectives: Array<ServiceLevelObjective>;
   monitorStatus: Array<MonitorStatus>;
 } {
   // Most urgent first, as the project ranks them: its own Emergency on top.
@@ -136,10 +162,55 @@ function lookupProps(): {
         order: 4,
       }),
     ],
+    serviceLevelObjectives: [
+      named(
+        new ServiceLevelObjective(),
+        CHECKOUT_SLO_ID,
+        "Checkout availability",
+      ),
+      named(new ServiceLevelObjective(), SEARCH_SLO_ID, "Search latency"),
+    ],
     monitorStatus: [
       named(new MonitorStatus(), "c4c4c4c4c4c4c4c4c4c4c4c4", "Offline"),
     ],
   };
+}
+
+/*
+ * A condition's monitors, labels and SLOs are searched on the server, and
+ * the ones it holds read by their ids (RecordConditionPicker, #10646,
+ * #10689): ModelAPI answers from the project's records above.
+ */
+beforeEach(() => {
+  const server: CappedListServer = new CappedListServer();
+  const props: ReturnType<typeof lookupProps> = lookupProps();
+  const rows: (
+    records: Array<{ _id?: string; name?: string }>,
+  ) => Array<Record<string, unknown>> = (
+    records: Array<{ _id?: string; name?: string }>,
+  ): Array<Record<string, unknown>> => {
+    return records.map(
+      (record: { _id?: string; name?: string }): Record<string, unknown> => {
+        return { _id: record._id, name: record.name };
+      },
+    );
+  };
+
+  server.add(Monitor, rows(props.monitors));
+  server.add(Label, rows(props.labels));
+  server.add(ServiceLevelObjective, rows(props.serviceLevelObjectives));
+  server.install();
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+// A searched picker's options, by name, as they are listed.
+function searchedOptions(): Array<string> {
+  return screen.queryAllByRole("option").map((option: HTMLElement): string => {
+    return (option.textContent || "").trim();
+  });
 }
 
 function renderConditions(eventType: NotificationRuleEventType): {
@@ -243,9 +314,9 @@ const APPLIES_TO: Array<{
   },
   {
     eventType: NotificationRuleEventType.ScheduledMaintenance,
-    heading: "Which scheduled maintenance events",
-    all: "All scheduled maintenance events",
-    matching: "Only scheduled maintenance events that match conditions",
+    heading: "Which maintenance events",
+    all: "All maintenance events",
+    matching: "Only maintenance events that match conditions",
   },
   {
     eventType: NotificationRuleEventType.Monitor,
@@ -271,6 +342,13 @@ const APPLIES_TO: Array<{
     heading: "Which hunts",
     all: "All hunts",
     matching: "Only hunts that match conditions",
+  },
+  // An SLO's error budget policy: the words every SLO rule's conditions use.
+  {
+    eventType: NotificationRuleEventType.ServiceLevelObjective,
+    heading: "Which SLOs",
+    all: "All SLOs",
+    matching: "Only SLOs that match conditions",
   },
 ];
 
@@ -422,7 +500,9 @@ describe("The workspace notification rule Conditions editor", () => {
       );
       const user: ReturnType<typeof userEvent.setup> = userEvent.setup();
 
-      await user.click(screen.getByRole("button", { name: "Delete Filter" }));
+      await user.click(
+        screen.getByRole("button", { name: "Remove condition 1" }),
+      );
 
       expect(lastConditionsFrom(onChange)).toEqual([]);
       expect(
@@ -433,7 +513,7 @@ describe("The workspace notification rule Conditions editor", () => {
         ).checked,
       ).toBe(true);
       /*
-       * The Delete Filter button went with the conditions, and the focus
+       * The remove button went with the conditions, and the focus
        * with it: it is on the answer now picked, not lost to the page.
        */
       expect(document.activeElement).toBe(
@@ -544,7 +624,7 @@ describe("The workspace notification rule Conditions editor", () => {
       expect(divider(container)).not.toBeNull();
 
       await user.click(
-        screen.getAllByRole("button", { name: "Delete Filter" })[1]!,
+        screen.getByRole("button", { name: "Remove condition 2" }),
       );
       expect(divider(container)).toBeNull();
     });
@@ -563,10 +643,10 @@ describe("The workspace notification rule Conditions editor", () => {
     });
 
     /*
-     * A Button is full width under md, and only from md up sits 12px in
-     * (md:ml-3, for a dialog's footer). Taking those 12px back at every
-     * width pushed the full-width button 12px out of line with the
-     * conditions on a phone.
+     * Add Condition is an outline button (#9116): sized to its words, with
+     * no dialog footer's margin (md:ml-3) to take back, so nothing around
+     * it pulls it out of line with the conditions at any width. It was a
+     * NORMAL button, full width under md and 12px in from md up.
      */
     test("Add Condition lines up with the conditions at every width", async () => {
       renderConditions(NotificationRuleEventType.Incident);
@@ -578,16 +658,21 @@ describe("The workspace notification rule Conditions editor", () => {
         }),
       );
 
-      const wrapper: HTMLElement = screen.getByTestId(
+      const button: HTMLElement = screen.getByTestId(
         "notification-rule-add-condition",
-      ).parentElement as HTMLElement;
-      const classes: Array<string> = wrapper.className.split(/\s+/);
-      expect(classes).toContain("md:-ml-3");
-      expect(classes).not.toContain("-ml-3");
+      );
+      const wrapper: HTMLElement = button.parentElement as HTMLElement;
+      const buttonClasses: Array<string> = button.className.split(/\s+/);
+
+      expect(buttonClasses).not.toContain("md:ml-3");
+      expect(buttonClasses).not.toContain("w-full");
+      expect(buttonClasses).toContain("border-gray-300");
+      expect(buttonClasses).toContain("bg-white");
+      expect(wrapper.className).not.toMatch(/-ml-/);
     });
   });
 
-  describe("the On-Call Duty Policy editor reported in #3459", () => {
+  describe("the On-Call Policy editor reported in #3459", () => {
     test("the Filter Type dropdown lists the on-call fields instead of 'No options'", async () => {
       renderConditions(NotificationRuleEventType.OnCallDutyPolicy);
 
@@ -595,19 +680,31 @@ describe("The workspace notification rule Conditions editor", () => {
       await openDropdown(0);
 
       expect(screen.queryByText(NO_OPTIONS)).toBeNull();
+      // Shown by its label: the value a rule stores is no name (#6817).
       expect(
-        screen.getAllByText(
+        screen.queryByText(
           NotificationRuleConditionCheckOn.OnCallDutyPolicyName,
+        ),
+      ).toBeNull();
+      expect(
+        screen.getAllByText(
+          getCheckOnLabel(
+            NotificationRuleConditionCheckOn.OnCallDutyPolicyName,
+          ),
         ).length,
       ).toBeGreaterThan(0);
       expect(
         screen.getAllByText(
-          NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription,
+          getCheckOnLabel(
+            NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription,
+          ),
         ).length,
       ).toBeGreaterThan(0);
       expect(
         screen.getAllByText(
-          NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+          getCheckOnLabel(
+            NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+          ),
         ).length,
       ).toBeGreaterThan(0);
     });
@@ -622,11 +719,16 @@ describe("The workspace notification rule Conditions editor", () => {
       const conditions: Array<NotificationRuleCondition> =
         lastConditionsFrom(onChange);
 
+      /*
+       * The policies themselves, picked from the project's (#7554): what a
+       * rule about some policies means, and it keeps matching a policy that
+       * is renamed.
+       */
       expect(conditions.length).toBe(1);
       expect(conditions[0]!.checkOn).toBe(
-        NotificationRuleConditionCheckOn.OnCallDutyPolicyName,
+        NotificationRuleConditionCheckOn.OnCallDutyPolicies,
       );
-      expect(conditions[0]!.conditionType).toBe(ConditionType.EqualTo);
+      expect(conditions[0]!.conditionType).toBe(ConditionType.ContainsAny);
     });
 
     test("the Filter Condition dropdown offers the text operators once a field is chosen", async () => {
@@ -635,18 +737,18 @@ describe("The workspace notification rule Conditions editor", () => {
       await clickAddCondition();
       await pickFromDropdown({
         index: 0,
-        optionLabel:
+        optionLabel: getCheckOnLabel(
           NotificationRuleConditionCheckOn.OnCallDutyPolicyDescription,
+        ),
       });
       await openDropdown(1);
 
       expect(screen.queryByText(NO_OPTIONS)).toBeNull();
-      expect(
-        screen.getAllByText(ConditionType.Contains).length,
-      ).toBeGreaterThan(0);
-      expect(
-        screen.getAllByText(ConditionType.StartsWith).length,
-      ).toBeGreaterThan(0);
+      expect(screen.getAllByText("contains").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("starts with").length).toBeGreaterThan(0);
+      // Never the matcher's own names for them.
+      expect(screen.queryByText(ConditionType.Contains)).toBeNull();
+      expect(screen.queryByText(ConditionType.StartsWith)).toBeNull();
     });
 
     test("choosing the labels field offers the project's labels as the value", async () => {
@@ -655,17 +757,21 @@ describe("The workspace notification rule Conditions editor", () => {
       await clickAddCondition();
       await pickFromDropdown({
         index: 0,
-        optionLabel: NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+        optionLabel: getCheckOnLabel(
+          NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+        ),
       });
-      await pickFromDropdown({
-        index: 1,
-        optionLabel: ConditionType.ContainsAny,
-      });
+      // A field starts on its first way of comparing: "has any of".
+      expect(
+        screen.getByTestId("notification-rule-condition-0").textContent,
+      ).toContain("has any of");
       await openDropdown(2);
 
+      // Searched on the server as the list opens (#10689).
+      await waitFor(() => {
+        expect(searchedOptions()).toEqual(["Payments", "Search"]);
+      });
       expect(screen.queryByText(NO_OPTIONS)).toBeNull();
-      expect(screen.getAllByText("Payments").length).toBeGreaterThan(0);
-      expect(screen.getAllByText("Search").length).toBeGreaterThan(0);
     });
 
     test("a chosen label is recorded on the condition by id", async () => {
@@ -676,12 +782,14 @@ describe("The workspace notification rule Conditions editor", () => {
       await clickAddCondition();
       await pickFromDropdown({
         index: 0,
-        optionLabel: NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+        optionLabel: getCheckOnLabel(
+          NotificationRuleConditionCheckOn.OnCallDutyPolicyLabels,
+        ),
       });
-      await pickFromDropdown({
-        index: 1,
-        optionLabel: ConditionType.ContainsAny,
-      });
+      // A field starts on its first way of comparing: "has any of".
+      expect(
+        screen.getByTestId("notification-rule-condition-0").textContent,
+      ).toContain("has any of");
       await pickFromDropdown({ index: 2, optionLabel: "Payments" });
 
       const conditions: Array<NotificationRuleCondition> =
@@ -852,7 +960,10 @@ describe("The saved-rule condition view", () => {
         value: undefined,
       });
 
-      expect(screen.getAllByText(checkOn).length).toBeGreaterThan(0);
+      // Shown by its label, where it has one (CHECK_ON_LABELS).
+      expect(
+        screen.getAllByText(getCheckOnLabel(checkOn)).length,
+      ).toBeGreaterThan(0);
       expect(screen.queryByText("Payments")).toBeNull();
     },
   );
@@ -889,7 +1000,12 @@ describe("A security case rule's conditions", () => {
   function listedOptions(): Array<string> {
     return Array.from(document.querySelectorAll("[id*='-option-']")).map(
       (option: Element): string => {
-        return (option.textContent || "").trim();
+        // The option's name, without the hint some fields have under it.
+        const label: Element | null = option.querySelector(
+          "[data-testid='dropdown-option-label']",
+        );
+
+        return ((label || option).textContent || "").trim();
       },
     );
   }
@@ -906,7 +1022,9 @@ describe("A security case rule's conditions", () => {
       screen.queryByText(NotificationRuleConditionCheckOn.IncidentTitle),
     ).toBeNull();
     expect(
-      screen.queryByText(NotificationRuleConditionCheckOn.OnCallDutyPolicyName),
+      screen.queryByText(
+        getCheckOnLabel(NotificationRuleConditionCheckOn.OnCallDutyPolicyName),
+      ),
     ).toBeNull();
   });
 
@@ -969,10 +1087,6 @@ describe("A security case rule's conditions", () => {
       index: 0,
       optionLabel: NotificationRuleConditionCheckOn.SecurityCaseStatus,
     });
-    await pickFromDropdown({
-      index: 1,
-      optionLabel: ConditionType.ContainsAny,
-    });
     await openDropdown(2);
 
     expect(listedOptions()).toEqual([
@@ -1014,10 +1128,6 @@ describe("A security case rule's conditions", () => {
 
       await clickAddCondition();
       await pickFromDropdown({ index: 0, optionLabel: checkOn });
-      await pickFromDropdown({
-        index: 1,
-        optionLabel: ConditionType.ContainsAny,
-      });
       await openDropdown(2);
 
       expect(listedOptions()).toEqual(expected);
@@ -1034,13 +1144,12 @@ describe("A security case rule's conditions", () => {
       index: 0,
       optionLabel: NotificationRuleConditionCheckOn.SecurityCaseLabels,
     });
-    await pickFromDropdown({
-      index: 1,
-      optionLabel: ConditionType.ContainsAny,
-    });
     await openDropdown(2);
 
-    expect(listedOptions()).toEqual(["Payments", "Search"]);
+    // Searched on the server as the list opens (#10689).
+    await waitFor(() => {
+      expect(searchedOptions()).toEqual(["Payments", "Search"]);
+    });
 
     await userEvent.setup().click(screen.getByText("Payments"));
 
@@ -1065,13 +1174,9 @@ describe("A security case rule's conditions", () => {
     });
     await openDropdown(1);
 
-    expect(listedOptions()).toEqual(
-      NotificationRuleConditionUtil.getConditionTypeByCheckOn(
-        NotificationRuleConditionCheckOn.SecurityCaseTitle,
-      ),
-    );
+    expect(listedOptions()).toEqual(TEXT_OPERATOR_WORDS);
 
-    await userEvent.setup().click(screen.getByText(ConditionType.Contains));
+    await userEvent.setup().click(screen.getByText("contains"));
     await userEvent.setup().type(screen.getByRole("textbox"), "ransomware");
 
     const conditions: Array<NotificationRuleCondition> =
@@ -1187,5 +1292,248 @@ describe("A saved security case condition, on the rule's card", () => {
       screen.getAllByText(NotificationRuleConditionCheckOn.SecurityCasePriority)
         .length,
     ).toBeGreaterThan(0);
+  });
+});
+
+/*
+ * An SLO rule posts the changes of the SLOs' error budget policies it is
+ * for: its Filter Type lists the SLO's own fields and what changed, a new
+ * condition starts on picking SLOs, and each value is drawn from the
+ * project's SLOs and labels or from the fixed list of changes.
+ */
+describe("An SLO rule's conditions", () => {
+  // The options the open dropdown lists, in order.
+  function listedOptions(): Array<string> {
+    return Array.from(document.querySelectorAll("[id*='-option-']")).map(
+      (option: Element): string => {
+        // The option's name, without the hint some fields have under it.
+        const label: Element | null = option.querySelector(
+          "[data-testid='dropdown-option-label']",
+        );
+
+        return ((label || option).textContent || "").trim();
+      },
+    );
+  }
+
+  test("the Filter Type lists the SLO's fields and what changed, and no other record's", async () => {
+    renderConditions(NotificationRuleEventType.ServiceLevelObjective);
+
+    await clickAddCondition();
+    await openDropdown(0);
+
+    expect(screen.queryByText(NO_OPTIONS)).toBeNull();
+    expect(listedOptions()).toEqual([
+      "SLOs",
+      "SLO Labels",
+      "SLO Name",
+      "Error Budget Policy Change",
+      // Its status changes, which a rule posts only when it picks them (#6596).
+      "SLO Status Change",
+      "SLO Owner",
+    ]);
+    expect(
+      screen.queryByText(NotificationRuleConditionCheckOn.MonitorName),
+    ).toBeNull();
+  });
+
+  test("'Only SLOs that match conditions' starts on picking SLOs, as one of a list", async () => {
+    const { onChange } = renderConditions(
+      NotificationRuleEventType.ServiceLevelObjective,
+    );
+
+    await clickAddCondition();
+
+    const conditions: Array<NotificationRuleCondition> =
+      lastConditionsFrom(onChange);
+
+    expect(conditions).toHaveLength(1);
+    expect(conditions[0]!.checkOn).toBe(NotificationRuleConditionCheckOn.Slos);
+    expect(conditions[0]!.conditionType).toBe(ConditionType.ContainsAny);
+  });
+
+  test("SLOs offers the project's SLOs by name, and records each by id", async () => {
+    const { onChange } = renderConditions(
+      NotificationRuleEventType.ServiceLevelObjective,
+    );
+
+    await clickAddCondition();
+    await openDropdown(2);
+
+    // Searched on the server as the list opens (#10689).
+    await waitFor(() => {
+      expect(searchedOptions()).toEqual([
+        "Checkout availability",
+        "Search latency",
+      ]);
+    });
+
+    await userEvent.setup().click(screen.getByText("Search latency"));
+
+    const conditions: Array<NotificationRuleCondition> =
+      lastConditionsFrom(onChange);
+
+    expect(conditions[0]!.checkOn).toBe(NotificationRuleConditionCheckOn.Slos);
+    expect(conditions[0]!.value).toEqual([SEARCH_SLO_ID]);
+  });
+
+  test("SLO Labels offers the project's labels, and records the one chosen by id", async () => {
+    const { onChange } = renderConditions(
+      NotificationRuleEventType.ServiceLevelObjective,
+    );
+
+    await clickAddCondition();
+    await pickFromDropdown({
+      index: 0,
+      optionLabel: NotificationRuleConditionCheckOn.SloLabels,
+    });
+    await openDropdown(1);
+
+    expect(listedOptions()).toEqual([
+      "has any of",
+      "has none of",
+      "has all of",
+    ]);
+
+    await userEvent
+      .setup()
+      .click(screen.getByRole("option", { name: "has any of" }));
+    await pickFromDropdown({ index: 2, optionLabel: "Payments" });
+
+    const conditions: Array<NotificationRuleCondition> =
+      lastConditionsFrom(onChange);
+
+    expect(conditions[0]!.checkOn).toBe(
+      NotificationRuleConditionCheckOn.SloLabels,
+    );
+    expect(conditions[0]!.value).toEqual([PAYMENTS_LABEL_ID]);
+  });
+
+  test("Error Budget Policy Change offers every change, in the order a tier change reads, and records each as written", async () => {
+    const { onChange } = renderConditions(
+      NotificationRuleEventType.ServiceLevelObjective,
+    );
+
+    await clickAddCondition();
+    await pickFromDropdown({
+      index: 0,
+      optionLabel: NotificationRuleConditionCheckOn.SloErrorBudgetPolicyChange,
+    });
+    await openDropdown(2);
+
+    expect(listedOptions()).toEqual([
+      "Entered a more severe tier",
+      "Recovered to a less severe tier",
+      "Left every tier",
+      "Deployments frozen",
+      "Deployments allowed again",
+    ]);
+
+    await userEvent.setup().click(screen.getByText("Deployments frozen"));
+    await pickFromDropdown({
+      index: 2,
+      optionLabel: "Deployments allowed again",
+    });
+
+    const conditions: Array<NotificationRuleCondition> =
+      lastConditionsFrom(onChange);
+
+    expect(conditions[0]).toEqual({
+      checkOn: NotificationRuleConditionCheckOn.SloErrorBudgetPolicyChange,
+      conditionType: ConditionType.ContainsAny,
+      value: [
+        SloErrorBudgetPolicyChange.DeploymentsFrozen,
+        SloErrorBudgetPolicyChange.DeploymentsAllowed,
+      ],
+    });
+  });
+
+  test("the name is compared as text, written in a box", async () => {
+    const { onChange } = renderConditions(
+      NotificationRuleEventType.ServiceLevelObjective,
+    );
+
+    await clickAddCondition();
+    await pickFromDropdown({
+      index: 0,
+      optionLabel: NotificationRuleConditionCheckOn.SloName,
+    });
+    await openDropdown(1);
+
+    expect(listedOptions()).toEqual(TEXT_OPERATOR_WORDS);
+
+    await userEvent.setup().click(screen.getByText("starts with"));
+    await userEvent.setup().type(screen.getByRole("textbox"), "Checkout");
+
+    expect(lastConditionsFrom(onChange)[0]).toEqual({
+      checkOn: NotificationRuleConditionCheckOn.SloName,
+      conditionType: ConditionType.StartsWith,
+      value: "Checkout",
+    });
+  });
+});
+
+describe("A saved SLO condition, on the rule's card", () => {
+  function renderView(condition: NotificationRuleCondition): void {
+    render(
+      <NotificationRuleViewConditionElement
+        {...lookupProps()}
+        notificationRuleCondition={condition}
+      />,
+    );
+  }
+
+  /*
+   * One since deleted is said to be gone, as a policy is, where it was
+   * left out (#7807): the rule still holds it, and its form shows it too.
+   */
+  test("names the SLOs it picks, not their ids, and says one since deleted is no longer in the project", () => {
+    renderView({
+      checkOn: NotificationRuleConditionCheckOn.Slos,
+      conditionType: ConditionType.ContainsAny,
+      value: [
+        CHECKOUT_SLO_ID,
+        "d9000000-0000-4000-8000-0000000000ff",
+        SEARCH_SLO_ID,
+      ],
+    });
+
+    expect(
+      screen.getByTestId("notification-rule-condition-named-values"),
+    ).toHaveTextContent(
+      "Checkout availability, Search latency, No longer in this project",
+    );
+    expect(
+      screen.getByTestId("notification-rule-condition-value-not-found"),
+    ).toHaveClass("italic");
+    expect(screen.queryByText(new RegExp(CHECKOUT_SLO_ID))).toBeNull();
+    expect(screen.queryByText(/d9000000/)).toBeNull();
+  });
+
+  test("names the SLO's labels as chips", () => {
+    renderView({
+      checkOn: NotificationRuleConditionCheckOn.SloLabels,
+      conditionType: ConditionType.ContainsAll,
+      value: [PAYMENTS_LABEL_ID, SEARCH_LABEL_ID],
+    });
+
+    expect(screen.getAllByText("Payments").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Search").length).toBeGreaterThan(0);
+    expect(screen.queryByText(new RegExp(PAYMENTS_LABEL_ID))).toBeNull();
+  });
+
+  test("names the changes it is for, as words", () => {
+    renderView({
+      checkOn: NotificationRuleConditionCheckOn.SloErrorBudgetPolicyChange,
+      conditionType: ConditionType.NotContains,
+      value: [
+        SloErrorBudgetPolicyChange.RecoveredToLessSevereTier,
+        SloErrorBudgetPolicyChange.LeftEveryTier,
+      ],
+    });
+
+    expect(
+      screen.getByText("Recovered to a less severe tier, Left every tier"),
+    ).toBeInTheDocument();
   });
 });

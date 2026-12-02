@@ -43,7 +43,7 @@ Depois [configure o New Relic](#configurar-o-new-relic) para enviar os problemas
 
 ### O que o workflow faz
 
-Depois do gatilho **Webhook**, a etapa **Check With JavaScript** `read-event-1` lê o `state` que o New Relic envia, e **Incident From Another Tool**, ou **Alert From Another Tool** no modelo de alertas, faz o que ele significa, pelo ID do problema. O incidente guarda o ID no seu campo personalizado `newRelicIssueId`.
+Depois do gatilho **Webhook**, a etapa **Verificar com JavaScript** `read-event-1` lê o `state` que o New Relic envia, e **Incidente de outra ferramenta**, ou **Alerta de outra ferramenta** no modelo de alertas, faz o que ele significa, pelo ID do problema. O incidente guarda o ID no seu campo personalizado `newRelicIssueId`.
 
 | O que o New Relic envia | O que o workflow faz |
 | --- | --- |
@@ -51,7 +51,7 @@ Depois do gatilho **Webhook**, a etapa **Check With JavaScript** `read-event-1` 
 | `state` é `ACTIVATED` e `isAcknowledged` é `true` | Confirma o incidente do problema, o que faz o plantão parar de escalá-lo. O motivo fica na linha do tempo dele. |
 | `state` é `CLOSED` | Resolve o incidente do problema, a menos que ele já esteja resolvido. O motivo fica na linha do tempo dele. |
 
-Uma confirmação ou um fechamento de um problema sem incidente não muda nada. Todo o resto, como uma requisição de outra ferramenta, é deixado como está: `read-event-1` segue por **No**, e as **Etapas** da execução dizem por quê. Nada volta para o New Relic: ele fecha os próprios problemas quando o sinal se recupera, e é isso que resolve o incidente.
+Uma confirmação ou um fechamento de um problema sem incidente não muda nada. Todo o resto, como uma requisição de outra ferramenta, é deixado como está: `read-event-1` segue por **Não**, e as **Etapas** da execução dizem por quê. Nada volta para o New Relic: ele fecha os próprios problemas quando o sinal se recupera, e é isso que resolve o incidente.
 
 ### Prioridades e chamadas
 
@@ -151,7 +151,7 @@ curl -X POST "<url>" \
 
 Um incidente abre, com o título `New Relic: High CPU on checkout-service`, e as políticas de plantão que você escolheu são chamadas. Envie a mesma requisição com `isAcknowledged` em `true`, e o incidente é confirmado. Envie-a com `state` em `CLOSED`, e o incidente é resolvido.
 
-Depois teste a partir do New Relic: abra a mensagem do webhook do workflow e clique em **Send test notification**. Para ver que ela chegou, abra **Registros → Execuções** do workflow do OneUptime.
+Depois teste a partir do New Relic: abra a mensagem do webhook do workflow e clique em **Send test notification**. Para ver que ela chegou, abra **Execuções** do workflow do OneUptime.
 
 ## Solução de problemas
 
@@ -162,7 +162,7 @@ Depois teste a partir do New Relic: abra a mensagem do webhook do workflow e cli
 :::
 
 :::details O workflow roda, mas não abre nada
-Abra a execução em **Registros → Execuções**. A entrada `read-event-1` em **Etapas** diz por que ela seguiu por **No**.
+Abra a execução em **Execuções**. A entrada `read-event-1` em **Etapas** diz por que ela seguiu por **Não**.
 
 - `New Relic named no issue ID`: mantenha a linha `"id": {{ json issueId }},` no payload.
 - `is in no state`: mantenha a linha `"state": {{ json state }},` no payload.
@@ -175,7 +175,7 @@ Abra a execução em **Registros → Execuções**. A entrada `read-event-1` em 
 
 :::details Os incidentes abrem mas nunca são resolvidos
 - O workflow no New Relic deve manter **Closed** ativado em **Notify when**.
-- Abra a execução do fechamento em **Registros → Execuções**: a última etapa dela diz por quê. O `id` do fechamento deve ser o do problema, então mantenha `"id": {{ json issueId }},` como está no payload.
+- Abra a execução do fechamento em **Execuções**: a última etapa dela diz por quê. O `id` do fechamento deve ser o do problema, então mantenha `"id": {{ json issueId }},` como está no payload.
 :::
 
 :::details O plantão é chamado por problemas demais

@@ -25,7 +25,7 @@ flowchart TB
 
 ## Avant de commencer
 
-- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les propriétaires et administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
+- **Un projet OneUptime, et le droit de créer ce que vous importez.** Les Propriétaires du projet et les Administrateurs du projet peuvent tout importer. Les autres rôles peuvent aussi lancer un import, et importer les types d'enregistrements qu'ils peuvent créer. Le reste est affiché comme non importé, avec la raison.
 - **Un jeton d'API Uptime de Better Stack.** Utilisez un jeton Uptime d'équipe : il lit les moniteurs, heartbeats et pages de statut de cette équipe. L'import n'écrit jamais dans Better Stack.
 - **Un moyen de paiement, sur OneUptime Cloud.** Les moniteurs qui effectuent des vérifications sont facturés à l'usage, même avec l'offre Free : ajoutez-en un dans **Paramètres du projet** > **Facturation et factures** > **Facturation** avant l'import. Sans lui, ces moniteurs sont affichés comme non importés.
 
@@ -58,7 +58,7 @@ Le rapport compte ce qui a été créé et non importé, et liste chaque éléme
 | Status pages | Pages de statut | Chaque page est importée avec ses sections en groupes et les moniteurs et heartbeats qu'elle affiche. Un élément suivi à la main devient un moniteur manuel. Une page protégée par mot de passe ou par une liste d'adresses IP autorisées est importée en privé. |
 | Email subscribers | Abonnés de la page de statut | Les abonnés par e-mail confirmés sont importés une fois que vous confirmez pouvoir les déplacer, et suivent les mêmes ressources. Personne ne reçoit d'e-mail, et chaque mise à jour qu'ils reçoivent de OneUptime contient un lien de désabonnement. |
 
-- **Les moniteurs status, expected status code, keyword et keyword absence** deviennent des moniteurs de site web, ou des moniteurs d'API quand ils envoient une autre méthode, des en-têtes ou un corps JSON. Un moniteur status est disponible sur toute réponse 2xx, et un moniteur expected status code sur les codes qu'il liste.
+- **Les moniteurs status, expected status code, keyword et keyword absence** deviennent des moniteurs de site web, ou des moniteurs d'API quand ils envoient une autre méthode, des en-têtes ou un corps de requête. Un moniteur status est disponible sur toute réponse 2xx, et un moniteur expected status code sur les codes qu'il liste.
 - **Les moniteurs ping et TCP** deviennent des moniteurs ping et de port. **Les moniteurs SMTP, POP et IMAP** deviennent des moniteurs de port sur leur port : OneUptime vérifie que le port répond, pas l'échange de courrier.
 - **Les moniteurs DNS** deviennent des moniteurs DNS du nom qu'ils interrogent, auprès du même serveur.
 - **Les heartbeats** deviennent des moniteurs de requêtes entrantes, qui tombent quand aucune requête n'est arrivée pendant la période et le délai de grâce. Chacun a une nouvelle adresse dans OneUptime.
@@ -82,7 +82,7 @@ Un import crée au plus 2 000 enregistrements : au plus 1 000 moniteurs et 50 pa
 
 Sur OneUptime Cloud, les moniteurs qui effectuent des vérifications ont besoin d'un moyen de paiement, et ce pour quoi votre offre n'a plus de place est affiché comme non importé, avec ce qu'il lui faut.
 
-Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les propriétaires et administrateurs du projet voient la progression et le rapport de chaque import.
+Un aperçu est conservé un jour. Seule la personne qui a lu le compte peut cocher et lancer l'import. Les Propriétaires du projet et les Administrateurs du projet voient la progression et le rapport de chaque import.
 
 ## Terminer la migration
 
@@ -94,7 +94,7 @@ Ouvrez chacun d'eux sous **Moniteurs** et vérifiez ses premiers résultats. Un 
 Ajoutez des propriétaires à vos moniteurs, ou une politique d'astreinte sous **Astreinte** > **Politiques d'astreinte** aux incidents qu'ils ouvrent, pour que les bonnes personnes soient prévenues quand quelque chose tombe en panne.
 
 ### Faire pointer l'adresse de votre page de statut vers OneUptime
-Sous **Pages de statut**, ouvrez la page, ajoutez votre domaine dans **Domaines personnalisés**, puis modifiez son enregistrement DNS. Vos visiteurs et abonnés arrivent alors sur la nouvelle page.
+Sous **Pages de statut**, ouvrez la page, ajoutez votre domaine dans **Domaines personnalisés**, puis modifiez son enregistrement DNS. Vos visiteurs et abonnés arrivent alors sur la nouvelle page. D'ici là, le rapport indique où chaque page importée est en ligne sur OneUptime, avec **Copier le lien**.
 
 ### Désactiver les vérifications dans Better Stack
 Dès que OneUptime vérifie les mêmes choses, mettez-les en pause dans Better Stack pour que personne ne soit prévenu deux fois.

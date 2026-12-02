@@ -44,7 +44,7 @@
 | --- | --- | --- |
 | GET | `/l/*` | Короткие ссылки в SMS и сообщениях WhatsApp и Telegram |
 | GET | `/api/user-notification-log-timeline/acknowledge-page/*` | Страница с описанием вызова и кнопкой **Acknowledge** |
-| GET | `/api/user-notification-log-timeline/acknowledge/*` | Кнопка **Acknowledge** |
+| POST | `/api/user-notification-log-timeline/acknowledge/*` | Кнопка **Acknowledge** |
 | GET | `/api/user-notification-log-timeline/pass-on-page/*` | Необязательно: страница, которая передаёт вызов следующему человеку |
 | POST | `/api/user-notification-log-timeline/pass-on/*` | Необязательно: её кнопка |
 | GET | `/oneuptime-assets/*` | Шрифты, стили и логотип этих страниц |
@@ -73,7 +73,7 @@
 
 ### Twilio
 
-Когда дежурный нажимает 1, чтобы подтвердить вызов во время звонка, Twilio отправляет нажатую клавишу на `POST /api/user-notification-log-timeline/call/gather-input/*`. Адреса, с которых Twilio отправляет вебхуки, меняются, если только ваша редакция Twilio не включает [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Обновления о доставке SMS и входящие звонки описаны на странице [Интеграция с Twilio](/docs/self-hosted/twilio-integration).
+Когда дежурный нажимает 1, чтобы подтвердить вызов во время звонка, Twilio отправляет нажатую клавишу на `POST /api/user-notification-log-timeline/call/gather-input/*`. Адреса, с которых Twilio отправляет вебхуки, меняются, если только ваша редакция Twilio не включает [Static Proxy for Webhooks](https://www.twilio.com/docs/iam/twilio-editions/twilio-static-proxy). Обновления о доставке SMS, результаты звонков и входящие звонки описаны на странице [Интеграция с Twilio](/docs/self-hosted/twilio-integration).
 
 ### WhatsApp
 

@@ -132,7 +132,7 @@ const LANGUAGES: ReadonlyArray<string> = fs
   .sort();
 
 describe("the menus the paths are held to, read from their sources", () => {
-  test("User Settings: where you are notified is open, Calendar and Workspace start folded", () => {
+  test("User Settings: where you are notified is open, Profile & Calendar and Workspace start folded", () => {
     const sections: Array<SettingsMenuSection> = MENUS.userSettings.sections;
 
     expect(
@@ -142,10 +142,8 @@ describe("the menus the paths are held to, read from their sources", () => {
     ).toEqual([
       "Get Started",
       "Alerts & Notifications",
-      "On-Call Logs",
-      "Incoming Call Policy",
-      "Calendar",
-      "Profile",
+      "Paging & Calls",
+      "Profile & Calendar",
       "Workspace",
     ]);
 
@@ -156,7 +154,8 @@ describe("the menus the paths are held to, read from their sources", () => {
 
     expect(notifications.folded).toBe(false);
     expect(notifications.items).toContain("Notification Settings");
-    expect(section(sections, "Calendar").folded).toBe(true);
+    expect(section(sections, "Profile & Calendar").folded).toBe(true);
+    expect(section(sections, "Paging & Calls").folded).toBe(true);
 
     const workspace: SettingsMenuSection = section(sections, "Workspace");
 
@@ -239,7 +238,12 @@ describe("a written path, as a reader follows it", () => {
     [
       "a page of a folded section, without the section",
       "Pick the times under User Settings → Calendar Feed.",
-      'names "Calendar Feed" without "Calendar"',
+      'names "Calendar Feed" without "Profile & Calendar"',
+    ],
+    [
+      "the same, with the arrow a path in Arabic or Persian points on with",
+      "Pick the times under User Settings ← Calendar Feed.",
+      'names "Calendar Feed" without "Profile & Calendar"',
     ],
     [
       "the channel note's old pointer",
@@ -248,12 +252,12 @@ describe("a written path, as a reader follows it", () => {
     ],
     [
       "the refusal's old Project Settings path",
-      "Please ask a project admin to connect Slack in Project Settings > Slack Integration.",
+      "Please ask a Project Admin to connect Slack in Project Settings > Slack Integration.",
       'names no section or page of Project Settings: "Slack Integration',
     ],
     [
       "the same for Microsoft Teams",
-      "Please ask a project admin to connect Microsoft Teams in Project Settings > Microsoft Teams Integration.",
+      "Please ask a Project Admin to connect Microsoft Teams in Project Settings > Microsoft Teams Integration.",
       'names no section or page of Project Settings: "Microsoft Teams Integration',
     ],
     [
@@ -288,16 +292,20 @@ describe("a written path, as a reader follows it", () => {
       [["User Settings", "Workspace", "Slack"]],
     ],
     [
-      "Pick the times on **User Settings → Calendar → Calendar Feed**.",
-      [["User Settings", "Calendar", "Calendar Feed"]],
+      "Pick the times on **User Settings → Profile & Calendar → Calendar Feed**.",
+      [["User Settings", "Profile & Calendar", "Calendar Feed"]],
     ],
     [
-      "Every page you get is listed under User Settings → On-Call Logs.",
-      [["User Settings", "On-Call Logs"]],
+      "Pick the times on **User Settings ← Profile & Calendar ← Calendar Feed**.",
+      [["User Settings", "Profile & Calendar", "Calendar Feed"]],
     ],
     [
-      "Ask them to add a rule in User Settings &gt; On-Call Rules, or remove them.",
-      [["User Settings", "On-Call Rules"]],
+      "Every page you get is listed under User Settings → Paging & Calls → On-Call Logs.",
+      [["User Settings", "Paging & Calls", "On-Call Logs"]],
+    ],
+    [
+      "Ask them to add a rule in User Settings &gt; How to Reach Me, or remove them.",
+      [["User Settings", "How to Reach Me"]],
     ],
     [
       "Open OneUptime → User Settings → Notification Methods → Telegram to grab your link.",
@@ -312,7 +320,7 @@ describe("a written path, as a reader follows it", () => {
       [["User Settings", "Alerts & Notifications", "Notification Settings"]],
     ],
     [
-      "A project admin connects it under Project Settings → Workspace → Microsoft Teams. Then connect your own account here.",
+      "A Project Admin connects it under Project Settings → Workspace → Microsoft Teams. Then connect your own account here.",
       [["Project Settings", "Workspace", "Microsoft Teams"]],
     ],
   ])("follows %s", (text: string, steps: Array<Array<string>>): void => {
@@ -326,13 +334,13 @@ describe("a written path, as a reader follows it", () => {
     );
     expect(
       writtenPaths(
-        "Your User Settings are per project. Set SMTP in Project Settings > Notifications > Notification Settings.",
+        "Your User Settings are per project. Set SMTP in Project Settings > Notifications > Notification Channels.",
         MENUS,
       ),
     ).toEqual([
       expect.objectContaining({
         menu: PROJECT_SETTINGS,
-        steps: ["Notifications", "Notification Settings"],
+        steps: ["Notifications", "Notification Channels"],
         problems: [],
       }),
     ]);
@@ -355,7 +363,8 @@ describe("every path OneUptime writes is one a reader can follow", () => {
       "App/FeatureSet/Dashboard/src/Components/NotificationMethods/MicrosoftTeams.tsx",
       "App/FeatureSet/Dashboard/src/Components/NotificationMethods/Mattermost.tsx",
       "App/FeatureSet/Dashboard/src/Components/NotificationMethods/Telegram.tsx",
-      "Common/Server/Services/UserOnCallLogService.ts",
+      // The page lines the server writes and the Dashboard words (#7260).
+      "Common/Types/OnCallDutyPolicy/OnCallPageLine.ts",
       "Common/Server/Services/UserSlackService.ts",
     ]) {
       expect({ file: expected, read: files.has(expected) }).toEqual({
@@ -511,8 +520,8 @@ describe("every translation names the path as its language's Dashboard draws it"
         "No Microsoft Teams account added. Connect yours under User Settings > Workspace > Microsoft Teams, then click 'Add Microsoft Teams Account'.",
         "{{name}} is on call but isn't in the group: OneUptime can't find them in Slack. They can connect their Slack account in User Settings > Workspace > Slack, or use the same email address in both.",
         "You'll now receive OneUptime notifications in Telegram. You can manage event-level toggles under User Settings → Notification Settings.",
-        "A project admin connects it under Project Settings → Workspace → Slack. Then you can connect your own Slack account here.",
-        "A project admin connects it under Project Settings → Workspace → Microsoft Teams. Then you can connect your own Microsoft Teams account here.",
+        "A Project Admin connects it under Project Settings → Workspace → Slack. Then you can connect your own Slack account here.",
+        "A Project Admin connects it under Project Settings → Workspace → Microsoft Teams. Then you can connect your own Microsoft Teams account here.",
       ]),
     );
 

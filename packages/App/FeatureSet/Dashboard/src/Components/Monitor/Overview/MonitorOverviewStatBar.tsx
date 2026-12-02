@@ -20,6 +20,7 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement } from "react";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 export interface ComponentProps {
   monitorId: ObjectID;
@@ -35,7 +36,11 @@ export interface ComponentProps {
 }
 
 interface TileContent {
-  value: string | ReactElement;
+  /*
+   * The figure. One the bar could not read is no value: the tile draws the
+   * figure's quiet dash, read out as "Not set" (EmptyFigure, #8264).
+   */
+  value?: string | ReactElement | undefined;
   description?: string | undefined;
 }
 
@@ -71,14 +76,19 @@ const LOADING_TILE: TileContent = {
   value: <Skeleton className="h-6 w-16" />,
 };
 
+/*
+ * A count the open-work sentence could not read, in its words: "— incidents
+ * · 0 alerts". The tile's figure has its own (EmptyFigure); in a sentence,
+ * "Not set incidents" would read as nonsense.
+ */
 const getUnknownValue: () => ReactElement = (): ReactElement => {
   return <span className="text-gray-400">—</span>;
 };
 
 /*
- * One uptime window. "No data" (nothing was recorded) and "—" (the number
- * could not be read) are different answers and read differently, and
- * neither is ever shown as 100%.
+ * One uptime window. "No data" (nothing was recorded) and the figure's
+ * quiet dash (the number could not be read) are different answers and read
+ * differently, and neither is ever shown as 100%.
  */
 export const getUptimeTileContent: (data: {
   summary: OverviewSection<MonitorUptimeSummary>;
@@ -103,14 +113,14 @@ export const getUptimeTileContent: (data: {
   if (!summary) {
     if (data.summary.status === "forbidden") {
       return {
-        value: getUnknownValue(),
+        value: undefined,
         description: translateTileText("No access to status history"),
       };
     }
 
     if (data.summary.status === "error") {
       return {
-        value: getUnknownValue(),
+        value: undefined,
         description: translateTileText("Uptime is unavailable"),
       };
     }
@@ -131,7 +141,7 @@ export const getUptimeTileContent: (data: {
   // A summary without this window cannot vouch for any number.
   if (!presentation) {
     return {
-      value: getUnknownValue(),
+      value: undefined,
       description: translateTileText("Uptime is unavailable"),
     };
   }
@@ -140,7 +150,7 @@ export const getUptimeTileContent: (data: {
     value: (
       <span
         className={
-          presentation.kind === "NoData" ? "text-gray-400" : "text-gray-900"
+          presentation.kind === "NoData" ? "text-gray-500" : "text-gray-900"
         }
       >
         {presentation.valueText}
@@ -297,7 +307,7 @@ export const getOpenNowTileContent: (data: {
     value: (
       <span data-testid="monitor-open-now-value">
         {incidentsPart}
-        {" · "}
+        <InlineSeparator />
         {alertsPart}
       </span>
     ),

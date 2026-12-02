@@ -20,7 +20,7 @@ import UserUtil from "Common/UI/Utils/User";
 import { JSONObject } from "Common/Types/JSON";
 import API from "Common/UI/Utils/API/API";
 import Exception from "Common/Types/Exception/Exception";
-import PageLoader from "Common/UI/Components/Loader/PageLoader";
+import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import WorkspaceProjectAuthToken, {
@@ -36,6 +36,7 @@ import SlackIntegrationDocumentation from "./SlackIntegrationDocumentation";
 import Link from "Common/UI/Components/Link/Link";
 import SlackChannelCacheModal from "./SlackChannelCacheModal";
 import SlackChannelsCard from "./SlackChannelsCard";
+import SlackOrganizationCard from "./SlackOrganizationCard";
 import ConnectedWorkspaces from "../../Utils/Workspace/ConnectedWorkspaces";
 import ConnectCallbackNotice, {
   ConnectCallbackNoticeState,
@@ -58,6 +59,7 @@ import UninstallWorkspaceConfirm, {
 import AskToConnectCard from "../Workspace/AskToConnectCard";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 
 /*
  * What each card of the Slack settings says. The project's card (Project
@@ -75,6 +77,16 @@ export const SLACK_INSTALLED_IN_WORKSPACE_TITLE: string = translationKey(
 export const SLACK_INSTALLED_TITLE: string = translationKey(
   "OneUptime is installed in Slack",
 );
+
+// Installed for a whole Slack Enterprise organization (SlackOrganizationCard).
+export const SLACK_INSTALLED_IN_ORGANIZATION_TITLE: string = translationKey(
+  "OneUptime is installed in the {{organization}} Slack organization",
+);
+
+export const CONNECT_YOUR_SLACK_ACCOUNT_IN_ORGANIZATION_DESCRIPTION: string =
+  translationKey(
+    "OneUptime is installed in the {{organization}} Slack organization. Connect your account from any of its workspaces to acknowledge incidents and get messages as yourself, in Slack.",
+  );
 
 export const SLACK_INSTALLED_DESCRIPTION: string = translationKey(
   "It posts what your notification rules send, creates a channel for each incident and invites its people. Each member connects their own Slack account to act as themselves.",
@@ -94,7 +106,7 @@ export const SLACK_NOT_CONNECTED_TO_PROJECT_TITLE: string = translationKey(
 
 export const SLACK_NOT_CONNECTED_TO_PROJECT_DESCRIPTION: string =
   translationKey(
-    "A project admin connects it under Project Settings → Workspace → Slack. Then you can connect your own Slack account here.",
+    "A Project Admin connects it under Project Settings → Workspace → Slack. Then you can connect your own Slack account here.",
   );
 
 export interface ComponentProps {
@@ -146,6 +158,13 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
     React.useState<boolean>(false);
   const [isButtonLoading, setIsButtonLoading] = React.useState<boolean>(false);
   const [slackTeamName, setSlackTeamName] = React.useState<string | null>(null);
+  /*
+   * OneUptime installed for a whole Slack Enterprise organization: its name
+   * (null for a connection to one workspace).
+   */
+  const [slackOrganizationName, setSlackOrganizationName] = React.useState<
+    string | null
+  >(null);
   const [showChannelsModal, setShowChannelsModal] =
     React.useState<boolean>(false);
 
@@ -189,11 +208,19 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
 
       if (projectAuth.data.length > 0) {
         setIsProjectAccountConnected(true);
-        const slackTeamName: string | undefined = (
-          projectAuth.data[0]!.miscData! as SlackMiscData
-        ).teamName;
+        const slackMiscData: SlackMiscData | undefined = projectAuth.data[0]!
+          .miscData as SlackMiscData | undefined;
         setWorkspaceProjectAuthTokenId(projectAuth.data[0]!.id);
-        setSlackTeamName(slackTeamName);
+
+        if (slackMiscData?.isEnterpriseInstall === true) {
+          setSlackOrganizationName(
+            slackMiscData.enterpriseName || slackMiscData.teamName || "",
+          );
+          setSlackTeamName(null);
+        } else {
+          setSlackOrganizationName(null);
+          setSlackTeamName(slackMiscData?.teamName || null);
+        }
       }
 
       // fetch user auth token.
@@ -238,7 +265,14 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
         setManifest(response.data);
       }
     } catch (error) {
-      setError(<div>{API.getFriendlyErrorMessage(error as Error)}</div>);
+      setError(
+        <div>
+          <ErrorInSentence
+            message={API.getFriendlyErrorMessage(error as Error)}
+            showWhereToLook={true}
+          />
+        </div>,
+      );
     } finally {
       setIsLoading(false);
     }
@@ -251,7 +285,14 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
      * there to try again.
      */
     loadItems().catch((error: Exception) => {
-      setError(<div>{API.getFriendlyErrorMessage(error)}</div>);
+      setError(
+        <div>
+          <ErrorInSentence
+            message={API.getFriendlyErrorMessage(error)}
+            showWhereToLook={true}
+          />
+        </div>,
+      );
     });
   }, []);
 
@@ -301,7 +342,9 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
 
     if (!authorizationUrl) {
       throw new Error(
-        "OneUptime could not start the Slack connection. Please try again.",
+        translator.translateText(
+          "OneUptime could not start the Slack connection. Please try again.",
+        ),
       );
     }
 
@@ -371,7 +414,7 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
   }, [isLoading, isProjectAccountConnected, isUserAccountConnected]);
 
   if (isLoading) {
-    return <PageLoader isVisible={true} />;
+    return <PageSkeleton />;
   }
 
   if (isConnectingFromSlack) {
@@ -420,14 +463,20 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
             } else {
               setError(
                 <div>
-                  Looks like the user auth token id is not set properly. Please
-                  try again.
+                  {translator.translateText(
+                    "Looks like the user auth token id is not set properly. Please try again.",
+                  )}
                 </div>,
               );
             }
           } catch (error) {
             setError(
-              <div>{API.getFriendlyErrorMessage(error as Exception)}</div>,
+              <div>
+                <ErrorInSentence
+                  message={API.getFriendlyErrorMessage(error as Exception)}
+                  showWhereToLook={true}
+                />
+              </div>,
             );
           }
           setIsButtonLoading(false);
@@ -472,13 +521,22 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
 
       if (!authorizationUrl) {
         throw new Error(
-          "OneUptime could not start the Slack connection. Please try again.",
+          translator.translateText(
+            "OneUptime could not start the Slack connection. Please try again.",
+          ),
         );
       }
 
       Navigation.navigate(URL.fromString(authorizationUrl));
     } catch (error) {
-      setError(<div>{API.getFriendlyErrorMessage(error as Exception)}</div>);
+      setError(
+        <div>
+          <ErrorInSentence
+            message={API.getFriendlyErrorMessage(error as Exception)}
+            showWhereToLook={true}
+          />
+        </div>,
+      );
     }
   };
 
@@ -487,8 +545,9 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
       if (!ProjectUtil.getCurrentProjectId()) {
         setError(
           <div>
-            Looks like you have not selected any project. Please select a
-            project to continue.
+            {translator.translateText(
+              "Looks like you have not selected any project. Please select a project to continue.",
+            )}
           </div>,
         );
         return;
@@ -497,7 +556,9 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
       if (!UserUtil.getUserId()) {
         setError(
           <div>
-            Looks like you are not logged in. Please login to continue.
+            {translator.translateText(
+              "You are signed out. Please sign in to continue.",
+            )}
           </div>,
         );
         return;
@@ -510,19 +571,26 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
       navigateToAuthorizationUrl(
         isProjectAccountConnected ? "/slack/sign-in-url" : "/slack/install-url",
       ).catch((error: Exception) => {
-        setError(<div>{API.getFriendlyErrorMessage(error)}</div>);
+        setError(
+          <div>
+            <ErrorInSentence
+              message={API.getFriendlyErrorMessage(error)}
+              showWhereToLook={true}
+            />
+          </div>,
+        );
       });
     } else {
       setError(
         <div>
-          Looks like the Slack App Client ID is not set in the environment
-          variables when you installed OneUptime. For more information, please
-          check this guide to set up Slack App properly:{" "}
+          {translator.translateText(
+            "Looks like the Slack App Client ID is not set in the environment variables when you installed OneUptime. For more information, please check this guide to set up Slack App properly:",
+          )}{" "}
           <Link
             to={new Route("/docs/self-hosted/slack-integration")}
             openInNewTab={true}
           >
-            Slack Integration
+            {translator.translateText("Slack Integration")}
           </Link>
         </div>,
       );
@@ -552,12 +620,17 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
    */
   if (!isUserAccountConnected && isProjectAccountConnected) {
     cardTitle = "Connect your Slack account";
-    cardDescription = slackTeamName
+    cardDescription = slackOrganizationName
       ? translator.translateTemplate(
-          "OneUptime is installed in the {{team}} Slack workspace. Connect your account there to acknowledge incidents and get messages as yourself, in Slack.",
-          { team: slackTeamName },
+          CONNECT_YOUR_SLACK_ACCOUNT_IN_ORGANIZATION_DESCRIPTION,
+          { organization: slackOrganizationName },
         )
-      : "Acknowledge incidents and get messages from OneUptime as yourself, in Slack.";
+      : slackTeamName
+        ? translator.translateTemplate(
+            "OneUptime is installed in the {{team}} Slack workspace. Connect your account there to acknowledge incidents and get messages as yourself, in Slack.",
+            { team: slackTeamName },
+          )
+        : "Acknowledge incidents and get messages from OneUptime as yourself, in Slack.";
     cardButtons = [
       // connect with slack button.
       getConnectWithSlackButton(`Connect my account with Slack`),
@@ -626,6 +699,7 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
       ariaLabel={translator.translateTemplate(MANAGE_WORKSPACE_CONNECTION, {
         workspace: "Slack",
       })}
+      isAriaLabelTranslated={true}
       dataTestId="slack-project-actions"
     >
       {[
@@ -689,12 +763,17 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
         <div data-testid="slack-project-connection">
           <Card
             title={
-              slackTeamName
+              slackOrganizationName
                 ? translator.translateTemplate(
-                    SLACK_INSTALLED_IN_WORKSPACE_TITLE,
-                    { team: slackTeamName },
+                    SLACK_INSTALLED_IN_ORGANIZATION_TITLE,
+                    { organization: slackOrganizationName },
                   )
-                : SLACK_INSTALLED_TITLE
+                : slackTeamName
+                  ? translator.translateTemplate(
+                      SLACK_INSTALLED_IN_WORKSPACE_TITLE,
+                      { team: slackTeamName },
+                    )
+                  : SLACK_INSTALLED_TITLE
             }
             description={SLACK_INSTALLED_DESCRIPTION}
             buttons={projectCardActions}
@@ -719,6 +798,32 @@ const SlackIntegration: FunctionComponent<ComponentProps> = (
         <div className="mt-6">
           <AskToConnectCard workspaceType={WorkspaceType.Slack} />
         </div>
+      )}
+
+      {/*
+       * The workspaces of a Slack Enterprise organization OneUptime is
+       * installed for - or, for one workspace of such an organization, how
+       * to install it for all of them. Nothing for any other project.
+       */}
+      {isProjectAccountConnected && !props.hideProjectCards && (
+        <SlackOrganizationCard
+          className="mt-6"
+          teamName={slackTeamName || undefined}
+          onInstallForOrganization={() => {
+            navigateToAuthorizationUrl("/slack/install-url").catch(
+              (error: Exception) => {
+                setError(
+                  <div>
+                    <ErrorInSentence
+                      message={API.getFriendlyErrorMessage(error)}
+                      showWhereToLook={true}
+                    />
+                  </div>,
+                );
+              },
+            );
+          }}
+        />
       )}
 
       {isProjectAccountConnected && !props.hideProjectCards && (

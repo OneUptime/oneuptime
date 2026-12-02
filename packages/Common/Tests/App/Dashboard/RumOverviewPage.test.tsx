@@ -39,6 +39,10 @@ const PROJECT_ID: string = "10000000-0000-4000-8000-000000000001";
 
 const getItemMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
+// The newest exception, and the setup dialog's key picker.
+const getListMock: MockFunction = getJestMockFunction();
+// The newest Web Vital of the past 30 days, read while the range has none.
+const analyticsGetListMock: MockFunction = getJestMockFunction();
 const fetchSpanMetricsMock: MockFunction = getJestMockFunction();
 const fetchSpanNameStatsMock: MockFunction = getJestMockFunction();
 const fetchWebVitalsMock: MockFunction = getJestMockFunction();
@@ -46,6 +50,13 @@ const fetchWebVitalByRouteMock: MockFunction = getJestMockFunction();
 const fetchSignalsMock: MockFunction = getJestMockFunction();
 const fetchSessionReplayListMock: MockFunction = getJestMockFunction();
 const lineChartMock: MockFunction = getJestMockFunction();
+// A mobile app's reads (#9588): MobileRumSignalReads.
+const fetchMobileAppStartsMock: MockFunction = getJestMockFunction();
+const fetchMobileSessionsMock: MockFunction = getJestMockFunction();
+const fetchMobileFaultsMock: MockFunction = getJestMockFunction();
+const fetchMobileFramesMock: MockFunction = getJestMockFunction();
+const fetchNewestAppStartAtMock: MockFunction = getJestMockFunction();
+const fetchNewestFrameEventAtMock: MockFunction = getJestMockFunction();
 
 /*
  * The arrow wrappers are load bearing: jest.mock is hoisted above the
@@ -87,8 +98,22 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
       count: (...args: Array<unknown>): unknown => {
         return countMock(...args);
       },
+      getList: (...args: Array<unknown>): unknown => {
+        return getListMock(...args);
+      },
       getCommonHeaders: (): Record<string, string> => {
         return {};
+      },
+    },
+  };
+});
+
+jest.mock("../../../UI/Utils/AnalyticsModelAPI/AnalyticsModelAPI", () => {
+  return {
+    __esModule: true,
+    default: {
+      getList: (...args: Array<unknown>): unknown => {
+        return analyticsGetListMock(...args);
       },
     },
   };
@@ -244,6 +269,33 @@ jest.mock(
 );
 
 jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Rum/MobileOverview/MobileRumSignalReads",
+  () => {
+    return {
+      __esModule: true,
+      fetchMobileAppStarts: (...args: Array<unknown>): unknown => {
+        return fetchMobileAppStartsMock(...args);
+      },
+      fetchMobileSessions: (...args: Array<unknown>): unknown => {
+        return fetchMobileSessionsMock(...args);
+      },
+      fetchMobileFaults: (...args: Array<unknown>): unknown => {
+        return fetchMobileFaultsMock(...args);
+      },
+      fetchMobileFrames: (...args: Array<unknown>): unknown => {
+        return fetchMobileFramesMock(...args);
+      },
+      fetchNewestAppStartAt: (...args: Array<unknown>): unknown => {
+        return fetchNewestAppStartAtMock(...args);
+      },
+      fetchNewestFrameEventAt: (...args: Array<unknown>): unknown => {
+        return fetchNewestFrameEventAtMock(...args);
+      },
+    };
+  },
+);
+
+jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/useSessionReplayHealth",
   () => {
     return {
@@ -264,6 +316,16 @@ jest.mock(
     };
   },
 );
+
+// The setup dialogs' code, as plain text (SetupGuideCard.test.tsx).
+jest.mock("../../../UI/Components/Markdown.tsx/LazyMarkdownViewer", () => {
+  return {
+    __esModule: true,
+    default: (props: { text: string }) => {
+      return <div data-testid="setup-guide-markdown">{props.text}</div>;
+    },
+  };
+});
 
 // A plain anchor, so hrefs can be read and nesting checked without a router.
 jest.mock(
@@ -302,6 +364,18 @@ import {
   WebVitalByRoute,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryResource/telemetryMetrics";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
+import {
+  MobileAppStarts,
+  MobileFaults,
+  MobileFrames,
+  MobileSessions,
+  emptyAppStarts,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Rum/MobileOverview/MobileRumSignalData";
+import { RUM_ANDROID_SETUP_DOCS_URL } from "../../../../App/FeatureSet/Dashboard/src/Components/Rum/RumSetupGuide";
+import TelemetryException from "../../../Models/DatabaseModels/TelemetryException";
+import TelemetryIngestionKeyRefusal from "../../../Models/DatabaseModels/TelemetryIngestionKeyRefusal";
+import OneUptimeDate from "../../../Types/Date";
+import { withDurationWordsHeld } from "../../../Types/NoBreakSpaces";
 import {
   WebVitalDefinition,
   WebVitalDefinitions,
@@ -457,6 +531,29 @@ interface Scenario {
   vitals?: Promise<Array<WebVital>> | undefined;
   inpByRoute?: Promise<WebVitalByRoute> | undefined;
   sessionList?: Promise<unknown> | undefined;
+  /*
+   * The page Session Replay's errors filter answers (issue #6379). Left
+   * out, the sessions of sessionList that have an error, on one page.
+   */
+  sessionsWithErrors?: Promise<unknown> | undefined;
+  /*
+   * When the newest exception arrived (null: never), read only when the
+   * range has none. Two years ago by default: an app that reports them.
+   */
+  newestException?: Promise<Date | null> | undefined;
+  // What the project's keys were refused in the past day (issue #6378).
+  refusals?: Array<Record<string, unknown>> | undefined;
+  /*
+   * When the newest Web Vital of the past 30 days arrived (null: none), read
+   * only when the range has none (issue #6379).
+   */
+  newestWebVital?: Promise<Date | null> | undefined;
+}
+
+const DAY_MS: number = 24 * 60 * 60 * 1000;
+
+function ago(ms: number): Date {
+  return new Date(Date.now() - ms);
 }
 
 function arrange(scenario: Scenario = {}): void {
@@ -484,15 +581,73 @@ function arrange(scenario: Scenario = {}): void {
   fetchWebVitalByRouteMock.mockImplementation(() => {
     return scenario.inpByRoute ?? Promise.resolve(NO_ROUTES);
   });
-  fetchSessionReplayListMock.mockImplementation(() => {
-    return (
+  fetchSessionReplayListMock.mockImplementation((request: unknown) => {
+    const list: Promise<unknown> =
       scenario.sessionList ??
       Promise.resolve({
         sessions: sessions(50),
         nextCursor: { id: "next" },
         ignoredFilters: [],
+      });
+
+    if ((request as { signal?: string }).signal !== "errors") {
+      return list;
+    }
+
+    // Session Replay's own errors filter, as the server applies it.
+    return (
+      scenario.sessionsWithErrors ??
+      list.then((result: unknown) => {
+        const page: {
+          sessions: Array<{ errorCount?: number; hasError?: boolean }>;
+        } = result as {
+          sessions: Array<{ errorCount?: number; hasError?: boolean }>;
+        };
+
+        return {
+          sessions: page.sessions.filter(
+            (session: { errorCount?: number; hasError?: boolean }): boolean => {
+              return (session.errorCount || 0) > 0 || Boolean(session.hasError);
+            },
+          ),
+          nextCursor: null,
+          ignoredFilters: [],
+        };
       })
     );
+  });
+  analyticsGetListMock.mockImplementation(async () => {
+    const at: Date | null = await (scenario.newestWebVital ??
+      Promise.resolve(null));
+
+    return {
+      data: at ? [{ time: at }] : [],
+      count: at ? 1 : 0,
+      skip: 0,
+      limit: 1,
+    };
+  });
+  getListMock.mockImplementation(async (args: unknown) => {
+    const modelType: unknown = (args as { modelType?: unknown }).modelType;
+
+    if (modelType === TelemetryIngestionKeyRefusal) {
+      const rows: Array<Record<string, unknown>> = scenario.refusals ?? [];
+      return { data: rows, count: rows.length, skip: 0, limit: 100 };
+    }
+
+    if (modelType !== TelemetryException) {
+      return { data: [], count: 0, skip: 0, limit: 10 };
+    }
+
+    const at: Date | null = await (scenario.newestException ??
+      Promise.resolve(ago(730 * DAY_MS)));
+
+    return {
+      data: at ? [{ lastSeenAt: at }] : [],
+      count: at ? 1 : 0,
+      skip: 0,
+      limit: 1,
+    };
   });
 }
 
@@ -597,6 +752,8 @@ beforeEach(() => {
   for (const mock of [
     getItemMock,
     countMock,
+    getListMock,
+    analyticsGetListMock,
     fetchSpanMetricsMock,
     fetchSpanNameStatsMock,
     fetchWebVitalsMock,
@@ -604,6 +761,12 @@ beforeEach(() => {
     fetchSignalsMock,
     fetchSessionReplayListMock,
     lineChartMock,
+    fetchMobileAppStartsMock,
+    fetchMobileSessionsMock,
+    fetchMobileFaultsMock,
+    fetchMobileFramesMock,
+    fetchNewestAppStartAtMock,
+    fetchNewestFrameEventAtMock,
   ]) {
     mock.mockReset();
   }
@@ -630,7 +793,7 @@ describe("RUM overview: normal data", () => {
     );
     expectTile("Exceptions", "17", "reported by your app");
     expectTile("Clients", "4", "platforms seen");
-    expectTile("Sessions recorded", "50+", "past 1 hour");
+    expectTile("Sessions recorded", "50+", "Past 1 Hour");
   });
 
   test("the tiles are in the order a reader scans them, page loads first", async () => {
@@ -676,7 +839,7 @@ describe("RUM overview: normal data", () => {
     });
     await renderPage();
 
-    expectTile("Sessions recorded", "7", "past 1 hour");
+    expectTile("Sessions recorded", "7", "Past 1 Hour");
   });
 
   test("the error-rate bar is coloured by its 1% / 5% thresholds", async () => {
@@ -899,7 +1062,7 @@ describe("RUM overview: every tile and chart explains itself", () => {
     const text: string = await tooltipTextOf(lcp);
 
     expect(text).toContain(WebVitalDefinitions[0]!.description);
-    expect(text).toContain("Good below 2.5 s; poor at 4 s or more.");
+    expect(text).toContain("Good below 2.5\u00A0s; poor at 4\u00A0s or more.");
 
     for (const d of WebVitalDefinitions) {
       expect(
@@ -987,7 +1150,7 @@ describe("RUM overview: linked tiles", () => {
     }
   });
 
-  test("only Clients and Sessions recorded are links", async () => {
+  test("only Page loads, Error rate, Clients and Sessions recorded are links", async () => {
     arrange();
     await renderPage();
 
@@ -997,7 +1160,110 @@ describe("RUM overview: linked tiles", () => {
       return a.textContent || "";
     });
 
-    expect(tileLinks).toEqual(["View Clients", "View Sessions recorded"]);
+    expect(tileLinks).toEqual([
+      "View Page loads",
+      "View Error rate",
+      "View Clients",
+      "View Sessions recorded",
+    ]);
+  });
+
+  // A tile's link, read as the traces explorer reads its address.
+  function linkOf(name: string): { route: string; params: URLSearchParams } {
+    const href: string =
+      screen.getByRole("link", { name: name }).getAttribute("href") || "";
+    const [route, query] = href.split("?") as [string, string];
+
+    return { route: route, params: new URLSearchParams(query) };
+  }
+
+  /*
+   * "3 failed" under Page loads opens those page loads (#9593): the
+   * application's documentLoad spans that failed, over the counted range.
+   */
+  test("Page loads opens its failed page loads while its line counts some", async () => {
+    arrange();
+    await renderPage();
+
+    expectTile("Page loads", "1.2k", "3 failed");
+
+    const link: { route: string; params: URLSearchParams } =
+      linkOf("View Page loads");
+
+    expect(link.route).toBe(`/dashboard/${PROJECT_ID}/rum/${MODEL_ID}/traces`);
+    expect(JSON.parse(link.params.get("filters") || "[]")).toEqual([
+      ["statusCode", "2"],
+      ["name", "documentLoad"],
+    ]);
+    expect(link.params.get("range")).toBe("Past 1 Hour");
+    expect(link.params.get("spanType")).toBe("all");
+    expect(tileInfo("Page loads").closest("a")).toBeNull();
+  });
+
+  test("Page loads opens every page load when none failed, and nothing when there are none", async () => {
+    arrange({
+      pageLoadStats: Promise.resolve({ ...PAGE_LOAD_STATS, errorCount: 0 }),
+    });
+    await renderPage();
+
+    expect(
+      JSON.parse(linkOf("View Page loads").params.get("filters") || "[]"),
+    ).toEqual([["name", "documentLoad"]]);
+
+    cleanup();
+    arrange({
+      pageLoadStats: Promise.resolve({ ...PAGE_LOAD_STATS, count: 0 }),
+    });
+    await renderPage();
+
+    expect(
+      screen.queryByRole("link", { name: "View Page loads" }),
+    ).not.toBeInTheDocument();
+  });
+
+  /*
+   * An error rate opens the events that failed (#9593): the application's
+   * traces, on its failed spans of every kind - page loads, requests,
+   * clicks - over the range the tile counted.
+   */
+  test("Error rate links to the failed spans over the counted range, and its (i) is not inside the link", async () => {
+    arrange();
+    await renderPage();
+
+    const link: HTMLElement = screen.getByRole("link", {
+      name: "View Error rate",
+    });
+    const href: string = link.getAttribute("href") || "";
+    const [route, query] = href.split("?") as [string, string];
+    const params: URLSearchParams = new URLSearchParams(query);
+
+    expect(route).toBe(`/dashboard/${PROJECT_ID}/rum/${MODEL_ID}/traces`);
+    expect(JSON.parse(params.get("filters") || "[]")).toEqual([
+      ["statusCode", "2"],
+    ]);
+    expect(params.get("range")).toBe("Past 1 Hour");
+    expect(params.get("spanType")).toBe("all");
+    expect(tileInfo("Error rate").closest("a")).toBeNull();
+  });
+
+  test("Error rate opens nothing while its figure could not be read", async () => {
+    arrange({
+      allSpans: Promise.resolve({
+        total: 0,
+        errors: 0,
+        errorRatePercent: null,
+        p95DurationMs: null,
+        countSeries: [],
+        errorSeries: [],
+        p95Series: [],
+        failed: true,
+      }),
+    });
+    await renderPage();
+
+    expect(
+      screen.queryByRole("link", { name: "View Error rate" }),
+    ).not.toBeInTheDocument();
   });
 });
 
@@ -1118,9 +1384,15 @@ describe("RUM overview: empty and failed lookups", () => {
     await renderPage();
 
     expectTile("Exceptions", "—", "could not load");
+    // The chart cannot say there are none either.
+    expect(
+      within(screen.getByTestId("rum-exceptions-empty")).getByText(
+        "Couldn't load exceptions",
+      ),
+    ).toBeInTheDocument();
   });
 
-  test("zero exceptions that really are zero show 0", async () => {
+  test("zero exceptions from an app that has reported them before show 0", async () => {
     arrange({
       signals: Promise.resolve({
         logs: SIGNALS.logs,
@@ -1132,6 +1404,7 @@ describe("RUM overview: empty and failed lookups", () => {
           failed: false,
         },
       }),
+      newestException: Promise.resolve(ago(3 * DAY_MS)),
     });
     await renderPage();
 
@@ -1149,23 +1422,112 @@ describe("RUM overview: empty and failed lookups", () => {
     expectTile("Sessions recorded", "—", "could not load");
   });
 
-  test("no web vitals yet: the card still explains itself, the per-vital (i)s are absent", async () => {
+  /*
+   * An empty Core Web Vitals card says why (issue #6379), from the same
+   * diagnosis as the setup check's Web Vitals row, and the per-vital (i)s
+   * are absent.
+   */
+  const NO_VITALS: Promise<Array<WebVital>> = Promise.resolve(
+    VITALS.map((v: WebVital): WebVital => {
+      return { ...v, value: null };
+    }),
+  );
+
+  function webVitalsEmpty(part?: string): HTMLElement {
+    return screen.getByTestId(
+      part ? `rum-webVitals-empty-${part}` : "rum-webVitals-empty",
+    );
+  }
+
+  test("no web vitals in 30 days: not set up, and the docs that set them up", async () => {
     arrange({
-      vitals: Promise.resolve(
-        VITALS.map((v: WebVital): WebVital => {
-          return { ...v, value: null };
-        }),
-      ),
+      app: TRACKED_APP,
+      vitals: NO_VITALS,
+      newestWebVital: Promise.resolve(null),
     });
     await renderPage();
 
-    expect(screen.getByText("No web vitals reported yet")).toBeInTheDocument();
+    expect(webVitalsEmpty()).toHaveAttribute("data-state", "not-set-up");
+    expect(webVitalsEmpty("title").textContent).toBe(
+      "Web Vitals aren't set up",
+    );
+    expect(webVitalsEmpty("detail").textContent).toBe(
+      "No Web Vital has arrived from this app in the past 30\u00A0days. Web Vitals are metrics your app reports with the web-vitals library, which a few lines send.",
+    );
+    expect(
+      within(webVitalsEmpty()).getByRole("link", { name: "Set up Web Vitals" }),
+    ).toHaveAttribute("href", "/docs/rum/web-vitals");
     expect(
       screen.getByRole("button", { name: "About Core Web Vitals" }),
     ).toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /^About LCP/ }),
     ).not.toBeInTheDocument();
+    // One row of one metric's granules: the newest of the past 30 days.
+    expect(analyticsGetListMock).toHaveBeenCalledTimes(1);
+    expect(
+      (analyticsGetListMock.mock.calls[0]![0] as { limit: number }).limit,
+    ).toBe(1);
+  });
+
+  test("metrics of other names only: says the card reads none of their names", async () => {
+    arrange({
+      app: { ...TRACKED_APP, metricsLastReceivedAt: new Date() },
+      vitals: NO_VITALS,
+      newestWebVital: Promise.resolve(null),
+    });
+    await renderPage();
+
+    expect(webVitalsEmpty()).toHaveAttribute("data-state", "not-set-up");
+    expect(webVitalsEmpty("detail").textContent).toBe(
+      "Metrics arrive from this app, but none in the past 30\u00A0days under a name this card reads.",
+    );
+  });
+
+  test("vitals came days ago: none in this range, and the range that shows them", async () => {
+    arrange({
+      app: { ...TRACKED_APP, metricsLastReceivedAt: new Date() },
+      vitals: NO_VITALS,
+      newestWebVital: Promise.resolve(ago(3 * DAY_MS)),
+    });
+    await renderPage();
+
+    expect(webVitalsEmpty()).toHaveAttribute("data-state", "quiet");
+    expect(webVitalsEmpty("title").textContent).toBe(
+      "No Web Vitals in this time range",
+    );
+    expect(webVitalsEmpty("detail").textContent).toMatch(
+      /^The last Web Vital arrived .+\.$/,
+    );
+    expect(
+      within(webVitalsEmpty()).getByRole("button", {
+        name: "Show the past week",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  test("the vitals are in range: no empty state, and nothing more is read", async () => {
+    arrange({ app: TRACKED_APP });
+    await renderPage();
+
+    expect(screen.queryByTestId("rum-webVitals-empty")).toBeNull();
+    expect(analyticsGetListMock).not.toHaveBeenCalled();
+  });
+
+  test("the newest vital could not be read: says it could not check, with Try again", async () => {
+    arrange({
+      app: TRACKED_APP,
+      vitals: NO_VITALS,
+      newestWebVital: rejected("Network down"),
+    });
+    await renderPage();
+
+    expect(webVitalsEmpty("title").textContent).toBe(
+      "Couldn't check why there are no Web Vitals",
+    );
+    expect(
+      within(webVitalsEmpty()).getByRole("button", { name: "Try again" }),
+    ).toBeInTheDocument();
   });
 });
 
@@ -1224,7 +1586,7 @@ describe("RUM overview: refreshing", () => {
     expectTile("Page loads", "1.2k", "3 failed");
     expectTile("Page load time (p95)", "2.34 s", "median 850 ms");
     expectTile("Exceptions", "17", "reported by your app");
-    expectTile("Sessions recorded", "50+", "past 1 hour");
+    expectTile("Sessions recorded", "50+", "Past 1 Hour");
   });
 
   test("a range change reloads with spinners and names the new range on the sessions tile", async () => {
@@ -1245,7 +1607,7 @@ describe("RUM overview: refreshing", () => {
 
     expect(tile("Page loads")).toHaveAttribute("aria-busy", "true");
     expect(tile("Page load time (p95)")).toHaveAttribute("aria-busy", "true");
-    expectTile("Sessions recorded", "3", "past 1 day");
+    expectTile("Sessions recorded", "3", "Past 1 Day");
   });
 
   test("a slow response from the previous range does not overwrite the new one", async () => {
@@ -1342,9 +1704,9 @@ describe("RUM overview: INP by route", () => {
         return row.textContent || "";
       }),
     ).toEqual([
-      "/products/:id620 msPoor",
-      "/cart240 msNeeds work",
-      "/90 msGood",
+      "/products/:id620\u00A0msPoor",
+      "/cart240\u00A0msNeeds work",
+      "/90\u00A0msGood",
     ]);
     expect(screen.getByText("(app.route)")).toBeInTheDocument();
     expect(screen.getByText(/The 3 slowest of 12/)).toBeInTheDocument();
@@ -1373,5 +1735,1337 @@ describe("RUM overview: INP by route", () => {
       screen.getByText("Could not load INP by route."),
     ).toBeInTheDocument();
     expect(screen.queryByText("INP is reported, but not per route")).toBeNull();
+  });
+});
+
+/*
+ * Issue #5770. An empty Exceptions or Logs chart used to say "No data in
+ * this time range" whatever the reason. Now it says which of three it is -
+ * quiet in this range, not set up, or nothing arriving at all - with the
+ * one thing that helps: a longer range, the setup dialog, or the setup
+ * steps; and when the check itself fails, a retry.
+ */
+const NO_SIGNALS: LogAndExceptionSignals = {
+  logs: {
+    total: 0,
+    errorCount: 0,
+    countSeries: [],
+    errorSeries: [],
+    failed: false,
+  },
+  exceptions: {
+    total: 0,
+    unhandledCount: 0,
+    unhandledSeries: [],
+    handledSeries: [],
+    failed: false,
+  },
+};
+
+// The app's arrivals have been kept for ten days.
+const TRACKED_APP: Record<string, unknown> = {
+  ...APP,
+  tracesLastReceivedAt: new Date(),
+  signalArrivalsTrackedSince: new Date(Date.now() - 10 * DAY_MS),
+};
+
+function emptyChart(signal: "exceptions" | "logs"): HTMLElement {
+  return screen.getByTestId(`rum-${signal}-empty`);
+}
+
+function textOf(signal: "exceptions" | "logs", part: string): string {
+  return screen.getByTestId(`rum-${signal}-empty-${part}`).textContent || "";
+}
+
+function lastSignalsWindow(): { start: Date; end: Date } {
+  const calls: Array<Array<unknown>> = fetchSignalsMock.mock.calls;
+  return calls[calls.length - 1]![0] as { start: Date; end: Date };
+}
+
+describe("RUM overview: why Exceptions and Logs are empty", () => {
+  test("set up but quiet: when the last one arrived, and the longer range that shows it", async () => {
+    const lastException: Date = ago(3 * DAY_MS);
+    const lastLog: Date = ago(DAY_MS + 60 * 60 * 1000);
+    arrange({
+      app: { ...TRACKED_APP, logsLastReceivedAt: lastLog },
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(lastException),
+    });
+    await renderPage();
+
+    expect(emptyChart("exceptions")).toHaveAttribute("data-state", "quiet");
+    expect(textOf("exceptions", "title")).toBe(
+      "No exceptions in this time range",
+    );
+    expect(textOf("exceptions", "detail")).toBe(
+      `The last exception arrived ${OneUptimeDate.fromNow(lastException, new Date())}.`,
+    );
+    expect(textOf("logs", "title")).toBe("No logs in this time range");
+    expect(textOf("logs", "detail")).toBe(
+      `The last log arrived ${OneUptimeDate.fromNow(lastLog, new Date())}.`,
+    );
+    // Quiet is not broken: no setup dialog, no troubleshooting link.
+    expect(
+      screen.queryByRole("button", { name: /Set up/ }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Why nothing arrives")).toBeNull();
+    // A real zero.
+    expectTile("Exceptions", "0", "reported by your app");
+
+    fireEvent.click(
+      within(emptyChart("exceptions")).getByRole("button", {
+        name: "Show the past week",
+      }),
+    );
+    await flush();
+
+    const window: { start: Date; end: Date } = lastSignalsWindow();
+    expect(window.end.getTime() - window.start.getTime()).toBe(7 * DAY_MS);
+  });
+
+  test("quiet for longer than a week offers the month", async () => {
+    arrange({
+      app: { ...TRACKED_APP, logsLastReceivedAt: ago(9 * DAY_MS) },
+      signals: Promise.resolve(NO_SIGNALS),
+    });
+    await renderPage();
+
+    expect(
+      within(emptyChart("logs")).getByRole("button", {
+        name: "Show the past month",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  test("never reported: the tile says not set up, the charts say why and open the setup dialog", async () => {
+    arrange({
+      app: TRACKED_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(null),
+    });
+    await renderPage();
+
+    expectTile("Exceptions", "—", "not set up");
+
+    expect(emptyChart("exceptions")).toHaveAttribute(
+      "data-state",
+      "not-set-up",
+    );
+    expect(textOf("exceptions", "title")).toBe("Exceptions aren't set up");
+    expect(textOf("exceptions", "detail")).toBe(
+      "No exception has arrived from this app. The OpenTelemetry browser SDK doesn't report errors on its own: a few lines in your telemetry file report them.",
+    );
+    expect(screen.queryByTestId("rum-exceptions-empty-evidence")).toBeNull();
+    expect(screen.getByTestId("rum-exceptions-empty-help")).toHaveAttribute(
+      "href",
+      "/docs/rum/troubleshooting#exceptions-or-logs-are-empty",
+    );
+
+    // Logs have been kept for ten days: "none since" names the day.
+    expect(textOf("logs", "title")).toBe("Logs aren't set up");
+    expect(textOf("logs", "detail")).toMatch(
+      /^No logs have arrived from this app since \w{3} \d{2}, \d{4}\. The OpenTelemetry browser SDK sends page loads and requests on its own; logs need a log pipeline and code that writes log records\.$/,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Set up exceptions" }));
+    await flush();
+
+    const dialog: HTMLElement = screen.getByTestId("rum-exceptions-setup");
+    expect(screen.getByTestId("modal-title")).toHaveTextContent(
+      "Set up exceptions",
+    );
+    expect(screen.getByTestId("modal-description")).toHaveTextContent(
+      "Report the errors checkout-web throws, so they appear under Exceptions.",
+    );
+    expect(
+      within(dialog).getByText("Add the error handlers to src/telemetry.ts"),
+    ).toBeInTheDocument();
+    expect(dialog.textContent).toContain('window.addEventListener("error"');
+    /*
+     * The trace exporter the app has sends them: no key is asked for. (The
+     * empty charts read what the project's keys were refused, issue #6378.)
+     */
+    expect(
+      getListMock.mock.calls.filter((call: Array<unknown>): boolean => {
+        const modelType: unknown = (call[0] as { modelType?: unknown })
+          .modelType;
+        return (
+          modelType !== TelemetryException &&
+          modelType !== TelemetryIngestionKeyRefusal
+        );
+      }),
+    ).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await flush();
+    expect(screen.queryByTestId("rum-exceptions-setup")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Set up logs" }));
+    await flush();
+
+    const logsDialog: HTMLElement = screen.getByTestId("rum-logs-setup");
+    expect(screen.getByTestId("modal-title")).toHaveTextContent("Set up logs");
+    expect(
+      within(logsDialog).getByText("Add a log pipeline to src/telemetry.ts"),
+    ).toBeInTheDocument();
+    expect(logsDialog.textContent).toContain("/otlp/v1/logs");
+  });
+
+  test("recorded sessions with errors back the not-set-up answer up", async () => {
+    arrange({
+      app: TRACKED_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(null),
+      sessionList: Promise.resolve({
+        sessions: [
+          { sessionId: "s-1", errorCount: 2, hasError: true },
+          { sessionId: "s-2", errorCount: 0, hasError: true },
+          { sessionId: "s-3", errorCount: 0, hasError: false },
+        ],
+        nextCursor: null,
+        ignoredFilters: [],
+      }),
+    });
+    await renderPage();
+
+    expect(textOf("exceptions", "evidence")).toBe(
+      "Session Replay recorded 2 sessions with errors in this time range, so errors do happen.",
+    );
+  });
+
+  /*
+   * Counted with Session Replay's own errors filter (issue #6379): every
+   * recorded session with an error in the range, not those among the
+   * newest page of sessions - and past a page of them, "or more".
+   */
+  test("sessions with errors are counted with Session Replay's errors filter, and past a page say 'or more'", async () => {
+    arrange({
+      app: TRACKED_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(null),
+      // The newest page of sessions holds none with an error...
+      sessionList: Promise.resolve({
+        sessions: sessions(50),
+        nextCursor: { id: "next" },
+        ignoredFilters: [],
+      }),
+      // ... and the errors filter finds a page of them, and more.
+      sessionsWithErrors: Promise.resolve({
+        sessions: sessions(50).map((session: { sessionId: string }) => {
+          return { ...session, errorCount: 1, hasError: true };
+        }),
+        nextCursor: { id: "more-with-errors" },
+        ignoredFilters: [],
+      }),
+    });
+    await renderPage();
+
+    expect(textOf("exceptions", "evidence")).toBe(
+      "Session Replay recorded 50 or more sessions with errors in this time range, so errors do happen.",
+    );
+
+    const requests: Array<{ signal: string; startTime: Date; endTime: Date }> =
+      fetchSessionReplayListMock.mock.calls.map((call: Array<unknown>) => {
+        return call[0] as { signal: string; startTime: Date; endTime: Date };
+      });
+    const errors: Array<{ signal: string; startTime: Date; endTime: Date }> =
+      requests.filter((request: { signal: string }): boolean => {
+        return request.signal === "errors";
+      });
+    expect(errors).toHaveLength(1);
+    // The same window as the page's own count.
+    const all: { signal: string; startTime: Date; endTime: Date } =
+      requests.find((request: { signal: string }): boolean => {
+        return request.signal !== "errors";
+      })!;
+    expect(errors[0]!.startTime).toEqual(all.startTime);
+    expect(errors[0]!.endTime).toEqual(all.endTime);
+  });
+
+  test("the errors filter's read fails: no evidence, and the not-set-up answer stands", async () => {
+    arrange({
+      app: TRACKED_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(null),
+      sessionsWithErrors: rejected("403"),
+    });
+    await renderPage();
+
+    expect(emptyChart("exceptions")).toHaveAttribute(
+      "data-state",
+      "not-set-up",
+    );
+    expect(screen.queryByTestId("rum-exceptions-empty-evidence")).toBeNull();
+  });
+
+  test("one recorded session with an error reads in the singular", async () => {
+    arrange({
+      app: TRACKED_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(null),
+      sessionList: Promise.resolve({
+        sessions: [{ sessionId: "s-1", errorCount: 1, hasError: true }],
+        nextCursor: null,
+        ignoredFilters: [],
+      }),
+    });
+    await renderPage();
+
+    expect(textOf("exceptions", "evidence")).toBe(
+      "Session Replay recorded 1 session with an error in this time range, so errors do happen.",
+    );
+  });
+
+  test("an app silent since before its arrivals were kept is quiet, never 'not set up'", async () => {
+    const lastHeard: Date = ago(40 * DAY_MS);
+    arrange({
+      app: {
+        ...APP,
+        lastSeenAt: lastHeard,
+        signalArrivalsTrackedSince: ago(2 * DAY_MS),
+      },
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(ago(45 * DAY_MS)),
+    });
+    await renderPage();
+
+    expect(emptyChart("logs")).toHaveAttribute("data-state", "quiet");
+    expect(textOf("logs", "title")).toBe("No logs in this time range");
+    expect(textOf("logs", "detail")).toMatch(
+      /^Nothing has arrived from this app since \w{3} \d{2}, \d{4}\.$/,
+    );
+    expect(
+      within(emptyChart("logs")).getByRole("link", {
+        name: "See the setup steps",
+      }),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/rum/${MODEL_ID}/documentation`,
+    );
+    expect(screen.queryByText("Logs aren't set up")).toBeNull();
+  });
+
+  test("only Session Replay reports: the SDK is what is missing", async () => {
+    arrange({
+      app: {
+        ...APP,
+        clientType: undefined,
+        sdkLanguage: undefined,
+        agentVersion: undefined,
+        lastSeenAt: new Date(),
+        sessionReplayLastChunkReceivedAt: new Date(),
+        signalArrivalsTrackedSince: ago(10 * DAY_MS),
+      },
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(null),
+    });
+    await renderPage();
+
+    expect(textOf("exceptions", "title")).toBe(
+      "The OpenTelemetry SDK isn't reporting",
+    );
+    expect(textOf("logs", "detail")).toBe(
+      "Recordings arrive from this app, but logs come through the OpenTelemetry browser SDK, which hasn't reported yet.",
+    );
+    expect(screen.queryByRole("button", { name: /Set up/ })).toBeNull();
+  });
+
+  test("nothing has ever arrived: neither chart blames the signal", async () => {
+    arrange({
+      app: {
+        ...APP,
+        clientType: undefined,
+        sdkLanguage: undefined,
+        agentVersion: undefined,
+        lastSeenAt: undefined,
+        signalArrivalsTrackedSince: new Date(),
+      },
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(null),
+    });
+    await renderPage();
+
+    expect(emptyChart("exceptions")).toHaveAttribute(
+      "data-state",
+      "not-arriving",
+    );
+    expect(textOf("exceptions", "title")).toBe(
+      "Nothing has arrived from this app yet",
+    );
+    expect(textOf("logs", "title")).toBe(
+      "Nothing has arrived from this app yet",
+    );
+    expect(screen.queryByText("Exceptions aren't set up")).toBeNull();
+    expect(screen.queryByText("Logs aren't set up")).toBeNull();
+  });
+
+  test("a check that failed says so, and Try again reads again", async () => {
+    let answer: Promise<Date | null> = rejected<Date | null>("503");
+    arrange({
+      app: TRACKED_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+    });
+    getListMock.mockImplementation(async () => {
+      const at: Date | null = await answer;
+      return { data: at ? [{ lastSeenAt: at }] : [], count: 0 };
+    });
+    await renderPage();
+
+    expect(emptyChart("exceptions")).toHaveAttribute("data-state", "unknown");
+    expect(textOf("exceptions", "title")).toBe(
+      "Couldn't check why there are no exceptions",
+    );
+    // Never a guess: the tile stays a real count.
+    expectTile("Exceptions", "0", "reported by your app");
+
+    answer = Promise.resolve(null);
+    const reads: number = fetchSignalsMock.mock.calls.length;
+    fireEvent.click(
+      within(emptyChart("exceptions")).getByRole("button", {
+        name: "Try again",
+      }),
+    );
+    await flush();
+
+    expect(fetchSignalsMock.mock.calls.length).toBe(reads + 1);
+    expect(textOf("exceptions", "title")).toBe("Exceptions aren't set up");
+  });
+
+  test("a chart with data draws it, with no explanation", async () => {
+    arrange({ app: TRACKED_APP });
+    await renderPage();
+
+    expect(screen.queryByTestId("rum-exceptions-empty")).toBeNull();
+    expect(screen.queryByTestId("rum-logs-empty")).toBeNull();
+    // Nothing to explain, so neither the newest exception nor the refusals are read.
+    expect(getListMock).not.toHaveBeenCalled();
+  });
+
+  test("in German the empty charts read in German", async () => {
+    const german: Record<string, string> = JSON.parse(
+      fs.readFileSync(
+        path.join(
+          __dirname,
+          "../../../../App/FeatureSet/Dashboard/src/Locales/de.json",
+        ),
+        "utf8",
+      ),
+    ) as Record<string, string>;
+    const keys: Array<string> = [
+      "Exceptions aren't set up",
+      "Set up exceptions",
+      "Why nothing arrives",
+      "not set up",
+    ];
+    for (const key of keys) {
+      expect(german[key]).toBeTruthy();
+      expect(german[key]).not.toBe(key);
+      TRANSLATIONS[key] = german[key]!;
+    }
+
+    try {
+      arrange({
+        app: TRACKED_APP,
+        signals: Promise.resolve(NO_SIGNALS),
+        newestException: Promise.resolve(null),
+      });
+      await renderPage();
+
+      expect(textOf("exceptions", "title")).toBe(
+        german["Exceptions aren't set up"],
+      );
+      expect(
+        screen.getByRole("button", { name: german["Set up exceptions"]! }),
+      ).toBeInTheDocument();
+      expect(textOf("exceptions", "help")).toBe(german["Why nothing arrives"]);
+      expectTile("Exceptions", "—", german["not set up"]!);
+    } finally {
+      for (const key of keys) {
+        delete TRANSLATIONS[key];
+      }
+    }
+  });
+});
+
+describe("RUM overview: telemetry refused at ingest", () => {
+  const HOUR_MS: number = 60 * 60 * 1000;
+
+  // Nothing has come from the app for five hours.
+  const SILENT_APP: Record<string, unknown> = {
+    ...TRACKED_APP,
+    lastSeenAt: ago(5 * HOUR_MS),
+    tracesLastReceivedAt: ago(5 * HOUR_MS),
+    logsLastReceivedAt: ago(5 * HOUR_MS),
+  };
+
+  function refusalRow(
+    extra: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      reason: "key-disabled",
+      surface: "otel-traces",
+      refusedCount: 250,
+      firstRefusedAt: ago(4 * HOUR_MS),
+      lastRefusedAt: ago(10 * 60 * 1000),
+      telemetryIngestionKeyId: "6c3d0000-0000-4000-8000-0000000000f6",
+      telemetryIngestionKey: {
+        name: "Checkout key",
+        keyType: "Server",
+        pinnedServiceName: "checkout-web",
+      },
+      ...extra,
+    };
+  }
+
+  function refusalReads(): number {
+    return getListMock.mock.calls.filter((call: Array<unknown>): boolean => {
+      return (
+        (call[0] as { modelType?: unknown }).modelType ===
+        TelemetryIngestionKeyRefusal
+      );
+    }).length;
+  }
+
+  test("the app's key turned off and the project's budget used up: each empty chart says what refused it, and the fix", async () => {
+    const traces: Record<string, unknown> = refusalRow();
+    arrange({
+      app: SILENT_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+      newestException: Promise.resolve(ago(3 * DAY_MS)),
+      refusals: [
+        traces,
+        refusalRow({
+          reason: "project-daily-budget",
+          surface: "otel-logs",
+          telemetryIngestionKey: { name: "Backend key", keyType: "Server" },
+        }),
+      ],
+    });
+    await renderPage();
+
+    expect(textOf("exceptions", "title")).toBe("Exceptions are being refused");
+    expect(textOf("exceptions", "detail")).toBe(
+      'The key "Checkout key" is turned off, so everything sent with it is refused.',
+    );
+    expect(textOf("exceptions", "evidence")).toBe(
+      `The latest was refused ${OneUptimeDate.fromNow(
+        traces["lastRefusedAt"] as Date,
+        new Date(),
+      )}.`,
+    );
+
+    expect(textOf("logs", "title")).toBe("Logs are being refused");
+    expect(
+      within(emptyChart("logs")).getByRole("link", { name: "See budgets" }),
+    ).toHaveAttribute(
+      "href",
+      `/dashboard/${PROJECT_ID}/settings/usage-history`,
+    );
+
+    fireEvent.click(
+      within(emptyChart("exceptions")).getByRole("button", {
+        name: "Pick another key",
+      }),
+    );
+    await flush();
+
+    expect(screen.getByTestId("rum-pick-key-setup")).toBeInTheDocument();
+    expect(screen.getByTestId("modal-title")).toHaveTextContent(
+      "Pick another key",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    await flush();
+    expect(screen.queryByTestId("rum-pick-key-setup")).toBeNull();
+  });
+
+  test("telemetry that arrived after the refusal: the chart's own answer", async () => {
+    const lastLog: Date = ago(3 * 60 * 1000);
+    arrange({
+      app: { ...SILENT_APP, logsLastReceivedAt: lastLog },
+      signals: Promise.resolve(NO_SIGNALS),
+      refusals: [
+        refusalRow({ surface: "otel-logs", lastRefusedAt: ago(HOUR_MS) }),
+      ],
+    });
+    await renderPage();
+
+    expect(textOf("logs", "title")).not.toBe("Logs are being refused");
+  });
+
+  test("read once a chart is empty, and again on every refresh", async () => {
+    arrange({
+      app: SILENT_APP,
+      signals: Promise.resolve(NO_SIGNALS),
+      refusals: [refusalRow()],
+    });
+    await renderPage();
+
+    expect(refusalReads()).toBe(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+    await flush();
+
+    expect(refusalReads()).toBe(2);
+    expect(textOf("exceptions", "title")).toBe("Exceptions are being refused");
+  });
+});
+
+/*
+ * A MOBILE APP'S OVERVIEW (#9588). The same page, for an application ingest
+ * names mobile (clientType "mobile"): sessions, crash-free sessions,
+ * crashes, ANRs, app starts, cold start time, frozen frames and the share
+ * of failed spans, with charts and a frames-by-screen card of its own, and
+ * no page load or Web Vital read or drawn.
+ */
+const MOBILE_APP: Record<string, unknown> = {
+  name: "Kiosk Ordering",
+  appIdentifier: "kiosk-ordering",
+  clientType: "mobile",
+  sdkLanguage: "java",
+  agentVersion: "1.8.1",
+  otelCollectorStatus: "connected",
+  lastSeenAt: new Date(),
+};
+
+function mobileAppStarts(): MobileAppStarts {
+  const result: MobileAppStarts = emptyAppStarts(false);
+  result.total = 42;
+  result.byType = {
+    cold: { count: 12, p50DurationMs: 1100, p95DurationMs: 2300 },
+    warm: { count: 30, p50DurationMs: 400, p95DurationMs: 900 },
+    hot: { count: 0, p50DurationMs: null, p95DurationMs: null },
+  };
+  result.countSeries = {
+    cold: points([T0, 8], [T1, 4]),
+    warm: points([T0, 30]),
+    hot: [],
+  };
+  result.p95Series = {
+    cold: points([T0, 2200], [T1, 2400]),
+    warm: points([T0, 900]),
+    hot: [],
+  };
+  return result;
+}
+
+const MOBILE_SESSIONS: MobileSessions = {
+  sessions: 200,
+  spans: 4000,
+  // An app on an SDK that names no install (#9716): the line under the share is its sessions'.
+  installs: 0,
+  failed: false,
+};
+
+const MOBILE_FAULTS: MobileFaults = {
+  crashes: {
+    total: 3,
+    series: points([T0, 2], [T1, 1]),
+    sessions: 2,
+    installs: 0,
+    failed: false,
+  },
+  anrs: {
+    total: 1,
+    series: points([T1, 1]),
+    sessions: 1,
+    installs: 0,
+    failed: false,
+  },
+};
+
+const MOBILE_FRAMES: MobileFrames = {
+  slow: 52,
+  frozen: 3,
+  slowSeries: points([T0, 40], [T1, 12]),
+  frozenSeries: points([T1, 3]),
+  byScreen: [
+    { screen: "MenuActivity", slow: 40, frozen: 3 },
+    { screen: "CartActivity", slow: 12, frozen: 0 },
+  ],
+  failed: false,
+  byScreenFailed: false,
+};
+
+const NO_FRAMES: MobileFrames = {
+  slow: 0,
+  frozen: 0,
+  slowSeries: [],
+  frozenSeries: [],
+  byScreen: [],
+  failed: false,
+  byScreenFailed: false,
+};
+
+const MOBILE_HOUR_MS: number = 60 * 60 * 1000;
+
+/*
+ * A description as the page draws it: English drawn as written holds each
+ * figure to the duration's word after it ("15\u00A0minutes", #8811).
+ */
+function asDrawn(english: string): string {
+  return withDurationWordsHeld(english);
+}
+
+interface MobileScenario {
+  appStarts?: Promise<MobileAppStarts> | undefined;
+  sessions?: Promise<MobileSessions> | undefined;
+  faults?: Promise<MobileFaults> | undefined;
+  frames?: Promise<MobileFrames> | undefined;
+  newestAppStart?: Promise<Date | null> | undefined;
+  newestFrameEvent?: Promise<Date | null> | undefined;
+}
+
+function arrangeMobile(
+  scenario: MobileScenario = {},
+  page: Scenario = {},
+): void {
+  arrange({ app: MOBILE_APP, ...page });
+
+  fetchMobileAppStartsMock.mockImplementation(() => {
+    return scenario.appStarts ?? Promise.resolve(mobileAppStarts());
+  });
+  fetchMobileSessionsMock.mockImplementation(() => {
+    return scenario.sessions ?? Promise.resolve(MOBILE_SESSIONS);
+  });
+  fetchMobileFaultsMock.mockImplementation(() => {
+    return scenario.faults ?? Promise.resolve(MOBILE_FAULTS);
+  });
+  fetchMobileFramesMock.mockImplementation(() => {
+    return scenario.frames ?? Promise.resolve(MOBILE_FRAMES);
+  });
+  fetchNewestAppStartAtMock.mockImplementation(() => {
+    return scenario.newestAppStart ?? Promise.resolve(ago(DAY_MS));
+  });
+  fetchNewestFrameEventAtMock.mockImplementation(() => {
+    return scenario.newestFrameEvent ?? Promise.resolve(ago(DAY_MS));
+  });
+}
+
+async function renderMobilePage(): Promise<void> {
+  render(<RumApplicationOverview {...({} as PageComponentProps)} />);
+  await screen.findByText("Kiosk Ordering");
+  await flush();
+}
+
+const MOBILE_TILE_TITLES: Array<[string, RumMetric]> = [
+  ["Sessions", "sessions"],
+  ["Crash-free sessions", "crashFreeSessions"],
+  ["Crashes", "crashes"],
+  ["ANRs", "anrs"],
+  ["App starts", "appStarts"],
+  ["Cold start (p95)", "coldStartTime"],
+  ["Frozen frames", "frozenFrames"],
+  ["Error rate", "errorRateMobile"],
+];
+
+const MOBILE_CHART_TITLES: Array<[string, RumMetric]> = [
+  ["App starts", "appStartsChart"],
+  ["Startup time (p95)", "startupTimeChart"],
+  ["Crashes and ANRs", "crashesChart"],
+  ["Slow and frozen frames", "framesChart"],
+  ["Events", "eventsChartMobile"],
+  ["Logs", "logsChartMobile"],
+];
+
+function tileTitles(): Array<string> {
+  return Array.from(document.querySelectorAll("[aria-busy]")).map(
+    (root: Element): string => {
+      return root.querySelector("span.uppercase")?.textContent || "";
+    },
+  );
+}
+
+function tileHref(title: string): string {
+  const link: HTMLAnchorElement | null = tile(title).querySelector("a");
+  expect(link).not.toBeNull();
+  return decodeURIComponent(link!.getAttribute("href") || "");
+}
+
+function mobileEmpty(signal: string): Array<HTMLElement> {
+  return screen.queryAllByTestId(`rum-mobile-${signal}-empty`);
+}
+
+describe("RUM overview: a mobile app's tiles (#9588)", () => {
+  test("shows a mobile app's tiles, in the order a mobile team scans them", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(tileTitles()).toEqual(
+      MOBILE_TILE_TITLES.map(([title]: [string, RumMetric]): string => {
+        return title;
+      }),
+    );
+  });
+
+  test("every tile shows the value and the line under it that its data supports", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expectTile("Sessions", "200", "Past 1 Hour");
+    expectTile("Crash-free sessions", "99.00%", "2 sessions crashed");
+    expectTile("Crashes", "3", "in 2 sessions");
+    expectTile("ANRs", "1", "in 1 session");
+    expectTile("App starts", "42", "cold 12, warm 30, hot 0");
+    expectTile("Cold start (p95)", "2.30 s", "median 1.10 s");
+    expectTile("Frozen frames", "3", "52 slow frames");
+    expectTile("Error rate", "2.0%", "912 errored");
+  });
+
+  /*
+   * #9716: an app that names its installs (OpenTelemetry Android's
+   * app.installation.id) reads its crash-free installs under the
+   * sessions' share.
+   */
+  test("an app that names its installs reads its crash-free installs under the sessions' share", async () => {
+    arrangeMobile({
+      sessions: Promise.resolve({ ...MOBILE_SESSIONS, installs: 80 }),
+      faults: Promise.resolve({
+        ...MOBILE_FAULTS,
+        crashes: { ...MOBILE_FAULTS.crashes, installs: 2 },
+      }),
+    });
+    await renderMobilePage();
+
+    expectTile(
+      "Crash-free sessions",
+      "99.00%",
+      "97.50% of installs crash-free",
+    );
+    // The sessions a crash ended still read on the Crashes tile.
+    expectTile("Crashes", "3", "in 2 sessions");
+  });
+
+  test("no browser tile is drawn", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    for (const title of [
+      "Page loads",
+      "Page load time (p95)",
+      "Event duration (p95)",
+      "Clients",
+      "Sessions recorded",
+    ]) {
+      expect(tileTitles()).not.toContain(title);
+    }
+  });
+
+  test("each tile carries its (i), worded by RUM_METRIC_DESCRIPTIONS", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    for (const [title, key] of MOBILE_TILE_TITLES) {
+      expect(await tooltipTextOf(tileInfo(title))).toBe(
+        asDrawn(RUM_METRIC_DESCRIPTIONS[key]),
+      );
+    }
+
+    // A session's limits read as one figure and its word each.
+    expect(await tooltipTextOf(tileInfo("Sessions"))).toContain(
+      "after 15 minutes in the background, or after 4 hours.",
+    );
+  });
+
+  test("the hero says it is a mobile app", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(screen.getAllByText("mobile").length).toBeGreaterThan(0);
+  });
+});
+
+describe("RUM overview: a mobile app's reads", () => {
+  test("asks each mobile read for this app over the page's window", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    for (const mock of [
+      fetchMobileAppStartsMock,
+      fetchMobileSessionsMock,
+      fetchMobileFaultsMock,
+      fetchMobileFramesMock,
+    ]) {
+      expect(mock).toHaveBeenCalledTimes(1);
+
+      const scope: { primaryEntityId: ObjectID; start: Date; end: Date } = mock
+        .mock.calls[0]![0] as never;
+
+      expect(scope.primaryEntityId.toString()).toBe(MODEL_ID);
+      expect(scope.end.getTime() - scope.start.getTime()).toBe(MOBILE_HOUR_MS);
+    }
+  });
+
+  test("reads no page load and no Web Vital, and draws no Web Vitals card", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(fetchWebVitalsMock).not.toHaveBeenCalled();
+    expect(fetchWebVitalByRouteMock).not.toHaveBeenCalled();
+    expect(fetchSpanNameStatsMock).not.toHaveBeenCalled();
+
+    for (const call of fetchSpanMetricsMock.mock.calls) {
+      expect((call[0] as { spanName?: string }).spanName).toBeUndefined();
+    }
+
+    expect(screen.queryByText("Core Web Vitals")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "About Core Web Vitals" }),
+    ).not.toBeInTheDocument();
+  });
+
+  test("looks up the newest app start or slow frame only when the range has none", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(fetchNewestAppStartAtMock).not.toHaveBeenCalled();
+    expect(fetchNewestFrameEventAtMock).not.toHaveBeenCalled();
+  });
+
+  test("a browser app never asks a mobile read", async () => {
+    arrange();
+    await renderPage();
+
+    for (const mock of [
+      fetchMobileAppStartsMock,
+      fetchMobileSessionsMock,
+      fetchMobileFaultsMock,
+      fetchMobileFramesMock,
+    ]) {
+      expect(mock).not.toHaveBeenCalled();
+    }
+    expect(fetchWebVitalsMock).toHaveBeenCalled();
+  });
+
+  test("a refresh reads the mobile signals again, keeping the tiles on screen", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    fetchMobileSessionsMock.mockImplementation(() => {
+      return never<MobileSessions>();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh now" }));
+    await flush();
+
+    expect(fetchMobileSessionsMock).toHaveBeenCalledTimes(2);
+    // The answer is out; the old figure stays rather than a spinner.
+    expectTile("Sessions", "200", "Past 1 Hour");
+  });
+});
+
+describe("RUM overview: a mobile app's charts and cards", () => {
+  test("draws the six mobile charts, each with its (i)", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    for (const [title, key] of MOBILE_CHART_TITLES) {
+      expect(await tooltipTextOf(chartInfo(title))).toBe(
+        asDrawn(RUM_METRIC_DESCRIPTIONS[key]),
+      );
+    }
+  });
+
+  test("the start charts draw a line per kind of start", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    const counts: ChartProps = chartWithSeries([
+      "Cold starts",
+      "Warm starts",
+      "Hot starts",
+    ]);
+    const times: ChartProps = chartWithSeries([
+      "Cold start",
+      "Warm start",
+      "Hot start",
+    ]);
+
+    expect(counts.data[0]!.data).toEqual(points([T0, 8], [T1, 4]));
+    expect(counts.data[1]!.data).toEqual(points([T0, 30]));
+    expect(times.data[0]!.data).toEqual(points([T0, 2200], [T1, 2400]));
+  });
+
+  test("crashes and ANRs are lines of their own, beside every other exception", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    const chart: ChartProps = chartWithSeries([
+      "Crashes",
+      "ANRs",
+      "Other exceptions",
+    ]);
+
+    expect(chart.data[0]!.data).toEqual(points([T0, 2], [T1, 1]));
+    expect(chart.data[1]!.data).toEqual(points([T1, 1]));
+    /*
+     * Every exception (T0: 6, T1: 8, T2: 3, from SIGNALS) less the crashes
+     * and the ANRs.
+     */
+    expect(chart.data[2]!.data).toEqual(points([T0, 4], [T1, 6], [T2, 3]));
+  });
+
+  test("frames are drawn slow and frozen", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    const chart: ChartProps = chartWithSeries(["Slow frames", "Frozen frames"]);
+
+    expect(chart.data[0]!.data).toEqual(points([T0, 40], [T1, 12]));
+    expect(chart.data[1]!.data).toEqual(points([T1, 3]));
+  });
+
+  test("the frames by screen card lists the screens that froze most first", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "rum-frames-by-screen-row",
+    );
+
+    expect(
+      rows.map((row: HTMLElement): string => {
+        return row.textContent || "";
+      }),
+    ).toEqual(["MenuActivity340", "CartActivity012"]);
+    expect(
+      await tooltipTextOf(
+        screen.getByRole("button", { name: "About Frozen frames by screen" }),
+      ),
+    ).toBe(asDrawn(RUM_METRIC_DESCRIPTIONS.framesByScreen));
+  });
+});
+
+describe("RUM overview: a mobile app's tiles link where the number is read", () => {
+  test("crashes open the app's exceptions, ANRs only the types ANR and Hang", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(tileHref("Crashes")).toContain(
+      `/dashboard/${PROJECT_ID}/exceptions/unresolved?range=Past 1 Hour`,
+    );
+    expect(tileHref("Crashes")).toContain(
+      `filters=[["rumApplicationId","${MODEL_ID}"]]`,
+    );
+    expect(tileHref("Crash-free sessions")).toBe(tileHref("Crashes"));
+    expect(tileHref("ANRs")).toContain(
+      `[["rumApplicationId","${MODEL_ID}"],["exceptionType","ANR"],["exceptionType","Hang"]]`,
+    );
+  });
+
+  test("app starts open the app's AppStart spans, the cold start tile the cold ones", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(tileHref("App starts")).toContain(
+      `/dashboard/${PROJECT_ID}/rum/${MODEL_ID}/traces?`,
+    );
+    expect(tileHref("App starts")).toContain('filters=[["name","AppStart"]]');
+    expect(tileHref("Cold start (p95)")).toContain("search=@start.type:cold");
+  });
+
+  test("frozen frames open the app's app.jank events, the error rate its failed spans", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(tileHref("Frozen frames")).toContain(
+      `/dashboard/${PROJECT_ID}/logs?`,
+    );
+    expect(tileHref("Frozen frames")).toContain(
+      '["attributes.app.jank.threshold",["0.7"]]',
+    );
+    expect(tileHref("Error rate")).toContain('filters=[["statusCode","2"]]');
+  });
+
+  test("sessions open the app's spans, and its recordings when it records them", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    expect(tileHref("Sessions")).toContain(
+      `/dashboard/${PROJECT_ID}/rum/${MODEL_ID}/traces?range=Past 1 Hour`,
+    );
+
+    cleanup();
+    arrangeMobile(
+      {},
+      {
+        app: { ...MOBILE_APP, sessionReplayLastChunkReceivedAt: new Date() },
+      },
+    );
+    await renderMobilePage();
+
+    expect(tileHref("Sessions")).toBe(
+      `/dashboard/${PROJECT_ID}/rum/${MODEL_ID}/session-replay?range=Past 1 Hour`,
+    );
+  });
+
+  test("no (i) on a mobile app's page is nested in a link or another button", async () => {
+    arrangeMobile();
+    await renderMobilePage();
+
+    for (const info of screen.getAllByRole("button", { name: /^About / })) {
+      expect(info.closest("a")).toBeNull();
+      expect(info.parentElement?.closest("button")).toBeNull();
+    }
+  });
+});
+
+describe("RUM overview: a mobile app's empty and failed reads", () => {
+  test("an app that never reported an app start says what turns it on, with the Android Setup docs", async () => {
+    arrangeMobile({
+      appStarts: Promise.resolve(emptyAppStarts(false)),
+      newestAppStart: Promise.resolve(null),
+    });
+    await renderMobilePage();
+
+    expectTile("App starts", "0", "no app starts");
+    expect(
+      within(tile("Cold start (p95)")).getByText("no app starts"),
+    ).toBeInTheDocument();
+
+    // Both start charts say so.
+    const empties: Array<HTMLElement> = mobileEmpty("appStarts");
+    expect(empties).toHaveLength(2);
+    expect(empties[0]).toHaveAttribute("data-state", "not-reported");
+    expect(
+      within(empties[0]!).getByText("No app starts reported yet"),
+    ).toBeInTheDocument();
+    expect(
+      within(empties[0]!).getByRole("link", { name: "Open Android Setup" }),
+    ).toHaveAttribute("href", RUM_ANDROID_SETUP_DOCS_URL);
+    expect(fetchNewestAppStartAtMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("starts quiet in this range say when the last one was", async () => {
+    arrangeMobile({
+      appStarts: Promise.resolve(emptyAppStarts(false)),
+      newestAppStart: Promise.resolve(ago(3 * MOBILE_HOUR_MS)),
+    });
+    await renderMobilePage();
+
+    const empty: HTMLElement = mobileEmpty("appStarts")[0]!;
+
+    expect(empty).toHaveAttribute("data-state", "quiet");
+    expect(
+      within(empty).getByText("No app starts in this range"),
+    ).toBeInTheDocument();
+    expect(
+      within(empty).getByText("The last app start was 3 hours ago."),
+    ).toBeInTheDocument();
+    expect(within(empty).queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  test("no slow frame in range is good news, and the frames-by-screen card stays away", async () => {
+    arrangeMobile({
+      frames: Promise.resolve(NO_FRAMES),
+      newestFrameEvent: Promise.resolve(ago(DAY_MS)),
+    });
+    await renderMobilePage();
+
+    const empty: HTMLElement = mobileEmpty("frames")[0]!;
+
+    expect(
+      within(empty).getByText("No slow or frozen frames in this range"),
+    ).toBeInTheDocument();
+    expect(
+      within(empty).getByText(
+        "Every frame drew in time. The last slow frame was reported a day ago.",
+      ),
+    ).toBeInTheDocument();
+    expectTile("Frozen frames", "0", "0 slow frames");
+    expect(
+      screen.queryByTestId("rum-frames-by-screen"),
+    ).not.toBeInTheDocument();
+  });
+
+  test("frames never reported say what turns them on", async () => {
+    arrangeMobile({
+      frames: Promise.resolve(NO_FRAMES),
+      newestFrameEvent: Promise.resolve(null),
+    });
+    await renderMobilePage();
+
+    const empty: HTMLElement = mobileEmpty("frames")[0]!;
+
+    expect(
+      within(empty).getByText("No slow or frozen frames reported yet"),
+    ).toBeInTheDocument();
+    expect(
+      within(empty).getByRole("link", { name: "Open Android Setup" }),
+    ).toHaveAttribute("href", RUM_ANDROID_SETUP_DOCS_URL);
+  });
+
+  test("a failed read could not load on its tiles, and the others still draw", async () => {
+    arrangeMobile({
+      sessions: Promise.resolve({
+        sessions: 0,
+        spans: 0,
+        installs: null,
+        failed: true,
+      }),
+    });
+    await renderMobilePage();
+
+    expect(
+      within(tile("Sessions")).getByText("could not load"),
+    ).toBeInTheDocument();
+    expect(
+      within(tile("Crash-free sessions")).getByText("could not load"),
+    ).toBeInTheDocument();
+    expectTile("Crashes", "3", "in 2 sessions");
+  });
+
+  test("failed app start and frame reads say so on their charts", async () => {
+    arrangeMobile({
+      appStarts: Promise.resolve(emptyAppStarts(true)),
+      frames: Promise.resolve({
+        ...NO_FRAMES,
+        failed: true,
+        byScreenFailed: true,
+      }),
+    });
+    await renderMobilePage();
+
+    expect(screen.getAllByText("Could not load app starts")).toHaveLength(2);
+    expect(screen.getByText("Could not load frames")).toBeInTheDocument();
+    expect(fetchNewestAppStartAtMock).not.toHaveBeenCalled();
+    expect(fetchNewestFrameEventAtMock).not.toHaveBeenCalled();
+  });
+
+  test("spans that name no session say so, and open the setup guide", async () => {
+    arrangeMobile({
+      sessions: Promise.resolve({
+        sessions: 0,
+        spans: 512,
+        installs: 0,
+        failed: false,
+      }),
+    });
+    await renderMobilePage();
+
+    expect(
+      within(tile("Sessions")).getByText("No session.id"),
+    ).toBeInTheDocument();
+    expect(
+      within(tile("Sessions")).getByText("spans name no session"),
+    ).toBeInTheDocument();
+    expect(tileHref("Sessions")).toBe(
+      `/dashboard/${PROJECT_ID}/rum/${MODEL_ID}/documentation`,
+    );
+    expect(
+      within(tile("Crash-free sessions")).getByText("needs session.id"),
+    ).toBeInTheDocument();
+  });
+
+  test("tiles still loading already carry their (i)", async () => {
+    arrangeMobile({
+      appStarts: never<MobileAppStarts>(),
+      sessions: never<MobileSessions>(),
+      faults: never<MobileFaults>(),
+      frames: never<MobileFrames>(),
+    });
+    await renderMobilePage();
+
+    for (const [title] of MOBILE_TILE_TITLES.slice(0, 7)) {
+      expect(tile(title)).toHaveAttribute("aria-busy", "true");
+    }
+  });
+});
+
+describe("RUM overview: the tiles name their range in the reader's language (#10552)", () => {
+  const german: Record<string, string> = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        __dirname,
+        "../../../../App/FeatureSet/Dashboard/src/Locales/de.json",
+      ),
+      "utf8",
+    ),
+  ) as Record<string, string>;
+  // Every English way the range was ever written under a tile.
+  const ENGLISH_RANGES: RegExp = /past \d|custom range/i;
+
+  function useGerman(keys: Array<string>): void {
+    for (const key of keys) {
+      expect(german[key]).toBeTruthy();
+      expect(german[key]).not.toBe(key);
+      TRANSLATIONS[key] = german[key]!;
+    }
+  }
+
+  afterEach(() => {
+    for (const key of Object.keys(TRANSLATIONS)) {
+      delete TRANSLATIONS[key];
+    }
+  });
+
+  test("a German page reads Sessions recorded over the past hour in German, with no English range on any tile", async () => {
+    useGerman(["Past 1 Hour", "Past 1 Day"]);
+
+    arrange();
+    await renderPage();
+
+    expectTile("Sessions recorded", "50+", german["Past 1 Hour"]!);
+    expect(german["Past 1 Hour"]).toBe("Letzte Stunde");
+    for (const title of TILE_TITLES.map(
+      ([tileTitle]: [string, RumMetric]): string => {
+        return tileTitle;
+      },
+    )) {
+      expect({ title, text: tile(title).textContent }).not.toEqual({
+        title,
+        text: expect.stringMatching(ENGLISH_RANGES),
+      });
+    }
+
+    // A new range is named in German too, its noun keeping its capital.
+    arrange({
+      sessionList: Promise.resolve({
+        sessions: sessions(3),
+        nextCursor: null,
+        ignoredFilters: [],
+      }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Pick past day" }));
+    await flush();
+
+    expectTile("Sessions recorded", "3", german["Past 1 Day"]!);
+    expect(german["Past 1 Day"]).toBe("Letzter Tag");
+  });
+
+  test("a German mobile app's Sessions, Crashes and ANRs tiles name the range in German", async () => {
+    useGerman(["Past 1 Hour"]);
+
+    arrangeMobile({
+      faults: Promise.resolve<MobileFaults>({
+        crashes: {
+          total: 0,
+          series: [],
+          sessions: null,
+          installs: null,
+          failed: false,
+        },
+        anrs: {
+          total: 0,
+          series: [],
+          sessions: null,
+          installs: null,
+          failed: false,
+        },
+      }),
+    });
+    await renderMobilePage();
+
+    expectTile("Sessions", "200", german["Past 1 Hour"]!);
+    expect(
+      within(tile("Crashes")).getByText(german["Past 1 Hour"]!),
+    ).toBeInTheDocument();
+    expect(
+      within(tile("ANRs")).getByText(german["Past 1 Hour"]!),
+    ).toBeInTheDocument();
+    for (const title of ["Sessions", "Crashes", "ANRs"]) {
+      expect({ title, text: tile(title).textContent }).not.toEqual({
+        title,
+        text: expect.stringMatching(ENGLISH_RANGES),
+      });
+    }
   });
 });

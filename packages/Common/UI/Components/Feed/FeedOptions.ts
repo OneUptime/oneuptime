@@ -94,7 +94,25 @@ const EVENT_TYPE_LABELS: Map<string, string> = new Map<string, string>([
   ["AiFixRequested", "AI Fix Requested"],
   // A cloud's fix OneUptime AI carried out, and what its services said happened.
   ["AiFix", "AI Fix"],
+  /*
+   * OneUptime AI's work on a Data Security issue or store - its analysis, its
+   * proposals and what became of them, its changes - and on a security case
+   * it works (#10494, #10609, #10352).
+   */
+  ["AiAnalysis", "AI Analysis"],
+  ["AiProposed", "AI Proposed"],
+  ["AiProposalApproved", "AI Proposal Approved"],
+  ["AiChangeMade", "AI Change Made"],
+  ["AiProposalDismissed", "AI Proposal Dismissed"],
+  ["AiChangeUndone", "AI Change Undone"],
+  ["AiChangeFailed", "AI Change Failed"],
+  // A group's proposal that was no longer needed (#10741).
+  ["AiProposalExpired", "AI Proposal Expired"],
+  ["AiResponse", "AI Response"],
   ["LifecycleEvent", "Lifecycle Event"],
+  // What XAPI and Xen Orchestra say of an XCP-ng pool (#10997).
+  ["XcpNgPoolMessage", "XCP-ng Pool Message"],
+  ["XcpNgPoolHaChanged", "XCP-ng Pool High Availability Changed"],
 ]);
 
 /*
@@ -102,13 +120,19 @@ const EVENT_TYPE_LABELS: Map<string, string> = new Map<string, string>([
  * word: "VMware" would split into "V Mware", "OpenStack" into "Open Stack",
  * "OnCall" should read "On-Call", and the SLO feed's
  * "ServiceLevelObjective" prefix is written "SLO" everywhere else in the
- * dashboard.
+ * dashboard. "OnCallDuty" is the stored name of on-call policies and
+ * schedules: the product calls them "On-Call" since "On-Call Duty" was
+ * retired (#6817), so "OnCallDutyScheduleAdded" reads "On-Call Schedule
+ * Added". It comes before "OnCall", which would otherwise match first.
  */
 const EVENT_TYPE_WORDS: Array<{ word: string; label: string }> = [
   { word: "ServiceLevelObjective", label: "SLO" },
   { word: "VMware", label: "VMware" },
   { word: "VCenter", label: "vCenter" },
   { word: "OpenStack", label: "OpenStack" },
+  // "XcpNgPoolCreated" read "Xcp Ng Pool Created".
+  { word: "XcpNg", label: "XCP-ng" },
+  { word: "OnCallDuty", label: "On-Call" },
   { word: "OnCall", label: "On-Call" },
 ];
 

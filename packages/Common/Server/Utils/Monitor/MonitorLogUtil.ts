@@ -1,3 +1,5 @@
+import ProjectMilestoneService from "../../Services/ProjectMilestoneService";
+import ActivationMilestone from "../../../Types/Analytics/ActivationMilestone";
 import MonitorLogService from "../../Services/MonitorLogService";
 import GlobalConfigService from "../../Services/GlobalConfigService";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
@@ -6,8 +8,11 @@ import GracefulShutdown, { ShutdownPriority } from "../GracefulShutdown";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import { JSONObject } from "../../../Types/JSON";
+import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import DataToProcess from "./DataToProcess";
-import { redactForPersistence } from "./MonitorPayloadRedaction";
+import MonitorRecordEvidence from "./MonitorRecordEvidence";
+import MonitorStoredCheck from "./MonitorStoredCheck";
+import MonitorEvaluationClock from "./MonitorEvaluationClock";
 
 /*
  * Maximum rows held in memory before we force a flush, and the
@@ -113,6 +118,26 @@ export default class MonitorLogUtil {
     monitorId: ObjectID;
     projectId: ObjectID;
     dataToProcess: DataToProcess;
+    /*
+     * Whether the monitor keeps response content
+     * (MonitorRecordEvidence.keepsResponseContent): off, the row keeps no
+     * body and no headers of the response or the request.
+     */
+    keepResponseContent: boolean;
+    // The step the check ran: the row names the destination it configures.
+    monitorStep?: MonitorStep | undefined;
+    /*
+     * The series of a grouped check the evaluation acted on: what the row
+     * keeps first when it cannot keep every series
+     * (MonitorStoredCheck.boundSeries).
+     */
+    seriesActedOn?: ReadonlySet<string> | undefined;
+    /*
+     * A result the monitor received while it was not being checked, listed
+     * as not evaluated (MonitorNotEvaluated, #11141): no evaluation to time,
+     * and no check result for the project's first.
+     */
+    isNotEvaluated?: boolean | undefined;
   }): void {
     if (!data.monitorId) {
       return;
@@ -126,6 +151,27 @@ export default class MonitorLogUtil {
       return;
     }
 
+    if (!data.isNotEvaluated) {
+      /*
+       * The evaluation ends here: its summary says, on this entry, how long
+       * it took, how many series it judged and how often its monitor is
+       * evaluated (#10317). Now, not once the row is queued below.
+       */
+      MonitorEvaluationClock.end(data.dataToProcess);
+
+      /*
+       * The project's first check result (issue #6830). Every stored result
+       * comes through here, and only once monitorResource() has accepted it:
+       * past an archived, disabled or missing monitor, a probe not assigned
+       * to it and a blocked project, which are refused before any is stored.
+       * After the first, a memo lookup.
+       */
+      ProjectMilestoneService.reachInBackground({
+        projectId: data.projectId,
+        milestone: ActivationMilestone.FirstCheckResultReceived,
+      });
+    }
+
     // Fire-and-forget: fetch retention config then enqueue
     this.getRetentionDays()
       .then((retentionDays: number) => {
@@ -133,10 +179,44 @@ export default class MonitorLogUtil {
         const logTimestamp: string =
           OneUptimeDate.toClickhouseDateTime(logIngestionDate);
 
-        const retentionDate: Date = OneUptimeDate.addRemoveDays(
+        const retentionDate: Date = OneUptimeDate.addRemoveDurationInDays(
           logIngestionDate,
           retentionDays,
         );
+
+        /*
+         * A grouped check keeps a bounded share of its series, the ones the
+         * evaluation acted on first, and says how many it had (#10108):
+         * every series of 16,000 was 73 MB of JSON to copy, redact and
+         * encode on the event loop, every evaluation. Anything else is kept
+         * as it is.
+         */
+        const check: DataToProcess = MonitorStoredCheck.boundSeries({
+          check: data.dataToProcess,
+          firstFingerprints: data.seriesActedOn,
+        });
+
+        /*
+         * When keepResponseContent is false, shallow-strip large response/request
+         * bodies, headers, and synthetic screenshots BEFORE deep-cloning with
+         * JSON.parse(JSON.stringify(...)) so 512 KB bodies and multi-MB base64
+         * screenshots are never serialized just to be discarded (#11745). The
+         * caller's live `dataToProcess` object is never mutated.
+         */
+        const prepared: {
+          checkForClone: DataToProcess;
+          omittedContent: boolean;
+        } = this.prepareCheckForLogClone(check, data.keepResponseContent);
+
+        const logBody: JSONObject = MonitorRecordEvidence.redactCheck({
+          check: JSON.parse(JSON.stringify(prepared.checkForClone)),
+          keepResponseContent: data.keepResponseContent,
+          monitorStep: data.monitorStep,
+        });
+
+        if (prepared.omittedContent) {
+          logBody["isResponseContentOmitted"] = true;
+        }
 
         const monitorLogRow: JSONObject = {
           _id: ObjectID.generateTimeOrdered().toString(),
@@ -144,19 +224,7 @@ export default class MonitorLogUtil {
           projectId: data.projectId.toString(),
           monitorId: data.monitorId.toString(),
           time: logTimestamp,
-          /*
-           * Redact on the way out, never in place: `dataToProcess` is still
-           * live here (saveMonitorLog is fire-and-forget and the caller keeps
-           * evaluating criteria against it), so the stringify/parse clone is
-           * what gets masked. logBody is readable by Permission.Viewer, which
-           * makes it the widest-reach sink in the product — anything
-           * credential-shaped in it is readable by the least-privileged role
-           * OneUptime grants. See MonitorPayloadRedaction.
-           * https://github.com/OneUptime/oneuptime/issues/3360
-           */
-          logBody: redactForPersistence(
-            JSON.parse(JSON.stringify(data.dataToProcess)),
-          ),
+          logBody: logBody,
           retentionDate: OneUptimeDate.toClickhouseDateTime(retentionDate),
         };
 
@@ -165,6 +233,91 @@ export default class MonitorLogUtil {
       .catch((err: Error) => {
         logger.error(err);
       });
+  }
+
+  /*
+   * Shallow-strips heavy response content (bodies, headers, synthetic
+   * screenshots) BEFORE JSON.parse(JSON.stringify(...)) when
+   * keepResponseContent is false, without mutating the caller's live check
+   * object (#11745).
+   */
+  public static prepareCheckForLogClone(
+    check: DataToProcess,
+    keepResponseContent: boolean,
+  ): { checkForClone: DataToProcess; omittedContent: boolean } {
+    if (keepResponseContent || !check || typeof check !== "object") {
+      return { checkForClone: check, omittedContent: false };
+    }
+
+    const record: Record<string, unknown> = check as unknown as Record<
+      string,
+      unknown
+    >;
+    const fieldsToStrip: ReadonlyArray<string> = [
+      "responseBody",
+      "requestBody",
+      "responseHeaders",
+      "requestHeaders",
+    ];
+
+    let hasTopLevelFieldToStrip: boolean = false;
+    for (const field of fieldsToStrip) {
+      if (record[field] !== undefined) {
+        hasTopLevelFieldToStrip = true;
+        break;
+      }
+    }
+
+    const syntheticResponses: unknown = record["syntheticMonitorResponse"];
+    const hasSyntheticScreenshots: boolean =
+      Array.isArray(syntheticResponses) &&
+      syntheticResponses.some((item: unknown): boolean => {
+        return Boolean(
+          item &&
+            typeof item === "object" &&
+            (item as Record<string, unknown>)["screenshots"] !== undefined,
+        );
+      });
+
+    if (!hasTopLevelFieldToStrip && !hasSyntheticScreenshots) {
+      return { checkForClone: check, omittedContent: false };
+    }
+
+    const shallow: Record<string, unknown> = { ...record };
+    let omittedContent: boolean = false;
+
+    for (const field of fieldsToStrip) {
+      if (shallow[field] !== undefined) {
+        delete shallow[field];
+        omittedContent = true;
+      }
+    }
+
+    if (hasSyntheticScreenshots && Array.isArray(syntheticResponses)) {
+      shallow["syntheticMonitorResponse"] = syntheticResponses.map(
+        (item: unknown): unknown => {
+          if (
+            !item ||
+            typeof item !== "object" ||
+            (item as Record<string, unknown>)["screenshots"] === undefined
+          ) {
+            return item;
+          }
+
+          const itemCopy: Record<string, unknown> = {
+            ...(item as Record<string, unknown>),
+          };
+          delete itemCopy["screenshots"];
+          return itemCopy;
+        },
+      );
+      omittedContent = true;
+    }
+
+    return {
+      checkForClone: shallow as unknown as DataToProcess,
+      omittedContent: omittedContent,
+    };
   }
 
   /*

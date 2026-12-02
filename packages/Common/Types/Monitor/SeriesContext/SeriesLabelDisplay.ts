@@ -200,6 +200,53 @@ const FriendlyLabelNames: Record<string, string> = {
   cpu_reservation_type: "CPU Reservation Type",
   cpu_state: "CPU State",
 
+  /*
+   * --- XCP-ng ---
+   *
+   * The XCP-ng Agent stamps the pool (`xcp_ng.pool.id`, its UUID, and
+   * `xcp_ng.pool.name`) and the Xen Orchestra it reads on the resource;
+   * ingest stamps `xcp_ng.scope` and `xcp_ng.id` on every datapoint
+   * (XcpNgSeriesNormalizer), which the shipped templates group by. The rest
+   * are Xen Orchestra's own DATAPOINT labels. `uuid`, `power_state`,
+   * `network_name` and `device` are named above.
+   */
+  "xcp_ng.pool.id": "XCP-ng Pool UUID",
+  "xcp_ng.pool.name": "XCP-ng Pool",
+  "xen_orchestra.name": "Xen Orchestra",
+  "xcp_ng.scope": "Object Type",
+  "xcp_ng.id": "Object UUID",
+  /*
+   * #10997: what the pool's alarm and backup records carry, which the
+   * XcpNgEventAlertTemplates group by - the object or the job by name
+   * first, the UUIDs after.
+   */
+  "xcp_ng.object.name": "Object",
+  "xcp_ng.object.uuid": "Object UUID",
+  "xcp_ng.object.type": "Object Type",
+  "xcp_ng.message.name": "Message",
+  "xcp_ng.alarm.variable": "Alarm",
+  "xcp_ng.backup.job.name": "Backup Job",
+  "xcp_ng.backup.failed_vms": "Failed VMs",
+  "xcp_ng.backup.job.id": "Backup Job ID",
+  host_name: "Host",
+  host_id: "Host UUID",
+  vm_name: "VM",
+  vm_uuid: "VM UUID",
+  sr_name: "Storage Repository",
+  // Xen Orchestra's short id of a storage repository, on a host's disk series.
+  sr: "Storage Repository",
+  sr_uuid: "Storage Repository UUID",
+  sr_type: "Storage Repository Type",
+  vdi_name: "Virtual Disk",
+  vdi_uuid: "Virtual Disk UUID",
+  content_type: "Content Type",
+  is_control_domain: "Control Domain",
+  enabled: "Enabled",
+  vif: "VIF",
+  interface: "Interface",
+  core: "Core",
+  tags: "Tags",
+
   // --- Ceph ---
   "ceph.cluster.name": "Ceph Cluster",
   ceph_daemon: "Ceph Daemon",
@@ -214,7 +261,8 @@ const FriendlyLabelNames: Record<string, string> = {
    * labels (stored unprefixed): `name` on volumes, pods, directories and
    * every FlashBlade object, `host` on FlashArray hosts, `component_name`
    * on FlashArray hardware and drives, `local_pod` on pod replica links,
-   * `summary` on open alerts. The agent stamps `storage.array.name` and
+   * `summary` on open alerts; a Dell PowerStore names its appliances by
+   * `appliance_id`. The agent stamps `storage.array.name` and
    * `storage.system` on the resource.
    */
   "storage.array.name": "Storage Array",
@@ -224,11 +272,85 @@ const FriendlyLabelNames: Record<string, string> = {
   component_name: "Component",
   local_pod: "Pod",
   summary: "Alert Summary",
+  appliance_id: "Appliance",
+  /*
+   * Dell PowerScale names a node by `node` (above), a drive bay by
+   * `drive` ("ps-prod-2 bay 5"), a quota by `quota` (its path, and whose
+   * quota it is) and a protocol's figures by `protocol` (nfs3, smb2, ...).
+   */
+  drive: "Drive",
+  quota: "Quota",
+  protocol: "Protocol",
+  /*
+   * NetApp ONTAP, as NetApp Harvest labels its series: an aggregate by
+   * `aggr`, a storage VM by `svm`, a volume, a LUN, a disk and a disk
+   * shelf by their own names, a SnapMirror relationship by the
+   * `destination_location` it copies to, and an EMS event by its
+   * `message` (callhome.battery.low, ...). `message`, `component` and
+   * `description` keep names that read right for any series that has them.
+   */
+  aggr: "Aggregate",
+  svm: "SVM",
+  volume: "Volume",
+  lun: "LUN",
+  disk: "Disk",
+  shelf: "Shelf",
+  destination_location: "SnapMirror Destination",
+  message: "Message",
+  /*
+   * Dell PowerMax, as the probe's Unisphere reads label them: a storage
+   * resource pool by `srp`, a storage group, an SRDF group, a director or
+   * a port by `component`, and an open alert by its `description`.
+   */
+  srp: "Storage Resource Pool",
+  storage_group: "Storage Group",
+  srdf_group: "SRDF Group",
+  component: "Component",
+  description: "Description",
+  /*
+   * HPE 3PAR, Primera and Alletra 9000 (WSAPI) and HPE Alletra 6000 / Nimble
+   * (Nimble OS REST API): a CPG by `cpg`, a Remote Copy group by `rcg`, a
+   * Nimble replication partner by `partner`, and pools/volumes/hosts/hardware
+   * by the labels above.
+   */
+  cpg: "CPG",
+  rcg: "Remote Copy Group",
+  partner: "Replication Partner",
 
   // --- IoT ---
   "iot.fleet.name": "Fleet",
   "device.id": "Device",
   "device.name": "Device",
+
+  /*
+   * --- Managed devices ---
+   *
+   * The check-ins each read of a device management connection writes
+   * (ManagedDeviceCheckIn, #9835): a device by its name in the service, which
+   * Esper Device Stopped Checking In groups by, one alert per device; its
+   * alias and its group, for a monitor of someone's own.
+   */
+  "oneuptime.managed_device.name": "Device",
+  "oneuptime.managed_device.alias": "Device Alias",
+  "oneuptime.managed_device.group": "Device Group",
+  /*
+   * A device management connection itself, by its name on Managed Devices:
+   * what Connection Stopped Reading groups by, one alert per connection
+   * (DeviceManagementConnectionReading, #10006).
+   */
+  "oneuptime.managed_device.connection.name": "Connection",
+
+  /*
+   * --- Mobile apps ---
+   *
+   * The install OpenTelemetry Android names on its resource (#9711): what a
+   * mobile app's Device Stopped Reporting groups by, one per phone or
+   * kiosk the app is installed on. Beside it, what the install's spans
+   * last said about its device (#9925): its name ("device.name", from
+   * host.name, registered above) and its model.
+   */
+  "app.installation.id": "Install",
+  "device.model.name": "Model",
 
   /*
    * --- Network events ---
@@ -285,6 +407,12 @@ const FriendlyLabelNames: Record<string, string> = {
   "oneuptime.data.pipeline.name": "Pipeline",
   "oneuptime.data.pipeline.namespace": "Pipeline Namespace",
   "oneuptime.data.pipeline.id": "Pipeline ID",
+  // Each Power BI dataset whose refresh failed (DataBiRefreshCheck) is its BI tool's.
+  "oneuptime.data.bi.dataset.name": "Dataset",
+  "oneuptime.data.bi.workspace.name": "Workspace",
+  "oneuptime.data.bi.connection.name": "BI Tool",
+  "oneuptime.data.bi.dataset.id": "Dataset ID",
+  "oneuptime.data.bi.connection.id": "BI Tool ID",
 
   // --- Services / RUM / telemetry ---
   "service.name": "Service",
@@ -304,9 +432,25 @@ const FriendlyLabelNames: Record<string, string> = {
   "http.route": "Route",
   "browser.name": "Browser",
   "os.name": "OS",
+  /*
+   * An Android device's API level, which the OneUptime Android agent sends
+   * and the Android host templates group by: the device's Android version in
+   * the alert, and the sign that its first commands are adb's (#9802).
+   */
+  "android.os.api_level": "Android API Level",
   region: "Region",
   "cloud.region": "Region",
+  "cloud.account.id": "Cloud Account",
   "cloud.availability_zone": "Zone",
+  "azuremonitor.resource_id": "Azure Resource",
+  "Dimensions.InstanceId": "EC2 Instance",
+  "Dimensions.DBInstanceIdentifier": "RDS Instance",
+  "Dimensions.FunctionName": "Lambda Function",
+  "Dimensions.LoadBalancer": "Load Balancer",
+  "Dimensions.LoadBalancerName": "Load Balancer",
+  project_id: "GCP Project",
+  instance_id: "GCP Instance",
+  database_id: "Cloud SQL Instance",
 };
 
 /*
@@ -346,9 +490,43 @@ const LabelPriority: Record<string, number> = {
   component_name: 25,
   local_pod: 25,
   summary: 25,
+  appliance_id: 25,
+  drive: 25,
+  quota: 25,
+  protocol: 25,
+  /*
+   * ONTAP: a LUN, then the volume it is in, then the storage VM that
+   * scopes them both; an aggregate, a disk, a shelf, a SnapMirror
+   * destination or an EMS event is the thing itself.
+   */
+  lun: 25,
+  volume: 27,
+  svm: 35,
+  aggr: 25,
+  disk: 25,
+  shelf: 25,
+  destination_location: 25,
+  message: 25,
+  // PowerMax & HPE: the pool/CPG, the group/partner, the component, or the open alert.
+  srp: 25,
+  storage_group: 25,
+  srdf_group: 25,
+  cpg: 25,
+  rcg: 25,
+  pool: 25,
+  partner: 25,
+  component: 25,
+  description: 25,
   host: 30,
   "device.id": 25,
   "device.name": 25,
+  // A managed device first, then the name people gave it, then its group.
+  "oneuptime.managed_device.name": 25,
+  "oneuptime.managed_device.alias": 26,
+  "oneuptime.managed_device.group": 40,
+  // A connection that stopped reading: the connection is what broke.
+  "oneuptime.managed_device.connection.name": 25,
+  "app.installation.id": 25,
   /*
    * Network events: what the event happened to (the interface, the
    * tunnel, the neighbour) first, then the device that reported it.
@@ -365,6 +543,30 @@ const LabelPriority: Record<string, number> = {
   "networkDevice.name": 40,
   "proxmox.vm.name": 25,
   vmid: 25,
+  /*
+   * XCP-ng: the object that breached by its name (a VM, a virtual disk, a
+   * storage repository), then the host - a host's own name, or the host a
+   * VM runs on - then the object's UUID, then the pool and the Xen
+   * Orchestra that merely scope it.
+   */
+  vm_name: 25,
+  vdi_name: 25,
+  sr_name: 26,
+  sr: 27,
+  host_name: 30,
+  "xcp_ng.id": 31,
+  "xcp_ng.object.name": 25,
+  "xcp_ng.backup.job.name": 25,
+  "xcp_ng.backup.failed_vms": 26,
+  "xcp_ng.message.name": 27,
+  "xcp_ng.alarm.variable": 28,
+  "xcp_ng.object.uuid": 32,
+  "xcp_ng.backup.job.id": 33,
+  "xcp_ng.object.type": 55,
+  "xcp_ng.scope": 55,
+  "xcp_ng.pool.name": 75,
+  "xen_orchestra.name": 80,
+  "xcp_ng.pool.id": 95,
   /*
    * OpenStack: the part that breached, by the name people know it by, then the
    * region that scopes it. `uuid`, `network_id` and `tenant_id` keep the default
@@ -462,9 +664,14 @@ const LabelPriority: Record<string, number> = {
   "oneuptime.data.store.name": 40,
   "oneuptime.data.pipeline.name": 25,
   "oneuptime.data.pipeline.namespace": 35,
+  "oneuptime.data.bi.dataset.name": 25,
+  "oneuptime.data.bi.workspace.name": 35,
+  "oneuptime.data.bi.connection.name": 40,
   "oneuptime.data.table.id": 95,
   "oneuptime.data.store.id": 95,
   "oneuptime.data.pipeline.id": 95,
+  "oneuptime.data.bi.dataset.id": 95,
+  "oneuptime.data.bi.connection.id": 95,
   "k8s.namespace.name": 50,
   "service.namespace": 50,
   "k8s.node.name": 60,
@@ -483,8 +690,21 @@ const LabelPriority: Record<string, number> = {
   "storage.array.name": 80,
   "storage.system": 85,
   "iot.fleet.name": 80,
+  "Dimensions.InstanceId": 25,
+  "Dimensions.DBInstanceIdentifier": 25,
+  "Dimensions.FunctionName": 25,
+  "Dimensions.LoadBalancer": 25,
+  "Dimensions.LoadBalancerName": 25,
+  "azuremonitor.resource_id": 25,
+  instance_id: 25,
+  database_id: 25,
+  "cloud.region": 75,
+  "cloud.account.id": 85,
+  project_id: 85,
   "k8s.pod.uid": 95,
   "container.id": 95,
+  // After the device's name: a version, never what names the device.
+  "android.os.api_level": 90,
 };
 
 const DefaultLabelPriority: number = 70;
@@ -520,6 +740,21 @@ export interface DisplaySeriesLabel {
   name: string;
   // The label's value, already coerced to a display string.
   value: string;
+}
+
+export interface SeriesDisplayOptions {
+  /*
+   * What else is known about the series, shown before its identity and
+   * never part of it (PerSeriesCriteriaMatch.context): a device's name
+   * and model beside the install it is grouped by (#9925). A device that
+   * sends no name has none here, and reads by its identity as before.
+   */
+  context?: JSONObject | undefined;
+}
+
+export interface InlineSummaryOptions extends SeriesDisplayOptions {
+  maxLabels?: number | undefined;
+  maxValueLength?: number | undefined;
 }
 
 export default class SeriesLabelDisplay {
@@ -648,6 +883,85 @@ export default class SeriesLabelDisplay {
    */
   public static getDisplayLabels(
     seriesLabels: JSONObject | undefined,
+    options?: SeriesDisplayOptions | undefined,
+  ): Array<DisplaySeriesLabel> {
+    const identity: Array<DisplaySeriesLabel> =
+      SeriesLabelDisplay.collectLabels(seriesLabels);
+    const context: Array<DisplaySeriesLabel> = SeriesLabelDisplay.collectLabels(
+      options?.context,
+    );
+
+    if (context.length === 0) {
+      return identity;
+    }
+
+    /*
+     * One list, the most identifying first, a context label before an
+     * identity label of the same rank: what a person recognises the series
+     * by ("Device: Store 0412, lane 3") comes before the id it is stored
+     * under ("Install: 1b4e..."), and what only describes it ("Model:
+     * Pixel Tablet") after both. An identity label that would read under
+     * a context label's name with another value - a device grouped by its
+     * id, beside the device's name - reads as the id it is, so two
+     * "Device:" never sit side by side.
+     */
+    const contextNames: Set<string> = new Set<string>(
+      context.map((label: DisplaySeriesLabel): string => {
+        return label.name;
+      }),
+    );
+    const contextValues: Set<string> = new Set<string>(
+      context.map((label: DisplaySeriesLabel): string => {
+        return `${label.name}\u0000${label.value}`;
+      }),
+    );
+
+    const ranked: Array<{ label: DisplaySeriesLabel; isContext: boolean }> = [
+      ...context.map((label: DisplaySeriesLabel) => {
+        return { label: label, isContext: true };
+      }),
+      ...identity
+        .filter((label: DisplaySeriesLabel): boolean => {
+          return !contextValues.has(`${label.name}\u0000${label.value}`);
+        })
+        .map((label: DisplaySeriesLabel) => {
+          return {
+            label: contextNames.has(label.name)
+              ? { ...label, name: `${label.name} ID` }
+              : label,
+            isContext: false,
+          };
+        }),
+    ];
+
+    // A stable sort: each list keeps its own order within a rank.
+    ranked.sort(
+      (
+        a: { label: DisplaySeriesLabel; isContext: boolean },
+        b: { label: DisplaySeriesLabel; isContext: boolean },
+      ): number => {
+        const priorityDifference: number =
+          SeriesLabelDisplay.getLabelPriority(a.label.key) -
+          SeriesLabelDisplay.getLabelPriority(b.label.key);
+
+        if (priorityDifference !== 0) {
+          return priorityDifference;
+        }
+
+        return Number(b.isContext) - Number(a.isContext);
+      },
+    );
+
+    return ranked.map(
+      (entry: { label: DisplaySeriesLabel; isContext: boolean }) => {
+        return entry.label;
+      },
+    );
+  }
+
+  // One label map's display labels, most identifying first, deduplicated.
+  private static collectLabels(
+    seriesLabels: JSONObject | undefined,
   ): Array<DisplaySeriesLabel> {
     if (!seriesLabels) {
       return [];
@@ -704,19 +1018,25 @@ export default class SeriesLabelDisplay {
    */
   public static buildInlineSummary(
     seriesLabels: JSONObject | undefined,
-    options?:
-      | {
-          maxLabels?: number | undefined;
-          maxValueLength?: number | undefined;
-        }
-      | undefined,
+    options?: InlineSummaryOptions | undefined,
+  ): string {
+    return SeriesLabelDisplay.formatInlineLabels(
+      SeriesLabelDisplay.getDisplayLabels(seriesLabels, options),
+      options,
+    );
+  }
+
+  /*
+   * Display labels as one line, in the order given: the inline summary's
+   * rendering, for a caller that has already picked which labels to say.
+   */
+  public static formatInlineLabels(
+    labels: Array<DisplaySeriesLabel>,
+    options?: InlineSummaryOptions | undefined,
   ): string {
     const maxLabels: number = options?.maxLabels ?? MaxLabelsInTitle;
     const maxValueLength: number =
       options?.maxValueLength ?? MaxLabelValueLengthInTitle;
-
-    const labels: Array<DisplaySeriesLabel> =
-      SeriesLabelDisplay.getDisplayLabels(seriesLabels);
 
     if (labels.length === 0) {
       return "";
@@ -758,15 +1078,28 @@ export default class SeriesLabelDisplay {
    */
   public static buildTitleSuffix(
     seriesLabels: JSONObject | undefined,
-    options?:
-      | {
-          maxLabels?: number | undefined;
-          maxValueLength?: number | undefined;
-        }
-      | undefined,
+    options?: InlineSummaryOptions | undefined,
   ): string {
-    const summary: string = SeriesLabelDisplay.buildInlineSummary(
-      seriesLabels,
+    return SeriesLabelDisplay.formatTitleSuffix(
+      SeriesLabelDisplay.getDisplayLabels(seriesLabels, options),
+      options,
+    );
+  }
+
+  /*
+   * The title suffix of display labels already picked, in the order given:
+   * buildTitleSuffix's, for a caller that has chosen which labels to say
+   * (SeriesContextEnricher.enrichTitle, the labels a title does not name
+   * yet), or "" when there is nothing to say. A title is plain text: where
+   * it is placed into Markdown - a feed item, a chat message - it is placed
+   * as text, escaped there.
+   */
+  public static formatTitleSuffix(
+    labels: Array<DisplaySeriesLabel>,
+    options?: InlineSummaryOptions | undefined,
+  ): string {
+    const summary: string = SeriesLabelDisplay.formatInlineLabels(
+      labels,
       options,
     );
 
@@ -789,10 +1122,12 @@ export default class SeriesLabelDisplay {
    */
   public static buildMarkdownBlock(
     seriesLabels: JSONObject | undefined,
-    options?: { heading?: string | undefined } | undefined,
+    options?:
+      | ({ heading?: string | undefined } & SeriesDisplayOptions)
+      | undefined,
   ): string {
     const labels: Array<DisplaySeriesLabel> =
-      SeriesLabelDisplay.getDisplayLabels(seriesLabels);
+      SeriesLabelDisplay.getDisplayLabels(seriesLabels, options);
 
     if (labels.length === 0) {
       return "";

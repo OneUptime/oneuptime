@@ -58,8 +58,9 @@ describe("the cluster list", () => {
 
     expect(entry).toContain('title: "Platform"');
     expect(entry).toContain("type: FieldType.Element");
+    // A cluster whose provider is not known: the quiet dash (#7603).
     expect(entry).toContain(
-      'getKubernetesClusterProviderLabel(item.provider) || "—"',
+      "getKubernetesClusterProviderLabel(item.provider) || ( <TableEmptyValue /> )",
     );
   });
 
@@ -132,8 +133,8 @@ describe("the words they show", () => {
       return file.endsWith(".json");
     });
 
-  test("are read from all 17 Dashboard locales", () => {
-    expect(locales).toHaveLength(17);
+  test("are read from all 18 Dashboard locales", () => {
+    expect(locales).toHaveLength(18);
   });
 
   test.each(["Platform", "Not reported"])(

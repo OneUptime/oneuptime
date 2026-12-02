@@ -28,6 +28,7 @@ import {
 } from "./DocsContentSupport";
 import {
   drawnActionLabel,
+  drawnLabelOnPage,
   isActionLabel,
   isDashboardLabel,
 } from "./DocsDashboardLabels";
@@ -136,6 +137,12 @@ const NUMBER: RegExp = /\d+(?:\.\d+)?/g;
 // \s takes the no-break spaces French and others group digits with.
 const DIGIT_GROUP: RegExp = /(\d)[\s.,'٬](\d{3})(?!\d)/g;
 const DECIMAL_MARK: RegExp = /(\d)[,٫](\d)/g;
+/*
+ * A name a digit is part of, which states no number: Korean names
+ * two-factor authentication "2단계 인증" (two-step authentication), as its
+ * Dashboard does (#8774).
+ */
+const NAME_WITH_A_DIGIT: RegExp = /2단계 인증/g;
 const RIGHT_ARROW: string = "→";
 const INLINE_CODE_SPAN: RegExp = /`[^`\n]*`/g;
 const LINK_TARGET: RegExp = /\]\([^)\s]*\)/g;
@@ -219,8 +226,16 @@ function englishBoldDrawings(
   page: string,
 ): Array<[string, string]> {
   return [
+    /*
+     * A label whose screen looks up a key of its own - the Notification
+     * Logs' Call tab, a phone call and never the shared "Call" (#11418) -
+     * is drawn by that key (LABELS_DRAWN_BY_OWN_KEY).
+     */
     ...dashboardLabels(page).map((label: string): [string, string] => {
-      return [`**${label}**`, `**${drawnActionLabel(language, label)}**`];
+      return [
+        `**${label}**`,
+        `**${drawnLabelOnPage(language, page, label, drawnActionLabel)}**`,
+      ];
     }),
     ...dashboardPaths(page).map((segments: Array<string>): [string, string] => {
       return [drawnPath("en", segments), drawnPath(language, segments)];
@@ -270,10 +285,14 @@ function withoutDigitGroups(text: string): string {
   return joined;
 }
 
-// The numbers a text states, code left out.
+// The numbers a text states, code and names left out.
 function numbersIn(text: string): Array<string> {
   return Array.from(
-    withoutDigitGroups(toLatinDigits(text.replace(INLINE_CODE_SPAN, " ")))
+    withoutDigitGroups(
+      toLatinDigits(
+        text.replace(INLINE_CODE_SPAN, " ").replace(NAME_WITH_A_DIGIT, " "),
+      ),
+    )
       .replace(DECIMAL_MARK, "$1.$2")
       .matchAll(NUMBER),
   )
@@ -390,6 +409,90 @@ function linksByLine(markdown: string): Array<string> {
   return scanMarkdown(markdown).links.map((link: DocsLink): string => {
     return `${link.line}: ${decodeURIComponent(link.target)}`;
   });
+}
+
+// The links one line of a page makes (its index from 0), decoded.
+function linksOnLine(markdown: string, index: number): Array<string> {
+  return scanMarkdown(markdown)
+    .links.filter((link: DocsLink): boolean => {
+      return link.line === index + 1;
+    })
+    .map((link: DocsLink): string => {
+      return decodeURIComponent(link.target);
+    });
+}
+
+/*
+ * The index of the last line of a block's body: a step's, under its "### "
+ * heading, or a :::details answer's, under its summary line. -1 when the
+ * page has no such block.
+ */
+function lastBodyLine(markdown: string, opening: string): number {
+  const lines: Array<string> = markdown.split("\n");
+  const start: number = lines.indexOf(opening);
+
+  if (start === -1) {
+    return -1;
+  }
+
+  let index: number = start + 1;
+
+  while (
+    index < lines.length &&
+    lines[index] !== ":::" &&
+    !(lines[index] as string).startsWith("### ")
+  ) {
+    index++;
+  }
+
+  index--;
+
+  while (index > start && (lines[index] as string).trim() === "") {
+    index--;
+  }
+
+  return index;
+}
+
+/*
+ * What Inviting People says Invite does on a self-hosted server that cannot
+ * send email yet (#6971), on the English page's lines: the last paragraph
+ * of the Send the invitation step - the person shows as Invited, a master
+ * admin sees the invitation link dialog and clicks Done, anyone else asks
+ * the server's admin to set up email - and of the answer for an invitation
+ * email that did not arrive: how a new link is had, and for how many days
+ * it works. AdministrationDocsFacts holds the English to the product; every
+ * translation says it on the same lines, with the Dashboard's words.
+ */
+const SMTP_FORM_LINK: string = "/docs/emails/smtp#open-the-form";
+const NO_EMAIL_STEP_LABELS: ReadonlyArray<string> = [
+  "Invited",
+  "Send them their invitation link",
+  "Done",
+];
+/*
+ * Where the answer sends a master admin for a new link (#7168): the Users
+ * list, a row's menu and its Get Invitation Link.
+ */
+const NO_EMAIL_ANSWER_LABELS: ReadonlyArray<string> = [
+  "Users",
+  "⋯",
+  "Get Invitation Link",
+];
+const NO_EMAIL_STEP_LINE: number = lastBodyLine(
+  englishPage(INVITING_PEOPLE),
+  "### Send the invitation",
+);
+const NO_EMAIL_ANSWER_LINE: number = lastBodyLine(
+  englishPage(INVITING_PEOPLE),
+  ":::details The invitation email did not arrive, or its link expired",
+);
+const NO_EMAIL_LINE_START: string =
+  "On a self-hosted server that cannot send email yet,";
+
+// A line of a page in a language, by its index from 0; empty past the end.
+function lineOf(language: string, page: string, index: number): string {
+  return readPage(language, page).split("\n")[index] || "";
 }
 
 /*
@@ -717,7 +820,253 @@ describe("the English pages", () => {
       expect(tabLabels(englishPage(entry.page))).toEqual([]);
     },
   );
+
+  it("Inviting People says what Invite does on a server that cannot send email in a paragraph of its own, at the end of the step and of the answer", () => {
+    const english: string = englishPage(INVITING_PEOPLE);
+    const lines: Array<string> = english.split("\n");
+
+    for (const index of [NO_EMAIL_STEP_LINE, NO_EMAIL_ANSWER_LINE]) {
+      expect(lines[index]?.startsWith(NO_EMAIL_LINE_START)).toBe(true);
+      // A paragraph of its own: a blank line before it, the block's end after.
+      expect(lines[index - 1]).toBe("");
+      expect(lines[index + 1]).toBe(":::");
+      expect(linksOnLine(english, index)).toEqual([SMTP_FORM_LINK]);
+    }
+
+    expect(boldSpans(lines[NO_EMAIL_STEP_LINE] as string)).toEqual([
+      ...NO_EMAIL_STEP_LABELS,
+    ]);
+    expect(boldSpans(lines[NO_EMAIL_ANSWER_LINE] as string)).toEqual([
+      ...NO_EMAIL_ANSWER_LABELS,
+    ]);
+    expect(
+      numbersIn(
+        (lines[NO_EMAIL_ANSWER_LINE] as string).replace(LINK_TARGET, "]"),
+      ),
+    ).toEqual(["7"]);
+    // The step comes before the answer.
+    expect(NO_EMAIL_STEP_LINE).toBeGreaterThan(0);
+    expect(NO_EMAIL_ANSWER_LINE).toBeGreaterThan(NO_EMAIL_STEP_LINE);
+  });
 });
+
+describe.each(LANGUAGES)(
+  "%s: Inviting People on a self-hosted server that cannot send email",
+  (language: string) => {
+    const translated: string = readPage(language, INVITING_PEOPLE);
+    const step: string = lineOf(language, INVITING_PEOPLE, NO_EMAIL_STEP_LINE);
+    const answer: string = lineOf(
+      language,
+      INVITING_PEOPLE,
+      NO_EMAIL_ANSWER_LINE,
+    );
+
+    it("says it in a paragraph of its own on each English one's line", () => {
+      const lines: Array<string> = translated.split("\n");
+
+      for (const index of [NO_EMAIL_STEP_LINE, NO_EMAIL_ANSWER_LINE]) {
+        expect(lines[index - 1]).toBe("");
+        expect(lines[index + 1]).toBe(":::");
+        expect((lines[index] || "").trim()).not.toBe("");
+      }
+    });
+
+    it("names, in the step, the Invited pill, the invitation link dialog and its Done button as this language's Dashboard draws them", () => {
+      expect(boldSpans(step)).toEqual(
+        NO_EMAIL_STEP_LABELS.map((label: string): string => {
+          return drawnActionLabel(language, label);
+        }),
+      );
+    });
+
+    it("links the step and the answer to the SMTP page's Open the form step, by this language's anchor", () => {
+      const expected: string | null = expectedLink(
+        language,
+        INVITING_PEOPLE,
+        SMTP_FORM_LINK,
+      );
+
+      for (const index of [NO_EMAIL_STEP_LINE, NO_EMAIL_ANSWER_LINE]) {
+        const links: Array<string> = linksOnLine(translated, index);
+
+        if (expected !== null) {
+          expect(links).toEqual([expected]);
+          continue;
+        }
+
+        // A stale SMTP page: the page is kept, with or without one of its anchors.
+        expect(
+          links.map((link: string): string => {
+            return link.split("#")[0] as string;
+          }),
+        ).toEqual([SMTP_FORM_LINK.split("#")[0]]);
+      }
+    });
+
+    it("says in the answer for how many days the new link works", () => {
+      expect(numbersIn(answer.replace(LINK_TARGET, "]"))).toEqual(["7"]);
+      expect(numbersIn(step.replace(LINK_TARGET, "]"))).toEqual([]);
+    });
+
+    it("names, in the answer, the Users list, a row's menu and Get Invitation Link as this language's Dashboard draws them", () => {
+      expect(boldSpans(answer)).toEqual(
+        NO_EMAIL_ANSWER_LABELS.map((label: string): string => {
+          return drawnActionLabel(language, label);
+        }),
+      );
+    });
+  },
+);
+
+/*
+ * What Inviting People says of the invitation and of removing someone, on
+ * the English page's lines (#7471, #7169, #6599): Accept an invitation's
+ * sign-up page that names the project and joins it, and the link handed
+ * out where no email went; Remove someone from the project's lock for a
+ * role that reaches only some teams, and the refusal it saves; and where
+ * to see whether an invitation email went out. AdministrationDocsFacts
+ * holds the English to the product; every translation says each on the
+ * English one's line, with the Dashboard's words for what it names.
+ */
+const INVITING_PEOPLE_LINES: ReadonlyArray<{
+  name: string;
+  line: number;
+  labels: ReadonlyArray<string>;
+}> = ((): ReadonlyArray<{
+  name: string;
+  line: number;
+  labels: ReadonlyArray<string>;
+}> => {
+  const lines: Array<string> = englishPage(INVITING_PEOPLE).split("\n");
+  const at: (start: string) => number = (start: string): number => {
+    return lines.findIndex((line: string): boolean => {
+      return line.startsWith(start);
+    });
+  };
+
+  return [
+    {
+      name: "the sign-up page an invitation opens, which joins",
+      line: at("**Create Your Account** opens the sign-up page"),
+      // And the same page, offering SSO, for someone SSO will sign in (#9819).
+      labels: ["Create Your Account", "Sign In with SSO"],
+    },
+    {
+      name: "the link handed out where no email went",
+      line: at(
+        "On a self-hosted server that cannot send email yet, nobody is emailed",
+      ),
+      labels: [],
+    },
+    {
+      name: "who accepts in one of two places",
+      line: at("Someone who signs in, or signs up another way"),
+      labels: [],
+    },
+    {
+      name: "Remove from Project locked for a role that reaches only some teams",
+      line: at("If your role removes people only from some teams"),
+      labels: ["Remove from Project"],
+    },
+    {
+      name: "the answer to Remove from Project's refusal",
+      line: at(
+        "Your role removes people only from some of the project's teams",
+      ),
+      labels: ["Teams"],
+    },
+    {
+      name: "where to see whether an invitation email went out",
+      line: at("To see whether it went out"),
+      labels: ["Email", "Notification Logs"],
+    },
+  ];
+})();
+
+describe("Inviting People's lines about the invitation and removing someone", () => {
+  it.each(INVITING_PEOPLE_LINES)(
+    "has $name on a line of its own",
+    (entry: { name: string; line: number; labels: ReadonlyArray<string> }) => {
+      const lines: Array<string> = englishPage(INVITING_PEOPLE).split("\n");
+
+      expect(entry.line).toBeGreaterThan(0);
+      expect(lines[entry.line - 1]).toBe(
+        entry.name === "the answer to Remove from Project's refusal"
+          ? ':::details "You can remove this person from only some of their teams, so you can\'t remove them from the project"'
+          : "",
+      );
+      expect(boldSpans(lines[entry.line] as string)).toEqual([...entry.labels]);
+    },
+  );
+});
+
+describe.each(LANGUAGES)(
+  "%s: Inviting People's lines about the invitation and removing someone",
+  (language: string) => {
+    const english: Array<string> = englishPage(INVITING_PEOPLE).split("\n");
+    const translated: Array<string> = readPage(language, INVITING_PEOPLE).split(
+      "\n",
+    );
+
+    it.each(INVITING_PEOPLE_LINES)(
+      "says $name on the English one's line, in its own words, naming the Dashboard's labels as this language draws them",
+      (entry: {
+        name: string;
+        line: number;
+        labels: ReadonlyArray<string>;
+      }) => {
+        const line: string = translated[entry.line] || "";
+
+        expect(line.trim()).not.toBe("");
+        expect(line).not.toBe(english[entry.line]);
+        expect([...boldSpans(line)].sort()).toEqual(
+          entry.labels
+            .map((label: string): string => {
+              return drawnActionLabel(language, label);
+            })
+            .sort(),
+        );
+      },
+    );
+
+    it("links where to see whether an invitation email went out to the email log, by this language's anchor", () => {
+      const entry: { line: number } = INVITING_PEOPLE_LINES.find(
+        (candidate: { name: string }): boolean => {
+          return (
+            candidate.name ===
+            "where to see whether an invitation email went out"
+          );
+        },
+      ) as { line: number };
+      const expected: string | null = expectedLink(
+        language,
+        INVITING_PEOPLE,
+        "/docs/emails/email-providers#see-what-the-server-sent",
+      );
+      const links: Array<string> = linksOnLine(
+        readPage(language, INVITING_PEOPLE),
+        entry.line,
+      );
+
+      if (expected !== null) {
+        expect(links).toEqual([expected]);
+        return;
+      }
+
+      expect(
+        links.map((link: string): string => {
+          return link.split("#")[0] as string;
+        }),
+      ).toEqual(["/docs/emails/email-providers"]);
+    });
+
+    it("quotes Remove from Project's refusal as the server words it", () => {
+      expect(translated).toContain(
+        ':::details "You can remove this person from only some of their teams, so you can\'t remove them from the project"',
+      );
+    });
+  },
+);
 
 describe.each(LANGUAGES)("%s", (language: string) => {
   describe.each(ADMINISTRATION_PAGES)(
@@ -1047,8 +1396,9 @@ describe("the helpers, on these pages' shapes", () => {
     // A card's edit button is drawn from "Edit {{itemName}}".
     expect(dashboardLabels(PROJECT_SETTINGS)).toContain("Edit Project");
     expect(drawnActionLabel("de", "Edit Project")).not.toBe("Edit Project");
-    // The Enterprise Edition's settings button no locale words is kept.
-    expect(dashboardLabels(AUDIT_LOGS)).not.toContain(
+    // The Enterprise Edition's settings button, which every locale words (1f243552949), is drawn.
+    expect(dashboardLabels(AUDIT_LOGS)).toContain("Edit Audit Log Settings");
+    expect(drawnActionLabel("de", "Edit Audit Log Settings")).not.toBe(
       "Edit Audit Log Settings",
     );
   });
@@ -1060,6 +1410,9 @@ describe("the helpers, on these pages' shapes", () => {
       "15",
     ]);
     expect(numbersIn("۱٬۰۰۰ دلار و ۰٫۱۰")).toEqual(["0.10", "1000"]);
+    // Korean's two-factor authentication is a name, and Level 2 a number.
+    expect(numbersIn("관리자가 2단계 인증을 재설정")).toEqual([]);
+    expect(numbersIn("2단계: 앱 연결")).toEqual(["2"]);
   });
 
   it("find an untranslated line of prose, but not a line of names or code", () => {

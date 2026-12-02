@@ -108,6 +108,12 @@ export const OPENSTACK_CLOUD_CHECK_BOOKKEEPING_COLUMNS: Array<string> = [
   update: EDITORS,
 })
 @CrudApiEndpoint(new Route("/openstack-cloud-check"))
+/*
+ * A probe asks for its due checks of each kind every ten seconds (OpenStackCheckStore): those that
+ * name it are a range of these, oldest first, that stops at the claim's limit.
+ */
+@Index(["probeId", "nextApiCheckAt"])
+@Index(["probeId", "nextLifecycleCheckAt"])
 @Entity({
   name: "OpenStackCloudCheck",
 })
@@ -211,52 +217,6 @@ export default class OpenStackCloudCheck extends BaseModel {
     transformer: ObjectID.getDatabaseTransformer(),
   })
   public createdByUserId?: ObjectID = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: READERS,
-    update: [],
-  })
-  @TableColumn({
-    manyToOneRelationColumn: "deletedByUserId",
-    type: TableColumnType.Entity,
-    modelType: User,
-    title: "Deleted by User",
-    description:
-      "Relation to User who deleted this object (if this object was deleted by a User)",
-  })
-  @ManyToOne(
-    () => {
-      return User;
-    },
-    {
-      eager: false,
-      nullable: true,
-      onDelete: "SET NULL",
-      orphanedRowAction: "nullify",
-    },
-  )
-  @JoinColumn({ name: "deletedByUserId" })
-  public deletedByUser?: User = undefined;
-
-  @ColumnAccessControl({
-    create: [],
-    read: READERS,
-    update: [],
-  })
-  @TableColumn({
-    type: TableColumnType.ObjectID,
-    required: false,
-    title: "Deleted by User ID",
-    description:
-      "User ID who deleted this object (if this object was deleted by a User)",
-  })
-  @Column({
-    type: ColumnType.ObjectID,
-    nullable: true,
-    transformer: ObjectID.getDatabaseTransformer(),
-  })
-  public deletedByUserId?: ObjectID = undefined;
 
   @ColumnAccessControl({
     create: CREATORS,

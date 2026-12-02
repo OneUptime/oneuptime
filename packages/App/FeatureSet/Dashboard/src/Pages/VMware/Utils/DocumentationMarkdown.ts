@@ -10,7 +10,12 @@ import {
   shellQuote,
   systemdEnvQuote,
 } from "../../../Components/SetupGuide/SetupGuide";
-import { VMWARE_AGENT_VERSION } from "../../../Components/AgentVersion/AgentKind";
+import { VMWARE_AGENT_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
+import {
+  AgentContainerNames,
+  getAgentContainerNameRows,
+  getSeveralAgentsTopic,
+} from "../../../Components/SetupGuide/AgentContainerNames";
 import {
   INSTALL_SCRIPT_READ_FIRST_NOTE,
   getAgentFileDownloadCommand,
@@ -96,6 +101,29 @@ export const VMWARE_AGENT_INSTALL_DIR: string = "/opt/oneuptime-vmware-agent";
 export const VMWARE_AGENT_CONTAINER: string = "oneuptime-vmware-agent";
 export const VMWARE_AI_AGENT_CONTAINER: string = "oneuptime-vmware-ai-agent";
 
+/*
+ * Each container's name, from .env (#11434): a second vCenter's agent on the
+ * same machine needs names of its own. In install.sh's order: the collector,
+ * then COMPANION_CONTAINERS.
+ */
+export const VMWARE_AGENT_CONTAINER_NAMES: AgentContainerNames = {
+  names: [
+    {
+      variable: "VMWARE_AGENT_CONTAINER_NAME",
+      container: VMWARE_AGENT_CONTAINER,
+      role: "collector",
+    },
+    {
+      variable: "VMWARE_AI_AGENT_CONTAINER_NAME",
+      container: VMWARE_AI_AGENT_CONTAINER,
+      role: "AI agent",
+    },
+  ],
+  noun: "vCenter",
+  installDir: VMWARE_AGENT_INSTALL_DIR,
+  suffix: "vcenter2",
+};
+
 // The name the guide suggests when it is not installing for a known vCenter.
 export const VMWARE_EXAMPLE_VCENTER_NAME: string = "my-vcenter";
 
@@ -132,8 +160,12 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     # needed. This is the version Tests/Ops/validate-collector-configs.sh
     # validates the config against, and the one the config reports as the
     # agent's version (oneuptime.agent.version); bump the three together.
-    image: otel/opentelemetry-collector-contrib:0.161.0
-    container_name: oneuptime-vmware-agent
+    image: otel/opentelemetry-collector-contrib:0.165.0
+    # The container's name, from .env: a second vCenter's agent on this
+    # machine, in a directory of its own, has names of its own, which
+    # install.sh writes there and an upgrade keeps (README.md, "Monitoring
+    # several vCenters").
+    container_name: \${VMWARE_AGENT_CONTAINER_NAME:-oneuptime-vmware-agent}
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     # Uncomment (together with the syslog receivers and the logs pipeline
@@ -146,7 +178,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     #   - "5514:5514/udp"
     environment:
       - ONEUPTIME_URL=\${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=\${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=\${ONEUPTIME_INGESTION_KEY:-\${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       # The name this vCenter registers under in OneUptime (stamped on
       # every metric as the vmware.vcenter.name resource attribute). Keep
       # it stable — changing it registers a brand-new vCenter.
@@ -179,7 +211,8 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
   # ("OneUptime AI agent"). Remove this service if you do not use OneUptime AI.
   oneuptime-vmware-ai-agent:
     image: oneuptime/resource-ai-agent:release
-    container_name: oneuptime-vmware-ai-agent
+    # Named beside the collector, from .env (see above).
+    container_name: \${VMWARE_AI_AGENT_CONTAINER_NAME:-oneuptime-vmware-ai-agent}
     # It only talks HTTPS to vCenter and OneUptime: no root, no capabilities,
     # a read-only root filesystem, and its private per-command directories
     # on a tmpfs.
@@ -198,7 +231,7 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     #   - ./vcenter-ca.pem:/etc/oneuptime/vcenter-ca.pem:ro
     environment:
       - ONEUPTIME_URL=\${ONEUPTIME_URL}
-      - ONEUPTIME_TELEMETRY_INGESTION_KEY=\${ONEUPTIME_TELEMETRY_INGESTION_KEY}
+      - ONEUPTIME_INGESTION_KEY=\${ONEUPTIME_INGESTION_KEY:-\${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}
       - ONEUPTIME_AI_AGENT_RESOURCE_TYPE=vmware
       # Must match the collector's, so the agent serves the same vCenter.
       - VMWARE_VCENTER_NAME=\${VMWARE_VCENTER_NAME:-vmware-vcenter}
@@ -345,7 +378,7 @@ processors:
       # a newer one is out. Keep it in step with the collector image
       # docker-compose.yml pins.
       - key: oneuptime.agent.version
-        value: "0.161.0"
+        value: "0.165.1"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES
@@ -369,7 +402,7 @@ processors:
     # disk datapoints. Splitting would zero counts and flip VMs "off".
     send_batch_size: 8192
   memory_limiter:
-    check_interval: 5s
+    check_interval: 1s
     # The receiver materialises the whole inventory on every collection;
     # 512 MiB leaves ample headroom for vCenters with thousands of VMs.
     limit_mib: 512
@@ -378,8 +411,20 @@ processors:
 exporters:
   otlphttp:
     endpoint: "\${env:ONEUPTIME_URL}/otlp"
+    compression: gzip
+    timeout: 30s
     headers:
-      x-oneuptime-token: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+      x-oneuptime-token: "\${env:ONEUPTIME_INGESTION_KEY}"
+      x-oneuptime-ingestion-key: "\${env:ONEUPTIME_TELEMETRY_INGESTION_KEY}"
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      queue_size: 256
 
 service:
   pipelines:
@@ -462,7 +507,7 @@ WantedBy=multi-user.target
  */
 export function getVMwareNativeInstallCommand(oneuptimeUrl: string): string {
   return `cd "$(mktemp -d)"
-VERSION=${VMWARE_AGENT_VERSION}   # the collector release the agent pins
+VERSION=${VMWARE_AGENT_COLLECTOR_VERSION}   # the collector release the agent pins
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 curl -fL -o otelcol-contrib.tar.gz \\
   ${VMWARE_COLLECTOR_RELEASES_URL}/download/v\${VERSION}/otelcol-contrib_\${VERSION}_linux_\${ARCH}.tar.gz
@@ -497,7 +542,7 @@ export function getVMwareNativeEnvFile(data: {
   vcenterName: string;
 }): string {
   return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}
+ONEUPTIME_INGESTION_KEY=${data.apiKey}
 VMWARE_VCENTER_NAME=${systemdEnvQuote(data.vcenterName)}
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME="oneuptime@vsphere.local"
@@ -576,9 +621,7 @@ export function getVMwareInstallScriptCommand(data: {
     if (data.oneuptimeUrl !== SETUP_GUIDE_URL_PLACEHOLDER) {
       environment.push(`ONEUPTIME_URL=${shellQuote(data.oneuptimeUrl)}`);
     }
-    environment.push(
-      `ONEUPTIME_TELEMETRY_INGESTION_KEY=${shellQuote(data.apiKey)}`,
-    );
+    environment.push(`ONEUPTIME_INGESTION_KEY=${shellQuote(data.apiKey)}`);
   }
 
   return [
@@ -642,7 +685,7 @@ export function getVMwareEnvFile(data: {
   vcenterName: string;
 }): string {
   return `ONEUPTIME_URL=${data.oneuptimeUrl}
-ONEUPTIME_TELEMETRY_INGESTION_KEY=${data.apiKey}
+ONEUPTIME_INGESTION_KEY=${data.apiKey}
 VMWARE_VCENTER_NAME=${shellQuote(data.vcenterName)}
 VCENTER_ENDPOINT=https://vcsa.example.com
 VCENTER_USERNAME=oneuptime@vsphere.local
@@ -852,7 +895,7 @@ function getLinuxServiceStep(context: GuideContext): SetupGuideStep {
     title: "Install the agent",
     description:
       "Download the collector and its files, write the agent's settings and start it as a systemd service.",
-    markdown: `Run these on the Linux machine that will host the agent. They download \`otelcol-contrib\` ${VMWARE_AGENT_VERSION} — the release of the upstream OpenTelemetry Collector the agent pins — with the agent's \`otel-collector-config.yaml\` and its systemd unit from this OneUptime, and install them to \`${VMWARE_AGENT_INSTALL_DIR}\`:
+    markdown: `Run these on the Linux machine that will host the agent. They download \`otelcol-contrib\` ${VMWARE_AGENT_COLLECTOR_VERSION} — the release of the upstream OpenTelemetry Collector the agent pins — with the agent's \`otel-collector-config.yaml\` and its systemd unit from this OneUptime, and install them to \`${VMWARE_AGENT_INSTALL_DIR}\`:
 
 ${codeBlock("bash", getVMwareNativeInstallCommand(context.oneuptimeUrl))}
 
@@ -970,7 +1013,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
 | Variable | Required | Description |
 |----------|----------|-------------|
 | \`ONEUPTIME_URL\` | Yes | Your OneUptime instance URL (e.g. \`${context.oneuptimeUrl}\`) |
-| \`ONEUPTIME_TELEMETRY_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
+| \`ONEUPTIME_INGESTION_KEY\` | Yes | Telemetry ingestion key — the one picked in step 1 |
 | \`VMWARE_VCENTER_NAME\` | Yes | The name this vCenter registers under in OneUptime. Stamped on every metric as the \`vmware.vcenter.name\` resource attribute. Keep it stable — changing it registers a new vCenter (default: \`vmware-vcenter\`) |
 | \`VCENTER_ENDPOINT\` | Yes | Scheme + host of vCenter Server or a standalone ESXi host, **without** \`/sdk\`, e.g. \`https://vcsa.example.com\` |
 | \`VCENTER_USERNAME\` | Yes | vSphere user with the Read-Only role, e.g. \`oneuptime@vsphere.local\` (or \`DOMAIN\\user\` for an Active Directory identity source)${userQuoting} |
@@ -980,6 +1023,7 @@ function getEnvironmentVariablesTopic(context: GuideContext): SetupGuideTopic {
       linuxService
         ? ""
         : `
+${getAgentContainerNameRows(VMWARE_AGENT_CONTAINER_NAMES, context.method === "install-script")}
 
 The OneUptime AI agent's own settings are under **OneUptime AI agent**.`
     }`,
@@ -1232,6 +1276,18 @@ Then remove the \`oneuptime\` user's permission in vCenter if you no longer need
   };
 }
 
+function getSeveralVCentersTopic(context: GuideContext): SetupGuideTopic {
+  return getSeveralAgentsTopic(
+    VMWARE_AGENT_CONTAINER_NAMES,
+    context.method === "install-script",
+    {
+      title: "Monitoring several vCenters",
+      summary:
+        "One agent per vCenter, each in a folder of its own with container names of its own.",
+    },
+  );
+}
+
 function getAdvancedTopics(context: GuideContext): Array<SetupGuideTopic> {
   return [
     getEnvironmentVariablesTopic(context),
@@ -1241,6 +1297,10 @@ function getAdvancedTopics(context: GuideContext): Array<SetupGuideTopic> {
     getSyslogTopic(context),
     getLabelsTopic(context),
     getAiAgentTopic(context),
+    // Without Docker no container runs, so none is named.
+    ...(isLinuxService(context.method)
+      ? []
+      : [getSeveralVCentersTopic(context)]),
     isLinuxService(context.method)
       ? getLinuxServiceUpgradeTopic(context.oneuptimeUrl)
       : getUpgradeTopic(context),

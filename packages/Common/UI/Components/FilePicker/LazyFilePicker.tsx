@@ -6,12 +6,16 @@
 import type FilePicker from "./FilePicker";
 import type { ComponentProps } from "./FilePicker";
 import {
+  FILE_PICKER_FULL_NOTE,
+  FILE_PICKER_FILE_NAME_CLASS_NAME,
   FilePickerLayout,
   FilePickerPromptWords,
   getFilePickerLayout,
   getFilePickerPromptWords,
+  isPickerOfSeveralForOneFile,
 } from "./FilePickerLayout";
 import FieldError from "../Forms/Fields/FieldError";
+import IsolatedLine from "../IsolatedText/IsolatedLine";
 import LazyControlPlaceholder from "../Forms/Fields/LazyControlPlaceholder";
 import FileModel from "../../../Models/DatabaseModels/File";
 import {
@@ -90,7 +94,9 @@ export const FilePickerPlaceholder: FunctionComponent<
     translator,
     {
       placeholder: props.placeholder,
+      isPlaceholderTranslated: props.isPlaceholderTranslated,
       hint: props.hint,
+      maxFiles: layout.maxFiles,
       mimeTypes: props.mimeTypes,
       maxFileSizeInBytes: props.maxFileSizeInBytes,
       keepFilesInBrowser: props.keepFilesInBrowser,
@@ -120,10 +126,10 @@ export const FilePickerPlaceholder: FunctionComponent<
               className="flex w-full justify-center rounded-md border border-gray-200 bg-gray-50 px-4 py-3"
             >
               <div className="flex w-full flex-col items-center justify-center space-y-3 text-center">
-                <p className="text-sm text-gray-400">
-                  {translator.translateTemplate(
-                    "This field holds up to {{count}} files. Remove one to add another.",
-                    { count: layout.maxFiles || 0 },
+                <p className="text-sm text-gray-500">
+                  {translator.translatePlural(
+                    FILE_PICKER_FULL_NOTE,
+                    layout.maxFiles || 0,
                   )}
                 </p>
               </div>
@@ -145,7 +151,7 @@ export const FilePickerPlaceholder: FunctionComponent<
                   ) : (
                     <div className={`h-12 w-12 ${BOX_CLASS_NAME}`} />
                   )}
-                  <div className="flex flex-col items-center text-sm text-gray-400 space-y-1">
+                  <div className="flex flex-col items-center text-sm text-gray-500 space-y-1">
                     <span
                       className={`relative inline-flex items-center gap-1.5 font-medium ${
                         layout.isCompactPrompt ? "px-2 py-1" : "px-4 py-2"
@@ -168,7 +174,11 @@ export const FilePickerPlaceholder: FunctionComponent<
 
           {files.length > 0 && (
             <div className="space-y-2 w-full">
-              {props.isMultiFilePicker ? (
+              {props.isMultiFilePicker &&
+              !isPickerOfSeveralForOneFile({
+                isMultiFilePicker: props.isMultiFilePicker,
+                maxFiles: layout.maxFiles,
+              }) ? (
                 <div className={`h-5 w-24 ${BOX_CLASS_NAME}`} />
               ) : (
                 <></>
@@ -184,9 +194,11 @@ export const FilePickerPlaceholder: FunctionComponent<
                       <div className="flex min-w-0 flex-1 basis-48 items-start gap-3 text-left">
                         <div className={`h-9 w-9 shrink-0 ${BOX_CLASS_NAME}`} />
                         <div className="flex min-w-0 flex-col">
-                          <p className="break-words text-sm font-medium text-gray-900 [overflow-wrap:anywhere]">
-                            {file.name || " "}
-                          </p>
+                          <IsolatedLine
+                            as="p"
+                            text={file.name || " "}
+                            className={FILE_PICKER_FILE_NAME_CLASS_NAME}
+                          />
                           <p className="text-xs">{" "}</p>
                         </div>
                       </div>
@@ -219,7 +231,7 @@ export const FilePickerPlaceholder: FunctionComponent<
           {shownError && (
             <FieldError
               message={shownError}
-              className="text-sm text-red-400"
+              className="text-sm"
               announce="none"
             />
           )}

@@ -39,7 +39,7 @@ Os recursos de nuvem são um dos vários lugares em que sua nuvem aparece:
 | Máquinas virtuais com um OpenTelemetry Collector instalado | **Hosts** | As próprias métricas e logs do host. Veja [Coletor OpenTelemetry no host](/docs/telemetry/host-otel-collector) |
 | Filas e tópicos que suas aplicações usam | **Filas** | Spans, e as mesmas métricas de nuvem. Veja [Filas](/docs/telemetry/queues) |
 
-Um recurso pode aparecer em mais de um lugar. Uma máquina virtual com o coletor instalado é um **Host**, e as métricas de plataforma dela (créditos de CPU, disco e rede como o hipervisor os vê) a tornam também um **Recurso de nuvem**. Uma fila SQS é uma **Queue** e um **Recurso de nuvem**. Cada visão mostra o que a sua fonte sabe.
+Um recurso pode aparecer em mais de um lugar. Uma máquina virtual com o coletor instalado é um **Host**, e as métricas de plataforma dela (créditos de CPU, disco e rede como o hipervisor os vê) a tornam também um **Recurso de nuvem**. Uma fila SQS é uma **Fila** e um **Recurso de nuvem**. Cada visão mostra o que a sua fonte sabe.
 
 ## Antes de começar
 
@@ -459,6 +459,7 @@ Cada ponto de dados traz o ID de recurso do Azure do seu recurso (`azuremonitor.
 | `Microsoft.Storage/storageAccounts` | Storage Account | IaaS |
 | `Microsoft.RecoveryServices/vaults` | Recovery Services Vault | PaaS |
 | `Microsoft.Web/sites` | App Service or Function App | PaaS |
+| `Microsoft.Web/sites/slots` | Deployment Slot | PaaS |
 | `Microsoft.Web/serverfarms` | App Service Plan | PaaS |
 | `Microsoft.Web/staticSites` | Static Web App | PaaS |
 | `Microsoft.App/containerApps` | Container App | PaaS |
@@ -521,7 +522,7 @@ Cada recurso é mostrado com o ARN dele quando as métricas o nomeiam por comple
 | `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` (without `Rule`, `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
@@ -551,6 +552,8 @@ Cada recurso é mostrado com o ARN dele quando as métricas o nomeiam por comple
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
+| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
 | `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
@@ -627,11 +630,17 @@ Instalações auto-hospedadas podem mudar esses valores com variáveis de ambien
 
 ## Alertas sobre um recurso
 
+Um recurso de uma [conta conectada](/docs/telemetry/cloud-accounts) recebe, na aba **Recomendações**, os monitores que o OneUptime recomenda para o tipo dele, cada um criado em uma etapa. Para alertar sobre qualquer outra métrica que ele informe:
+
 :::steps
 1. Abra o recurso e a aba **Métricas** dele, que lista todas as métricas que o provedor informa sobre ele.
 2. Abra uma métrica para vê-la em gráfico no explorador de métricas, já filtrada para o recurso.
 3. Clique em **Criar monitor a partir desta visualização**: o monitor observa essa métrica para esse recurso.
 :::
+
+Um namespace do Service Bus informa suas métricas uma vez por fila e tópico, e um namespace do Event Hubs uma vez por event hub. Onde elas se somam, uma linha da aba **Métricas** do namespace mostra o total delas, com **total das séries** embaixo. Um monitor criado a partir dessa linha também lê o total, assim como um monitor criado pela API ou pelo Terraform sem uma agregação. As outras linhas mostram **média das séries**, ou seja, a fila ou o event hub médio: uma latência e, em um intervalo de mais de 3 horas, uma quantidade que o namespace retém, como as mensagens em espera.
+
+A conexão lê as requisições de um Container App uma vez por categoria de código de status, para distinguir as respostas 5xx, e a linha das requisições as soma do mesmo jeito: mostra o total delas, assim como um monitor criado a partir dessa linha.
 
 > [!IMPORTANT]
 > O monitoramento da nuvem publica cada número minutos depois do momento que ele mede: de 10 a 20 minutos para o CloudWatch consultado como acima, poucos minutos para o Azure Monitor e o Cloud Monitoring. Ele é armazenado no momento que mede. Dê a um monitor sobre essas métricas uma janela maior que esse atraso (30 minutos para o CloudWatch, 15 para os outros), ou ele não vê dados e nunca dispara.

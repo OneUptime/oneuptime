@@ -23,7 +23,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 
 ## 사전 요건
 
-- OneUptime에서 Project Owner, Project Admin 또는 Security Admin 역할. Security Member와 Security Viewer는 연결과 그 실행 기록을 볼 수 있지만 변경할 수는 없습니다.
+- OneUptime에서 프로젝트 소유자, 프로젝트 관리자 또는 보안 관리자 역할. 보안 구성원과 보안 뷰어는 연결과 그 실행 기록을 볼 수 있지만 변경할 수는 없습니다.
 - 도메인 전체 위임을 허용할 Google Workspace 최고 관리자, 그리고 서비스 계정이 대신 동작할, Reports 권한을 가진 관리자. 최고 관리자는 이 권한을 가지고 있습니다.
 - 서비스 계정을 만들고 Admin SDK API를 켤 수 있는 Google Cloud 프로젝트.
 - 드라이브 활동의 경우 Business Standard, Business Plus, Enterprise, Education처럼 드라이브 감사 로그가 있는 버전.
@@ -45,10 +45,11 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 1. [Google 관리 콘솔](https://admin.google.com)에서 최고 관리자로 **Security → Access and data control → API controls → Manage domain-wide delegation**을 열고 **Add new**를 선택합니다.
 2. 서비스 계정의 **Unique ID**를 **Client ID**로, `https://www.googleapis.com/auth/admin.reports.audit.readonly`를 **OAuth scope**로 입력합니다. **Authorize**를 선택합니다. Google이 적용하는 데 몇 분 걸릴 수 있습니다.
 3. 플레이북이 사용자를 정지, 정지 해제, 로그아웃할 수 있게 하려면( [봉쇄](/docs/telemetry/security-cases#봉쇄) 참고), 같은 클라이언트의 범위에 `https://www.googleapis.com/auth/admin.directory.user` 와 `https://www.googleapis.com/auth/admin.directory.user.security` 를 쉼표로 구분해 추가합니다. 그러면 연결이 대신 동작하는 관리자는 그 사용자들을 관리하는 관리자여야 합니다.
+4. 공격이 그룹에 추가한 계정이 그 그룹에서 빠졌는지 [보안 케이스](/docs/telemetry/security-cases#oneuptime이-단계를-확인하는-방법)가 확인할 수 있게 하려면, 같은 방법으로 `https://www.googleapis.com/auth/admin.directory.group.member.readonly` 를 추가합니다. 이 범위는 그룹의 구성원만 읽고 그 밖에는 아무것도 읽지 않으며, 그룹을 읽을 수 있는 관리자가 필요합니다. 이 범위가 없으면 케이스는 그런 변경을 하나씩 나열해 직접 확인하게 하고, 추가할 범위를 알려 주며, 변경할 수 있는 사람에게는 **보안 이벤트 → 연결**의 이 연결 양식으로 가는 링크도 함께 보여 줍니다. **연결 테스트**는 케이스에 필요해지기 전에 이 범위가 있는지를 **Read groups for security cases** 검사에서 알려 줍니다.
 
 ### OneUptime에서 연결 추가
 
-**제품 → 보안 이벤트 → 연결**(`/dashboard/{projectId}/security-events/connections`)를 열고 **연결 추가**를 클릭한 다음, **아이덴티티** 아래의 **Google Workspace**를 고르고 **다음**을 클릭합니다. **Administrator email**을 입력하고 **다음**을 클릭한 뒤, 키 파일의 내용을 **서비스 계정 JSON**에 붙여 넣습니다. **폴링** 단계에서 **드라이브 활동**을 켜면 드라이브도 읽습니다.
+**제품 → 보안 이벤트 → 연결**(`/dashboard/{projectId}/security-events/connections`)를 열고 **연결 추가**를 클릭한 다음, **아이덴티티** 아래의 **Google Workspace**를 고르고 **다음**을 클릭합니다. **관리자 이메일**을 입력하고 **다음**을 클릭한 뒤, 키 파일의 내용을 **서비스 계정 JSON**에 붙여 넣습니다. **폴링** 단계에서 **드라이브 활동**을 켜면 드라이브도 읽습니다.
 
 ### 저장하기 전에 테스트
 
@@ -57,7 +58,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 
 | 설정 | 입력할 값 |
 | --- | --- |
-| **Administrator email** | 서비스 계정이 대신 동작하는 관리자의 주소(예: `admin@example.com`). Reports 권한이 있어야 합니다. |
+| **관리자 이메일** | 서비스 계정이 대신 동작하는 관리자의 주소(예: `admin@example.com`). Reports 권한이 있어야 합니다. |
 | **드라이브 활동** | 선택 사항이며 기본값은 꺼짐. 켜면 폴링할 때마다 드라이브의 공유와 다운로드도 읽습니다. |
 | **서비스 계정 JSON** | `client_email`과 `private_key`가 들어 있는 키 파일 전체. 암호화되며, API가 반환하지 않고 다시는 표시되지 않습니다. 연결의 **자격 증명 업데이트**로 교체합니다. |
 
@@ -94,7 +95,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 
 1. **좁히기.** 다음 폴링은 같은 시작점에서 절반 길이의 구간을 읽으며, 구간을 끝까지 읽을 수 있게 될 때까지 계속 절반으로 줄이고, 가장 짧게는 1분까지 줄입니다. 실행의 경고에 그렇게 적힙니다: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.` 더 긴 구간에서 이미 가져온 활동은 중복으로 건너뜁니다.
 2. **다시 늘리기.** 구간을 끝까지 읽으면 커서가 그 끝으로 옮겨지고, 다음 구간은 다시 두 배가 되며, 최대 24시간까지 늘어납니다.
-3. **1분 넘어가기.** 1분 안에조차 한 번의 폴링으로 읽을 수 있는 것보다 많으면, 더 새로운 활동이 계속 도착하도록 폴링이 그 1분을 넘어갑니다. 실행은 **부분**으로 남고, **마지막 오류**에는 `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.`가 표시됩니다. 그 1분을 **Import this time range**로 가져오면 한 번의 실행으로 읽을 수 있는 만큼 되찾을 수 있습니다.
+3. **1분 넘어가기.** 1분 안에조차 한 번의 폴링으로 읽을 수 있는 것보다 많으면, 더 새로운 활동이 계속 도착하도록 폴링이 그 1분을 넘어갑니다. 실행은 **부분**으로 남고, **마지막 오류**에는 `More records were created in the one minute from {cursor} to {end} than one poll can read. Polling moved past this minute so newer records keep arriving; use Import this time range in Diagnostics on this minute to recover what one run can read.`가 표시됩니다. 그 1분을 **이 시간 범위 가져오기**로 가져오면 한 번의 실행으로 읽을 수 있는 만큼 되찾을 수 있습니다.
 
 **폴링 간격(분)** 값을 바꿔도 이 중 어느 것도 달라지지 않습니다. 이 설정은 폴링이 얼마나 자주 시작하는지를 정할 뿐, 구간이 어디서 시작하는지는 정하지 않습니다.
 
@@ -103,9 +104,9 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 연결에서 **진단**을 클릭하면 최근 실행을 보고 연결을 직접 다룰 수 있습니다. 연결을 변경할 수 있는 사람은 누구나 이를 시작할 수 있고, 연결을 볼 수 있는 사람은 누구나 기록을 읽을 수 있습니다.
 
 - **지금 실행**은 연결이 **활성화됨** 상태가 아닐 때에도 평소의 커서로 즉시 폴링을 시작합니다.
-- **Preview audit events**는 최대 7일의 시간 범위를 읽으며 아무것도 가져오지 않습니다.
-- **Import this time range**는 확인을 거친 뒤 최대 7일의 범위를 가져오며, 커서는 옮기지 않습니다. 이미 가져온 활동은 건너뜁니다. Google은 감사 로그를 6개월 동안 보관합니다.
-- 실행의 **Copy diagnostics**는 지원팀에 보낼 보고서를 복사합니다. 자격 증명은 절대 포함되지 않습니다.
+- **감사 이벤트 미리 보기**는 최대 7일의 시간 범위를 읽으며 아무것도 가져오지 않습니다.
+- **이 시간 범위 가져오기**는 확인을 거친 뒤 최대 7일의 범위를 가져오며, 커서는 옮기지 않습니다. 이미 가져온 활동은 건너뜁니다. Google은 감사 로그를 6개월 동안 보관합니다.
+- 실행의 **진단 복사**는 지원팀에 보낼 보고서를 복사합니다. 자격 증명은 절대 포함되지 않습니다.
 
 ## 연결 테스트
 
@@ -117,9 +118,10 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 | **Authenticate with Google** | Google이 서비스 계정이 관리자로 동작하도록 허용하는지. 즉 도메인 전체 위임이 설정되어 있는지. |
 | **Read the audit logs** | 지난 24시간의 로그인 로그와 관리 로그를 읽을 수 있는지. |
 | **Read Drive activity** | 옵션이 켜져 있을 때만: 드라이브 로그를 읽을 수 있는지. |
+| **Read groups for security cases** | Google이 서비스 계정이 `https://www.googleapis.com/auth/admin.directory.group.member.readonly` 로 관리자로서 그룹의 구성원을 읽도록 허용하는지. 보안 케이스는 이것으로 그룹 변경을 확인합니다. 이 범위가 없으면 추가할 범위를 알려 주는 경고가 됩니다. 폴링은 이 범위 없이도 동작하기 때문입니다. |
 | **Activities available to import** | 지난 24시간에 로그인 활동과 관리 활동이 몇 개 있는지. 각각 최대 1,000개까지 세므로 `1000+`는 그보다 많다는 뜻입니다. 하나도 없으면 경고입니다. |
 | **Background workers**, **Poll scheduler**, **Security event storage** | OneUptime 쪽: Worker 큐의 작업을 가져가는 프로세스가 있고, 폴링 작업이 매분 실행되고, 보안 이벤트 저장소가 응답하는지. |
-| **Scheduled polling** | 저장된 연결의 경우: 폴링이 켜져 있고, 워커를 기다리며 멈춘 실행이 없고, 폴링이 제때 실행되는지. |
+| **예약된 폴링** | 저장된 연결의 경우: 폴링이 켜져 있고, 워커를 기다리며 멈춘 실행이 없고, 폴링이 제때 실행되는지. |
 
 테스트의 모든 요청에는 20초 기한이 있습니다. 테스트는 아무것도 가져오지 않고 커서를 옮기지도 않으며, 실패한 각 검사는 무엇을 바꿔야 하는지 알려 줍니다.
 
@@ -129,7 +131,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 
 :::details 마지막 오류에 `token request failed`가 나옴
 - `unauthorized_client`: 서비스 계정에 해당 범위에 대한 도메인 전체 위임이 없습니다. **Manage domain-wide delegation**에서 그 **Unique ID**를 `https://www.googleapis.com/auth/admin.reports.audit.readonly`와 함께 추가하세요.
-- `Invalid email or User ID`와 함께 `invalid_grant`: **Administrator email**이 이 Google Workspace의 사용자가 아닙니다.
+- `Invalid email or User ID`와 함께 `invalid_grant`: **관리자 이메일**이 이 Google Workspace의 사용자가 아닙니다.
 - `Invalid JWT Signature`와 함께 `invalid_grant`: 키가 삭제되었거나 사용 중지되었습니다. 새 키를 만들어 **자격 증명 업데이트**로 저장하세요.
 :::
 
@@ -153,7 +155,7 @@ OneUptime은 1분마다, 폴링 간격이 지난 활성화된 연결을 각각 �
 ## 다음 단계
 
 :::cards
-- [보안 이벤트](/docs/telemetry/security-events): 가져온 내용을 검색하고, 상관 분석하고, 알림을 받습니다.
+- [보안 이벤트](/docs/telemetry/security-events): 가져온 내용을 검색하고, 상관 분석하고, 경고를 받습니다.
 - [Microsoft Entra ID](/docs/integrations/microsoft-entra-id): Microsoft의 로그인과 디렉터리 변경을 가져옵니다.
 - [Google SecOps](/docs/integrations/google-secops): Google SecOps의 탐지도 가져옵니다.
 - [통합 개요](/docs/integrations/index): 연결할 수 있는 다른 도구.

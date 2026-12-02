@@ -49,7 +49,7 @@ En **Excepciones que vigilar**, rellena **El mensaje contiene**, **Tipos de exce
 
 ### Acotarlas (opcional)
 
-Abre **Más campos** para filtrar por servicio de telemetría o entidad de infraestructura, o para contar también las excepciones resueltas y archivadas.
+Abre **Más campos** para filtrar por servicio de telemetría o entidad de infraestructura, para contar solo las excepciones no controladas o excluir algunos tipos, o para contar también las excepciones resueltas y archivadas.
 
 ### Decir cuándo alertar
 
@@ -72,8 +72,10 @@ Haz clic en **Crear monitor**. El monitor se abre en su página **Vista general*
 | **Tipos de excepción** | Excepciones de cualquiera de estos tipos, separados por comas, como `TypeError, NullReferenceException`. El nombre del tipo debe coincidir exactamente. | Vacío: todos los tipos |
 | **Entornos** | Excepciones de cualquiera de estos entornos, separados por comas; consulta [Entornos](#entornos). | Vacío: todos los entornos |
 | **Ventana de tiempo** (en **Cuándo alertar**) | Excepciones de los últimos 5 segundos hasta las últimas 24 horas. | **Últimos 5 minutos** |
-| **Filtrar por servicio de telemetría** (en **Más campos**) | Excepciones de cualquiera de los servicios elegidos. | Vacío: todos los servicios |
+| **Filtrar por servicio** (en **Más campos**) | Excepciones de cualquiera de los servicios elegidos. | Vacío: todos los servicios |
 | **Filtrar por entidad de infraestructura** (en **Más campos**) | Excepciones de cualquiera de los hosts, pods, contenedores y otras entidades elegidos. | Vacío: todas las entidades |
+| **Solo excepciones no controladas** (en **Más campos**) | Solo las excepciones que nada capturó, como un fallo: las que el explorador de excepciones marca como **No controlado**. Una excepción que no indica si se capturó cuenta como gestionada. | Desactivado |
+| **Excluir tipos de excepción** (en **Más campos**) | Todas las excepciones salvo las de estos tipos, separados por comas, como `ANR, Hang`. El nombre del tipo debe coincidir exactamente. Un tipo indicado aquí queda fuera aunque **Tipos de excepción** también lo indique. | Vacío: no se excluye ningún tipo |
 | **Incluir excepciones resueltas** (en **Más campos**) | Contar también las excepciones marcadas como resueltas. | Desactivado |
 | **Incluir excepciones archivadas** (en **Más campos**) | Contar también las excepciones archivadas. | Desactivado |
 
@@ -103,6 +105,17 @@ Al crear el monitor mediante la API, define `environments` en el `exceptionMonit
 }
 ```
 
+Mediante la API, **Solo excepciones no controladas** es `unhandledOnly` y **Excluir tipos de excepción** es `excludedExceptionTypes`, una lista de nombres de tipo. La recomendación **App Crashes** de una aplicación móvil define ambos, para contar sus fallos y no sus bloqueos:
+
+```json
+{
+  "exceptionMonitor": {
+    "unhandledOnly": true,
+    "excludedExceptionTypes": ["ANR", "Hang"]
+  }
+}
+```
+
 ## Cómo se evalúa
 
 - **Cada minuto.** Un monitor de excepciones no lo comprueban sondas, así que no tiene intervalo que configurar ni página **Sondas e intervalo**.
@@ -116,7 +129,7 @@ Cada cambio de estado, con su motivo, queda registrado en la **Cronología de es
 
 ## Criterios
 
-Los criterios de un monitor de excepciones tienen cuatro clases de **Tipo de filtro**: **Exception Count**, el número de excepciones que coincidieron en la ventana, y **New Exceptions**, **Regressed Exceptions** y **Exception Increase (in %)**, descritos más abajo. **Cuándo alertar** configura un criterio, cuya **Condición** es **Más de**, **Al menos**, **Menos de**, **Como mucho**, **Exactamente**, **Inusualmente alto**, **Inusualmente bajo** o **Inusualmente alto o bajo**. Para varios criterios, o uno con más de un filtro, haz clic en **Editar como criterios propios** en **Más campos** de **Qué pasa**: cada criterio tiene allí una **Condición de filtro** y un **Valor**.
+Los criterios de un monitor de excepciones tienen ocho clases de **Tipo de filtro**: **Número de excepciones**, el número de excepciones que coincidieron en la ventana, y **Excepciones nuevas**, **Excepciones con regresión**, **Aumento de excepciones (en %)**, **Sesiones con excepciones (en %)**, **Sesiones**, **Instalaciones con excepciones (en %)** e **Instalaciones**, descritos más abajo. **Cuándo alertar** configura un criterio, cuya **Condición** es **Más de**, **Al menos**, **Menos de**, **Como mucho**, **Exactamente**, **Inusualmente alto**, **Inusualmente bajo** o **Inusualmente alto o bajo**. Para varios criterios, o uno con más de un filtro, haz clic en **Editar como criterios propios** en **Más campos** de **Qué pasa**: cada criterio tiene allí una **Condición de filtro** y un **Valor**.
 
 | Condición de filtro | Coincide cuando el recuento de excepciones está… |
 | --- | --- |
@@ -126,11 +139,11 @@ Los criterios de un monitor de excepciones tienen cuatro clases de **Tipo de fil
 | **Menor o igual que** | en el valor o por debajo |
 | **Igual a** | exactamente en el valor |
 | **Distinto de** | en cualquier valor menos ese |
-| **Anomalously High** | por encima del rango esperado para esta hora de la semana |
-| **Anomalously Low** | por debajo de ese rango |
-| **Anomalous** | fuera de ese rango, en cualquier sentido |
+| **Anómalamente alto** | por encima del rango esperado para esta hora de la semana |
+| **Anómalamente bajo** | por debajo de ese rango |
+| **Anómalo** | fuera de ese rango, en cualquier sentido |
 
-Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. Solo **Exception Count** las tiene: consulte [Picos frente a lo normal](#picos-frente-a-lo-normal).
+Las condiciones de anomalía no llevan **Valor**. Elige una **Sensibilidad** (Baja, Media, la predeterminada, o Alta) y, en los criterios propios, una **Ventana de referencia** de 14 (la predeterminada), 28, 60 o 90 días. Solo **Número de excepciones** las tiene: consulte [Picos frente a lo normal](#picos-frente-a-lo-normal).
 
 Un monitor de excepciones creado en Crear monitor empieza con la regla de lo que elegiste en **¿Sobre qué debe avisarte este monitor?**:
 
@@ -146,8 +159,8 @@ Un monitor de excepciones creado mediante la API o Terraform sin criterios empie
 
 | Criterio | Filtro | Efecto |
 | --- | --- | --- |
-| Check if … has exceptions | **Exception Count** **Mayor que** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
-| Check if … has no exceptions | **Exception Count** **Igual a** `0` | Pone el monitor en línea |
+| Check if … has exceptions | **Número de excepciones** **Mayor que** `0` | Pone el monitor fuera de línea y declara un incidente que se resuelve solo |
+| Check if … has no exceptions | **Número de excepciones** **Igual a** `0` | Pone el monitor en línea |
 
 ## Excepciones nuevas, que vuelven y en aumento
 
@@ -155,11 +168,35 @@ Además de cuántas excepciones hubo, un monitor de excepciones puede alertar so
 
 | Tipo de filtro | Qué cuenta en la ventana |
 | --- | --- |
-| **New Exceptions** | Excepciones coincidentes vistas por primera vez que no están resueltas ni archivadas. |
-| **Regressed Exceptions** | Excepciones coincidentes que usted resolvió, que volvieron y siguen abiertas. |
-| **Exception Increase (in %)** | Cuánto supera el número de excepciones coincidentes a lo habitual: el día anterior a la ventana, por ventana de su duración, al menos una. Diez excepciones tras un día tranquilo dan 900 %. |
+| **Excepciones nuevas** | Excepciones coincidentes vistas por primera vez que no están resueltas ni archivadas. |
+| **Excepciones con regresión** | Excepciones coincidentes que usted resolvió, que volvieron y siguen abiertas. |
+| **Aumento de excepciones (en %)** | Cuánto supera el número de excepciones coincidentes a lo habitual: el día anterior a la ventana, por ventana de su duración, al menos una. Diez excepciones tras un día tranquilo dan 900 %. |
 
 Las excepciones nuevas y las que vuelven se filtran por servicio, tipo de excepción, entorno y mensaje, y también por entidad de infraestructura: una excepción cuenta cuando una de sus ocurrencias en la ventana vino de una de las entidades elegidas.
+
+## Una proporción de sesiones
+
+Una aplicación instalada en miles de teléfonos siempre tiene algunos fallos, así que lo que su equipo quiere saber es si la tasa de fallos sube. Para una aplicación cuyos spans llevan `session.id`, como una aplicación móvil, un monitor de excepciones puede alertar sobre la proporción de sesiones en las que ocurrió una excepción. Ambos se leen solo cuando un criterio los comprueba.
+
+| Tipo de filtro | Qué lee en la ventana |
+| --- | --- |
+| **Sesiones con excepciones (en %)** | La proporción de las sesiones de la ventana en las que ocurrió una excepción coincidente. Sin ninguna sesión en la ventana no hay proporción, y ningún criterio sobre ella coincide. |
+| **Sesiones** | Las sesiones de la ventana: los `session.id` distintos de los spans de los servicios del monitor. Combínalo con la proporción, para que una proporción calculada sobre unas pocas sesiones no alerte. |
+
+Con **Solo excepciones no controladas** activado y los tipos `ANR` y `Hang` excluidos, la proporción es la tasa de fallos de una aplicación móvil. La recomendación **App Crash Rate** de una aplicación móvil alerta cuando falla más del 1,09 % de las sesiones de una hora, la tasa que Android vitals considera mal comportamiento, siempre que la hora tenga al menos 250 sesiones. **App ANR Rate** cuenta solo `ANR` y `Hang`, por encima del 0,47 %. Para escribir tú mismo una regla así, elige **Una proporción de sesiones** en **Alertar sobre** de **Cuándo alertar**.
+
+## Una proporción de instalaciones
+
+A lo largo de un día, la tasa que Android vitals evalúa y que muestra Play Console es la proporción de las instalaciones de una aplicación que tuvieron un fallo: alguien cuya aplicación falla cinco veces es una sola instalación con fallos. Para una aplicación móvil cuya telemetría identifica su instalación, un monitor de excepciones puede alertar sobre esa proporción, junto a la proporción de sesiones o en su lugar.
+
+| Tipo de filtro | Qué lee en la ventana |
+| --- | --- |
+| **Instalaciones con excepciones (en %)** | La proporción de las instalaciones de la ventana en las que ocurrió una excepción coincidente. Sin ninguna instalación en la ventana no hay proporción, y ningún criterio sobre ella coincide. |
+| **Instalaciones** | Las instalaciones de la ventana: las instalaciones distintas que nombran los spans de los servicios del monitor. Combínalo con la proporción, para que una proporción calculada sobre unas pocas instalaciones no alerte. |
+
+Una instalación es lo que indica el recurso de la aplicación: el `app.installation.id` que definen OpenTelemetry Android 1.1 y posteriores o, si no, el `device.id` de una aplicación de iOS, su identificador de proveedor. Una instalación de Android termina cuando se desinstala la aplicación, así que una reinstalación es una instalación nueva. Una de iOS dura mientras alguna de las aplicaciones del proveedor siga en el dispositivo, así que reinstalar la única es una instalación nueva, y reinstalar una de dos no lo es. Una instalación es de la ventana cuando su aplicación envió un span en ella. Un fallo cuenta aunque su instalación no haya enviado ninguno, como ocurre con un fallo de iOS que MetricKit informa un día después, y la proporción nunca supera el 100 %.
+
+**Daily Crash Rate** alerta cuando falla más del 1,09 % de al menos 250 instalaciones en un día, y **Daily ANR Rate** cuando más del 0,47 % de ellas tiene un ANR o un bloqueo. Para escribir tú mismo una regla así, elige **Una proporción de instalaciones** en **Alertar sobre** de **Cuándo alertar**.
 
 ## Picos frente a lo normal
 
@@ -188,12 +225,12 @@ Quieres un incidente cada vez que la API lance una excepción en producción, y 
 | `TimeoutError` × 2 | ninguno | Activa | No: sin entorno |
 | `NullReferenceException` × 4 | `production` | Resuelta después de ocurrir | No: resuelta |
 
-El **Exception Count** es 3, así que **Más de** `0` coincide: el monitor pasa a fuera de línea y se declara un incidente. Cuando pasan cinco minutos sin ninguna excepción de producción activa, la regla deja de coincidir, el monitor vuelve a su estado predeterminado y el incidente se resuelve solo.
+El **Número de excepciones** es 3, así que **Más de** `0` coincide: el monitor pasa a fuera de línea y se declara un incidente. Cuando pasan cinco minutos sin ninguna excepción de producción activa, la regla deja de coincidir, el monitor vuelve a su estado predeterminado y el incidente se resuelve solo.
 
 ## Solución de problemas
 
 :::details Las excepciones aparecen en el explorador, pero el monitor cuenta 0
-Compara el valor de **Entornos** con el filtro `env:` del explorador: la coincidencia es exacta y distingue mayúsculas y minúsculas, y las excepciones sin entorno quedan fuera cuando el filtro está definido. Después comprueba si esas excepciones están resueltas o archivadas. Abre la página **Criterios** del monitor (en **Configuración**) y haz clic en **Editar criterios de monitoreo**: **Excepciones coincidentes** muestra con qué coinciden los filtros.
+Compara el valor de **Entornos** con el filtro `env:` del explorador: la coincidencia es exacta y distingue mayúsculas y minúsculas, y las excepciones sin entorno quedan fuera cuando el filtro está definido. Después comprueba si esas excepciones están resueltas o archivadas. Abre la página **Criterios** del monitor (en **Configuración**) y haz clic en **Editar criterios**: **Excepciones coincidentes** muestra con qué coinciden los filtros.
 :::
 
 :::details El incidente se resolvió cuando resolví la excepción

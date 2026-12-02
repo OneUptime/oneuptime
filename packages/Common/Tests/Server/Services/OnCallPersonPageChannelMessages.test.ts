@@ -48,7 +48,11 @@ import CallRequest from "../../../Types/Call/CallRequest";
 import Email from "../../../Types/Email";
 import EmailMessage from "../../../Types/Email/EmailMessage";
 import ObjectID from "../../../Types/ObjectID";
-import { OnCallPersonPageNotice } from "../../../Types/OnCallDutyPolicy/OnCallPersonPage";
+import {
+  getOnCallPersonPageLead,
+  OnCallPersonPageNotice,
+} from "../../../Types/OnCallDutyPolicy/OnCallPersonPage";
+import { getServerTranslator } from "../../../Server/Utils/ServerTranslation";
 import Phone from "../../../Types/Phone";
 import PushNotificationMessage from "../../../Types/PushNotification/PushNotificationMessage";
 import UserNotificationEventType from "../../../Types/UserNotification/UserNotificationEventType";
@@ -351,12 +355,20 @@ function markdown(blocks: Array<WorkspaceMessageBlock>): string {
     .join("\n");
 }
 
+// The record as each kind's call says it after who paged (#10762): severity, kind, number.
+const CALL_RECORD: Record<string, string> = {
+  incident: "Critical incident INC-42",
+  alert: "High alert ALR-12",
+};
+
 describe.each(KINDS)("a person's page about $name", (kind: Kind) => {
   test("the call says who paged whom about it, which one, then what they said - and asks for 1 or 2 as ever", async () => {
     const call: CallRequest = await kind.call(AS_TEAM);
     const said: Array<string> = sayMessages(call);
 
-    expect(said[1]).toBe(`Alice Kim paged Platform about an ${kind.noun}`);
+    expect(said[1]).toBe(
+      `Alice Kim paged Platform about an ${kind.noun}: ${CALL_RECORD[kind.noun]}.`,
+    );
     expect(said[2]).toContain(kind.title);
     expect(said[3]).toBe("Alice Kim says: Can you check the database?");
     expect(said.join(" ")).not.toContain("has been created");
@@ -367,15 +379,17 @@ describe.each(KINDS)("a person's page about $name", (kind: Kind) => {
       },
     ) as { introMessage?: string };
 
-    expect(gather.introMessage).toContain(
-      `To acknowledge this ${kind.noun}, press 1.`,
+    expect(gather.introMessage).toBe(
+      "Press 1 to acknowledge, or 2 to escalate.",
     );
   });
 
   test("a call for a page with no message says nothing more", async () => {
     const said: Array<string> = sayMessages(await kind.call(BY_NAME));
 
-    expect(said[1]).toBe(`Alice Kim paged you about an ${kind.noun}`);
+    expect(said[1]).toBe(
+      `Alice Kim paged you about an ${kind.noun}: ${CALL_RECORD[kind.noun]}.`,
+    );
     expect(
       said.some((text: string): boolean => {
         return text.includes("says:");
@@ -489,8 +503,12 @@ describe.each(KINDS)("a person's page about $name", (kind: Kind) => {
   });
 
   test("every other page reads exactly as before", async () => {
+    // A first page's call: new, how bad and which one (#10762).
     expect(sayMessages(await kind.call())[1]).toBe(
-      `A new ${kind.noun} has been created`,
+      {
+        incident: "A new Critical incident has been created: INC-42.",
+        alert: "A new High alert has been created: ALR-12.",
+      }[kind.noun],
     );
     expect((await kind.email()).subject).toBe(
       `ACTION REQUIRED: ${kind.label} ${kind.number} created - ${kind.title}`,
@@ -643,7 +661,7 @@ describe("reading whether a delivery is a person's page", () => {
     ).resolves.toEqual({ pagedByName: "Alice Kim", scheduleName: "Primary" });
   });
 
-  test("somebody with no name is named by their email address, else as somebody", async () => {
+  test("somebody with no name is named by their email address, else as somebody in each message's language", async () => {
     jest
       .spyOn(OnCallDutyPolicyExecutionLogService, "findOneById")
       .mockResolvedValueOnce(
@@ -654,14 +672,29 @@ describe("reading whether a delivery is a person's page", () => {
     expect(
       (await readable.readPersonPageNotice(executeOptions()))!.pagedByName,
     ).toBe("alice@example.com");
-    expect(
-      (await readable.readPersonPageNotice(executeOptions()))!.pagedByName,
-    ).toBe("Someone");
+
+    const nameless: OnCallPersonPageNotice =
+      (await readable.readPersonPageNotice(executeOptions()))!;
+
+    // No name of their own: each message says "Someone" in its language.
+    expect(nameless.pagedByName).toBe("");
+    expect(getOnCallPersonPageLead(nameless)).toBe("Someone paged you");
+    expect(getOnCallPersonPageLead(nameless, getServerTranslator("de"))).toBe(
+      "Jemand hat Sie alarmiert",
+    );
   });
 
   test.each([
     ["a workflow's direct page", { workflow: true }],
-    ["an on-call policy's run a person started", { policy: true }],
+    /*
+     * A policy a person started by hand names its policy
+     * (OnCallPolicyStartedByHandChannelMessages): read without one, it is
+     * worded as a page OneUptime starts - never as a page by name.
+     */
+    [
+      "an on-call policy's run a person started, read without its policy's name",
+      { policy: true },
+    ],
   ])(
     "%s is no person's page",
     async (_name: string, fields: { workflow?: boolean; policy?: boolean }) => {
@@ -816,7 +849,7 @@ describe("a delivery hands a person's page to every channel's message", () => {
     const callRequest: CallRequest = (await spies.call.mock.results[0]!
       .value) as CallRequest;
     expect(sayMessages(callRequest)[1]).toBe(
-      "Alice Kim paged Platform about an incident",
+      "Alice Kim paged Platform about an incident: Critical incident INC-42.",
     );
 
     const email: EmailMessage = (await spies.email.mock.results[0]!

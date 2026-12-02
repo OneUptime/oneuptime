@@ -1,6 +1,6 @@
 # Ceph 代理程式
 
-OneUptime Ceph 代理程式會監控 Ceph 叢集：它的健康狀態、監視器仲裁、OSD、儲存池和放置群組。它會在每個 mgr 常駐程式上抓取 Ceph mgr 的 `prometheus` 模組，為每個指標加上你的叢集名稱，並傳送到 OneUptime，叢集會在那裡連同其 OSD、儲存池和常駐程式一起顯示。[Ceph 監控](/docs/monitor/ceph-monitor) 會根據收到的資料發出警示。
+OneUptime Ceph 代理程式會監控 Ceph 叢集：它的健康狀態、監測器仲裁、OSD、儲存池和放置群組。它會在每個 mgr 常駐程式上抓取 Ceph mgr 的 `prometheus` 模組，為每個指標加上你的叢集名稱，並傳送到 OneUptime，叢集會在那裡連同其 OSD、儲存池和常駐程式一起顯示。[Ceph 監控](/docs/monitor/ceph-monitor) 會根據收到的資料發出警示。
 
 :::cards
 - [安裝代理程式](#安裝代理程式): 啟用 mgr 模組，再使用安裝指令碼或 Docker Compose。
@@ -16,7 +16,7 @@ OneUptime Ceph 代理程式會監控 Ceph 叢集：它的健康狀態、監視�
 ```mermaid title="從你的 Ceph 叢集到 OneUptime"
 flowchart TB
     mgrs["每個 mgr 常駐程式，<br/>連接埠 9283"]
-    daemons["監視器、mgr<br/>和 OSD 常駐程式"]
+    daemons["監測器、mgr<br/>和 OSD 常駐程式"]
     collector["Collector"] -->|"每 30 秒<br/>抓取一次"| mgrs
     collector -->|"OTLP"| oneuptime["OneUptime"]
     oneuptime -->|"調查事件<br/>或警示"| ai["Ceph AI 代理程式"]
@@ -77,9 +77,11 @@ curl -fsSLO https://oneuptime.com/install/ceph-agent/otel-collector-config.yaml
 
 ```bash title=".env"
 ONEUPTIME_URL=YOUR_ONEUPTIME_URL
-ONEUPTIME_TELEMETRY_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
+ONEUPTIME_INGESTION_KEY=YOUR_TELEMETRY_INGESTION_TOKEN
 CEPH_CLUSTER_NAME=my-ceph-cluster
 CEPH_MGR_ENDPOINTS=[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]
+CEPH_AGENT_CONTAINER_NAME=oneuptime-ceph-agent
+CEPH_AI_AGENT_CONTAINER_NAME=oneuptime-ceph-ai-agent
 ```
 
 列出每個 mgr 常駐程式，包括作用中的和待命的，以逗號分隔並放在方括號中：方括號會讓 Collector 將該值讀作抓取目標清單。啟動代理程式：
@@ -116,9 +118,11 @@ Everything is ready. Begin running and processing data.
 | 變數 | 必要 | 說明 |
 | --- | --- | --- |
 | `ONEUPTIME_URL` | 是 | 你的 OneUptime URL，例如 `https://oneuptime.com` 或你的自行託管執行個體。如果執行個體只支援 HTTP，請使用 `http://` 及其連接埠。 |
-| `ONEUPTIME_TELEMETRY_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
+| `ONEUPTIME_INGESTION_KEY` | 是 | 來自 **專案設定 → 遙測與 APM → 擷取金鑰** 的擷取金鑰。 |
 | `CEPH_CLUSTER_NAME` | 否 | 叢集在 OneUptime 中的名稱，會作為 `ceph.cluster.name` 資源屬性加到每個指標上。請保持不變：之後變更它會註冊另一個叢集。預設為 `ceph`。 |
 | `CEPH_MGR_ENDPOINTS` | 是 | 每個 mgr 常駐程式，寫成放在方括號中、以逗號分隔的 `host:port` 清單，例如 `[ceph-mon-1:9283,ceph-mon-2:9283,ceph-mon-3:9283]`。安裝指令碼會為你加上方括號。 |
+| `CEPH_AGENT_CONTAINER_NAME` | 否 | Collector 的容器名稱。預設為 `oneuptime-ceph-agent`。同一台機器上第二個叢集的代理程式需要自己的容器名稱：請參閱 [監控多個叢集](#監控多個叢集)。除非你自行設定，否則安裝指令碼會依新代理程式的資料夾為其容器命名，並在你再次執行指令碼時保留這些名稱。 |
+| `CEPH_AI_AGENT_CONTAINER_NAME` | 否 | AI 代理程式的容器名稱。預設為 `oneuptime-ceph-ai-agent`，第二個代理程式則預設使用與其 Collector 名稱並列的名稱，例如 `oneuptime-ceph-ai-agent-cluster2`。 |
 
 AI 代理程式自己的設定請見 [AI 代理程式](#ai-代理程式)。
 
@@ -137,7 +141,7 @@ AI 代理程式自己的設定請見 [AI 代理程式](#ai-代理程式)。
 | OSD | `ceph_osd_up`、`ceph_osd_in`、`ceph_osd_apply_latency_ms`、`ceph_osd_commit_latency_ms`、`ceph_osd_stat_bytes`、`ceph_osd_stat_bytes_used`、`ceph_osd_numpg`、`ceph_osd_metadata`，依 OSD 以 `ceph_daemon` 標籤區分（例如 `osd.3`） |
 | 儲存池 | `ceph_pool_stored`、`ceph_pool_max_avail`、`ceph_pool_objects`、`ceph_pool_rd`、`ceph_pool_wr`、`ceph_pool_rd_bytes`、`ceph_pool_wr_bytes`、`ceph_pool_metadata`。資料序列只帶有 `pool_id` 標籤；儲存池的名稱在 `ceph_pool_metadata` 上。 |
 | 放置群組 | `ceph_pg_total`、`ceph_pg_active`、`ceph_pg_clean`、`ceph_pg_degraded`、`ceph_pg_undersized`（皆依儲存池，以 `pool_id` 區分）、`ceph_num_objects_degraded`、`ceph_num_objects_misplaced` |
-| 常駐程式 | `ceph_mgr_metadata`、`ceph_mds_metadata` 和 `ceph_rgw_metadata`，加上上方的監視器和 OSD 中繼資料。每個都指出一個常駐程式，並在 `ceph_version` 標籤中帶有其版本：**守護程式** 頁面會列出它們。 |
+| 常駐程式 | `ceph_mgr_metadata`、`ceph_mds_metadata` 和 `ceph_rgw_metadata`，加上上方的監測器和 OSD 中繼資料。每個都指出一個常駐程式，並在 `ceph_version` 標籤中帶有其版本：**守護程式** 頁面會列出它們。 |
 
 ### 更多抓取目標
 
@@ -163,7 +167,7 @@ OSD 比率是 Ceph 的預設值。設定了其他值的叢集會在自己的門�
 
 ## 選用 — 傳送 Ceph 叢集日誌
 
-代理程式可以追蹤 `/var/log/ceph/ceph.log` 並將其傳送到 OneUptime，進而填入叢集的 **叢集日誌** 頁面。它預設為關閉，因為這時代理程式必須在擁有叢集日誌的主機上執行：預設是監視器主機。
+代理程式可以追蹤 `/var/log/ceph/ceph.log` 並將其傳送到 OneUptime，進而填入叢集的 **叢集日誌** 頁面。它預設為關閉，因為這時代理程式必須在擁有叢集日誌的主機上執行：預設是監測器主機。
 
 :::steps
 ### 開啟接收器
@@ -206,6 +210,18 @@ processors:
 
 Collector 只在啟動時讀取其設定：請執行 `docker compose restart oneuptime-ceph-agent`。之後叢集會顯示標籤 `team:storage` 和 `env:production`。標籤比對不區分大小寫，因此現有的 `Production` 標籤會被重複使用而不是重複建立，而且代理程式絕不會移除別人在 OneUptime 中新增的標籤。
 
+## 監控多個叢集
+
+一個代理程式讀取一個叢集。要從同一台機器監控多個叢集，請把每個代理程式安裝到各自的資料夾中，並使用各自的 `.env` 和各自的容器名稱，因為兩個容器不能同名：
+
+```bash
+INSTALL_DIR=/opt/oneuptime-ceph-agent-cluster2 bash install.sh
+```
+
+指令碼會依資料夾為代理程式的容器命名：`oneuptime-ceph-agent-cluster2` 和 `oneuptime-ceph-ai-agent-cluster2`。若要自行選擇名稱，請在執行指令碼時設定 `CEPH_AGENT_CONTAINER_NAME` 和 `CEPH_AI_AGENT_CONTAINER_NAME`。它會把名稱保存在該代理程式的 `.env` 中，所以再次執行指令碼來升級代理程式時會保留這些名稱；而若代理程式的 `container_name` 曾由你在 `docker-compose.yml` 中編輯過，它也會保留那個名稱。請為每個資料夾取一個獨有的名稱：Docker Compose 只依資料夾為專案命名，因此如果某個資料夾與別處已在執行代理程式的資料夾同名，指令碼會拒絕它。使用 Docker Compose 時，請改為在每個代理程式的 `.env` 中設定這些名稱。
+
+systemd 單元假設代理程式位於 `/opt/oneuptime-ceph-agent`：若使用其他資料夾，請以另一個名稱儲存它，例如 `oneuptime-ceph-agent-cluster2.service`，並修改它的 `WorkingDirectory`。用 `-d` 把資料夾傳給診斷指令碼。
+
 ## 以 systemd 服務執行
 
 若要讓代理程式隨機器啟動，並在失敗時重新啟動，請安裝它的 systemd 單元。它假設代理程式位於 `/opt/oneuptime-ceph-agent`，也就是安裝指令碼放置它的位置：
@@ -220,7 +236,7 @@ sudo systemctl enable --now oneuptime-ceph-agent
 
 代理程式會將其檔案所固定的 Collector 版本回報為它的 **代理程式版本**。當它比此 OneUptime 發行版本所固定的版本舊時，叢集 **概覽** 上它的旁邊會出現警告標誌。選取該標誌即可看到這些指令。在其檔案開始回報版本之前安裝的代理程式，在以這種方式升級之前不會顯示版本。
 
-Collector 映像檔固定在 `docker-compose.yml` 中，其設定是旁邊的一個檔案，因此只提取映像檔並不能讓代理程式升級。請再次執行 `install.sh`：它會重複使用你現有 `.env` 中的每個值（不會再詢問任何內容），重新整理 `docker-compose.yml` 和 `otel-collector-config.yaml`（你編輯過的檔案會保留為 `<file>.bak.<timestamp>`），提取映像檔並重新建立代理程式，讓 Collector 讀取新的設定。AI 代理程式的 `ceph/` 資料夾會保持原樣。
+Collector 映像檔固定在 `docker-compose.yml` 中，其設定是旁邊的一個檔案，因此只提取映像檔並不能讓代理程式升級。請再次執行 `install.sh`：它會重複使用你現有 `.env` 中的每個值（不會再詢問任何內容），重新整理 `docker-compose.yml` 和 `otel-collector-config.yaml`（你編輯過的檔案會保留為 `<file>.bak.<timestamp>`），提取映像檔並重新建立代理程式，讓 Collector 讀取新的設定。AI 代理程式的 `ceph/` 資料夾會保持原樣。安裝在 `/opt/oneuptime-ceph-agent` 之外的代理程式需要指定它的資料夾，也就是 `INSTALL_DIR=<folder> bash install.sh`，並會保留它的容器名稱。
 
 ```bash
 curl -fsSL https://oneuptime.com/install/ceph-agent -o install.sh
@@ -252,7 +268,7 @@ docker compose down
 - **AI 調查預設為開啟。** 代理程式連線後，OneUptime AI 會用它來調查該叢集上的事件和警示，叢集的 **概覽** 會顯示代理程式的狀態。若要停止，請在代理程式執行的位置設定 `ONEUPTIME_AI_INVESTIGATION=false`（AI 代理程式頁面上 **AI 可以執行的操作** 下的 **變更** 會顯示方法），或不安裝代理程式。
 - **它自己的 Ceph 用戶端就是硬性界限。** 它以 `client.oneuptime-ai` 身分連線，使用叢集的最小 `ceph.conf` 和該用戶端的金鑰圈，兩者放在 `docker-compose.yml` 旁邊的 `ceph/` 資料夾中（以唯讀方式掛載到 `/etc/ceph`）。只有讀取 caps 時，它執行的任何命令都無法變更叢集。全新安裝時，`install.sh` 會提議建立該用戶端；再次執行時絕不會建立。切勿將 admin 金鑰圈放進該資料夾。
 - 除非你設定 `ONEUPTIME_AI_ALLOW_WRITES=true` 並為用戶端授予修正所需的 caps（代理程式的 README 列出了這些 caps），否則它是 **唯讀** 的；`ONEUPTIME_AI_WRITE_TARGETS`（例如 `osd.*,cluster`）會限制修正可以觸及的範圍。同一個 `.env` 中的 `ONEUPTIME_AI_FIXES` 決定修正如何執行——`ask-for-approval`（由人逐一核准）、`automatic` 或 `bypass-approval`——AI 代理程式頁面會以唯讀方式顯示它（[AI 可以執行的操作，由代理程式設定](/docs/ai/infrastructure-ai-agents#ai-可以做什麼由代理程式設定)）。
-- 它會對外連線到監視器（TCP 3300 和 6789）以及 mgr 和 OSD 常駐程式（TCP 6800–7300），以 UID 1000 執行且不帶任何 capabilities，絕不執行 `auth`、`config-key`、`tell` 或任何會刪除資料的命令。如果你不使用 OneUptime AI，請從 `docker-compose.yml` 中刪除 `oneuptime-ceph-ai-agent` 服務。
+- 它會對外連線到監測器（TCP 3300 和 6789）以及 mgr 和 OSD 常駐程式（TCP 6800–7300），以 UID 1000 執行且不帶任何 capabilities，絕不執行 `auth`、`config-key`、`tell` 或任何會刪除資料的命令。如果你不使用 OneUptime AI，請從 `docker-compose.yml` 中刪除 `oneuptime-ceph-ai-agent` 服務。
 
 若要手動建立該用戶端，請在 Ceph 管理節點上、代理程式的資料夾中執行以下命令（如果代理程式在另一台機器上，請將這兩個檔案複製到那台機器的 `ceph/` 資料夾中）：
 

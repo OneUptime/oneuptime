@@ -25,6 +25,7 @@ import {
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { boxesInOneFrame, FrameBox } from "../../SuiteHelpers/Frames";
 
 /*
  * Exercise the actual browser WebAuthn implementation, server verification,
@@ -87,6 +88,21 @@ test.describe("Passkey account lifecycle", () => {
     });
   };
 
+  /*
+   * Opens "More ways to sign in", which folds single sign-on and the passkey
+   * on a first visit (#9023), unless this browser left it open.
+   */
+  const openMoreWaysToSignIn: (on: Page) => Promise<void> = async (
+    on: Page,
+  ): Promise<void> => {
+    const toggle: Locator = on.getByTestId("more-ways-to-sign-in");
+    await expect(toggle).toBeVisible();
+    if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+      await toggle.click();
+    }
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  };
+
   const signOut: () => Promise<void> = async (): Promise<void> => {
     /*
      * Leave the app before the session ends. An app page still open gets a
@@ -107,6 +123,7 @@ test.describe("Passkey account lifecycle", () => {
     });
     await context.clearCookies();
     await page.goto(loginUrl);
+    await openMoreWaysToSignIn(page);
     await expect(page.getByTestId("passkey-login")).toBeVisible();
   };
 
@@ -118,6 +135,42 @@ test.describe("Passkey account lifecycle", () => {
       }),
     ).toBe(false);
     await expect(page.getByTestId("passkey-login")).toBeEnabled();
+  };
+
+  /*
+   * A change to how this account signs in - a key added or removed - waits
+   * until the session has confirmed it's its person's (#10155). The
+   * Dashboard asks once, in Confirm It's You, then carries on with the
+   * change. Two-factor authentication is off while this suite adds and
+   * removes keys, so the account's password is all it asks for.
+   */
+  const reauthenticationPrompt: () => Locator = (): Locator => {
+    return page.getByRole("dialog", { name: "Confirm It's You", exact: true });
+  };
+
+  const confirmItsYou: () => Promise<void> = async (): Promise<void> => {
+    const prompt: Locator = reauthenticationPrompt();
+    await expect(prompt).toBeVisible();
+
+    const password: Locator = prompt.getByTestId("reauthentication-password");
+    await password.fill(E2E_SIGNUP_PASSWORD);
+    await password.press("Enter");
+    await expect(prompt).toHaveCount(0);
+  };
+
+  /*
+   * A session that confirmed in the last ten minutes is not asked again:
+   * then `whenNotAsked` is what shows instead.
+   */
+  const confirmItsYouIfAsked: (whenNotAsked: Locator) => Promise<void> = async (
+    whenNotAsked: Locator,
+  ): Promise<void> => {
+    const prompt: Locator = reauthenticationPrompt();
+    await expect(prompt.or(whenNotAsked).first()).toBeVisible();
+
+    if (await prompt.isVisible()) {
+      await confirmItsYou();
+    }
   };
 
   const expectSignedIn: () => Promise<void> = async (): Promise<void> => {
@@ -134,16 +187,6 @@ test.describe("Passkey account lifecycle", () => {
         return cookie.name === "user-token";
       }),
     ).toMatchObject({ httpOnly: true });
-  };
-
-  type Box = { x: number; y: number; width: number; height: number };
-
-  const boxOf: (locator: Locator) => Promise<Box> = async (
-    locator: Locator,
-  ): Promise<Box> => {
-    const bounds: Box | null = await locator.boundingBox();
-    expect(bounds).not.toBeNull();
-    return bounds as Box;
   };
 
   // Single sign-on, the first of the other ways in.
@@ -167,35 +210,35 @@ test.describe("Passkey account lifecycle", () => {
 
   /*
    * The sign-in page leads with the password form, and Login is its one
-   * filled button. Under it, an "or" divider and the other ways in as normal
-   * buttons, "Sign in with SSO" then "Sign in with a passkey": as wide and
-   * as tall as Login, lined up with it, white and outlined where it is
-   * filled. They used to be centred text links. The tinted passkey panel and
+   * filled button. Under it, one quiet line, "More ways to sign in" (#9023),
+   * and, opened, the other ways in as normal buttons, "Sign in with SSO"
+   * then "Sign in with a passkey": as wide and as tall as Login, lined up
+   * with it, white and outlined where it is filled. They used to be centred text links. The tinted passkey panel and
    * its divider over the form are long gone, and "New to passkeys?" waits
    * for an attempt that did not sign in.
    */
   const expectFormFirstThenOtherWaysIn: () => Promise<void> =
     async (): Promise<void> => {
       const passkeyOption: Locator = page.getByTestId("passkey-login");
-      const email: Box = await boxOf(page.getByTestId("email"));
-      const signIn: Box = await boxOf(page.getByTestId("Sign in"));
-      const divider: Box = await boxOf(
-        page.getByTestId("sign-in-options-divider"),
-      );
-      const sso: Box = await boxOf(ssoOption());
-      const passkey: Box = await boxOf(passkeyOption);
+      const [email, signIn, more, sso, passkey] = (await boxesInOneFrame([
+        page.getByTestId("email"),
+        page.getByTestId("Sign in"),
+        page.getByTestId("more-ways-to-sign-in"),
+        ssoOption(),
+        passkeyOption,
+      ])) as [FrameBox, FrameBox, FrameBox, FrameBox, FrameBox];
 
       expect(email.y).toBeLessThan(signIn.y);
-      expect(signIn.y + signIn.height).toBeLessThanOrEqual(divider.y);
-      expect(divider.y + divider.height).toBeLessThanOrEqual(sso.y);
+      expect(signIn.y + signIn.height).toBeLessThanOrEqual(more.y);
+      expect(more.y + more.height).toBeLessThanOrEqual(sso.y);
       expect(sso.y + sso.height).toBeLessThanOrEqual(passkey.y);
       for (const option of [sso, passkey]) {
         expect(Math.abs(option.x - signIn.x)).toBeLessThanOrEqual(1);
         expect(Math.abs(option.width - signIn.width)).toBeLessThanOrEqual(1);
         expect(Math.abs(option.height - signIn.height)).toBeLessThanOrEqual(1);
       }
-      await expect(page.getByTestId("sign-in-options-divider")).toHaveText(
-        "or",
+      await expect(page.getByTestId("more-ways-to-sign-in")).toHaveText(
+        "More ways to sign in",
       );
 
       const outlined: Look = {
@@ -223,6 +266,7 @@ test.describe("Passkey account lifecycle", () => {
     };
 
   const signInWithPasskey: () => Promise<void> = async (): Promise<void> => {
+    await openMoreWaysToSignIn(page);
     await expect(page.locator('input[type="email"]')).toHaveValue("");
     await expect(page.locator('input[type="password"]')).toHaveValue("");
     const responsePromise: Promise<Response> = page.waitForResponse(
@@ -296,6 +340,8 @@ test.describe("Passkey account lifecycle", () => {
     await page
       .getByRole("button", { name: "Add Passkey", exact: true })
       .click();
+    // The session signed up with a password: it confirms before the key is added.
+    await confirmItsYou();
     await page
       .getByTestId("modal")
       .locator('input[type="text"]')
@@ -380,6 +426,10 @@ test.describe("Passkey account lifecycle", () => {
       await page
         .getByRole("button", { name: "Add Security Key", exact: true })
         .click();
+      // Confirmed a minute ago, when the passkey was added: usually not asked again.
+      await confirmItsYouIfAsked(
+        page.getByRole("textbox", { name: "Security key name" }),
+      );
       await page
         .getByRole("textbox", { name: "Security key name" })
         .fill(securityKeyName);
@@ -613,11 +663,20 @@ test.describe("Passkey account lifecycle", () => {
       await expect(page.getByTestId("Sign in")).toBeDisabled();
       await expect(passwordForm).toHaveCSS("opacity", "0.5");
       await expect(passwordForm).toHaveCSS("pointer-events", "none");
-      // The "or" divider and single sign-on pause with the form.
+      /*
+       * Single sign-on, under More ways to sign in, pauses with the form, and
+       * so does the "or" over Google and Microsoft, which the form draws only
+       * where this server offers one of them (#9023).
+       */
       await expect(ssoOption()).toHaveCSS("pointer-events", "none");
+      const providers: number = await passwordForm
+        .locator(
+          '[data-testid="google-sign-in"], [data-testid="microsoft-sign-in"]',
+        )
+        .count();
       await expect(
         passwordForm.getByTestId("sign-in-options-divider"),
-      ).toHaveCount(1);
+      ).toHaveCount(providers > 0 ? 1 : 0);
       await expect(page.getByTestId("passkey-option")).toHaveCSS(
         "opacity",
         "1",
@@ -681,6 +740,7 @@ test.describe("Passkey account lifecycle", () => {
         }
       });
       await other.goto(loginUrl);
+      await openMoreWaysToSignIn(other);
 
       const option: Locator = other.getByRole("button", {
         name: "Sign in with a passkey",
@@ -1047,6 +1107,11 @@ test.describe("Passkey account lifecycle", () => {
       name: "Delete",
     });
     await page.getByTestId("modal-footer-submit-button").click();
+    /*
+     * A session the passkey just signed in, which has not confirmed: the
+     * delete is refused until it does, then sent again.
+     */
+    await confirmItsYou();
     await expect(
       page.getByRole("row").filter({ hasText: passkeyName }),
     ).toHaveCount(0);

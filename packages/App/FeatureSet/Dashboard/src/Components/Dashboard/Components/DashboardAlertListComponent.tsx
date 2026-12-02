@@ -7,9 +7,11 @@ import React, {
   useState,
 } from "react";
 import DashboardAlertListComponent from "Common/Types/Dashboard/DashboardComponents/DashboardAlertListComponent";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import DashboardResourceListBase, {
   ResourceListColumn,
+  ResourceListNameCell,
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import { HoneycombTile } from "./DashboardResourceHoneycomb";
@@ -43,8 +45,10 @@ import Route from "Common/Types/API/Route";
 import ObjectID from "Common/Types/ObjectID";
 import Color from "Common/Types/Color";
 import { getSeverityPillProps } from "../Utils/SeverityPillStyle";
+import DashboardWidgetIds from "Common/Utils/Dashboard/DashboardWidgetIds";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translateRecordName } from "Common/Utils/DefaultRecordNames";
 import useDashboardListWidgetSort, {
   DashboardListWidgetSort,
 } from "../Utils/UseDashboardListWidgetSort";
@@ -77,14 +81,24 @@ const DashboardAlertListComponentElement: FunctionComponent<ComponentProps> = (
   const viewMode: ResourceListViewMode =
     props.component.arguments.viewMode === "honeycomb" ? "honeycomb" : "list";
   const stateFilter: string | undefined = props.component.arguments.stateFilter;
-  const severityIds: Array<string> | undefined =
-    props.component.arguments.severityIds;
-  const stateIds: Array<string> | undefined =
-    props.component.arguments.stateIds;
-  const monitorIds: Array<string> | undefined =
-    props.component.arguments.monitorIds;
-  const labelIds: Array<string> | undefined =
-    props.component.arguments.labelIds;
+  /*
+   * Each id as the id it names: text, or an ObjectID stored as its JSON,
+   * revived or not (DashboardWidgetIds, issue #6328). Compared as stored,
+   * an ObjectID matched none of the states a state filter reads, and the
+   * list dropped every state.
+   */
+  const severityIds: Array<string> | undefined = DashboardWidgetIds.readIdList(
+    props.component.arguments.severityIds,
+  );
+  const stateIds: Array<string> | undefined = DashboardWidgetIds.readIdList(
+    props.component.arguments.stateIds,
+  );
+  const monitorIds: Array<string> | undefined = DashboardWidgetIds.readIdList(
+    props.component.arguments.monitorIds,
+  );
+  const labelIds: Array<string> | undefined = DashboardWidgetIds.readIdList(
+    props.component.arguments.labelIds,
+  );
 
   const severityIdsKey: string = (severityIds || []).join(",");
   const stateIdsKey: string = (stateIds || []).join(",");
@@ -251,12 +265,25 @@ const DashboardAlertListComponentElement: FunctionComponent<ComponentProps> = (
     (alert: Alert): HoneycombTile => {
       const alertId: string = (alert._id as string) || "";
       const title: string = (alert.title as string) || "Untitled";
-      const stateName: string =
-        (alert.currentAlertState?.name as string) || "—";
+      /*
+       * The state and the severity by their lists
+       * (Common/Utils/DefaultRecordNames): the ones a project starts with in
+       * the reader's words, a project's own as written - so the tile reads
+       * them as written from here on, never looking them up again.
+       */
+      const stateName: string | undefined = translateRecordName(
+        translator,
+        StateListType.AlertState,
+        alert.currentAlertState?.name,
+      );
       const stateColor: Color | undefined = alert.currentAlertState?.color as
         | Color
         | undefined;
-      const severityName: string = (alert.alertSeverity?.name as string) || "—";
+      const severityName: string | undefined = translateRecordName(
+        translator,
+        StateListType.AlertSeverity,
+        alert.alertSeverity?.name,
+      );
       const severityColor: Color | undefined = alert.alertSeverity?.color as
         | Color
         | undefined;
@@ -270,6 +297,7 @@ const DashboardAlertListComponentElement: FunctionComponent<ComponentProps> = (
       return {
         id: alertId || title,
         status: stateName,
+        isStatusUserContent: true,
         color: severityColor
           ? severityColor.toString()
           : stateColor
@@ -299,17 +327,29 @@ const DashboardAlertListComponentElement: FunctionComponent<ComponentProps> = (
 
   const rows: Array<ReactElement> = alerts.map((alert: Alert): ReactElement => {
     const alertId: string = (alert._id as string) || "";
-    const stateName: string = (alert.currentAlertState?.name as string) || "—";
+    // By their lists, as the tiles read them.
+    const stateName: string | undefined = translateRecordName(
+      translator,
+      StateListType.AlertState,
+      alert.currentAlertState?.name,
+    );
     const stateColor: Color | undefined = alert.currentAlertState?.color as
       | Color
       | undefined;
-    const severityName: string = (alert.alertSeverity?.name as string) || "—";
+    const severityName: string | undefined = translateRecordName(
+      translator,
+      StateListType.AlertSeverity,
+      alert.alertSeverity?.name,
+    );
     const severityColor: Color | undefined = alert.alertSeverity?.color as
       | Color
       | undefined;
     const created: DashboardDateTime = getDashboardDateTime(
       alert.createdAt as unknown as string | undefined,
     );
+    const title: string =
+      (alert.title as string) ||
+      (translator.translateText("Untitled") as string);
 
     const detailRoute: Route = RouteUtil.populateRouteParams(
       RouteMap[PageMap.ALERT_VIEW] as Route,
@@ -321,15 +361,17 @@ const DashboardAlertListComponentElement: FunctionComponent<ComponentProps> = (
         key={alertId}
         className="hover:bg-gray-50/50 transition-colors duration-100 group"
       >
-        <td className="px-3 py-2 text-xs text-gray-700 truncate">
+        <ResourceListNameCell
+          name={title}
+          className="px-3 py-2 text-xs text-gray-700 truncate"
+        >
           <AppLink
             to={detailRoute}
             className="hover:underline text-gray-700 group-hover:text-blue-600"
           >
-            {(alert.title as string) ||
-              (translator.translateText("Untitled") as string)}
+            {title}
           </AppLink>
-        </td>
+        </ResourceListNameCell>
         <td className="px-3 py-2">
           <span
             className="inline-flex items-center gap-1.5 text-xs font-medium"
@@ -351,7 +393,7 @@ const DashboardAlertListComponentElement: FunctionComponent<ComponentProps> = (
           className="px-3 py-2 text-xs text-gray-500 tabular-nums whitespace-nowrap"
           title={created.title}
         >
-          {created.label}
+          {getValueOrQuietDash(created.label, { isSmall: true })}
         </td>
       </tr>
     );
@@ -360,7 +402,10 @@ const DashboardAlertListComponentElement: FunctionComponent<ComponentProps> = (
   return (
     <DashboardResourceListBase
       title={props.component.arguments.title}
-      pluralLabel="alerts"
+      countLabel={{
+        one: "{{count}} alert",
+        other: "{{count}} alerts",
+      }}
       columns={COLUMNS}
       count={alerts.length}
       isLoading={isLoading}

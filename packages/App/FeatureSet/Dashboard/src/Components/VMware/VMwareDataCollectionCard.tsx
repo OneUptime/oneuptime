@@ -1,4 +1,5 @@
 import Probe from "Common/Models/DatabaseModels/Probe";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import VMwareVCenter from "Common/Models/DatabaseModels/VMwareVCenter";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -7,7 +8,6 @@ import ObjectID from "Common/Types/ObjectID";
 import VMwareCollectionMethod from "Common/Types/VMware/VMwareCollectionMethod";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
-import ComponentLoader from "Common/UI/Components/ComponentLoader/ComponentLoader";
 import Detail from "Common/UI/Components/Detail/Detail";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
@@ -35,6 +35,8 @@ import {
   getVMwareConnectionFormFields,
 } from "./VMwareConnectionFormFields";
 import { isProbeCollected } from "./VMwareProbeCollectionView";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 
 /*
  * How this vCenter's data reaches OneUptime, on its Settings page: collected
@@ -43,8 +45,9 @@ import { isProbeCollected } from "./VMwareProbeCollectionView";
  *
  * Switching to a probe asks for the address, account and probe (and the
  * password: nothing is saved for an agent vCenter). Switching to the agent
- * forgets the saved password; stop the agent before switching to a probe,
- * once the first collection succeeds, or every metric arrives twice.
+ * forgets the saved password; stop the agent once the first collection
+ * succeeds: from then on OneUptime leaves out what it still sends for the
+ * vCenter, and says so on the vCenter's feed once a day (#11317).
  */
 
 export interface ComponentProps {
@@ -104,7 +107,7 @@ const VMwareDataCollectionCard: FunctionComponent<ComponentProps> = (
   }, [props.modelId.toString()]);
 
   if (isLoading) {
-    return <ComponentLoader />;
+    return <DetailListSkeleton />;
   }
 
   if (error) {
@@ -245,8 +248,7 @@ const VMwareDataCollectionCard: FunctionComponent<ComponentProps> = (
                   return (
                     <span>
                       {item.collectionProbe?.name ||
-                        item.collectionProbeId?.toString() ||
-                        "—"}
+                        item.collectionProbeId?.toString() || <EmptyValue />}
                     </span>
                   );
                 },
@@ -380,7 +382,7 @@ const VMwareDataCollectionCard: FunctionComponent<ComponentProps> = (
           />
           {saveError ? (
             <p className="mt-3 text-sm text-red-700" role="alert">
-              {saveError}
+              <ErrorInSentence message={saveError} showWhereToLook={true} />
             </p>
           ) : (
             <></>
