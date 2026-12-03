@@ -1269,6 +1269,7 @@ import { AddKubernetesClusterComplianceSummaryDueAt1809188490000 } from "./18091
 import { AddKubernetesClusterComplianceSummaryDueIndex1809188500000 } from "./1809188500000-AddKubernetesClusterComplianceSummaryDueIndex";
 import { AddFullCheckRetention1809188510000 } from "./1809188510000-AddFullCheckRetention";
 import { AddAlertCreatedAtIndex1809188520000 } from "./1809188520000-AddAlertCreatedAtIndex";
+import { AddIncidentSlaOpenIndex1809188530000 } from "./1809188530000-AddIncidentSlaOpenIndex";
 
 export default [
   InitialMigration,
@@ -2542,4 +2543,5 @@ export default [
   AddKubernetesClusterComplianceSummaryDueIndex1809188500000,
   AddFullCheckRetention1809188510000,
   AddAlertCreatedAtIndex1809188520000,
+  AddIncidentSlaOpenIndex1809188530000,
 ];

@@ -1056,8 +1056,11 @@ jobs:
         if: matrix.shard == 3
         working-directory: packages/Common
         env:
+          INCIDENT_SLA_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          INCIDENT_SLA_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_INCIDENT_SLA_DUE_TESTS: "true"
           RUN_POSTGRES_NEWEST_FIRST_PAGES_TESTS: "true"
           RUN_POSTGRES_SERVER_ALERTS_TESTS: "true"
           SERVER_ALERTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
@@ -1067,6 +1070,7 @@ jobs:
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Infrastructure/Postgres/AddServerAlertsPostgres.test.ts
           Tests/Server/Utils/Database/NewestFirstPagesPostgres.test.ts
+          Tests/Server/Services/IncidentSlaDuePostgres.test.ts
           --forceExit
 
       - name: Run shard 3 App Postgres suites (batch 1/2)
