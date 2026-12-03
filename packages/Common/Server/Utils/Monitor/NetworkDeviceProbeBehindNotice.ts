@@ -4,7 +4,9 @@ import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import ProbeBehindUtil from "../../../Types/Probe/ProbeBehind";
 import logger from "../Logger";
-import NetworkDeviceStalePoll, { StalePollProbe } from "./NetworkDeviceStalePoll";
+import NetworkDeviceStalePoll, {
+  StalePollProbe,
+} from "./NetworkDeviceStalePoll";
 
 /*
  * TELLING A PROBE'S OWNERS, ONCE, THAT IT IS HOLDING ITS DEVICES' MONITORS
@@ -57,8 +59,9 @@ export default class NetworkDeviceProbeBehindNotice {
     probe: StalePollProbe;
     waitingDeviceCount: number;
   }): Promise<boolean> {
-    const behindSince: Date | null =
-      ProbeBehindUtil.getDevicePollsBehindSince(data.probe);
+    const behindSince: Date | null = ProbeBehindUtil.getDevicePollsBehindSince(
+      data.probe,
+    );
 
     if (!behindSince || data.waitingDeviceCount <= 0) {
       return false;
@@ -93,8 +96,9 @@ export default class NetworkDeviceProbeBehindNotice {
       return false;
     }
 
-    const behindByMs: number | null =
-      ProbeBehindUtil.getDevicePollsBehindByMs(data.probe);
+    const behindByMs: number | null = ProbeBehindUtil.getDevicePollsBehindByMs(
+      data.probe,
+    );
 
     try {
       await ProbeService.notifyOwnersOnStatusChange({

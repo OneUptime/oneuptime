@@ -247,10 +247,11 @@ export default class NetworkDeviceStalePoll {
     }
 
     // Only a device its probe can poll waits in the probe's queue.
-    const backlogInMinutes: number | null =
-      NetworkDeviceStalePoll.canProbePoll(device)
-        ? NetworkDeviceStalePoll.getProbeBacklogInMinutes(data.probe)
-        : null;
+    const backlogInMinutes: number | null = NetworkDeviceStalePoll.canProbePoll(
+      device,
+    )
+      ? NetworkDeviceStalePoll.getProbeBacklogInMinutes(data.probe)
+      : null;
 
     const staleAfterInMinutes: number =
       ownStaleAfterInMinutes + (backlogInMinutes ?? 0);
