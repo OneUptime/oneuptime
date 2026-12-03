@@ -53537,7 +53537,6 @@
   "These subscribers were added by your team and unsubscribed in the last 30 days, so they no longer receive this status page's notifications. If one was a shared address, such as a mailing list, make sure the people who still need these notifications are subscribed.": "أضاف فريقك هؤلاء المشتركين وألغوا اشتراكهم خلال آخر 30 يومًا، لذا لم يعودوا يتلقون إشعارات صفحة الحالة هذه. وإذا كان أحدهم عنوانًا مشتركًا، مثل قائمة بريدية، فتأكد من أن الأشخاص الذين لا يزالون بحاجة إلى هذه الإشعارات مشتركون.",
   "These switches decide which notifications reach you, not how much email they add up to.": "تحدد هذه المفاتيح الإشعارات التي تصلك، لا كمية البريد الإلكتروني الناتجة عنها.",
   "These tables are configured but have not been walked yet. They appear after the device's next successful SNMP poll.": "هذه الجداول مهيأة لكنها لم تُستعرض بعد. وتظهر بعد استطلاع SNMP الناجح التالي للجهاز.",
-  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet.": "هذه الجداول في قواعد بيانات يراقبها OneUptime، لكنها غير مراقَبة: {{tables}}. ربما استُبعدت من فحص قاعدة البيانات، أو لم تُجمع بعد.",
   "These take the Full view or Infrastructure only credential.": "تتطلب هذه بيانات اعتماد «عرض كامل» أو «البنية التحتية فقط».",
   "These times are in the schedule's timezone: {{timezone}}.": "هذه الأوقات بالمنطقة الزمنية للجدول: {{timezone}}.",
   "These times are in your local timezone: {{timezone}}.": "هذه الأوقات بمنطقتك الزمنية المحلية: {{timezone}}.",
@@ -71322,5 +71321,19 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "كان OneUptime AI يحقق بالفعل في الحادثة {{recordNumber}} من المراقبة والمعيار والسلسلة نفسها، لذا انضمت هذه الحادثة إلى ذلك التحقيق. ويُنشر تقريره في المخطط الزمني لهذه الحادثة أيضًا.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "انضمت إلى تحقيق جارٍ بالفعل من المراقبة والمعيار والسلسلة نفسها، ونُشر تقريره عليها أيضًا.",
   "To look into this alert on its own, ask OneUptime AI below.": "لفحص هذا التنبيه وحده، اسأل OneUptime AI أدناه.",
-  "To look into this incident on its own, ask OneUptime AI below.": "لفحص هذه الحادثة وحدها، اسأل OneUptime AI أدناه."
+  "To look into this incident on its own, ask OneUptime AI below.": "لفحص هذه الحادثة وحدها، اسأل OneUptime AI أدناه.",
+  "Dataverse's core tables, such as account and incident, and your own custom tables are watched. Name any other table here to watch it too.": "تُراقَب جداول Dataverse الأساسية، مثل account وincident، وجداولك المخصصة. سمِّ هنا أي جدول آخر لمراقبته أيضًا.",
+  "Edit Tables": "تعديل الجداول",
+  "Edit Tables to Watch": "تعديل جداول المراقبة",
+  "Name each table by its logical name, as Power Apps shows it. A table no longer watched is forgotten, with its checks and history.": "سمِّ كل جدول باسمه المنطقي، كما يعرضه Power Apps. والجدول الذي لم يعد مراقَبًا يُنسى مع فحوصه وسجله.",
+  "Named in the Connection String": "المسمّاة في سلسلة الاتصال",
+  "None yet. Name a table, such as msdyn_workorder, to watch it.": "لا شيء بعد. سمِّ جدولًا، مثل msdyn_workorder، لمراقبته.",
+  "One logical name a line. Its next collection reads them.": "اسم منطقي واحد في كل سطر. وتقرؤها عملية الجمع التالية.",
+  "Other Tables Watched": "جداول أخرى مراقَبة",
+  "Save Tables": "حفظ الجداول",
+  "Tables to Watch": "جداول للمراقبة",
+  "Watched Tables": "الجداول المراقَبة",
+  "Watched too. Change Connection changes these.": "مراقَبة أيضًا. ويغيّرها «تغيير الاتصال».",
+  "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
+  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "هذه الجداول في قواعد بيانات يراقبها OneUptime، لكنها غير مراقَبة: {{tables}}. ربما استُبعدت من فحص قاعدة البيانات، أو لم تُجمع بعد. ويُراقَب جدول Dataverse حالما يُسمّى في إعدادات قاعدة بياناته."
 }

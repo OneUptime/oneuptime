@@ -53537,7 +53537,6 @@
   "These subscribers were added by your team and unsubscribed in the last 30 days, so they no longer receive this status page's notifications. If one was a shared address, such as a mailing list, make sure the people who still need these notifications are subscribed.": "این مشترکان را تیم شما اضافه کرده بود و در ۳۰ روز گذشته عضویت خود را لغو کرده‌اند، بنابراین دیگر اعلان‌های این صفحه وضعیت را دریافت نمی‌کنند. اگر یکی از آن‌ها نشانی مشترکی مانند فهرست پستی بود، مطمئن شوید کسانی که هنوز به این اعلان‌ها نیاز دارند مشترک هستند.",
   "These switches decide which notifications reach you, not how much email they add up to.": "این کلیدها تعیین می‌کنند کدام اعلان‌ها به شما برسد، نه اینکه در مجموع چقدر ایمیل تولید کنند.",
   "These tables are configured but have not been walked yet. They appear after the device's next successful SNMP poll.": "این جدول‌ها پیکربندی شده‌اند اما هنوز پیمایش نشده‌اند. پس از پرس‌وجوی موفق بعدی SNMP دستگاه نمایان می‌شوند.",
-  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet.": "این جدول‌ها در پایگاه‌های داده‌ای هستند که OneUptime پایش می‌کند، اما خودشان پایش نمی‌شوند: {{tables}}. شاید از اسکن پایگاه داده کنار گذاشته شده باشند، یا هنوز جمع‌آوری نشده باشند.",
   "These take the Full view or Infrastructure only credential.": "این‌ها اعتبارنامه نمای کامل یا فقط زیرساخت می‌خواهند.",
   "These times are in the schedule's timezone: {{timezone}}.": "این زمان‌ها به منطقه زمانی زمان‌بندی هستند: {{timezone}}.",
   "These times are in your local timezone: {{timezone}}.": "این زمان‌ها به منطقه زمانی محلی شما هستند: {{timezone}}.",
@@ -71322,5 +71321,19 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI از پیش حادثه {{recordNumber}} از همین مانیتور، معیار و سری را بررسی می‌کرد، پس این حادثه به همان بررسی پیوست. گزارش آن در خط زمانی این حادثه هم منتشر می‌شود.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "به بررسی در جریانی از همین مانیتور، معیار و سری پیوستند که گزارشش روی آن‌ها هم منتشر شد.",
   "To look into this alert on its own, ask OneUptime AI below.": "اگر می‌خواهید این هشدار را جداگانه بررسی کنید، در پایین از OneUptime AI بپرسید.",
-  "To look into this incident on its own, ask OneUptime AI below.": "اگر می‌خواهید این حادثه را جداگانه بررسی کنید، در پایین از OneUptime AI بپرسید."
+  "To look into this incident on its own, ask OneUptime AI below.": "اگر می‌خواهید این حادثه را جداگانه بررسی کنید، در پایین از OneUptime AI بپرسید.",
+  "Dataverse's core tables, such as account and incident, and your own custom tables are watched. Name any other table here to watch it too.": "جدول‌های اصلی Dataverse، مانند account و incident، و جدول‌های سفارشی خودتان پایش می‌شوند. هر جدول دیگری را اینجا نام ببرید تا آن هم پایش شود.",
+  "Edit Tables": "ویرایش جدول‌ها",
+  "Edit Tables to Watch": "ویرایش جدول‌های مورد پایش",
+  "Name each table by its logical name, as Power Apps shows it. A table no longer watched is forgotten, with its checks and history.": "هر جدول را با نام منطقی‌اش نام ببرید، همان‌طور که Power Apps نشان می‌دهد. جدولی که دیگر پایش نشود، همراه با بررسی‌ها و تاریخچه‌اش فراموش می‌شود.",
+  "Named in the Connection String": "نام‌برده در رشته اتصال",
+  "None yet. Name a table, such as msdyn_workorder, to watch it.": "هنوز هیچ. جدولی را، مانند msdyn_workorder، نام ببرید تا پایش شود.",
+  "One logical name a line. Its next collection reads them.": "در هر خط یک نام منطقی. جمع‌آوری بعدی آن‌ها را می‌خواند.",
+  "Other Tables Watched": "جدول‌های دیگر پایش‌شده",
+  "Save Tables": "ذخیره جدول‌ها",
+  "Tables to Watch": "جدول‌های مورد پایش",
+  "Watched Tables": "جدول‌های پایش‌شده",
+  "Watched too. Change Connection changes these.": "این‌ها هم پایش می‌شوند. «تغییر اتصال» آن‌ها را تغییر می‌دهد.",
+  "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
+  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "این جدول‌ها در پایگاه‌های داده‌ای هستند که OneUptime پایش می‌کند، اما خودشان پایش نمی‌شوند: {{tables}}. شاید از اسکن پایگاه داده کنار گذاشته شده باشند، یا هنوز جمع‌آوری نشده باشند. یک جدول Dataverse وقتی در تنظیمات پایگاه داده‌اش نام برده شود، پایش می‌شود."
 }

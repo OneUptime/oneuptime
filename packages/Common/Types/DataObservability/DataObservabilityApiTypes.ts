@@ -619,6 +619,22 @@ export interface DataObservabilityStoreSettings {
   canRemove: boolean;
   // Why the caller may not delete it, when they may not; null when they may.
   deleteRefusal: DataObservabilityStoreRefusal | null;
+  /*
+   * A Dataverse environment's tables watched beside its core business
+   * tables and its own custom tables (#12552); null for any other database.
+   */
+  dataverseTables: DataObservabilityDataverseTables | null;
+}
+
+// The tables named to watch in a Dataverse environment, logical names in the order given.
+export interface DataObservabilityDataverseTables {
+  // Named on the Settings page, and changed there.
+  watched: Array<string>;
+  /*
+   * Named in the connection string's "tables", watched too and changed
+   * with the connection. Empty when a probe holds the connection string.
+   */
+  namedInConnection: Array<string>;
 }
 
 // Why a database's settings refuse a change, worded by the page that draws it.
@@ -631,9 +647,15 @@ export enum DataObservabilityStoreRefusal {
   DataSecurityReliesOnIt = "DataSecurityReliesOnIt",
 }
 
-// A database's new name, or its new way in: either, or both.
+// A database's new name, its new way in, or the tables it watches: any of them.
 export interface DataObservabilityStoreUpdateRequest {
   name?: string | undefined;
+  /*
+   * A Dataverse environment's tables to watch beside the default ones, all
+   * of them - a list, or text with a name per line: none leaves only the
+   * default ones.
+   */
+  watchedTables?: Array<string> | string | undefined;
   connection?:
     | {
         collector: DataObservabilityCollector;

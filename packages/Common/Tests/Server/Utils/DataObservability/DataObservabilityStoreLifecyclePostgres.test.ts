@@ -19,7 +19,10 @@ import DataDataObservabilityAPI from "../../../../Server/API/DataObservabilityAP
 import AuditLogService from "../../../../Server/Services/AuditLogService";
 import DataStoreService from "../../../../Server/Services/DataStoreService";
 import DataAssetService from "../../../../Server/Services/DataAssetService";
+import DataAssetFeedService from "../../../../Server/Services/DataAssetFeedService";
 import DataAlertService from "../../../../Server/Services/DataAlertService";
+import ProjectCatalogs from "../../../../Server/Utils/DataObservability/ProjectCatalogCache";
+import MonitorMetricUtil from "../../../../Server/Utils/Monitor/MonitorMetricUtil";
 import DataWarehouseJobService from "../../../../Server/Services/DataWarehouseJobService";
 import DataObservabilityStoreSettings, {
   CONNECTION_CHANGE_REFUSAL,
@@ -1083,6 +1086,285 @@ describePostgres(
         expect((await readStoreRow(store))?.connectionString).toBe(
           "postgresql://reader:Rotated-Pw@db/orders",
         );
+      });
+    });
+
+    // ---- A Dataverse environment's tables to watch (#12552) ----------------------
+
+    describe("a Dataverse environment's tables to watch", () => {
+      const DATAVERSE_CONNECTION: string = JSON.stringify({
+        environmentUrl: "https://contoso.crm.dynamics.com",
+        tenantId: "8a1f2c3d-4e5f-4a6b-9c7d-0e1f2a3b4c5d",
+        clientId: "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a",
+        clientSecret: "Client-Secret-12552",
+        tables: ["systemuser"],
+      });
+
+      async function readWatchedTables(
+        id: ObjectID,
+      ): Promise<Array<string> | null | undefined> {
+        return (
+          await DataStoreService.findOneBy({
+            query: { _id: id },
+            select: { watchedTables: true },
+            props: { isRoot: true },
+          })
+        )?.watchedTables;
+      }
+
+      test("are named on its settings, each once by its logical name, and read again at once", async () => {
+        const store: ObjectID = await insertStore({
+          kind: DataStoreKind.Dataverse,
+          next: new Date(Date.now() + 60 * 60_000),
+        });
+        await saveConnectionString(store, DATAVERSE_CONNECTION);
+
+        await DataObservabilityStoreSettings.update({
+          projectId,
+          dataStoreId: store,
+          body: {
+            watchedTables:
+              "msdyn_workorder\nMSDYN_CustomerAsset, msdyn_workorder\n\n",
+          },
+          props: DATA_OBSERVABILITY_ADMIN(),
+        });
+
+        expect(await readWatchedTables(store)).toEqual([
+          "msdyn_workorder",
+          "msdyn_customerasset",
+        ]);
+        // Due now, and queued for the workers: a table named is watched at once.
+        expect(
+          new Date(
+            (await readStoreRow(store))!.nextTableHealthCollectionAt!,
+          ).getTime(),
+        ).toBeLessThanOrEqual(Date.now());
+        expect(queued.length).toBe(1);
+        expect(AuditLogService.recordUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            updatedFields: expect.objectContaining({
+              watchedTables: ["msdyn_workorder", "msdyn_customerasset"],
+            }),
+            props: expect.objectContaining({ userId }),
+          }),
+        );
+
+        const settings: StoreSettings =
+          await DataObservabilityStoreSettings.read({
+            projectId,
+            dataStoreId: store,
+            props: DATA_OBSERVABILITY_ADMIN(),
+          });
+
+        expect(settings.dataverseTables).toEqual({
+          watched: ["msdyn_workorder", "msdyn_customerasset"],
+          namedInConnection: ["systemuser"],
+        });
+        // The connection's tables are shown; nothing else of it ever is.
+        expect(JSON.stringify(settings)).not.toContain("Client-Secret-12552");
+      });
+
+      test("none named leaves the default ones: the list is cleared", async () => {
+        const store: ObjectID = await insertStore({
+          kind: DataStoreKind.Dataverse,
+        });
+
+        await DataObservabilityStoreSettings.update({
+          projectId,
+          dataStoreId: store,
+          body: { watchedTables: ["msdyn_workorder"] },
+          props: DATA_OBSERVABILITY_ADMIN(),
+        });
+        await DataObservabilityStoreSettings.update({
+          projectId,
+          dataStoreId: store,
+          body: { watchedTables: "  \n " },
+          props: DATA_OBSERVABILITY_ADMIN(),
+        });
+
+        expect(await readWatchedTables(store)).toBeFalsy();
+        expect(
+          (
+            await DataObservabilityStoreSettings.read({
+              projectId,
+              dataStoreId: store,
+              props: DATA_OBSERVABILITY_ADMIN(),
+            })
+          ).dataverseTables,
+        ).toEqual({ watched: [], namedInConnection: [] });
+      });
+
+      test("a display name is refused, saying which, and nothing is saved", async () => {
+        const store: ObjectID = await insertStore({
+          kind: DataStoreKind.Dataverse,
+        });
+
+        await expect(
+          DataObservabilityStoreSettings.update({
+            projectId,
+            dataStoreId: store,
+            body: { watchedTables: "msdyn_workorder\nWork Order" },
+            props: DATA_OBSERVABILITY_ADMIN(),
+          }),
+        ).rejects.toThrow(
+          `"Work Order" is not a table's logical name. Name each table by its logical name, as Power Apps shows it, such as msdyn_workorder.`,
+        );
+        expect(await readWatchedTables(store)).toBeFalsy();
+        expect(queued.length).toBe(0);
+      });
+
+      test("a probe's environment is handed them at the probe's next poll, and the connection's are not known here", async () => {
+        const store: ObjectID = await insertStore({
+          kind: DataStoreKind.Dataverse,
+          scanProbe: probeId,
+          probeVariable: "CONTOSO_DATAVERSE",
+          next: new Date(Date.now() + 60 * 60_000),
+        });
+
+        await DataObservabilityStoreSettings.update({
+          projectId,
+          dataStoreId: store,
+          body: { watchedTables: "msdyn_workorder" },
+          props: DATA_OBSERVABILITY_ADMIN(),
+        });
+
+        expect(queued.length).toBe(0);
+        expect(
+          (
+            await DataObservabilityStoreSettings.read({
+              projectId,
+              dataStoreId: store,
+              props: DATA_OBSERVABILITY_ADMIN(),
+            })
+          ).dataverseTables,
+        ).toEqual({ watched: ["msdyn_workorder"], namedInConnection: [] });
+        // Due now, so the probe's next poll claims it.
+        expect(
+          (await claimDueTableHealthStoresForProbe({ probeId, limit: 5 })).some(
+            (row: { _id: string }) => {
+              return row._id === store.toString();
+            },
+          ),
+        ).toBe(true);
+      });
+
+      test("every table of any other database is watched: naming tables is refused, and its settings say none", async () => {
+        const store: ObjectID = await insertStore();
+
+        await expect(
+          DataObservabilityStoreSettings.update({
+            projectId,
+            dataStoreId: store,
+            body: { watchedTables: "orders" },
+            props: DATA_OBSERVABILITY_ADMIN(),
+          }),
+        ).rejects.toThrow(
+          "Only a Dataverse environment's tables are named to watch: every table of any other database is watched.",
+        );
+        expect(
+          (
+            await DataObservabilityStoreSettings.read({
+              projectId,
+              dataStoreId: store,
+              props: DATA_OBSERVABILITY_ADMIN(),
+            })
+          ).dataverseTables,
+        ).toBeNull();
+      });
+
+      test("a reader may not name them", async () => {
+        const store: ObjectID = await insertStore({
+          kind: DataStoreKind.Dataverse,
+        });
+
+        await expect(
+          DataObservabilityStoreSettings.update({
+            projectId,
+            dataStoreId: store,
+            body: { watchedTables: "msdyn_workorder" },
+            props: DATA_OBSERVABILITY_VIEWER(),
+          }),
+        ).rejects.toBeInstanceOf(NotAuthorizedException);
+        expect(await readWatchedTables(store)).toBeFalsy();
+      });
+
+      test("written through the store's own API, they are held to logical names too", async () => {
+        const store: ObjectID = await insertStore({
+          kind: DataStoreKind.Dataverse,
+        });
+
+        await DataStoreService.updateOneById({
+          id: store,
+          data: {
+            watchedTables: ["MSDYN_WorkOrder", "msdyn_workorder"],
+          } as never,
+          props: { isRoot: true },
+        });
+
+        expect(await readWatchedTables(store)).toEqual(["msdyn_workorder"]);
+        await expect(
+          DataStoreService.updateOneById({
+            id: store,
+            data: { watchedTables: ["Work Order"] } as never,
+            props: { isRoot: true },
+          }),
+        ).rejects.toThrow(`"Work Order" is not a table's logical name.`);
+      });
+
+      test("a collection that no longer watches tables the store kept forgets them with their checks, and calls none dropped", async () => {
+        const store: ObjectID = await insertStore({
+          kind: DataStoreKind.Dataverse,
+        });
+        const microsoft: ObjectID = await insertAsset(store, "aiinsightcard");
+        await insertCheck(store, microsoft);
+        await insertAsset(store, "flowlog");
+        const gone: ObjectID = await insertAsset(store, "cr8a3_gone");
+        const feed: Array<string> = [];
+
+        // ClickHouse's rows and the other servers' catalogs are stood in for.
+        jest
+          .spyOn(TableHealthIngest as never, "writeMetricRows")
+          .mockResolvedValue(undefined as never);
+        jest.spyOn(MonitorMetricUtil, "getRetentionDays").mockResolvedValue(30);
+        jest
+          .spyOn(ProjectCatalogs, "forgetProjects")
+          .mockResolvedValue(undefined);
+        jest
+          .spyOn(DataAssetFeedService, "createDataAssetFeedItem")
+          .mockImplementation((async (item: { feedInfoInMarkdown: string }) => {
+            feed.push(item.feedInfoInMarkdown);
+          }) as never);
+
+        await TableHealthIngest.recordSnapshot({
+          store: {
+            id: store,
+            projectId,
+            name: "contoso",
+            kind: DataStoreKind.Dataverse,
+          },
+          snapshot: {
+            engine: "dataverse",
+            collectedAt: new Date().toISOString(),
+            isComplete: true,
+            warnings: [],
+            tables: [],
+            unwatchedTables: [
+              { schema: "public", name: "aiinsightcard" },
+              { schema: "public", name: "flowlog" },
+              { schema: "public", name: "systemuser" },
+            ],
+          },
+        });
+
+        const [left] = await database.query(
+          `SELECT COUNT(*)::int AS n, bool_and("isDropped") AS dropped, MIN("_id"::text) AS id FROM "${schema}"."DataAsset" WHERE "dataStoreId" = $1`,
+          [store.toString()],
+        );
+
+        // Only the table the environment lost is left, and it is the one gone from it.
+        expect(left).toEqual({ n: 1, dropped: true, id: gone.toString() });
+        expect(await count("DataCheck", store)).toBe(0);
+        expect(feed).toEqual(["**public.cr8a3_gone** is gone from contoso."]);
       });
     });
 
