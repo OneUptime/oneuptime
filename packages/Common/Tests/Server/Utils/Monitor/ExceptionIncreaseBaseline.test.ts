@@ -41,7 +41,10 @@ import Search from "../../../../Types/BaseDatabase/Search";
 import { JSONObject } from "../../../../Types/JSON";
 import JSONFunctions from "../../../../Types/JSONFunctions";
 import { CheckOn, FilterType } from "../../../../Types/Monitor/CriteriaFilter";
-import { EXCEPTION_BASELINE_LOOKBACK_SECONDS } from "../../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorEvaluation";
+import {
+  EXCEPTION_BASELINE_LOOKBACK_SECONDS,
+  getExceptionIncreasePercent,
+} from "../../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorEvaluation";
 import MonitorCriteria from "../../../../Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "../../../../Types/Monitor/MonitorStep";
@@ -49,6 +52,7 @@ import { MonitorStepExceptionMonitorUtil } from "../../../../Types/Monitor/Monit
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
 import PositiveNumber from "../../../../Types/PositiveNumber";
+import QueryTimeoutException from "../../../../Types/Exception/QueryTimeoutException";
 import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 
 /*
@@ -822,7 +826,7 @@ describe("the day's count", () => {
 
     jest
       .spyOn(ExceptionInstanceService, "countPerWindow")
-      .mockRejectedValue(new Error("Timeout exceeded") as never);
+      .mockRejectedValue(new Error("Too many simultaneous queries") as never);
 
     const windowStartMs: number = T0 + 27250;
 
@@ -838,6 +842,116 @@ describe("the day's count", () => {
     });
     expect(cacheWrites).toEqual([]);
     expect(warn).toHaveBeenCalled();
+  });
+
+  /*
+   * #12513: the usual count is a denominator, and 0 is taken as 1. A count
+   * that the time limit stopped must fail, not read as 0 as the default
+   * count does: ClickHouse answers a count it broke off with an empty body.
+   * countBy below does what AnalyticsDatabaseService.countBy does when the
+   * time limit stops it: an exact count throws a QueryTimeoutException, any
+   * other reads as 0.
+   */
+  function stopLiveReads(when: (run: BucketRun) => boolean): void {
+    jest.spyOn(ExceptionInstanceService, "countBy").mockImplementation((async (
+      countBy: CountBy<ExceptionInstance>,
+    ): Promise<PositiveNumber> => {
+      const run: BucketRun = rangeOf(countBy.query.time);
+
+      liveReads.push(run);
+
+      if (!when(run)) {
+        return new PositiveNumber(countIn(run.startMs, run.endMs));
+      }
+
+      if (countBy.exact) {
+        throw new QueryTimeoutException(
+          "Counting every matching exception took longer than 45 seconds.",
+        );
+      }
+
+      return new PositiveNumber(0);
+    }) as never);
+  }
+
+  test("every live read of the day is exact", async () => {
+    const exact: Array<boolean | undefined> = [];
+
+    jest.spyOn(ExceptionInstanceService, "countBy").mockImplementation((async (
+      countBy: CountBy<ExceptionInstance>,
+    ): Promise<PositiveNumber> => {
+      exact.push(countBy.exact);
+
+      const run: BucketRun = rangeOf(countBy.query.time);
+
+      return new PositiveNumber(countIn(run.startMs, run.endMs));
+    }) as never);
+
+    // Its two ends, beside the buckets.
+    expect(await countDay(T0 + 27250)).toBe(uncached(T0 + 27250));
+
+    // Without Redis, the whole day.
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    expect(await countDay(T0 + 27250)).toBe(uncached(T0 + 27250));
+
+    expect(exact).toEqual([true, true, true]);
+  });
+
+  test("a live read that the time limit stops: the day's count fails, never 0", async () => {
+    const windowStartMs: number = T0 + 27250;
+    const day: ExceptionIncreaseDay = ExceptionIncreaseBaseline.getDay(
+      new Date(windowStartMs),
+    );
+
+    // The newest end of the day.
+    stopLiveReads((run: BucketRun): boolean => {
+      return run.endMs === day.end.getTime();
+    });
+
+    await expect(countDay(windowStartMs)).rejects.toBeInstanceOf(
+      QueryTimeoutException,
+    );
+
+    // Without Redis, the whole day is that read.
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    await expect(countDay(windowStartMs)).rejects.toBeInstanceOf(
+      QueryTimeoutException,
+    );
+  });
+
+  test("a read of buckets that the time limit stops is not counted again live: the day's count fails", async () => {
+    const warn: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(logger, "warn")
+      .mockImplementation((() => {
+        return undefined;
+      }) as never);
+
+    jest
+      .spyOn(ExceptionInstanceService, "countPerWindow")
+      .mockRejectedValue(
+        new QueryTimeoutException(
+          "The query took longer than 30 seconds.",
+        ) as never,
+      );
+
+    const windowStartMs: number = T0 + 27250;
+    const day: ExceptionIncreaseDay = ExceptionIncreaseBaseline.getDay(
+      new Date(windowStartMs),
+    );
+
+    await expect(countDay(windowStartMs)).rejects.toBeInstanceOf(
+      QueryTimeoutException,
+    );
+
+    // Only the two ends were read live; the buckets' run was not.
+    expect(liveReads).not.toContainEqual({
+      startMs: day.wholeStart.getTime(),
+      endMs: day.wholeEnd.getTime(),
+    });
+    expect(liveReads).toHaveLength(2);
+    expect(cacheWrites).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   test("a read that answers for a bucket it was not asked for keeps nothing", async () => {
@@ -1092,6 +1206,40 @@ describe("the usual count of a check", () => {
       evaluateUntil: new Date(nowMs),
     });
   }
+
+  /*
+   * #12513. A usual count read as 0 is taken as 1, so 40 exceptions read as
+   * a 3900% increase: the criterion above (> 100%) would have opened an
+   * incident because ClickHouse was slow.
+   */
+  test("that the time limit stopped reports no increase: the check fails without judging", async () => {
+    nowMs = T0 + 4 * MINUTE + 17250;
+
+    expect(
+      getExceptionIncreasePercent({ currentCount: 40, usualCount: 0 }),
+    ).toBe(3900);
+
+    jest.spyOn(ExceptionInstanceService, "countBy").mockImplementation((async (
+      countBy: CountBy<ExceptionInstance>,
+    ): Promise<PositiveNumber> => {
+      // What countBy does when the time limit stops it (see stopLiveReads).
+      if (countBy.exact) {
+        throw new QueryTimeoutException(
+          "Counting every matching exception took longer than 45 seconds.",
+        );
+      }
+
+      return new PositiveNumber(0);
+    }) as never);
+
+    // Through the kept buckets: its two ends are read live.
+    await expect(read()).rejects.toBeInstanceOf(QueryTimeoutException);
+
+    // And through one read of the day.
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+
+    await expect(read()).rejects.toBeInstanceOf(QueryTimeoutException);
+  });
 
   test("is the same through the kept buckets as through one read of the day", async () => {
     nowMs = T0 + 4 * MINUTE + 17250;
