@@ -51,6 +51,7 @@ import { Gray500, Red500 } from "../../../Types/BrandColors";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
+import ModelListCache from "../../../UI/Utils/ModelListCache";
 import MonitorListTelemetryUtil from "../../../Utils/Monitor/MonitorListTelemetryUtil";
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -305,6 +306,12 @@ describe("MonitorStatusSummaryTiles pure rules (#11993)", () => {
 describe("MonitorStatusSummaryCards component (#11993)", () => {
   beforeEach(() => {
     window.localStorage.clear();
+    // The project's statuses are read through the cache (#12436).
+    ModelListCache.invalidate();
+  });
+
+  afterEach(() => {
+    ModelListCache.invalidate();
   });
 
   test("renders clickable Operational / Degraded / Offline / Paused tiles with counts and fires onTileClick", async () => {
@@ -319,12 +326,40 @@ describe("MonitorStatusSummaryCards component (#11993)", () => {
       limit: 100,
     } as never);
 
-    jest
-      .spyOn(ModelAPI, "count")
-      .mockResolvedValueOnce(14)
-      .mockResolvedValueOnce(2)
-      .mockResolvedValueOnce(1)
-      .mockResolvedValueOnce(3);
+    // The four tiles' monitors, in one grouped count (#12436).
+    jest.spyOn(ModelAPI, "countByGroup").mockResolvedValue({
+      groups: [
+        {
+          values: {
+            currentMonitorStatusId: OP_STATUS_ID,
+            disableActiveMonitoring: false,
+          },
+          count: 14,
+        },
+        {
+          values: {
+            currentMonitorStatusId: OP_STATUS_ID,
+            disableActiveMonitoring: true,
+          },
+          count: 3,
+        },
+        {
+          values: {
+            currentMonitorStatusId: DEG_STATUS_ID,
+            disableActiveMonitoring: false,
+          },
+          count: 2,
+        },
+        {
+          values: {
+            currentMonitorStatusId: OFF_STATUS_ID,
+            disableActiveMonitoring: false,
+          },
+          count: 1,
+        },
+      ],
+      hasMore: false,
+    });
 
     const onTileClick: Mock<
       (tile: MonitorStatusSummaryTile, buckets: MonitorStatusBuckets) => void
@@ -389,7 +424,9 @@ describe("MonitorStatusSummaryCards component (#11993)", () => {
       skip: 0,
       limit: 100,
     } as never);
-    jest.spyOn(ModelAPI, "count").mockResolvedValue(0);
+    jest
+      .spyOn(ModelAPI, "countByGroup")
+      .mockResolvedValue({ groups: [], hasMore: false });
 
     render(
       <MonitorStatusSummaryCards
@@ -401,7 +438,7 @@ describe("MonitorStatusSummaryCards component (#11993)", () => {
     );
 
     await waitFor(() => {
-      expect(ModelAPI.count).toHaveBeenCalledTimes(4);
+      expect(ModelAPI.countByGroup).toHaveBeenCalledTimes(1);
     });
 
     expect(
