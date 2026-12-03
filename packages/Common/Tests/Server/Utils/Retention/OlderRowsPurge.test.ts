@@ -9,6 +9,7 @@ import Services from "../../../../Server/Services/Index";
 import OnCallDutyPolicyExecutionLogService, {
   ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
 } from "../../../../Server/Services/OnCallDutyPolicyExecutionLogService";
+import SecurityEventConnectionRunService from "../../../../Server/Services/SecurityEventConnectionRunService";
 import UserSessionService from "../../../../Server/Services/UserSessionService";
 import WorkflowLogService, {
   WORKFLOW_RUN_IN_FLIGHT_STATUSES,
@@ -1071,7 +1072,7 @@ describe("rows still in flight", () => {
     ]);
   });
 
-  test("the workflow runs and on-call runs the job walks say so; every other table lets it take every row due", () => {
+  test("the workflow runs, on-call runs and security event connection runs the job walks say so; every other table lets it take every row due", () => {
     const workflowRuns: Record<
       string,
       FindOperator<unknown>
@@ -1084,6 +1085,11 @@ describe("rows still in flight", () => {
       FindOperator<unknown>
     > = (OnCallDutyPolicyExecutionLogService.getRowsPurgedByAge() ||
       {}) as Record<string, FindOperator<unknown>>;
+    const connectionRuns: Record<
+      string,
+      FindOperator<unknown>
+    > = (SecurityEventConnectionRunService.getRowsPurgedByAge() ||
+      {}) as Record<string, FindOperator<unknown>>;
 
     expect(Object.keys(workflowRuns)).toEqual(["workflowStatus"]);
     expect(
@@ -1095,6 +1101,10 @@ describe("rows still in flight", () => {
     expect(
       Object.values(onCallRuns["status"]!.objectLiteralParameters!)[0],
     ).toEqual(["Waiting", "Scheduled", "Started", "Executing"]);
+    expect(Object.keys(connectionRuns)).toEqual(["status"]);
+    expect(
+      Object.values(connectionRuns["status"]!.objectLiteralParameters!)[0],
+    ).toEqual(["queued", "running"]);
 
     const narrowed: Array<string> = [];
 
@@ -1111,6 +1121,7 @@ describe("rows still in flight", () => {
 
     expect(narrowed.sort()).toEqual([
       "OnCallDutyPolicyExecutionLog",
+      "SecurityEventConnectionRun",
       "WorkflowLog",
     ]);
   });

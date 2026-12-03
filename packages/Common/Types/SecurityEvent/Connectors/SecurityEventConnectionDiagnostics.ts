@@ -38,6 +38,28 @@ export type SecurityEventConnectionRunStatus =
   | "partial"
   | "failed";
 
+/*
+ * The statuses of a run still in flight: queued until a worker takes it,
+ * running until it ends. A connection has one at a time at most
+ * (SecurityEventConnectionRunExecutor.enqueue), and the stale-run sweep
+ * fails one idle for 20 minutes. The daily purge by age leaves them
+ * however old (SecurityEventConnectionRunService.getRowsPurgedByAge), and
+ * the table's partial index of the runs in flight holds only them (#12204).
+ */
+export const SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES: ReadonlyArray<SecurityEventConnectionRunStatus> =
+  ["queued", "running"];
+
+// Whether a run with this status is still in flight.
+export function isSecurityEventConnectionRunActive(
+  status: string | null | undefined,
+): boolean {
+  return SECURITY_EVENT_CONNECTION_RUN_ACTIVE_STATUSES.some(
+    (active: SecurityEventConnectionRunStatus): boolean => {
+      return active === status;
+    },
+  );
+}
+
 export interface SecurityEventConnectionRunOptions {
   type: SecurityEventConnectionRunType;
   runId?: string | undefined;
