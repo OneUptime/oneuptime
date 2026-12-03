@@ -29,6 +29,7 @@ import TeamService from "../../Services/TeamService";
 import Query from "../../Types/AnalyticsDatabase/Query";
 import { Statement } from "../AnalyticsDatabase/Statement";
 import logger from "../Logger";
+import JobRotation, { JobRotationRun, JobRun } from "../JobRotation";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import { tagValuesStatement } from "./CloudCostAllocationQuery";
 
@@ -473,9 +474,16 @@ export class CloudCostViewSyncClass {
    * job): a view per tag value when isCloudCostTagViewDue says so, a view
    * per owner team - read from Postgres, its owners set at any time -
    * every time.
+   *
+   * A view at a time, from the one after the view the job's last run
+   * started last, until the run's deadline passes (JobRotation): the next
+   * run starts with the views this one did not reach (#12154).
    */
   @CaptureSpan()
-  public async makeGroupsForAllViews(now?: Date | undefined): Promise<number> {
+  public async makeGroupsForAllViews(
+    now?: Date | undefined,
+    jobRun?: JobRun | undefined,
+  ): Promise<number> {
     // One time for the run: its views read their tags over the same days.
     const runAt: Date = now || new Date();
     const views: Array<CloudCostView> = await CloudCostViewService.findBy({
@@ -525,11 +533,22 @@ export class CloudCostViewSyncClass {
     const tagValueReads: CloudCostTagValueReads = new Map();
     let made: number = 0;
 
-    for (const view of views) {
+    const rotation: JobRotationRun<CloudCostView> = await JobRotation.start({
+      jobName: jobRun?.jobName || "CloudCostViewSync",
+      keepPlace: Boolean(jobRun),
+      deadline: jobRun?.deadline,
+      items: views,
+      getKey: (view: CloudCostView): string | undefined => {
+        return view.id?.toString();
+      },
+    });
+
+    for (const view of rotation.items) {
       if (!view.id) {
         continue;
       }
 
+      // A view with nothing to do is passed over before the run's place is kept.
       if (
         costsReadAt &&
         view.grouping === CloudCostViewGrouping.TagValue &&
@@ -544,6 +563,10 @@ export class CloudCostViewSyncClass {
         continue;
       }
 
+      if (!(await rotation.begin(view))) {
+        break;
+      }
+
       try {
         made += await this.makeGroupsForView(view.id, runAt, {
           tagValueReads,
@@ -556,6 +579,8 @@ export class CloudCostViewSyncClass {
         );
       }
     }
+
+    rotation.finish();
 
     return made;
   }
