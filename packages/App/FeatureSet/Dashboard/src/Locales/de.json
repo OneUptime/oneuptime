@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Die Sonde fragt etwa {{count}} Geräte pro Minute ab; um jedes so oft wie eingestellt abzufragen, müsste sie etwa {{due}} abfragen.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Die Sonde fragt etwa {{count}} Gerät pro Minute ab; um jedes so oft wie eingestellt abzufragen, müsste sie etwa {{due}} abfragen.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Um Schritt zu halten, betreiben Sie {{count}} Kopien der Sonde, jede mit {{setting}} auf {{value}} gesetzt.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Um Schritt zu halten, setzen Sie {{setting}} an der Sonde auf {{value}} und starten Sie sie neu."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Um Schritt zu halten, setzen Sie {{setting}} an der Sonde auf {{value}} und starten Sie sie neu.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Warnung durch das Kriterium „{{criteria}}“ für {{count}} weitere Serien ausgelöst: Eine Auswertung öffnet höchstens {{limit}} Warnungen eines Kriteriums auf einmal, und diese steht für den Rest.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Vorfall durch das Kriterium „{{criteria}}“ für {{count}} weitere Serien ausgelöst: Eine Auswertung öffnet höchstens {{limit}} Vorfälle eines Kriteriums auf einmal, und dieser steht für den Rest.",
+  "Rolled Up Series Fingerprints": "Zusammengefasste Reihen-Fingerabdrücke"
 }

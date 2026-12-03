@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Он опрашивает около {{count}} устройств в минуту; чтобы опрашивать каждое так часто, как задано, ему нужно опрашивать около {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Он опрашивает около {{count}} устройства в минуту; чтобы опрашивать каждое так часто, как задано, ему нужно опрашивать около {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Чтобы успевать, запустите копии зонда (число копий: {{count}}) и на каждой установите для {{setting}} значение {{value}}.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Чтобы успевать, установите для {{setting}} значение {{value}} на зонде и перезапустите его."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Чтобы успевать, установите для {{setting}} значение {{value}} на зонде и перезапустите его.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Оповещение сработало по критерию «{{criteria}}» для остальных рядов (ещё {{count}}): одна проверка открывает не больше {{limit}} оповещений критерия за раз, и это оповещение отвечает за остальные.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Инцидент сработал по критерию «{{criteria}}» для остальных рядов (ещё {{count}}): одна проверка открывает не больше {{limit}} инцидентов критерия за раз, и этот инцидент отвечает за остальные.",
+  "Rolled Up Series Fingerprints": "Отпечатки объединённых рядов"
 }

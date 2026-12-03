@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "यह एक मिनट में लगभग {{count}} डिवाइस पोल करता है; हर डिवाइस को तय जितनी बार पोल करने के लिए इसे एक मिनट में लगभग {{due}} डिवाइस पोल करने होंगे।",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "यह एक मिनट में लगभग {{count}} डिवाइस पोल करता है; हर डिवाइस को तय जितनी बार पोल करने के लिए इसे एक मिनट में लगभग {{due}} डिवाइस पोल करने होंगे।",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "पीछे न रहने के लिए, प्रोब की {{count}} कॉपी चलाएँ और हर कॉपी पर {{setting}} को {{value}} पर सेट करें।",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "पीछे न रहने के लिए, प्रोब पर {{setting}} को {{value}} पर सेट करें और उसे फिर से चालू करें।"
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "पीछे न रहने के लिए, प्रोब पर {{setting}} को {{value}} पर सेट करें और उसे फिर से चालू करें।",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "मानदंड “{{criteria}}” से {{count}} और सीरीज़ के लिए अलर्ट ट्रिगर हुआ: एक मूल्यांकन एक मानदंड के एक साथ अधिकतम {{limit}} अलर्ट खोलता है, और यह अलर्ट बाकी के लिए है।",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "मानदंड “{{criteria}}” से {{count}} और सीरीज़ के लिए घटना ट्रिगर हुई: एक मूल्यांकन एक मानदंड की एक साथ अधिकतम {{limit}} घटनाएँ खोलता है, और यह घटना बाकी के लिए है।",
+  "Rolled Up Series Fingerprints": "समेकित सीरीज़ के फ़िंगरप्रिंट"
 }

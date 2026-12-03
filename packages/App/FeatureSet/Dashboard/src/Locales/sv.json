@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Sonden avfrågar omkring {{count}} enheter per minut; för att avfråga varje enhet så ofta som inställt behöver den avfråga omkring {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Sonden avfrågar omkring {{count}} enhet per minut; för att avfråga varje enhet så ofta som inställt behöver den avfråga omkring {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "För att hinna med, kör {{count}} kopior av sonden, var och en med {{setting}} satt till {{value}}.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "För att hinna med, sätt {{setting}} till {{value}} på sonden och starta om den."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "För att hinna med, sätt {{setting}} till {{value}} på sonden och starta om den.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Larm utlöst av kriteriet ”{{criteria}}” för {{count}} serier till: en utvärdering öppnar högst {{limit}} larm för ett kriterium åt gången, och detta står för resten.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Incident utlöst av kriteriet ”{{criteria}}” för {{count}} serier till: en utvärdering öppnar högst {{limit}} incidenter för ett kriterium åt gången, och denna står för resten.",
+  "Rolled Up Series Fingerprints": "Fingeravtryck för sammanslagna serier"
 }

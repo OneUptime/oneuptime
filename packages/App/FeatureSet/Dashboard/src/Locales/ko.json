@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "1분에 약 {{count}}개의 디바이스를 폴링합니다. 각 디바이스를 설정한 빈도로 폴링하려면 1분에 약 {{due}}개를 폴링해야 합니다.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "1분에 약 {{count}}개의 디바이스를 폴링합니다. 각 디바이스를 설정한 빈도로 폴링하려면 1분에 약 {{due}}개를 폴링해야 합니다.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "밀리지 않으려면 {{setting}} 값을 {{value}}(으)로 설정한 프로브 복사본을 {{count}}개 실행하세요.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "밀리지 않으려면 프로브에서 {{setting}} 값을 {{value}}(으)로 설정하고 다시 시작하세요."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "밀리지 않으려면 프로브에서 {{setting}} 값을 {{value}}(으)로 설정하고 다시 시작하세요.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "기준 \"{{criteria}}\"에 의해 {{count}}개 시리즈에 대한 경고가 추가로 발생했습니다. 한 번의 평가는 기준당 최대 {{limit}}개의 경고를 동시에 열며, 이 경고가 나머지를 대표합니다.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "기준 \"{{criteria}}\"에 의해 {{count}}개 시리즈에 대한 인시던트가 추가로 발생했습니다. 한 번의 평가는 기준당 최대 {{limit}}개의 인시던트를 동시에 열며, 이 인시던트가 나머지를 대표합니다.",
+  "Rolled Up Series Fingerprints": "묶인 시리즈의 지문"
 }

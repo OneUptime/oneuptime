@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Sonden poller omtrent {{count}} enheter i minuttet; for å polle hver enhet så ofte som innstilt må den polle omtrent {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Sonden poller omtrent {{count}} enhet i minuttet; for å polle hver enhet så ofte som innstilt må den polle omtrent {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "For å holde tritt, kjør {{count}} kopier av sonden, hver med {{setting}} satt til {{value}}.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "For å holde tritt, sett {{setting}} til {{value}} på sonden og start den på nytt."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "For å holde tritt, sett {{setting}} til {{value}} på sonden og start den på nytt.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Varsel utløst av kriteriet «{{criteria}}» for {{count}} serier til: en evaluering åpner høyst {{limit}} varsler for et kriterium om gangen, og dette står for resten.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Hendelse utløst av kriteriet «{{criteria}}» for {{count}} serier til: en evaluering åpner høyst {{limit}} hendelser for et kriterium om gangen, og denne står for resten.",
+  "Rolled Up Series Fingerprints": "Fingeravtrykk for samlede serier"
 }

@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "A sonda consulta cerca de {{count}} dispositivos por minuto; para consultar cada um com a frequência configurada, ela precisa consultar cerca de {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "A sonda consulta cerca de {{count}} dispositivo por minuto; para consultar cada um com a frequência configurada, ela precisa consultar cerca de {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Para acompanhar o ritmo, execute {{count}} cópias da sonda, cada uma com {{setting}} definido como {{value}}.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Para acompanhar o ritmo, defina {{setting}} como {{value}} na sonda e reinicie-a."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Para acompanhar o ritmo, defina {{setting}} como {{value}} na sonda e reinicie-a.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Alerta acionado pelo critério \"{{criteria}}\" para mais {{count}} séries: uma avaliação abre no máximo {{limit}} alertas de um critério de cada vez, e este representa o restante.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Incidente acionado pelo critério \"{{criteria}}\" para mais {{count}} séries: uma avaliação abre no máximo {{limit}} incidentes de um critério de cada vez, e este representa o restante.",
+  "Rolled Up Series Fingerprints": "Impressões digitais das séries agrupadas"
 }

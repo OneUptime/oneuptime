@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "1 分あたり約 {{count}} 台のデバイスをポーリングしています。各デバイスを設定どおりの頻度でポーリングするには、1 分あたり約 {{due}} 台をポーリングする必要があります。",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "1 分あたり約 {{count}} 台のデバイスをポーリングしています。各デバイスを設定どおりの頻度でポーリングするには、1 分あたり約 {{due}} 台をポーリングする必要があります。",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "遅れずにポーリングするには、{{setting}} を {{value}} に設定したプローブのコピーを {{count}} 個実行してください。",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "遅れずにポーリングするには、プローブで {{setting}} を {{value}} に設定し、再起動してください。"
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "遅れずにポーリングするには、プローブで {{setting}} を {{value}} に設定し、再起動してください。",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "条件「{{criteria}}」により、さらに {{count}} 個の系列についてアラートが発生しました。1 回の評価で開かれる条件ごとのアラートは最大 {{limit}} 件で、このアラートが残りを代表します。",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "条件「{{criteria}}」により、さらに {{count}} 個の系列についてインシデントが発生しました。1 回の評価で開かれる条件ごとのインシデントは最大 {{limit}} 件で、このインシデントが残りを代表します。",
+  "Rolled Up Series Fingerprints": "まとめられた系列のフィンガープリント"
 }

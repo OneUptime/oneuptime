@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "يستطلع نحو {{count}} من الأجهزة في الدقيقة؛ وليستطلع كل جهاز بالتواتر المضبوط، يلزمه أن يستطلع نحو {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "يستطلع نحو {{count}} جهاز في الدقيقة؛ وليستطلع كل جهاز بالتواتر المضبوط، يلزمه أن يستطلع نحو {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "لمواكبة الأجهزة، شغّل نسخًا من المسبار (عدد النسخ: {{count}}) واضبط {{setting}} على {{value}} في كل نسخة.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "لمواكبة الأجهزة، اضبط {{setting}} على {{value}} في المسبار ثم أعد تشغيله."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "لمواكبة الأجهزة، اضبط {{setting}} على {{value}} في المسبار ثم أعد تشغيله.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "أُطلق التنبيه من المعيار «{{criteria}}» لعدد {{count}} من السلاسل الأخرى: يفتح التقييم الواحد {{limit}} تنبيهًا على الأكثر للمعيار في المرة الواحدة، ويمثّل هذا التنبيه البقية.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "أُطلقت الحادثة من المعيار «{{criteria}}» لعدد {{count}} من السلاسل الأخرى: يفتح التقييم الواحد {{limit}} حادثة على الأكثر للمعيار في المرة الواحدة، وتمثّل هذه الحادثة البقية.",
+  "Rolled Up Series Fingerprints": "بصمات السلاسل المجمّعة"
 }

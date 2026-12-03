@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Sonden poller omkring {{count}} enheder i minuttet; for at polle hver enhed så ofte som indstillet skal den polle omkring {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Sonden poller omkring {{count}} enhed i minuttet; for at polle hver enhed så ofte som indstillet skal den polle omkring {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "For at følge med skal du køre {{count}} kopier af sonden, hver med {{setting}} sat til {{value}}.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "For at følge med skal du sætte {{setting}} til {{value}} på sonden og genstarte den."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "For at følge med skal du sætte {{setting}} til {{value}} på sonden og genstarte den.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Advarsel udløst af kriteriet \"{{criteria}}\" for {{count}} serier mere: en evaluering åbner højst {{limit}} advarsler for et kriterium ad gangen, og denne står for resten.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Hændelse udløst af kriteriet \"{{criteria}}\" for {{count}} serier mere: en evaluering åbner højst {{limit}} hændelser for et kriterium ad gangen, og denne står for resten.",
+  "Rolled Up Series Fingerprints": "Fingeraftryk for samlede serier"
 }

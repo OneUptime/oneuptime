@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "در هر دقیقه از حدود {{count}} دستگاه پرس‌وجو می‌کند؛ برای اینکه از هر دستگاه به اندازه‌ی تنظیم‌شده پرس‌وجو شود، باید از حدود {{due}} دستگاه پرس‌وجو کند.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "در هر دقیقه از حدود {{count}} دستگاه پرس‌وجو می‌کند؛ برای اینکه از هر دستگاه به اندازه‌ی تنظیم‌شده پرس‌وجو شود، باید از حدود {{due}} دستگاه پرس‌وجو کند.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "برای عقب نماندن، {{count}} نسخه از پراب را اجرا کنید و روی هر کدام {{setting}} را روی {{value}} بگذارید.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "برای عقب نماندن، {{setting}} را روی پراب برابر {{value}} قرار دهید و آن را دوباره راه‌اندازی کنید."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "برای عقب نماندن، {{setting}} را روی پراب برابر {{value}} قرار دهید و آن را دوباره راه‌اندازی کنید.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "هشدار از معیار «{{criteria}}» برای {{count}} سری دیگر فعال شد: هر ارزیابی حداکثر {{limit}} هشدار از یک معیار را هم‌زمان باز می‌کند و این هشدار نماینده‌ی بقیه است.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "حادثه از معیار «{{criteria}}» برای {{count}} سری دیگر فعال شد: هر ارزیابی حداکثر {{limit}} حادثه از یک معیار را هم‌زمان باز می‌کند و این حادثه نماینده‌ی بقیه است.",
+  "Rolled Up Series Fingerprints": "اثر انگشت سری‌های تجمیع‌شده"
 }

@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "它每分鐘輪詢約 {{count}} 台裝置；要依設定的頻率輪詢每台裝置，它每分鐘需要輪詢約 {{due}} 台。",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "它每分鐘輪詢約 {{count}} 台裝置；要依設定的頻率輪詢每台裝置，它每分鐘需要輪詢約 {{due}} 台。",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "要跟上進度，請執行 {{count}} 個探測器副本，並在每個副本上將 {{setting}} 設為 {{value}}。",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "要跟上進度，請在探測器上將 {{setting}} 設為 {{value}} 並重新啟動它。"
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "要跟上進度，請在探測器上將 {{setting}} 設為 {{value}} 並重新啟動它。",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "警示由條件「{{criteria}}」為另外 {{count}} 個序列觸發：一次評估最多同時為一個條件開啟 {{limit}} 個警示，此警示代表其餘序列。",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "事件由條件「{{criteria}}」為另外 {{count}} 個序列觸發：一次評估最多同時為一個條件開啟 {{limit}} 個事件，此事件代表其餘序列。",
+  "Rolled Up Series Fingerprints": "彙總序列的指紋"
 }

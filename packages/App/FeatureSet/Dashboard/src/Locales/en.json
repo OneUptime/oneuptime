@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "It polls about {{count}} device a minute; to poll each as often as set, it needs to poll about {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "To keep up, set {{setting}} to {{value}} on the probe and restart it."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "To keep up, set {{setting}} to {{value}} on the probe and restart it.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.",
+  "Rolled Up Series Fingerprints": "Rolled Up Series Fingerprints"
 }

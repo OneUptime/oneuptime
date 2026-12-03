@@ -68904,5 +68904,8 @@
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "La sonde interroge environ {{count}} équipements par minute ; pour interroger chacun aussi souvent que prévu, elle doit en interroger environ {{due}}.",
   "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "La sonde interroge environ {{count}} équipement par minute ; pour interroger chacun aussi souvent que prévu, elle doit en interroger environ {{due}}.",
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Pour suivre le rythme, exécutez {{count}} copies de la sonde, chacune avec {{setting}} réglé sur {{value}}.",
-  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Pour suivre le rythme, réglez {{setting}} sur {{value}} sur la sonde et redémarrez-la."
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Pour suivre le rythme, réglez {{setting}} sur {{value}} sur la sonde et redémarrez-la.",
+  "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Alerte déclenchée par le critère « {{criteria}} » pour {{count}} séries de plus : une évaluation ouvre au plus {{limit}} alertes d'un critère à la fois, et celle-ci représente les autres.",
+  "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Incident déclenché par le critère « {{criteria}} » pour {{count}} séries de plus : une évaluation ouvre au plus {{limit}} incidents d'un critère à la fois, et celui-ci représente les autres.",
+  "Rolled Up Series Fingerprints": "Empreintes des séries regroupées"
 }
