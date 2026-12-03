@@ -224,6 +224,11 @@ import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import { FormType } from "../../../UI/Components/Forms/ModelForm";
+import {
+  SHOWN_ONCE_SNIPPETS_TEST_ID,
+  SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
+} from "../../../UI/Components/ShownOnceSecret/ShownOnceSecretModal";
+import Clipboard from "../../../UI/Utils/Clipboard";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import TableFilterUrlState from "../../../UI/Utils/TableFilterUrlState";
@@ -1216,6 +1221,48 @@ describe("the new key, shown once (#8902)", () => {
     ).toHaveAttribute("dir", "ltr");
     // The key's page waits for Done: leaving now would lose the key.
     expect(navigateCalls).toEqual([]);
+  });
+
+  test("offers API-key quick-copy snippets and copies them via Clipboard (#12123)", async () => {
+    const copySpy: jest.SpyInstance = getJestSpyOn(
+      Clipboard,
+      "copyToClipboard",
+    ).mockResolvedValue(true);
+
+    answerTheKey();
+
+    const modal: HTMLElement = await openCreateForm();
+
+    typeName(modal, "Terraform");
+    await submit(modal);
+
+    await waitFor(() => {
+      expect(shownKey()).toBe(KEY);
+    });
+
+    const shown: HTMLElement = screen.getByRole("dialog", {
+      name: ApiKeyShownOnceCopy.shownOnceTitle,
+    });
+
+    fireEvent.click(
+      within(shown).getByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID),
+    );
+
+    const snippets: HTMLElement = within(shown).getByTestId(
+      SHOWN_ONCE_SNIPPETS_TEST_ID,
+    );
+    expect(snippets).toHaveTextContent(`ApiKey: ${KEY}`);
+    expect(snippets).toHaveTextContent(`export ONEUPTIME_API_KEY="${KEY}"`);
+
+    await act(async () => {
+      fireEvent.click(within(snippets).getByTestId("shown-once-copy-header"));
+    });
+    expect(copySpy).toHaveBeenCalledWith(`ApiKey: ${KEY}`);
+
+    await act(async () => {
+      fireEvent.click(within(snippets).getByTestId("shown-once-copy-env"));
+    });
+    expect(copySpy).toHaveBeenCalledWith(`export ONEUPTIME_API_KEY="${KEY}"`);
   });
 
   test("Done is the only way out, and then the key's page opens - the key gone", async () => {

@@ -6,7 +6,9 @@ import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
-import ShownOnceSecretModal from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
+import ShownOnceSecretModal, {
+  getBearerTokenShownOnceSnippets,
+} from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import { IDENTITY_URL } from "Common/UI/Config";
@@ -419,6 +421,7 @@ const SCIMPage: FunctionComponent<PageComponentProps> = (
           }}
           dataTestId={SCIM_BEARER_TOKEN_SHOWN_ONCE_TEST_ID}
           valueTestId={SCIM_BEARER_TOKEN_SHOWN_ONCE_VALUE_TEST_ID}
+          snippets={getBearerTokenShownOnceSnippets(shownOnceToken)}
         />
       ) : (
         <></>

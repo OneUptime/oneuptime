@@ -28,6 +28,7 @@ import ApiKeyAccessCell, {
   summarizeApiKeyAccess,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ApiKey/ApiKeyAccessSummary";
 import ShownOnceSecretModal, {
+  getApiKeyShownOnceSnippets,
   SHOWN_ONCE_SNIPPETS_TEST_ID,
   SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID,
   SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID,
@@ -229,7 +230,7 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
     jest.restoreAllMocks();
   });
 
-  test("warns when Done is clicked before copying, allows second-click 'Done anyway', and copies quick snippets through Clipboard", async () => {
+  test("warns when Done is clicked before copying, allows second-click 'Done anyway', and copies API-key snippets through Clipboard when provided", async () => {
     const onDone: Mock = jest.fn();
 
     render(
@@ -237,6 +238,7 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
         title="Your new API key"
         description="Save it now."
         secret="ou_secret_abc123"
+        snippets={getApiKeyShownOnceSnippets("ou_secret_abc123")}
         doneButtonText="Done"
         onDone={onDone}
       />,
@@ -276,6 +278,23 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
     // After copying, Done dismisses immediately on the first click.
     fireEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(onDone).toHaveBeenCalledTimes(1);
+  });
+
+  test("omits quick-copy snippets by default for generic secrets (#12123)", () => {
+    render(
+      <ShownOnceSecretModal
+        title="Copy Your Feed Secret"
+        description="Save it now."
+        secret="feed_secret_xyz"
+        doneButtonText="Done"
+        onDone={jest.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId(SHOWN_ONCE_SNIPPETS_TOGGLE_TEST_ID)).toBeNull();
+    expect(screen.queryByTestId(SHOWN_ONCE_SNIPPETS_TEST_ID)).toBeNull();
+    expect(document.body.textContent).not.toContain("ApiKey:");
+    expect(document.body.textContent).not.toContain("ONEUPTIME_API_KEY");
   });
 });
 
