@@ -191,12 +191,6 @@ const ActiveIncidents: FunctionComponent<CrossProjectPageProps> = (
     }
   };
 
-  // The list's reads: across projects, only incidents not resolved yet.
-  const listRequestOptions: RequestOptions = {
-    isMultiTenantRequest: true,
-    overrideRequestUrl: getActiveIncidentsListUrl(),
-  };
-
   const viewButtons: ReactElement = (
     <div className="mb-3 flex flex-wrap items-center gap-3">
       <FilterButtons
@@ -243,8 +237,13 @@ const ActiveIncidents: FunctionComponent<CrossProjectPageProps> = (
         }}
         isDeleteable={false}
         query={VIEWS[view].query}
-        // Each project's own states say which of its incidents are resolved.
-        fetchRequestOptions={listRequestOptions}
+        fetchRequestOptions={
+          {
+            isMultiTenantRequest: true,
+            // Only incidents not resolved yet, by each project's own states.
+            overrideRequestUrl: getActiveIncidentsListUrl(),
+          } as RequestOptions
+        }
         /*
          * The incidents of every project are listed, so a change in any of
          * them reads the page again - not only one in the open project.
