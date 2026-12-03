@@ -18,6 +18,12 @@ import {
   readClientAddressTrust,
 } from "../../../../Utils/SecurityEvent/ClientAddressTrust";
 import {
+  AccessLogFormat,
+  KNOWN_ACCESS_LOG_FORMATS,
+  KnownAccessLogFormat,
+  readAccessLogFormat,
+} from "../../../../Utils/SecurityEvent/LogParsers/AccessLogFormat";
+import {
   HAPROXY_BACKEND_ATTRIBUTE,
   HAPROXY_FRONTEND_ATTRIBUTE,
   HAPROXY_SERVER_ATTRIBUTE,
@@ -103,6 +109,33 @@ function parseOne(
 
 function attribute(event: NormalizedSecurityEvent, key: string): unknown {
   return event.attributes[key];
+}
+
+/*
+ * The formats a project behind HAProxy gives for the nginx servers behind
+ * it: nginx's and ingress-nginx's own, and one with X-Forwarded-For before
+ * the request's duration (#11048).
+ */
+const WEB_SERVER_FORMATS: Array<[string, string]> = [
+  ...KNOWN_ACCESS_LOG_FORMATS.map(
+    (format: KnownAccessLogFormat): [string, string] => {
+      return [format.name, format.text];
+    },
+  ),
+  [
+    "a format with X-Forwarded-For before the request's duration",
+    `log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
+                 '$status $body_bytes_sent "$http_referer" '
+                 '"$http_user_agent" "$http_x_forwarded_for" $request_time';`,
+  ],
+];
+
+function formatOf(text: string): AccessLogFormat {
+  const format: AccessLogFormat | null = readAccessLogFormat(text).format;
+
+  expect(format).not.toBeNull();
+
+  return format!;
 }
 
 function ruleTitled(title: string): SigmaRule {
@@ -469,8 +502,19 @@ describe("the client is the one HAProxy names, and nobody else", () => {
           blocks: [NetworkAddressBlockUtil.parse(`${CLIENT}/32`)!],
           readsAccessLogForwardedFor: true,
         };
+        // With a format given for the web servers behind HAProxy, too.
+        const trustingWithFormats: Array<TrustedProxies> =
+          WEB_SERVER_FORMATS.map(
+            ([, format]: [string, string]): TrustedProxies => {
+              return { ...trusting, accessLogFormat: formatOf(format) };
+            },
+          );
 
-        for (const trustedProxies of [undefined, trusting]) {
+        for (const trustedProxies of [
+          undefined,
+          trusting,
+          ...trustingWithFormats,
+        ]) {
           const events: Array<NormalizedSecurityEvent> = parse(
             line,
             trustedProxies,
@@ -612,6 +656,83 @@ describe("a client address a scrub rule hid", () => {
     expect(event.principalIp).toBe("");
     expect(event.observables).not.toContain(INNOCENT);
   });
+});
+
+describe("a Log Format given for the web servers behind HAProxy", () => {
+  /*
+   * Log Format is nginx's: a project with nginx behind HAProxy gives
+   * nginx's format and keeps it. HAProxy's lines are no lines of it, so
+   * each is read as HAProxy's, as if no format were given.
+   */
+  const ATTACKS: Array<string> = [
+    HAPROXY_LINES.pathTraversal,
+    HAPROXY_LINES.sqlInjectionErrored,
+    HAPROXY_LINES.log4ShellInUrl,
+    HAPROXY_LINES.sensitiveFileRefused,
+    HAPROXY_LINES.sensitiveFileNoContent,
+    HAPROXY_LINES.httpslog,
+    HAPROXY_LINES.cutInjection,
+  ];
+
+  function readingOf(
+    line: string,
+    trustedProxies?: TrustedProxies | undefined,
+  ): Array<Array<unknown>> {
+    return parse(line, trustedProxies).map(
+      (event: NormalizedSecurityEvent): Array<unknown> => {
+        return [
+          event.message,
+          event.principalIp,
+          event.severityName,
+          readClientAddressTrust(event),
+          attribute(event, SECURITY_REQUEST_ATTRIBUTES.statusCode),
+          attribute(event, HAPROXY_FRONTEND_ATTRIBUTE),
+          attribute(event, HAPROXY_BACKEND_ATTRIBUTE),
+          attribute(event, HAPROXY_SERVER_ATTRIBUTE),
+        ];
+      },
+    );
+  }
+
+  test.each(WEB_SERVER_FORMATS)(
+    "%s leaves HAProxy's lines as they are",
+    (_name: string, format: string) => {
+      for (const line of ATTACKS) {
+        const asIs: Array<Array<unknown>> = readingOf(line);
+
+        expect(asIs.length).toBeGreaterThan(0);
+
+        for (const readsAccessLogForwardedFor of [false, true]) {
+          expect(
+            readingOf(line, {
+              blocks: [],
+              readsAccessLogForwardedFor,
+              accessLogFormat: formatOf(format),
+            }),
+          ).toEqual(asIs);
+        }
+      }
+    },
+  );
+
+  test.each(WEB_SERVER_FORMATS)(
+    "%s leaves HAProxy's client its own, behind a proxy the project trusts",
+    (_name: string, format: string) => {
+      const event: NormalizedSecurityEvent = parseOne(
+        HAPROXY_LINES.pathTraversal,
+        {
+          blocks: [NetworkAddressBlockUtil.parse(`${CLIENT}/32`)!],
+          readsAccessLogForwardedFor: true,
+          accessLogFormat: formatOf(format),
+        },
+      );
+
+      expect(event.principalIp).toBe(CLIENT);
+      expect(event.message).toBe(
+        "Path traversal attempt: GET /static/../../etc/passwd → 404",
+      );
+    },
+  );
 });
 
 describe("Check a log line reads a pasted HAProxy log as the scan does", () => {
