@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "Não foi possível verificar para quais políticas de plantão você está de serviço.",
     "incidentsActiveOne": "{{count}} Incidente ativo",
     "incidentsActiveOther": "{{count}} Incidentes ativos",
-    "incidentsTooltip": "Ver todos os incidentes ativos",
+    "incidentsTooltip": "Ver os incidentes que ninguém confirmou ainda",
     "alertsActiveOne": "{{count}} Alerta ativo",
     "alertsActiveOther": "{{count}} Alertas ativos",
     "alertsTooltip": "Ver todos os alertas ativos",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "Instantâneo gravado em",
   "Requests Made": "Requisições enviadas",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Este é um formato de log do HAProxy. O OneUptime lê as linhas httplog e httpslog do HAProxy como elas são, então deixe este campo vazio.",
-  "AI History Retention (Days)": "Retenção do histórico de IA (dias)"
+  "AI History Retention (Days)": "Retenção do histórico de IA (dias)",
+  "Every active incident has someone on it.": "Cada incidente ativo tem alguém cuidando dele.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "Incidentes que ainda não foram resolvidos, de todos os projetos dos quais você participa. Abra um para ver quem está respondendo e publicar atualizações.",
+  "No incidents to acknowledge": "Nenhum incidente para confirmar",
+  "Active incidents in every project you belong to": "Incidentes ativos em todos os projetos dos quais você participa",
+  "All Projects": "Todos os projetos"
 }

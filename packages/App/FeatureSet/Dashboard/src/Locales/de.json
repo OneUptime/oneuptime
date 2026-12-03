@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "Es konnte nicht geprüft werden, für welche Bereitschaftsrichtlinien Sie im Dienst sind.",
     "incidentsActiveOne": "{{count}} Aktiver Vorfall",
     "incidentsActiveOther": "{{count}} Aktive Vorfälle",
-    "incidentsTooltip": "Alle aktiven Vorfälle anzeigen",
+    "incidentsTooltip": "Vorfälle anzeigen, die noch niemand bestätigt hat",
     "alertsActiveOne": "{{count}} Aktive Warnung",
     "alertsActiveOther": "{{count}} Aktive Warnungen",
     "alertsTooltip": "Alle aktiven Warnungen anzeigen",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "Snapshot geschrieben am",
   "Requests Made": "Gesendete Anfragen",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Das ist ein Protokollformat von HAProxy. OneUptime liest die httplog- und httpslog-Zeilen von HAProxy so, wie sie sind, lassen Sie dieses Feld also leer.",
-  "AI History Retention (Days)": "Aufbewahrung des KI-Verlaufs (Tage)"
+  "AI History Retention (Days)": "Aufbewahrung des KI-Verlaufs (Tage)",
+  "Every active incident has someone on it.": "Um jeden aktiven Vorfall kümmert sich jemand.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "Vorfälle, die noch nicht behoben sind, aus allen Projekten, denen Sie angehören. Öffnen Sie einen, um zu sehen, wer reagiert, und um Updates zu veröffentlichen.",
+  "No incidents to acknowledge": "Keine Vorfälle zu bestätigen",
+  "Active incidents in every project you belong to": "Aktive Vorfälle in allen Projekten, denen Sie angehören",
+  "All Projects": "Alle Projekte"
 }

@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "بررسی نشد که در کدام سیاست‌های آنکال کشیک هستید.",
     "incidentsActiveOne": "{{count}} حادثه فعال",
     "incidentsActiveOther": "{{count}} حادثه فعال",
-    "incidentsTooltip": "مشاهده همه حوادث فعال",
+    "incidentsTooltip": "مشاهده حوادثی که هنوز کسی تأییدشان نکرده است",
     "alertsActiveOne": "{{count}} هشدار فعال",
     "alertsActiveOther": "{{count}} هشدار فعال",
     "alertsTooltip": "مشاهده همه هشدارهای فعال",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "زمان نوشتن اسنپ‌شات",
   "Requests Made": "درخواست‌های ارسال‌شده",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "این قالب لاگ HAProxy است. OneUptime خط‌های httplog و httpslog در HAProxy را همان‌طور که هستند می‌خواند، پس این را خالی بگذارید.",
-  "AI History Retention (Days)": "نگهداری تاریخچه هوش مصنوعی (روز)"
+  "AI History Retention (Days)": "نگهداری تاریخچه هوش مصنوعی (روز)",
+  "Every active incident has someone on it.": "به هر حادثه فعال کسی رسیدگی می‌کند.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "حوادثی که هنوز حل نشده‌اند، از همه پروژه‌هایی که عضوشان هستید. یکی را باز کنید تا ببینید چه کسی در حال رسیدگی است و به‌روزرسانی منتشر کنید.",
+  "No incidents to acknowledge": "هیچ حادثه‌ای برای تأیید نیست",
+  "Active incidents in every project you belong to": "حوادث فعال در همهٔ پروژه‌هایی که عضوشان هستید",
+  "All Projects": "همهٔ پروژه‌ها"
 }

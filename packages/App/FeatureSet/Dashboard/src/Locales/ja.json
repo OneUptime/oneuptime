@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "担当しているオンコールポリシーを確認できませんでした。",
     "incidentsActiveOne": "{{count}} 件のアクティブなインシデント",
     "incidentsActiveOther": "{{count}} 件のアクティブなインシデント",
-    "incidentsTooltip": "すべてのアクティブなインシデントを表示",
+    "incidentsTooltip": "まだ誰も確認していないインシデントを表示",
     "alertsActiveOne": "{{count}} 件のアクティブなアラート",
     "alertsActiveOther": "{{count}} 件のアクティブなアラート",
     "alertsTooltip": "すべてのアクティブなアラートを表示",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "スナップショットの書き込み日時",
   "Requests Made": "送信したリクエスト",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "これは HAProxy のログ形式です。OneUptime は HAProxy の httplog と httpslog の行をそのまま読み取るため、ここは空のままにしてください。",
-  "AI History Retention (Days)": "AI の履歴の保持期間 (日)"
+  "AI History Retention (Days)": "AI の履歴の保持期間 (日)",
+  "Every active incident has someone on it.": "アクティブなインシデントにはすべて対応者がいます。",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "まだ解決していないインシデントです（参加しているすべてのプロジェクトから）。開くと、誰が対応しているかを確認でき、最新情報を投稿できます。",
+  "No incidents to acknowledge": "確認待ちのインシデントはありません",
+  "Active incidents in every project you belong to": "参加しているすべてのプロジェクトのアクティブなインシデント",
+  "All Projects": "すべてのプロジェクト"
 }

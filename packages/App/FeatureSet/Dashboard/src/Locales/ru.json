@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "Не удалось проверить, по каким политикам дежурства вы дежурите.",
     "incidentsActiveOne": "{{count}} Активный инцидент",
     "incidentsActiveOther": "{{count}} Активные инциденты",
-    "incidentsTooltip": "Посмотреть все активные инциденты",
+    "incidentsTooltip": "Посмотреть инциденты, которые ещё никто не подтвердил",
     "alertsActiveOne": "{{count}} Активное оповещение",
     "alertsActiveOther": "{{count}} Активные оповещения",
     "alertsTooltip": "Посмотреть все активные оповещения",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "Время записи снимка",
   "Requests Made": "Отправлено запросов",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Это формат журнала HAProxy. OneUptime читает строки httplog и httpslog HAProxy как есть, поэтому оставьте это поле пустым.",
-  "AI History Retention (Days)": "Хранение истории ИИ (дни)"
+  "AI History Retention (Days)": "Хранение истории ИИ (дни)",
+  "Every active incident has someone on it.": "Каждым активным инцидентом кто-то занимается.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "Инциденты, которые ещё не решены, из всех проектов, в которых вы состоите. Откройте инцидент, чтобы увидеть, кто им занимается, и опубликовать обновления.",
+  "No incidents to acknowledge": "Нет инцидентов для подтверждения",
+  "Active incidents in every project you belong to": "Активные инциденты во всех проектах, в которых вы состоите",
+  "All Projects": "Все проекты"
 }

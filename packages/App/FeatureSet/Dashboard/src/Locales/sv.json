@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "Det gick inte att kontrollera vilka jourpolicyer du är i tjänst för.",
     "incidentsActiveOne": "{{count}} Aktiv incident",
     "incidentsActiveOther": "{{count}} Aktiva incidenter",
-    "incidentsTooltip": "Visa alla aktiva incidenter",
+    "incidentsTooltip": "Visa incidenter som ingen har bekräftat än",
     "alertsActiveOne": "{{count}} Aktivt larm",
     "alertsActiveOther": "{{count}} Aktiva larm",
     "alertsTooltip": "Visa alla aktiva larm",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "Ögonblicksbild skriven den",
   "Requests Made": "Skickade begäranden",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Det här är ett loggformat för HAProxy. OneUptime läser HAProxys httplog- och httpslog-rader som de är, så lämna fältet tomt.",
-  "AI History Retention (Days)": "Lagring av AI-historik (dagar)"
+  "AI History Retention (Days)": "Lagring av AI-historik (dagar)",
+  "Every active incident has someone on it.": "Någon tar hand om varje aktiv incident.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "Incidenter som inte är lösta än, från alla projekt du är med i. Öppna en för att se vem som hanterar den och för att publicera uppdateringar.",
+  "No incidents to acknowledge": "Inga incidenter att bekräfta",
+  "Active incidents in every project you belong to": "Aktiva incidenter i alla projekt du är med i",
+  "All Projects": "Alla projekt"
 }

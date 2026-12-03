@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "यह जाँचा नहीं जा सका कि आप किन ऑन-कॉल नीतियों के लिए ड्यूटी पर हैं।",
     "incidentsActiveOne": "{{count}} सक्रिय घटना",
     "incidentsActiveOther": "{{count}} सक्रिय घटनाएं",
-    "incidentsTooltip": "सभी सक्रिय घटनाएं देखें",
+    "incidentsTooltip": "वे घटनाएं देखें जिन्हें अभी तक किसी ने स्वीकार नहीं किया है",
     "alertsActiveOne": "{{count}} सक्रिय अलर्ट",
     "alertsActiveOther": "{{count}} सक्रिय अलर्ट",
     "alertsTooltip": "सभी सक्रिय अलर्ट देखें",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "स्नैपशॉट लिखे जाने का समय",
   "Requests Made": "भेजे गए अनुरोध",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "यह HAProxy का लॉग फ़ॉर्मैट है। OneUptime HAProxy की httplog और httpslog पंक्तियों को जैसी हैं वैसी ही पढ़ता है, इसलिए इसे खाली छोड़ दें।",
-  "AI History Retention (Days)": "एआई इतिहास प्रतिधारण (दिन)"
+  "AI History Retention (Days)": "एआई इतिहास प्रतिधारण (दिन)",
+  "Every active incident has someone on it.": "हर सक्रिय घटना पर कोई न कोई काम कर रहा है।",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "आपके सभी प्रोजेक्ट की वे घटनाएं जो अभी हल नहीं हुई हैं। कौन प्रतिक्रिया दे रहा है यह देखने और अपडेट पोस्ट करने के लिए किसी एक को खोलें।",
+  "No incidents to acknowledge": "स्वीकार करने के लिए कोई घटना नहीं",
+  "Active incidents in every project you belong to": "आपके सभी प्रोजेक्ट की सक्रिय घटनाएं",
+  "All Projects": "सभी प्रोजेक्ट"
 }

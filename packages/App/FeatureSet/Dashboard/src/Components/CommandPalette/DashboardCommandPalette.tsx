@@ -1439,7 +1439,15 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
         icon: IconProp.Alert,
         iconColor: "rose",
         category: quickLinksCategory,
-        keywords: ["ongoing", "open"],
+        // Every project's incidents not resolved yet, in one list (#12604).
+        keywords: [
+          "ongoing",
+          "open",
+          "unresolved",
+          "not acknowledged",
+          "all projects",
+          "across projects",
+        ],
         onSelect: () => {
           navigateToPageMap(PageMap.ACTIVE_INCIDENTS);
         },

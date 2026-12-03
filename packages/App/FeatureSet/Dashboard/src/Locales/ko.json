@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "담당 중인 온콜 정책을 확인할 수 없습니다.",
     "incidentsActiveOne": "{{count}}개의 활성 인시던트",
     "incidentsActiveOther": "{{count}}개의 활성 인시던트",
-    "incidentsTooltip": "모든 활성 인시던트 보기",
+    "incidentsTooltip": "아직 아무도 인지하지 않은 인시던트 보기",
     "alertsActiveOne": "{{count}}개의 활성 경고",
     "alertsActiveOther": "{{count}}개의 활성 경고",
     "alertsTooltip": "모든 활성 경고 보기",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "스냅샷 기록 시각",
   "Requests Made": "보낸 요청",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "HAProxy 로그 형식입니다. OneUptime은 HAProxy의 httplog 및 httpslog 줄을 그대로 읽으므로 이 칸은 비워 두세요.",
-  "AI History Retention (Days)": "AI 기록 보존 기간(일)"
+  "AI History Retention (Days)": "AI 기록 보존 기간(일)",
+  "Every active incident has someone on it.": "모든 활성 인시던트에 담당자가 있습니다.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "속한 모든 프로젝트에서 아직 해결되지 않은 인시던트입니다. 열어서 누가 대응 중인지 확인하고 업데이트를 게시하세요.",
+  "No incidents to acknowledge": "인지할 인시던트가 없습니다",
+  "Active incidents in every project you belong to": "속한 모든 프로젝트의 활성 인시던트",
+  "All Projects": "모든 프로젝트"
 }

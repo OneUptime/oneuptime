@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "無法檢查您正在待命的待命策略。",
     "incidentsActiveOne": "{{count}} 個進行中事件",
     "incidentsActiveOther": "{{count}} 個進行中事件",
-    "incidentsTooltip": "檢視所有進行中事件",
+    "incidentsTooltip": "檢視尚無人確認的事件",
     "alertsActiveOne": "{{count}} 個進行中警示",
     "alertsActiveOther": "{{count}} 個進行中警示",
     "alertsTooltip": "檢視所有進行中警示",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "快照寫入時間",
   "Requests Made": "已傳送的請求",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "這是 HAProxy 日誌格式。OneUptime 會按原樣讀取 HAProxy 的 httplog 和 httpslog 行，因此請將此處留空。",
-  "AI History Retention (Days)": "AI 歷程記錄保留期（天）"
+  "AI History Retention (Days)": "AI 歷程記錄保留期（天）",
+  "Every active incident has someone on it.": "每個進行中的事件都有人在處理。",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "您所屬所有專案中尚未解決的事件。開啟一個即可查看誰在處理，並發布最新進度。",
+  "No incidents to acknowledge": "沒有待確認的事件",
+  "Active incidents in every project you belong to": "您所屬所有專案中的進行中事件",
+  "All Projects": "所有專案"
 }

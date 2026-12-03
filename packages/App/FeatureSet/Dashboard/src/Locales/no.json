@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "Kunne ikke sjekke hvilke vaktpolicyer du er på vakt for.",
     "incidentsActiveOne": "{{count}} Aktiv hendelse",
     "incidentsActiveOther": "{{count}} Aktive hendelser",
-    "incidentsTooltip": "Vis alle aktive hendelser",
+    "incidentsTooltip": "Vis hendelser som ingen har bekreftet ennå",
     "alertsActiveOne": "{{count}} Aktivt varsel",
     "alertsActiveOther": "{{count}} Aktive varsler",
     "alertsTooltip": "Vis alle aktive varsler",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "Øyeblikksbilde skrevet den",
   "Requests Made": "Sendte forespørsler",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Dette er et loggformat for HAProxy. OneUptime leser httplog- og httpslog-linjene til HAProxy slik de er, så la feltet stå tomt.",
-  "AI History Retention (Days)": "Oppbevaring av KI-historikk (dager)"
+  "AI History Retention (Days)": "Oppbevaring av KI-historikk (dager)",
+  "Every active incident has someone on it.": "Noen tar seg av hver aktiv hendelse.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "Hendelser som ikke er løst ennå, fra alle prosjektene du er med i. Åpne en for å se hvem som håndterer den og for å publisere oppdateringer.",
+  "No incidents to acknowledge": "Ingen hendelser å bekrefte",
+  "Active incidents in every project you belong to": "Aktive hendelser i alle prosjektene du er med i",
+  "All Projects": "Alle prosjekter"
 }

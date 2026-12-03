@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "Impossible de vérifier pour quelles politiques d'astreinte vous êtes de garde.",
     "incidentsActiveOne": "{{count}} Incident actif",
     "incidentsActiveOther": "{{count}} Incidents actifs",
-    "incidentsTooltip": "Voir tous les incidents actifs",
+    "incidentsTooltip": "Voir les incidents que personne n'a encore pris en compte",
     "alertsActiveOne": "{{count}} Alerte active",
     "alertsActiveOther": "{{count}} Alertes actives",
     "alertsTooltip": "Voir toutes les alertes actives",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "Instantané écrit le",
   "Requests Made": "Requêtes envoyées",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "C'est un format de journal HAProxy. OneUptime lit les lignes httplog et httpslog de HAProxy telles quelles : laissez donc ce champ vide.",
-  "AI History Retention (Days)": "Rétention de l'historique de l'IA (jours)"
+  "AI History Retention (Days)": "Rétention de l'historique de l'IA (jours)",
+  "Every active incident has someone on it.": "Chaque incident actif est pris en charge par quelqu'un.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "Les incidents qui ne sont pas encore résolus, dans tous les projets dont vous êtes membre. Ouvrez-en un pour voir qui intervient et publier des mises à jour.",
+  "No incidents to acknowledge": "Aucun incident à prendre en compte",
+  "Active incidents in every project you belong to": "Incidents actifs dans tous les projets dont vous êtes membre",
+  "All Projects": "Tous les projets"
 }

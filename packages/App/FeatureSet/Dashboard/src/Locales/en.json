@@ -63776,7 +63776,7 @@
     "onCallPoliciesFetchError": "Couldn't check which on-call policies you're on duty for.",
     "incidentsActiveOne": "{{count}} Active Incident",
     "incidentsActiveOther": "{{count}} Active Incidents",
-    "incidentsTooltip": "View all active incidents",
+    "incidentsTooltip": "View the incidents nobody has acknowledged yet",
     "alertsActiveOne": "{{count}} Active Alert",
     "alertsActiveOther": "{{count}} Active Alerts",
     "alertsTooltip": "View all active alerts",
@@ -71468,5 +71468,10 @@
   "Snapshot Written At": "Snapshot Written At",
   "Requests Made": "Requests Made",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.",
-  "AI History Retention (Days)": "AI History Retention (Days)"
+  "AI History Retention (Days)": "AI History Retention (Days)",
+  "Every active incident has someone on it.": "Every active incident has someone on it.",
+  "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.": "Incidents that are not resolved yet, from every project you belong to. Open one to see who is responding and to post updates.",
+  "No incidents to acknowledge": "No incidents to acknowledge",
+  "Active incidents in every project you belong to": "Active incidents in every project you belong to",
+  "All Projects": "All Projects"
 }
