@@ -44,6 +44,7 @@ import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
+  fitEpisodeTitle,
   replaceAllLiterally,
 } from "../Utils/Rules/GroupingRuleEpisodeTemplate";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
@@ -1381,12 +1382,17 @@ class AlertGroupingEngineServiceClass {
     const templateValues: EpisodeTemplateValues =
       this.getEpisodeTemplateValues(alert);
 
-    // Generate episode title from template (with initial alertCount of 1)
-    const title: string = this.generateEpisodeTitle(
-      alert,
-      rule,
-      templateValues,
-      1, // Initial alert count
+    /*
+     * Generate episode title from template (with initial alertCount of 1),
+     * held to the length a title holds (fitEpisodeTitle).
+     */
+    const title: string = fitEpisodeTitle(
+      this.generateEpisodeTitle(
+        alert,
+        rule,
+        templateValues,
+        1, // Initial alert count
+      ),
     );
 
     // Generate episode description from template (with initial alertCount of 1)
@@ -1689,6 +1695,9 @@ class AlertGroupingEngineServiceClass {
    * episode's to show (getEpisodeTemplateValues); the alerts that come later
    * find the episode by that form too (getGroupingKeysToMatch). Any other
    * alert's key is stored as built, as before.
+   * Either is fitted to the key's column (EpisodeGroupingKey.fitToColumn),
+   * as every key the alerts that come later match it by is: a key that
+   * fits is stored as it is.
    */
   private getGroupingKeyToStore(
     alert: Alert,
@@ -1696,10 +1705,12 @@ class AlertGroupingEngineServiceClass {
     groupingKey: string,
   ): string {
     if (alert.isPrivate !== true) {
-      return groupingKey;
+      return EpisodeGroupingKey.fitToColumn(groupingKey);
     }
 
-    return this.getGroupingKeyWithTitleHashed(alert, rule, groupingKey);
+    return EpisodeGroupingKey.fitToColumn(
+      this.getGroupingKeyWithTitleHashed(alert, rule, groupingKey),
+    );
   }
 
   /*
@@ -1721,11 +1732,18 @@ class AlertGroupingEngineServiceClass {
       groupingKey,
     );
 
+    /*
+     * Each fitted to the key's column, as the episode's own key was stored
+     * (getGroupingKeyToStore).
+     */
     if (keyWithTitleHashed === groupingKey) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
-    return [groupingKey, keyWithTitleHashed];
+    return [
+      EpisodeGroupingKey.fitToColumn(groupingKey),
+      EpisodeGroupingKey.fitToColumn(keyWithTitleHashed),
+    ];
   }
 
   // The key as built, with the alert's title in it hashed.

@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import ColumnLength from "../../../Types/Database/ColumnLength";
 import ObjectID from "../../../Types/ObjectID";
 import { EncryptionSecret } from "../../EnvironmentConfig";
 
@@ -34,6 +35,9 @@ import { EncryptionSecret } from "../../EnvironmentConfig";
  */
 const TITLE_HASH_KEY_DERIVATION_LABEL: string =
   "oneuptime-episode-grouping-key-title";
+
+// What a key too long for its column is stored as, before its hash (fitToColumn).
+export const FITTED_KEY_PREFIX: string = "sha256:";
 
 export default class EpisodeGroupingKey {
   /*
@@ -95,6 +99,30 @@ export default class EpisodeGroupingKey {
           title: data.title,
         }),
       );
+  }
+
+  /*
+   * The key as an episode is stored with it, and as the records that come
+   * after it look it up by (the engines' getGroupingKeyToStore and
+   * getGroupingKeysToMatch). The column holds 500 characters, and a key
+   * built from a long title, or from many labels, comes to more: the episode
+   * was refused after its number was taken, and the rule opened none
+   * (#12125). A key that fits is kept as it is, as every key always was; a
+   * longer one is kept as the SHA-256 hash of it, which is the same for
+   * every record whose key is the same - so they all find the one episode -
+   * and fits. No key the engines build starts with "sha256:".
+   */
+  public static fitToColumn(groupingKey: string): string {
+    if (groupingKey.length <= ColumnLength.LongText) {
+      return groupingKey;
+    }
+
+    const hash: string = crypto
+      .createHash("sha256")
+      .update(groupingKey)
+      .digest("hex");
+
+    return `${FITTED_KEY_PREFIX}${hash}`;
   }
 
   private static normalizeTitle(title: string): string {

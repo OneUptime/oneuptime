@@ -47,6 +47,7 @@ import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
+  fitEpisodeTitle,
   replaceAllLiterally,
 } from "../Utils/Rules/GroupingRuleEpisodeTemplate";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
@@ -1479,12 +1480,17 @@ class IncidentGroupingEngineServiceClass {
     const templateValues: EpisodeTemplateValues =
       this.getEpisodeTemplateValues(incident);
 
-    // Generate episode title from template (with initial incidentCount of 1)
-    const title: string = this.generateEpisodeTitle(
-      incident,
-      rule,
-      templateValues,
-      1, // Initial incident count
+    /*
+     * Generate episode title from template (with initial incidentCount of 1),
+     * held to the length a title holds (fitEpisodeTitle).
+     */
+    const title: string = fitEpisodeTitle(
+      this.generateEpisodeTitle(
+        incident,
+        rule,
+        templateValues,
+        1, // Initial incident count
+      ),
     );
 
     // Generate episode description from template (with initial incidentCount of 1)
@@ -1837,6 +1843,9 @@ class IncidentGroupingEngineServiceClass {
    * the episode's to show (getEpisodeTemplateValues); the incidents that
    * come later find the episode by that form too (getGroupingKeysToMatch).
    * Any other incident's key is stored as built, as before.
+   * Either is fitted to the key's column (EpisodeGroupingKey.fitToColumn),
+   * as every key the incidents that come later match it by is: a key that
+   * fits is stored as it is.
    */
   private getGroupingKeyToStore(
     incident: Incident,
@@ -1844,10 +1853,12 @@ class IncidentGroupingEngineServiceClass {
     groupingKey: string,
   ): string {
     if (incident.isPrivate !== true) {
-      return groupingKey;
+      return EpisodeGroupingKey.fitToColumn(groupingKey);
     }
 
-    return this.getGroupingKeyWithTitleHashed(incident, rule, groupingKey);
+    return EpisodeGroupingKey.fitToColumn(
+      this.getGroupingKeyWithTitleHashed(incident, rule, groupingKey),
+    );
   }
 
   /*
@@ -1869,11 +1880,18 @@ class IncidentGroupingEngineServiceClass {
       groupingKey,
     );
 
+    /*
+     * Each fitted to the key's column, as the episode's own key was stored
+     * (getGroupingKeyToStore).
+     */
     if (keyWithTitleHashed === groupingKey) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
-    return [groupingKey, keyWithTitleHashed];
+    return [
+      EpisodeGroupingKey.fitToColumn(groupingKey),
+      EpisodeGroupingKey.fitToColumn(keyWithTitleHashed),
+    ];
   }
 
   // The key as built, with the incident's title in it hashed.
