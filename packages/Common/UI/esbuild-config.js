@@ -645,7 +645,19 @@ function createConfig(options) {
     outdir,
     format: "esm",
     platform: "browser",
-    target: "es2017",
+    /*
+     * ES2020, as the source writes it (#12418): optional chaining, ??,
+     * object spread and rest, async generators and a catch without a
+     * binding stay as written. For ES2017 esbuild rewrote each into
+     * temporaries, conditionals and calls of its helpers, in every chunk.
+     * ES2020 runs in Chrome and Edge from 80, Firefox from 74 and Safari
+     * from 13.1, all from early 2020, and every first load already needed
+     * Firefox 78 and Safari 16.4: it builds a regular expression with a
+     * lookbehind as it starts (Common/Types/ReadingDirection.ts). A class
+     * field is ES2022's, so one is set as before, by assignment, as
+     * Common's and each frontend's tsconfig says. EsbuildTarget.test.ts.
+     */
+    target: "es2020",
     sourcemap: isDev ? "inline" : false,
     /*
      * Production bundles ship minified; development builds do not. The five
