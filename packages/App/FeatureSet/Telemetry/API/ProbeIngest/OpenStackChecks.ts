@@ -291,6 +291,7 @@ export function createOpenStackCheckRouter(
               body: { resourceMetrics: payload.resourceMetrics },
               headers: {},
               productType: ProductType.Metrics,
+              bodyIsPlainJson: true,
             } as unknown as TelemetryRequest);
 
             queuedResourceCount = payload.resourceCount;

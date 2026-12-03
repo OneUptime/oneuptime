@@ -20,7 +20,10 @@ import OtelPayloadDecoder, {
 } from "../../Utils/OtelPayloadDecoder";
 import { headerValueToString } from "Common/Server/Utils/Express";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
-import { binaryToBase64Replacer } from "../../Utils/BinaryToBase64Replacer";
+import {
+  BINARY_JSON,
+  binaryToBase64Replacer,
+} from "../../Utils/BinaryToBase64Replacer";
 import TelemetryJsonStaging, {
   StagedJsonBody,
 } from "../../Utils/TelemetryJsonStaging";
@@ -933,7 +936,91 @@ export function pickWorkerConsumedRequestHeaders(
  */
 export { binaryToBase64Replacer };
 
+// A decoded body as JSON, and whether a Buffer or a Uint8Array in it was written as base64.
+interface DecodedBodyJson {
+  json: string;
+  isBinaryWritten: boolean;
+}
+
+/*
+ * A decoded body as JSON with every Buffer and Uint8Array in it written as
+ * base64 (binaryToBase64Replacer), as the worker reads them, noting whether
+ * there was one.
+ */
+function stringifyWithBinaryAsBase64(body: unknown): DecodedBodyJson {
+  let isBinaryWritten: boolean = false;
+
+  const json: string = JSON.stringify(
+    body,
+    function (this: unknown, key: string, value: unknown): unknown {
+      const written: unknown = binaryToBase64Replacer.call(this, key, value);
+
+      // The replacer gives back the value it was given unless it wrote binary.
+      if (!Object.is(written, value)) {
+        isBinaryWritten = true;
+      }
+
+      return written;
+    },
+  );
+
+  return { json: json, isBinaryWritten: isBinaryWritten };
+}
+
 export default class TelemetryQueueService {
+  /*
+   * Whether this process has logged a decoded body that held a Buffer or a
+   * Uint8Array (#12283). Once is enough to find the producer.
+   */
+  private static isBinaryBodyLogged: boolean = false;
+
+  /*
+   * A decoded OTel body as the JSON the worker reads (#12283).
+   *
+   * A producer that built the body itself as OTLP JSON says so
+   * (bodyIsPlainJson), and the body is written with a plain JSON.stringify.
+   * binaryToBase64Replacer is called for every value and takes
+   * JSON.stringify off V8's fast path: about four times the time on a 6 MiB
+   * logs body, on the thread that also takes the traffic. The text is still
+   * checked for what a Buffer or a non-empty Uint8Array becomes (BINARY_JSON).
+   * If one got in after all, the body is written through the replacer, as it
+   * always was.
+   *
+   * Any other decoded body (a legacy decoded-protobuf caller) goes through
+   * the replacer. The first one that held binary is logged with its signal
+   * and path, so the caller can be found and moved to raw bytes.
+   */
+  public static stringifyDecodedBody(
+    req: TelemetryRequest,
+    type: TelemetryType,
+  ): string {
+    if (req.bodyIsPlainJson === true) {
+      const json: string = JSON.stringify(req.body);
+
+      if (!BINARY_JSON.test(json)) {
+        return json;
+      }
+    }
+
+    const written: DecodedBodyJson = stringifyWithBinaryAsBase64(req.body);
+
+    if (written.isBinaryWritten && !TelemetryQueueService.isBinaryBodyLogged) {
+      TelemetryQueueService.isBinaryBodyLogged = true;
+
+      logger.warn(
+        `TelemetryQueueService: a decoded ${type} body${
+          req.path ? ` for ${req.path}` : ""
+        } held a Buffer or a Uint8Array, written as base64${
+          req.bodyIsPlainJson === true
+            ? ", though its producer set bodyIsPlainJson"
+            : ""
+        }. A producer that builds its body as OTLP JSON leaves binary out and sets bodyIsPlainJson; one that has the wire bytes queues them as they are.`,
+      );
+    }
+
+    return written.json;
+  }
+
   public static async addTelemetryIngestJob(
     req: TelemetryRequest,
     type: TelemetryType,
@@ -1192,15 +1279,17 @@ export default class TelemetryQueueService {
       } else if (isOtelType) {
         /*
          * Parsed-object producers (e.g. Pyroscope's pprof->OTLP conversion,
-         * or legacy decoded-object callers) hand us a decoded JS object. The
-         * worker resolves OTel payloads exclusively through `bodyKey`
-         * (resolveOtelBody throws without it), so serialize the object back
-         * to JSON and store it the same way as a raw body — every OTel-type
-         * job then carries `bodyKey` + `bodyFormat` + `productType`,
-         * regardless of which producer enqueued it.
+         * the cloud streams, the probe collections, or legacy decoded-object
+         * callers) hand us a decoded JS object. The worker resolves OTel
+         * payloads exclusively through `bodyKey` (resolveOtelBody throws
+         * without it), so serialize the object back to JSON and store it
+         * the same way as a raw body — every OTel-type job then carries
+         * `bodyKey` + `bodyFormat` + `productType`, regardless of which
+         * producer enqueued it. A body its producer built as OTLP JSON is
+         * written without the replacer (stringifyDecodedBody, #12283).
          */
         const buffer: Buffer = Buffer.from(
-          JSON.stringify(req.body, binaryToBase64Replacer),
+          TelemetryQueueService.stringifyDecodedBody(req, type),
         );
 
         /*

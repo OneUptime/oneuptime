@@ -148,6 +148,7 @@ export async function queueStorageArrayCollectionMetrics(data: {
     body: { resourceMetrics: payload.resourceMetrics },
     headers: {},
     productType: ProductType.Metrics,
+    bodyIsPlainJson: true,
   } as unknown as TelemetryRequest);
 
   return payload.resourceCount;

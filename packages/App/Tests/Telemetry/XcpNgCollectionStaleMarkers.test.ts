@@ -28,12 +28,24 @@ import {
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import { XcpNgCollectionReportOutcome } from "Common/Server/Utils/XcpNg/XcpNgProbeCollectionStore";
-import XcpNgProbeEvents from "Common/Server/Utils/XcpNg/XcpNgProbeEvents";
+import {
+  XcpNgEventResource,
+  buildXcpNgDerivedResourceMetrics,
+  buildXcpNgEventResourceLogs,
+  buildXcpNgMessageLogRecord,
+} from "Common/Server/Utils/XcpNg/XcpNgEventRecords";
+import XcpNgProbeEvents, {
+  XcpNgProbeEventsOutcome,
+  XcpNgProbeEventsQueue,
+} from "Common/Server/Utils/XcpNg/XcpNgProbeEvents";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ProbeKeyHeaders from "Common/Types/Probe/ProbeKeyHeaders";
 import XcpNgConnectionType from "Common/Types/XcpNg/XcpNgConnectionType";
+import { getXcpNgMessageDefinition } from "Common/Types/XcpNg/XcpNgMessageCatalog";
 import { XcpNgCollectionReport } from "Common/Types/XcpNg/XcpNgProbeCollection";
+import { XcpNgScope } from "Common/Types/XcpNg/XcpNgTelemetry";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 import {
   afterAll,
   beforeAll,
@@ -137,6 +149,8 @@ const answers: {
 // What reached the ingest queue: each metric job's body.
 const metricJobs: Array<JSONObject> = [];
 const logJobs: Array<JSONObject> = [];
+// And every job, metrics and logs, as it was queued (#12283).
+const queuedRequests: Array<TelemetryRequest> = [];
 
 let lookups: ReturnType<typeof jest.spyOn>;
 let assignments: ReturnType<typeof jest.spyOn>;
@@ -212,11 +226,13 @@ beforeAll(async () => {
     .spyOn(TelemetryQueueService, "addMetricIngestJob")
     .mockImplementation(async (req: TelemetryRequest): Promise<void> => {
       metricJobs.push(req.body as JSONObject);
+      queuedRequests.push(req);
     });
   jest
     .spyOn(TelemetryQueueService, "addLogIngestJob")
     .mockImplementation(async (req: TelemetryRequest): Promise<void> => {
       logJobs.push(req.body as JSONObject);
+      queuedRequests.push(req);
     });
 
   const app: ExpressApplication = createExpressApp();
@@ -266,6 +282,7 @@ beforeEach(() => {
   answers.isIngestionDisabled = false;
   metricJobs.length = 0;
   logJobs.length = 0;
+  queuedRequests.length = 0;
   lookups.mockClear();
   assignments.mockClear();
   eventIngests.mockClear();
@@ -502,5 +519,108 @@ describe("a read that succeeded", () => {
     expect(queuedDataPoints()).toEqual([
       { timeUnixNano: "1795000090000000000", asDouble: 1 },
     ]);
+  });
+});
+
+describe("what a read queues (#12283)", () => {
+  // The pool the events below are of, as XcpNgProbeEvents names it.
+  const eventPool: XcpNgEventResource = {
+    poolIdentifier: POOL_READ_HERE,
+    reportedName: "Paris pool",
+    xenOrchestraName: "Paris Xen Orchestra",
+  };
+  const observedAt: Date = new Date(1795000090 * 1000);
+
+  test("a failed read's stale markers are OTLP JSON it built, stored without the binary replacer", async () => {
+    const answer: { status: number; body: JSONObject } = await post(
+      failedRead([markerResource(POOL_READ_HERE)]),
+    );
+
+    expect(answer.status).toBe(200);
+    expect(queuedRequests).toHaveLength(1);
+    expectQueuedAsPlainJson(queuedRequests[0]);
+  });
+
+  test("a good read's metrics, and the logs and series its events make, are OTLP JSON it built too", async () => {
+    eventIngests.mockImplementationOnce((async (data: {
+      projectId: ObjectID;
+      queue: XcpNgProbeEventsQueue;
+    }): Promise<XcpNgProbeEventsOutcome> => {
+      await data.queue.queueLogs({
+        projectId: data.projectId,
+        resourceLogs: [
+          buildXcpNgEventResourceLogs({
+            resource: eventPool,
+            records: [
+              buildXcpNgMessageLogRecord({
+                message: {
+                  uuid: "m2",
+                  poolId: POOL_READ_HERE,
+                  name: "ALARM",
+                  priority: 3,
+                  objectClass: "VM",
+                  objectUuid: "0b4a3a39-7c1e-4bd8-a3a4-1c8b6f2d9e01",
+                  timestamp: new Date(1795000040 * 1000).toISOString(),
+                  body: "value: 0.953",
+                },
+                definition: getXcpNgMessageDefinition({ name: "ALARM" }),
+                object: {
+                  type: XcpNgScope.VM,
+                  uuid: "0b4a3a39-7c1e-4bd8-a3a4-1c8b6f2d9e01",
+                  name: "db-01",
+                },
+                alarm: { variable: "cpu_usage", value: 0.953 },
+                observedAt: observedAt,
+              }),
+            ],
+          }),
+        ],
+      });
+
+      const series: JSONObject | null = buildXcpNgDerivedResourceMetrics({
+        resource: eventPool,
+        readings: {
+          at: observedAt,
+          ha: {
+            enabled: true,
+            canTolerateHostFailure: true,
+            hostFailuresToTolerate: 1,
+            planExistsFor: 1,
+          },
+          vmBackups: [{ vmId: "vm-1", vmName: "db-01", overdue: true }],
+          hostPatches: [{ hostId: "host-1", hostName: "xcp-01", count: 3 }],
+        },
+      });
+
+      await data.queue.queueMetrics({
+        projectId: data.projectId,
+        resourceMetrics: [series!],
+      });
+
+      return { recordCount: 1, derivedPoolCount: 1 };
+    }) as never);
+
+    const answer: { status: number; body: JSONObject } = await post({
+      ...failedRead(),
+      status: "Succeeded",
+      errorCode: undefined,
+      errorMessage: undefined,
+      resourceMetrics: [
+        markerResource(POOL_READ_HERE, [
+          { timeUnixNano: "1795000090000000000", asDouble: 1 },
+        ]),
+      ],
+    });
+
+    expect(answer.status).toBe(200);
+    expect(eventIngests).toHaveBeenCalledTimes(1);
+
+    // The read's metrics, its events' log records and its events' series.
+    expect(queuedRequests).toHaveLength(3);
+    expect(logJobs).toHaveLength(1);
+
+    for (const request of queuedRequests) {
+      expectQueuedAsPlainJson(request);
+    }
   });
 });
