@@ -17,7 +17,9 @@ import LLMService, {
 import logger from "../../../Server/Utils/Logger";
 import Response from "../../../Server/Utils/Response";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import LLMProviderHTTPException from "../../../Server/Utils/LLM/LLMProviderHTTPException";
 import BadDataException from "../../../Types/Exception/BadDataException";
+import BadDataExceptionWithDetails from "../../../Types/Exception/BadDataExceptionWithDetails";
 import Exception from "../../../Types/Exception/Exception";
 import { JSONObject } from "../../../Types/JSON";
 import LlmType from "../../../Types/LLM/LlmType";
@@ -631,6 +633,134 @@ describe("POST /llm-provider/test - the egress policy is the one AI features use
 
     expect(configurationRead?.["isGlobalLlm"]).toBe(true);
     expect(configurationRead?.["projectId"]).toBe(true);
+  });
+});
+
+/*
+ * The Fast Model Name (#12610). OneUptime AI's short calls - a verdict, a
+ * grade, a title - run on it, so the test of a provider that names one asks
+ * it too, once the Model Name answered: a short prompt of its own, without
+ * the tool, as those calls offer none. A fast model the provider refuses
+ * fails the test, which says it was that field, instead of every short call
+ * failing at run time with only AI Logs to say why. The table answers only
+ * the columns a read selects, as Postgres does, so the read that builds the
+ * request is held to selecting the field.
+ */
+describe("POST /llm-provider/test - the Fast Model Name, when one is set", () => {
+  const FAST_MODEL_NAME: string = "gpt-fast-connection-test";
+
+  const TOOL_CALLING_VERDICT: string =
+    "Connection successful. The LLM provider responded to a test prompt and used tool calling.";
+
+  function providerWithFastModel(fastModelName: string | undefined): void {
+    providers = useInMemoryTable(
+      LlmProviderService,
+      [
+        providerRow(
+          fastModelName === undefined ? {} : { fastModelName: fastModelName },
+        ),
+      ],
+      { answersOnlySelectedColumns: true },
+    );
+  }
+
+  // The model each request asked for, in order.
+  function modelsAsked(): Array<string | undefined> {
+    return completionRequests().map(
+      (request: LLMCompletionRequest): string | undefined => {
+        return request.llmProviderConfig.modelName;
+      },
+    );
+  }
+
+  test("with no Fast Model Name, the test asks the Model Name alone, as it always has", async () => {
+    providerWithFastModel(undefined);
+
+    await callTestRoute();
+
+    expect(modelsAsked()).toEqual(["gpt-connection-test"]);
+    expect(sentPayload()["success"]).toBe(true);
+    expect(sentMessage()).toBe(TOOL_CALLING_VERDICT);
+  });
+
+  test("a blank Fast Model Name is no Fast Model Name", async () => {
+    providerWithFastModel("   ");
+
+    await callTestRoute();
+
+    expect(modelsAsked()).toEqual(["gpt-connection-test"]);
+    expect(sentMessage()).toBe(TOOL_CALLING_VERDICT);
+  });
+
+  test("a fast model that answers passes the test, which says both models answered", async () => {
+    providerWithFastModel(FAST_MODEL_NAME);
+
+    await callTestRoute();
+
+    const requests: Array<LLMCompletionRequest> = completionRequests();
+
+    expect(modelsAsked()).toEqual(["gpt-connection-test", FAST_MODEL_NAME]);
+    // A prompt of its own, without the tool: the short calls offer none.
+    expect(requests[1]!.tools).toBeUndefined();
+    // With the key and at the address the Model Name was asked with.
+    expect(requests[1]!.llmProviderConfig.apiKey).toBe("sk-connection-test");
+    expect(requests[1]!.llmProviderConfig.baseUrl).toBe(
+      "https://example.invalid/v1",
+    );
+
+    expect(Response.sendErrorResponse).not.toHaveBeenCalled();
+    expect(sentPayload()["success"]).toBe(true);
+    expect(sentPayload()["supportsToolCalling"]).toBe(true);
+    expect(sentMessage()).toBe(
+      `${TOOL_CALLING_VERDICT} The Fast Model Name, ${FAST_MODEL_NAME}, answered a test prompt too.`,
+    );
+  });
+
+  test("a fast model the provider refuses fails the test, naming the Fast Model Name", async () => {
+    providerWithFastModel(FAST_MODEL_NAME);
+
+    const refusal: string = `The model \`${FAST_MODEL_NAME}\` does not exist or you do not have access to it.`;
+
+    getCompletionSpy
+      .mockResolvedValueOnce(completion([probeToolCall(PROBE_TOOL_NAME)]))
+      .mockRejectedValueOnce(
+        new LLMProviderHTTPException({
+          message: `OpenAI API error: ${refusal}`,
+          statusCode: 404,
+          llmType: LlmType.OpenAI,
+          providerMessage: refusal,
+        }),
+      );
+
+    const call: RouteCall = await callTestRoute();
+
+    expect(call.nextCallCount).toBe(0);
+    expect(Response.sendJsonObjectResponse).not.toHaveBeenCalled();
+    expect(modelsAsked()).toEqual(["gpt-connection-test", FAST_MODEL_NAME]);
+
+    const error: Exception = sentError();
+
+    // With what was sent and what came back, as any failed test.
+    expect(error).toBeInstanceOf(BadDataExceptionWithDetails);
+    expect(error.message).toBe(
+      `The Model Name answered, but the Fast Model Name, ${FAST_MODEL_NAME}, did not. OpenAI found no such model (HTTP 404). Check the Fast Model Name.\nOpenAI answered: ${refusal}`,
+    );
+  });
+
+  test("a Model Name that fails is reported as before, and the fast model is not asked", async () => {
+    providerWithFastModel(FAST_MODEL_NAME);
+
+    getCompletionSpy.mockRejectedValue(
+      new BadDataException(PROVIDER_ERROR_MESSAGE),
+    );
+
+    await callTestRoute();
+
+    expect(sentError().message).toBe(PROVIDER_ERROR_MESSAGE);
+    expect(modelsAsked()).toEqual([
+      "gpt-connection-test",
+      "gpt-connection-test",
+    ]);
   });
 });
 

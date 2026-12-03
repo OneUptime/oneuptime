@@ -49,6 +49,8 @@ export const LLM_PROVIDER_TEST_SELECT: Select<LlmProvider> = {
   apiKey: true,
   baseUrl: true,
   modelName: true,
+  // OneUptime AI's short calls run on it, so the test asks it too (#12610).
+  fastModelName: true,
   additionalParams: true,
   // How long the test waits for an answer: as long as AI features wait.
   requestTimeoutInSeconds: true,
