@@ -32,6 +32,9 @@ packages/Common/build/mermaid-browser*/
 # What npm publishes as @oneuptime/common, built by Common/Scripts/NpmPackage/BuildNpmPackage.js
 packages/Common/build/npm/
 
+# The OpenAPI spec the App image builds (Common/Server/Utils/OpenAPISpecPrebuild.ts)
+packages/Common/build/openapi-spec/
+
 .idea
 # testing
 **/coverage

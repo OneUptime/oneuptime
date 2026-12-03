@@ -398,6 +398,12 @@ FROM enterprise-build AS enterprise-pruned
 # package.json names by their .ts - and with it the server's packages
 # (TypeORM's Node build), and failed.
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common --root /usr/src/ee
+# Build the whole OpenAPI spec that GET /api/openapi/spec serves, once, here,
+# from the JavaScript just compiled. It goes to Common/build/openapi-spec,
+# with a placeholder where each deployment puts its own server URL (#12497,
+# Common/Server/Utils/OpenAPISpecPrebuilt.ts). Without it, every API pod
+# built the spec at every start: 7 to 10 s of a core, in a thread.
+RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
@@ -486,6 +492,9 @@ FROM community-build AS community-pruned
 # The App's TypeScript and Common's, compiled as the Enterprise Edition's are
 # (see enterprise-pruned).
 RUN node /usr/src/Common/Server/Utils/TsNode/Precompile.js --project /usr/src/app/tsconfig.json --root /usr/src/app --root /usr/src/Common
+# The whole OpenAPI spec, built from this edition's JavaScript, as
+# enterprise-pruned builds it.
+RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js
 COPY ./Scripts/Docker/PruneUnreachablePackages.js /tmp/PruneUnreachablePackages.js
 RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Index.ts \
