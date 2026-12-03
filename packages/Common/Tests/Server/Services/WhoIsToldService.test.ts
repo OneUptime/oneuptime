@@ -8,6 +8,18 @@ jest.mock("isolated-vm", () => {
 });
 
 import AlertOnCallRule from "../../../Models/DatabaseModels/AlertOnCallRule";
+import AlertEpisodeLabelRule from "../../../Models/DatabaseModels/AlertEpisodeLabelRule";
+import AlertEpisodeOnCallRule from "../../../Models/DatabaseModels/AlertEpisodeOnCallRule";
+import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
+import IncidentEpisodeLabelRule from "../../../Models/DatabaseModels/IncidentEpisodeLabelRule";
+import IncidentEpisodeOnCallRule from "../../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
+import IncidentGroupingRule from "../../../Models/DatabaseModels/IncidentGroupingRule";
+import AlertEpisodeLabelRuleService from "../../../Server/Services/AlertEpisodeLabelRuleService";
+import AlertEpisodeOnCallRuleService from "../../../Server/Services/AlertEpisodeOnCallRuleService";
+import AlertGroupingRuleService from "../../../Server/Services/AlertGroupingRuleService";
+import IncidentEpisodeLabelRuleService from "../../../Server/Services/IncidentEpisodeLabelRuleService";
+import IncidentEpisodeOnCallRuleService from "../../../Server/Services/IncidentEpisodeOnCallRuleService";
+import IncidentGroupingRuleService from "../../../Server/Services/IncidentGroupingRuleService";
 import AlertIncidentRule from "../../../Models/DatabaseModels/AlertIncidentRule";
 import AlertLabelRule from "../../../Models/DatabaseModels/AlertLabelRule";
 import AlertOwnerRule from "../../../Models/DatabaseModels/AlertOwnerRule";
@@ -134,6 +146,7 @@ import MonitorType from "../../../Types/Monitor/MonitorType";
 import {
   WhoIsToldBreak,
   WhoIsToldBreakKind,
+  WhoIsToldEpisode,
   WhoIsToldEvent,
   WhoIsToldFix,
   WhoIsToldOwnerAddedBy,
@@ -575,6 +588,16 @@ interface World {
   incidentLabelRules: Array<IncidentLabelRule>;
   alertLabelRules: Array<AlertLabelRule>;
   alertIncidentRules: Array<AlertIncidentRule>;
+  /*
+   * The project's grouping rules, and the on-call and label rules of the
+   * episodes they open (#12124), as the engines read them.
+   */
+  alertGroupingRules: Array<AlertGroupingRule>;
+  incidentGroupingRules: Array<IncidentGroupingRule>;
+  alertEpisodeOnCallRules: Array<AlertEpisodeOnCallRule>;
+  incidentEpisodeOnCallRules: Array<IncidentEpisodeOnCallRule>;
+  alertEpisodeLabelRules: Array<AlertEpisodeLabelRule>;
+  incidentEpisodeLabelRules: Array<IncidentEpisodeLabelRule>;
   // The owners of the network device the monitor watches.
   deviceOwners: NetworkDeviceOwners;
   // The monitor's own owners, and the owners of each service, by id.
@@ -631,6 +654,10 @@ interface World {
   callerLabelRules: Array<string> | "refused";
   callerAlertIncidentRules: Array<string> | "refused";
   callerMonitorGroups: Array<string> | "refused";
+  // Grouping rules, and the episodes' on-call and label rules, of either kind.
+  callerGroupingRules: Array<string> | "refused";
+  callerEpisodeRules: Array<string> | "refused";
+  callerEpisodeLabelRules: Array<string> | "refused";
   /*
    * The caller's own team rows (#7213): the teams whose invitation they
    * accepted, and those they were invited to and have not.
@@ -694,6 +721,12 @@ function defaultWorld(): World {
     incidentLabelRules: [],
     alertLabelRules: [],
     alertIncidentRules: [],
+    alertGroupingRules: [],
+    incidentGroupingRules: [],
+    alertEpisodeOnCallRules: [],
+    incidentEpisodeOnCallRules: [],
+    alertEpisodeLabelRules: [],
+    incidentEpisodeLabelRules: [],
     deviceOwners: { ownerUserIds: [], ownerTeamIds: [] },
     monitorOwnerUserIds: [],
     serviceOwnerUserIds: {},
@@ -786,6 +819,9 @@ function defaultWorld(): World {
     callerLabelRules: [],
     callerAlertIncidentRules: [],
     callerMonitorGroups: [],
+    callerGroupingRules: [],
+    callerEpisodeRules: [],
+    callerEpisodeLabelRules: [],
     callerAcceptedTeamIds: [],
     callerPendingTeamIds: [],
   };
@@ -1064,6 +1100,67 @@ function stubWorld(): void {
         return world.callerAlertIncidentRules;
       },
       what: "alert incident rules",
+    },
+    // The grouping rules and the episodes' rules (#12124).
+    {
+      service: AlertGroupingRuleService,
+      rules: () => {
+        return world.alertGroupingRules;
+      },
+      caller: () => {
+        return world.callerGroupingRules;
+      },
+      what: "alert grouping rules",
+    },
+    {
+      service: IncidentGroupingRuleService,
+      rules: () => {
+        return world.incidentGroupingRules;
+      },
+      caller: () => {
+        return world.callerGroupingRules;
+      },
+      what: "incident grouping rules",
+    },
+    {
+      service: AlertEpisodeOnCallRuleService,
+      rules: () => {
+        return world.alertEpisodeOnCallRules;
+      },
+      caller: () => {
+        return world.callerEpisodeRules;
+      },
+      what: "alert episode on-call rules",
+    },
+    {
+      service: IncidentEpisodeOnCallRuleService,
+      rules: () => {
+        return world.incidentEpisodeOnCallRules;
+      },
+      caller: () => {
+        return world.callerEpisodeRules;
+      },
+      what: "incident episode on-call rules",
+    },
+    {
+      service: AlertEpisodeLabelRuleService,
+      rules: () => {
+        return world.alertEpisodeLabelRules;
+      },
+      caller: () => {
+        return world.callerEpisodeLabelRules;
+      },
+      what: "alert episode label rules",
+    },
+    {
+      service: IncidentEpisodeLabelRuleService,
+      rules: () => {
+        return world.incidentEpisodeLabelRules;
+      },
+      caller: () => {
+        return world.callerEpisodeLabelRules;
+      },
+      what: "incident episode label rules",
     },
   ];
 
@@ -6331,6 +6428,779 @@ describe("WhoIsToldService", () => {
           NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor,
         ).not.toHaveBeenCalled();
         expect(UserService.findBy).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  /*
+   * PAGED THROUGH THE EPISODE A GROUPING RULE OPENS (#12124). An alert or an
+   * incident that no on-call rule of its own pages is still paged when the
+   * first grouping rule that matches it opens an episode, and the episode's
+   * on-call rules - or the grouping rule's own policies - page it. The card
+   * says whom, and Setup health says nobody is paged only when nobody is.
+   * The grouping, episode label and episode on-call rule engines run for
+   * real here: they pick the grouping rule, plan the episode, and match its
+   * rules on it.
+   */
+  describe("the episode a grouping rule opens pages too (#12124)", () => {
+    const GROUPING_RULE: string = "68101111-0000-4000-8000-0000000000c5";
+    const EPISODE_RULE: string = "68101111-0000-4000-8000-0000000000c6";
+    const OTHER_EPISODE_RULE: string = "68101111-0000-4000-8000-0000000000c7";
+    const EPISODE_LABEL_RULE: string = "68101111-0000-4000-8000-0000000000c8";
+    const EPISODE_LABEL: string = "68101111-0000-4000-8000-000000000046";
+    const OTHER_ALERT_SEVERITY: string = "68101111-0000-4000-8000-0000000000e2";
+
+    // A grouping rule as the form saves it: every record, unless it says.
+    interface GroupingRuleFacts {
+      name?: string;
+      policyIds?: Array<string>;
+      episodeLabelIds?: Array<string>;
+      titlePattern?: string;
+      waitsFor?: number;
+      episodeTitleTemplate?: string;
+    }
+
+    // An episode on-call rule: every episode, unless it says.
+    interface EpisodeRuleFacts {
+      id?: string;
+      name?: string;
+      policyIds: Array<string>;
+      severityIds?: Array<string>;
+      labelIds?: Array<string>;
+      titlePattern?: string;
+    }
+
+    function policiesOf(policyIds: Array<string>): Array<OnCallDutyPolicy> {
+      return policyIds.map((id: string): OnCallDutyPolicy => {
+        return withId(new OnCallDutyPolicy(), id);
+      });
+    }
+
+    function labelsOf(labelIds: Array<string>): Array<Label> {
+      return labelIds.map((id: string): Label => {
+        return withId(new Label(), id);
+      });
+    }
+
+    function alertGroupingRule(
+      facts: GroupingRuleFacts = {},
+    ): AlertGroupingRule {
+      const item: AlertGroupingRule = withId(
+        new AlertGroupingRule(),
+        GROUPING_RULE,
+      );
+      item.name = facts.name || "Checkout outages";
+      item.projectId = PROJECT_ID;
+      item.isEnabled = true;
+      item.priority = 1;
+      item.onCallDutyPolicies = policiesOf(facts.policyIds || []);
+      item.episodeLabels = labelsOf(facts.episodeLabelIds || []);
+
+      if (facts.titlePattern) {
+        item.alertTitlePattern = facts.titlePattern;
+      }
+
+      if (facts.waitsFor) {
+        item.enableMinimumAlertCount = true;
+        item.minimumAlertCount = facts.waitsFor;
+      }
+
+      if (facts.episodeTitleTemplate) {
+        item.episodeTitleTemplate = facts.episodeTitleTemplate;
+      }
+
+      return item;
+    }
+
+    function incidentGroupingRule(
+      facts: GroupingRuleFacts = {},
+    ): IncidentGroupingRule {
+      const item: IncidentGroupingRule = withId(
+        new IncidentGroupingRule(),
+        GROUPING_RULE,
+      );
+      item.name = facts.name || "Checkout outages";
+      item.projectId = PROJECT_ID;
+      item.isEnabled = true;
+      item.priority = 1;
+      item.onCallDutyPolicies = policiesOf(facts.policyIds || []);
+      item.episodeLabels = labelsOf(facts.episodeLabelIds || []);
+
+      if (facts.titlePattern) {
+        item.incidentTitlePattern = facts.titlePattern;
+      }
+
+      if (facts.waitsFor) {
+        item.enableMinimumIncidentCount = true;
+        item.minimumIncidentCount = facts.waitsFor;
+      }
+
+      if (facts.episodeTitleTemplate) {
+        item.episodeTitleTemplate = facts.episodeTitleTemplate;
+      }
+
+      return item;
+    }
+
+    function alertEpisodeRule(facts: EpisodeRuleFacts): AlertEpisodeOnCallRule {
+      const item: AlertEpisodeOnCallRule = withId(
+        new AlertEpisodeOnCallRule(),
+        facts.id || EPISODE_RULE,
+      );
+      item.name = facts.name || "Page for checkout episodes";
+      item.projectId = PROJECT_ID;
+      item.isEnabled = true;
+      item.onCallDutyPolicies = policiesOf(facts.policyIds);
+      item.alertSeverities = (facts.severityIds || []).map(
+        (id: string): AlertSeverity => {
+          return withId(new AlertSeverity(), id);
+        },
+      );
+      item.episodeLabels = labelsOf(facts.labelIds || []);
+
+      if (facts.titlePattern) {
+        item.episodeTitlePattern = facts.titlePattern;
+      }
+
+      return item;
+    }
+
+    function incidentEpisodeRule(
+      facts: EpisodeRuleFacts,
+    ): IncidentEpisodeOnCallRule {
+      const item: IncidentEpisodeOnCallRule = withId(
+        new IncidentEpisodeOnCallRule(),
+        facts.id || EPISODE_RULE,
+      );
+      item.name = facts.name || "Page for checkout episodes";
+      item.projectId = PROJECT_ID;
+      item.isEnabled = true;
+      item.onCallDutyPolicies = policiesOf(facts.policyIds);
+      item.incidentSeverities = (facts.severityIds || []).map(
+        (id: string): IncidentSeverity => {
+          return withId(new IncidentSeverity(), id);
+        },
+      );
+      item.episodeLabels = labelsOf(facts.labelIds || []);
+
+      if (facts.titlePattern) {
+        item.episodeTitlePattern = facts.titlePattern;
+      }
+
+      return item;
+    }
+
+    // An episode label rule that labels every episode.
+    function alertEpisodeLabelRule(
+      labelIds: Array<string>,
+    ): AlertEpisodeLabelRule {
+      const item: AlertEpisodeLabelRule = withId(
+        new AlertEpisodeLabelRule(),
+        EPISODE_LABEL_RULE,
+      );
+      item.name = "Checkout episode labels";
+      item.projectId = PROJECT_ID;
+      item.isEnabled = true;
+      item.labelsToAdd = labelsOf(labelIds);
+      return item;
+    }
+
+    function incidentEpisodeLabelRule(
+      labelIds: Array<string>,
+    ): IncidentEpisodeLabelRule {
+      const item: IncidentEpisodeLabelRule = withId(
+        new IncidentEpisodeLabelRule(),
+        EPISODE_LABEL_RULE,
+      );
+      item.name = "Checkout episode labels";
+      item.projectId = PROJECT_ID;
+      item.isEnabled = true;
+      item.labelsToAdd = labelsOf(labelIds);
+      return item;
+    }
+
+    // Setup health's read: the monitor's breaks, for the whole project at once.
+    async function forSetupHealth(
+      monitors: Array<Monitor> = [monitorModel()],
+    ): Promise<WhoIsToldResult> {
+      const results: Array<WhoIsToldResult> =
+        await WhoIsToldService.resolveProject({
+          projectId: PROJECT_ID,
+          monitors: monitors,
+        });
+
+      return results[0]!;
+    }
+
+    function idsOf(policies: ReadonlyArray<WhoIsToldPolicy>): Array<string> {
+      return policies.map((policy: WhoIsToldPolicy): string => {
+        return policy.id;
+      });
+    }
+
+    // The episode the first record's grouping rule opens, as it is told.
+    function episodeOf(result: WhoIsToldResult): WhoIsToldEpisode {
+      const episode: WhoIsToldEpisode | undefined =
+        firstEvent(result).groupingRule?.episode;
+
+      expect(episode).toBeDefined();
+
+      return episode!;
+    }
+
+    // Each person's paging rules read: who, for what, at what severity, and whether for its episode.
+    function previewsRead(): Array<[string, string, string, boolean]> {
+      return (
+        OnCallTestPageService.getPersonPreview as unknown as {
+          mock: { calls: Array<Array<unknown>> };
+        }
+      ).mock.calls.map(
+        (call: Array<unknown>): [string, string, string, boolean] => {
+          const args: {
+            userId: ObjectID;
+            recordKind: OnCallTestPageRecordKind;
+            severityId: ObjectID;
+            isEpisode?: boolean | undefined;
+          } = call[0] as {
+            userId: ObjectID;
+            recordKind: OnCallTestPageRecordKind;
+            severityId: ObjectID;
+            isEpisode?: boolean | undefined;
+          };
+
+          return [
+            args.userId.toString(),
+            args.recordKind,
+            args.severityId.toString(),
+            args.isEpisode === true,
+          ];
+        },
+      );
+    }
+
+    describe("an alert", () => {
+      beforeEach(() => {
+        // An alert no on-call rule of its own pages: only incidents have rules.
+        world.monitorSteps = opensAlerts(alertTemplate());
+      });
+
+      test("Setup health: an alert grouped into an episode an alert episode on-call rule pages is no break", async () => {
+        world.alertGroupingRules = [alertGroupingRule()];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await forSetupHealth();
+
+        // Not "only incidents have on-call rules", nor "nobody is paged".
+        expect(result.breaks).toEqual([]);
+        expect(firstEvent(result).kind).toBe(OnCallTestPageRecordKind.Alert);
+        expect(firstEvent(result).policies).toEqual([]);
+        expect(idsOf(episodeOf(result).policies)).toEqual([PRIMARY]);
+      });
+
+      test("without the episode on-call rule, the same alert pages nobody, as before", async () => {
+        world.alertGroupingRules = [alertGroupingRule()];
+
+        const result: WhoIsToldResult = await forSetupHealth();
+
+        expect(episodeOf(result)).toEqual({ rules: [], policies: [] });
+        expect(kinds(result)).toEqual([
+          WhoIsToldBreakKind.OnlyIncidentsHaveRules,
+        ]);
+      });
+
+      test("the card shows whom the episode pages: the rule that matches it, its policy, and each person by their rules for alert episodes", async () => {
+        world.alertGroupingRules = [alertGroupingRule()];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+        const event: WhoIsToldEvent = firstEvent(result);
+
+        expect(event.rules).toEqual([]);
+        expect(event.policies).toEqual([]);
+        expect(event.groupingRule).toMatchObject({
+          id: GROUPING_RULE,
+          name: "Checkout outages",
+          kind: OnCallTestPageRecordKind.Alert,
+          episodePolicies: [],
+        });
+
+        const episode: WhoIsToldEpisode = episodeOf(result);
+
+        expect(episode.rules).toEqual([
+          { id: EPISODE_RULE, name: "Page for checkout episodes" },
+        ]);
+        expect(episode.policies).toHaveLength(1);
+        expect(episode.policies[0]).toMatchObject({
+          id: PRIMARY,
+          name: "Primary",
+          isHidden: false,
+          isNamedByCriteria: false,
+          ruleIds: [EPISODE_RULE],
+          levelCount: 2,
+          pagesAtOnce: true,
+        });
+        expect(
+          episode.policies[0]!.people.map(
+            (person: WhoIsToldPerson): [string, boolean] => {
+              return [person.name, person.isReachable];
+            },
+          ),
+        ).toEqual([
+          ["Ana Lopez", true],
+          ["Ben Ito", true],
+        ]);
+        expect(episode.labelRules).toBeUndefined();
+        expect(episode.recordsToOpen).toBeUndefined();
+        expect(result.breaks).toEqual([]);
+        // At the alert's severity, which the episode takes, by their rules for alert episodes.
+        expect(previewsRead()).toEqual([
+          [ANA, OnCallTestPageRecordKind.Alert, ALERT_WARNING, true],
+          [BEN, OnCallTestPageRecordKind.Alert, ALERT_WARNING, true],
+        ]);
+      });
+
+      test("the grouping rule's own on-call policies page the episode, named as the rule's", async () => {
+        world.alertGroupingRules = [
+          alertGroupingRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(firstEvent(result).groupingRule!.episodePolicies).toEqual([
+          { id: PRIMARY, name: "Primary" },
+        ]);
+        expect(episodeOf(result).rules).toEqual([]);
+        expect(episodeOf(result).policies[0]).toMatchObject({
+          id: PRIMARY,
+          isNamedByCriteria: false,
+          ruleIds: [],
+          pagesAtOnce: true,
+        });
+        expect(result.breaks).toEqual([]);
+        expect((await forSetupHealth()).breaks).toEqual([]);
+      });
+
+      test("a policy of the episode that reaches nobody is the monitor's break, as one of its own is", async () => {
+        world.alertGroupingRules = [
+          alertGroupingRule({ policyIds: [SECONDARY] }),
+        ];
+
+        const result: WhoIsToldResult = await forSetupHealth();
+
+        expect(kinds(result)).toEqual([WhoIsToldBreakKind.PolicyHasNoLevels]);
+        expect(result.breaks[0]).toMatchObject({
+          policyId: SECONDARY,
+          policyName: "Secondary",
+        });
+      });
+
+      test("an episode on-call rule for another severity does not match the episode: nobody is paged, as for the real alert", async () => {
+        world.alertGroupingRules = [alertGroupingRule()];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({
+            policyIds: [PRIMARY],
+            severityIds: [OTHER_ALERT_SEVERITY],
+          }),
+        ];
+
+        let result: WhoIsToldResult = await forSetupHealth();
+
+        expect(episodeOf(result)).toEqual({ rules: [], policies: [] });
+        // The project's alerts have on-call rules - their episodes' - and none matches.
+        expect(kinds(result)).toEqual([WhoIsToldBreakKind.NobodyPaged]);
+        expect(result.breaks[0]!.fix).toBe(WhoIsToldFix.AlertOnCallRules);
+
+        // For the alert's own severity, which the episode is opened at, it pages.
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({
+            policyIds: [PRIMARY],
+            severityIds: [ALERT_WARNING],
+          }),
+        ];
+
+        result = await forSetupHealth();
+
+        expect(idsOf(episodeOf(result).policies)).toEqual([PRIMARY]);
+        expect(result.breaks).toEqual([]);
+      });
+
+      test("no grouping rule matches the alert: it opens no episode, and nobody is paged", async () => {
+        world.alertGroupingRules = [
+          alertGroupingRule({ titlePattern: "^Billing" }),
+        ];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await forSetupHealth();
+
+        expect(firstEvent(result).groupingRule).toBeUndefined();
+        expect(kinds(result)).toEqual([WhoIsToldBreakKind.NobodyPaged]);
+      });
+
+      test("a label the episode's label rules add makes its on-call rule match, and the card names the label rule", async () => {
+        world.alertGroupingRules = [alertGroupingRule()];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({ policyIds: [PRIMARY], labelIds: [EPISODE_LABEL] }),
+        ];
+
+        // Nothing gives the episode the label yet.
+        expect(kinds(await forSetupHealth())).toEqual([
+          WhoIsToldBreakKind.NobodyPaged,
+        ]);
+
+        world.alertEpisodeLabelRules = [alertEpisodeLabelRule([EPISODE_LABEL])];
+
+        expect((await forSetupHealth()).breaks).toEqual([]);
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(episodeOf(result).rules).toEqual([
+          { id: EPISODE_RULE, name: "Page for checkout episodes" },
+        ]);
+        expect(episodeOf(result).labelRules).toEqual([
+          { id: EPISODE_LABEL_RULE, name: "Checkout episode labels" },
+        ]);
+        expect(result.breaks).toEqual([]);
+      });
+
+      test("the labels the grouping rule gives its episodes make an episode on-call rule match", async () => {
+        world.alertGroupingRules = [
+          alertGroupingRule({ episodeLabelIds: [EPISODE_LABEL] }),
+        ];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({ policyIds: [PRIMARY], labelIds: [EPISODE_LABEL] }),
+        ];
+        // It adds the label the episode already has: it changes nothing.
+        world.alertEpisodeLabelRules = [alertEpisodeLabelRule([EPISODE_LABEL])];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(idsOf(episodeOf(result).policies)).toEqual([PRIMARY]);
+        expect(episodeOf(result).labelRules).toBeUndefined();
+        expect(result.breaks).toEqual([]);
+      });
+
+      test("an episode on-call rule on the episode's title matches the title the grouping rule gives it, with the monitor's name", async () => {
+        world.alertGroupingRules = [
+          alertGroupingRule({ episodeTitleTemplate: "{{monitorName}} outage" }),
+        ];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({
+            policyIds: [PRIMARY],
+            titlePattern: "^Checkout API outage$",
+          }),
+          alertEpisodeRule({
+            id: OTHER_EPISODE_RULE,
+            name: "Billing episodes",
+            policyIds: [SECONDARY],
+            titlePattern: "^Billing",
+          }),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(episodeOf(result).rules).toEqual([
+          { id: EPISODE_RULE, name: "Page for checkout episodes" },
+        ]);
+        expect(idsOf(episodeOf(result).policies)).toEqual([PRIMARY]);
+        expect(result.breaks).toEqual([]);
+      });
+
+      test("a grouping rule that waits for more matching alerts says how many, and is no break: the project chose it", async () => {
+        world.alertGroupingRules = [alertGroupingRule({ waitsFor: 3 })];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(episodeOf(result).recordsToOpen).toBe(3);
+        expect(result.breaks).toEqual([]);
+        expect((await forSetupHealth()).breaks).toEqual([]);
+      });
+
+      test("the episodes' rules are read once for the whole project, and only when a grouping rule opens episodes", async () => {
+        await forSetupHealth();
+
+        expect(AlertEpisodeOnCallRuleService.findBy).not.toHaveBeenCalled();
+        expect(AlertEpisodeLabelRuleService.findBy).not.toHaveBeenCalled();
+
+        world.alertGroupingRules = [alertGroupingRule()];
+        world.alertEpisodeOnCallRules = [
+          alertEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const monitors: Array<Monitor> = [0, 1, 2].map(
+          (index: number): Monitor => {
+            return withId(
+              monitorModel(),
+              `68101111-0000-4000-8000-00000000120${index}`,
+            );
+          },
+        );
+
+        const results: Array<WhoIsToldResult> =
+          await WhoIsToldService.resolveProject({
+            projectId: PROJECT_ID,
+            monitors: monitors,
+          });
+
+        expect(
+          results.map((item: WhoIsToldResult): number => {
+            return item.breaks.length;
+          }),
+        ).toEqual([0, 0, 0]);
+        expect(AlertEpisodeOnCallRuleService.findBy).toHaveBeenCalledTimes(1);
+        expect(AlertEpisodeLabelRuleService.findBy).toHaveBeenCalledTimes(1);
+        // No incident grouping rule: nothing of incidents' episodes is read.
+        expect(IncidentEpisodeOnCallRuleService.findBy).not.toHaveBeenCalled();
+        expect(IncidentEpisodeLabelRuleService.findBy).not.toHaveBeenCalled();
+      });
+
+      describe("for one caller", () => {
+        async function forCaller(): Promise<WhoIsToldResult> {
+          return await WhoIsToldService.getForMonitor({
+            projectId: PROJECT_ID,
+            monitorId: MONITOR_ID,
+            props: CALLER,
+          });
+        }
+
+        beforeEach(() => {
+          world.alertGroupingRules = [alertGroupingRule()];
+          // It matches only with the label its label rule adds.
+          world.alertEpisodeOnCallRules = [
+            alertEpisodeRule({
+              policyIds: [PRIMARY],
+              labelIds: [EPISODE_LABEL],
+            }),
+          ];
+          world.alertEpisodeLabelRules = [
+            alertEpisodeLabelRule([EPISODE_LABEL]),
+          ];
+        });
+
+        test("somebody who may read the rules and the policy is told whom the episode pages", async () => {
+          world.callerGroupingRules = [GROUPING_RULE];
+          world.callerEpisodeRules = [EPISODE_RULE];
+          world.callerEpisodeLabelRules = [EPISODE_LABEL_RULE];
+
+          const result: WhoIsToldResult = await forCaller();
+          const episode: WhoIsToldEpisode = episodeOf(result);
+
+          expect(firstEvent(result).groupingRule!.name).toBe(
+            "Checkout outages",
+          );
+          expect(episode.rules).toEqual([
+            { id: EPISODE_RULE, name: "Page for checkout episodes" },
+          ]);
+          expect(episode.labelRules).toEqual([
+            { id: EPISODE_LABEL_RULE, name: "Checkout episode labels" },
+          ]);
+          expect(episode.policies[0]).toMatchObject({
+            id: PRIMARY,
+            name: "Primary",
+            isHidden: false,
+          });
+          expect(episode.policies[0]!.people).toHaveLength(2);
+          expect(result.breaks).toEqual([]);
+        });
+
+        test("what they may not read keeps its place without its name, and nothing of who is paged", async () => {
+          world.callerPolicies = "refused";
+          world.callerGroupingRules = "refused";
+          world.callerEpisodeRules = "refused";
+          world.callerEpisodeLabelRules = "refused";
+
+          const result: WhoIsToldResult = await forCaller();
+          const episode: WhoIsToldEpisode = episodeOf(result);
+
+          expect(firstEvent(result).groupingRule!.name).toBe("");
+          expect(episode.rules).toEqual([{ id: EPISODE_RULE, name: "" }]);
+          expect(episode.labelRules).toEqual([
+            { id: EPISODE_LABEL_RULE, name: "" },
+          ]);
+          expect(episode.policies).toHaveLength(1);
+          expect(episode.policies[0]).toMatchObject({
+            id: PRIMARY,
+            name: "",
+            isHidden: true,
+            people: [],
+          });
+
+          const text: string = JSON.stringify(result);
+
+          expect(text).not.toContain("Ana Lopez");
+          expect(text).not.toContain("Checkout outages");
+          expect(text).not.toContain("Page for checkout episodes");
+          expect(text).not.toContain("Checkout episode labels");
+          // Somebody is still paged, through a policy they can't see.
+          expect(kinds(result)).not.toContain(WhoIsToldBreakKind.NobodyPaged);
+        });
+      });
+    });
+
+    describe("an incident", () => {
+      beforeEach(() => {
+        // An incident no on-call rule of its own matches.
+        world.incidentRules = [];
+      });
+
+      test("Setup health: an incident grouped into an episode an incident episode on-call rule pages is no break", async () => {
+        world.incidentGroupingRules = [incidentGroupingRule()];
+        world.incidentEpisodeOnCallRules = [
+          incidentEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await forSetupHealth();
+
+        expect(result.breaks).toEqual([]);
+        expect(firstEvent(result).kind).toBe(OnCallTestPageRecordKind.Incident);
+        expect(firstEvent(result).policies).toEqual([]);
+        expect(idsOf(episodeOf(result).policies)).toEqual([PRIMARY]);
+      });
+
+      test("without the episode on-call rule, the same incident pages nobody, as before", async () => {
+        world.incidentGroupingRules = [incidentGroupingRule()];
+
+        const result: WhoIsToldResult = await forSetupHealth();
+
+        expect(kinds(result)).toEqual([WhoIsToldBreakKind.NobodyPaged]);
+        expect(result.breaks[0]!.fix).toBe(WhoIsToldFix.IncidentOnCallRules);
+      });
+
+      test("the card shows whom the episode pages, each person by their rules for incident episodes at the incident's severity", async () => {
+        world.incidentGroupingRules = [incidentGroupingRule()];
+        world.incidentEpisodeOnCallRules = [
+          incidentEpisodeRule({
+            policyIds: [PRIMARY],
+            severityIds: [CRITICAL],
+          }),
+          incidentEpisodeRule({
+            id: OTHER_EPISODE_RULE,
+            name: "Minor episodes",
+            policyIds: [SECONDARY],
+            severityIds: [MINOR],
+          }),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(firstEvent(result).groupingRule).toMatchObject({
+          id: GROUPING_RULE,
+          kind: OnCallTestPageRecordKind.Incident,
+        });
+        expect(episodeOf(result).rules).toEqual([
+          { id: EPISODE_RULE, name: "Page for checkout episodes" },
+        ]);
+        expect(idsOf(episodeOf(result).policies)).toEqual([PRIMARY]);
+        expect(previewsRead()).toEqual([
+          [ANA, OnCallTestPageRecordKind.Incident, CRITICAL, true],
+          [BEN, OnCallTestPageRecordKind.Incident, CRITICAL, true],
+        ]);
+        expect(result.breaks).toEqual([]);
+      });
+
+      test("an incident's own page and its episode's are two pages: each person is read for each", async () => {
+        world.incidentRules = [rule(RULE, "Every incident", [PRIMARY])];
+        world.incidentGroupingRules = [incidentGroupingRule()];
+        world.incidentEpisodeOnCallRules = [
+          incidentEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(idsOf(firstEvent(result).policies)).toEqual([PRIMARY]);
+        expect(idsOf(episodeOf(result).policies)).toEqual([PRIMARY]);
+        expect(previewsRead()).toEqual([
+          [ANA, OnCallTestPageRecordKind.Incident, CRITICAL, false],
+          [BEN, OnCallTestPageRecordKind.Incident, CRITICAL, false],
+          [ANA, OnCallTestPageRecordKind.Incident, CRITICAL, true],
+          [BEN, OnCallTestPageRecordKind.Incident, CRITICAL, true],
+        ]);
+        expect(result.breaks).toEqual([]);
+      });
+
+      test("an incident episode label rule's label makes its on-call rule match", async () => {
+        world.incidentGroupingRules = [incidentGroupingRule()];
+        world.incidentEpisodeOnCallRules = [
+          incidentEpisodeRule({
+            policyIds: [PRIMARY],
+            labelIds: [EPISODE_LABEL],
+          }),
+        ];
+
+        expect(kinds(await forSetupHealth())).toEqual([
+          WhoIsToldBreakKind.NobodyPaged,
+        ]);
+
+        world.incidentEpisodeLabelRules = [
+          incidentEpisodeLabelRule([EPISODE_LABEL]),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(episodeOf(result).labelRules).toEqual([
+          { id: EPISODE_LABEL_RULE, name: "Checkout episode labels" },
+        ]);
+        expect(result.breaks).toEqual([]);
+        expect((await forSetupHealth()).breaks).toEqual([]);
+      });
+
+      test("an incident grouping rule that waits for more matching incidents says how many", async () => {
+        world.incidentGroupingRules = [incidentGroupingRule({ waitsFor: 4 })];
+        world.incidentEpisodeOnCallRules = [
+          incidentEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await resolve();
+
+        expect(episodeOf(result).recordsToOpen).toBe(4);
+        expect(result.breaks).toEqual([]);
+      });
+
+      test("the incident an alert incident rule declares is paged through its episode too", async () => {
+        // Every label the rules name is the project's.
+        jest
+          .spyOn(ProjectScopedReferenceValidator, "keepIdsInProject")
+          .mockImplementation((async (data: { ids: Array<string> }) => {
+            return data.ids;
+          }) as never);
+        world.monitorSteps = opensAlerts(alertTemplate());
+        world.alertIncidentRules = [
+          (() => {
+            const item: AlertIncidentRule = withId(
+              new AlertIncidentRule(),
+              "68101111-0000-4000-8000-0000000000c9",
+            );
+            item.name = "Alerts become incidents";
+            item.projectId = PROJECT_ID;
+            item.incidentSeverityId = new ObjectID(CRITICAL);
+            item.declareAfterInMinutes = 0;
+            return item;
+          })(),
+        ];
+        world.incidentGroupingRules = [incidentGroupingRule()];
+        world.incidentEpisodeOnCallRules = [
+          incidentEpisodeRule({ policyIds: [PRIMARY] }),
+        ];
+
+        const result: WhoIsToldResult = await forSetupHealth();
+        const declared: WhoIsToldEvent | undefined =
+          firstEvent(result).declares?.incident;
+
+        expect(declared).toBeDefined();
+        expect(idsOf(declared!.policies)).toEqual([]);
+        expect(idsOf(declared!.groupingRule?.episode?.policies || [])).toEqual([
+          PRIMARY,
+        ]);
+        // The alert's incident pages, through its episode: no break.
+        expect(result.breaks).toEqual([]);
       });
     });
   });
