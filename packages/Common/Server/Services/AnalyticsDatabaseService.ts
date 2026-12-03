@@ -114,6 +114,18 @@ import PlanGates from "../Types/Database/Permissions/PlanGates";
 
 export type Results = ResultSet<"JSON">;
 
+// One window of a countPerWindow.
+export interface WindowCount {
+  // Where the window starts.
+  time: Date;
+  count: number;
+  /*
+   * Asked for with withVisibleUntil: the earliest retentionDate of the rows
+   * counted, from which a read of the same rows counts fewer.
+   */
+  visibleUntil?: Date | undefined;
+}
+
 // How a read is sent (AnalyticsDatabaseService.toReadRequest).
 interface ClickhouseReadRequest {
   client: ClickhouseClient;
@@ -726,6 +738,13 @@ export default class AnalyticsDatabaseService<
    * or, with `windowsStartAt`, every `windowInSeconds` from that whole
    * second: a rule's preview starts them so the newest ends at now, as the
    * monitor's own check counts (TelemetryRulePreviewUtil.getRange, #7470).
+   *
+   * With `withVisibleUntil`, each window also says how long its count
+   * holds: every read leaves out the rows past their retentionDate
+   * (getRetentionReadFilter), so a later read of the same rows counts fewer
+   * from the earliest retentionDate among them. A count kept to answer
+   * later reads with is good until then (ExceptionIncreaseBaseline, #12242).
+   * Nothing for a model without a retentionDate column.
    */
   @CaptureSpan()
   public async countPerWindow(data: {
@@ -733,8 +752,9 @@ export default class AnalyticsDatabaseService<
     timeColumnName: string;
     windowInSeconds: number;
     windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
     props: DatabaseCommonInteractionProps;
-  }): Promise<Array<{ time: Date; count: number }>> {
+  }): Promise<Array<WindowCount>> {
     try {
       if (!this.model.getTableColumn(data.timeColumnName)) {
         throw new BadDataException(
@@ -802,20 +822,28 @@ export default class AnalyticsDatabaseService<
                   type: TableColumnType.BigNumber,
                   value: windowsStartAtMs / 1000,
                 }} AS windowStart,
-                count() AS windowCount
-            FROM ${databaseName}.${this.model.tableName}
-            WHERE TRUE `
+                count() AS windowCount`
           : SQL`
             SELECT
                 toStartOfInterval(${data.timeColumnName}, INTERVAL ${{
                   type: TableColumnType.Number,
                   value: data.windowInSeconds,
                 }} SECOND) AS windowStart,
-                count() AS windowCount
-            FROM ${databaseName}.${this.model.tableName}
-            WHERE TRUE `;
+                count() AS windowCount`;
+
+      // In whole seconds since the epoch, whatever the server's time zone.
+      if (data.withVisibleUntil && this.model.getTableColumn("retentionDate")) {
+        statement.append(
+          ",\n                toUnixTimestamp(min(retentionDate)) AS windowVisibleUntil",
+        );
+      }
 
       statement
+        .append(
+          SQL`
+            FROM ${databaseName}.${this.model.tableName}
+            WHERE TRUE `,
+        )
         .append(
           this.statementGenerator.toWhereStatement(
             checkReadPermissionType.query,
@@ -829,18 +857,24 @@ export default class AnalyticsDatabaseService<
       const resultInJSON: ResponseJSON<JSONObject> =
         await dbResult.json<JSONObject>();
 
-      return (resultInJSON.data || []).map(
-        (row: JSONObject): { time: Date; count: number } => {
-          return {
-            // Seconds since the epoch, or ClickHouse's DateTime text.
-            time:
-              windowsStartAtMs !== undefined
-                ? new Date(Number(row["windowStart"]) * 1000)
-                : OneUptimeDate.fromString(row["windowStart"] as string),
-            count: Number(row["windowCount"] || 0),
-          };
-        },
-      );
+      return (resultInJSON.data || []).map((row: JSONObject): WindowCount => {
+        const window: WindowCount = {
+          // Seconds since the epoch, or ClickHouse's DateTime text.
+          time:
+            windowsStartAtMs !== undefined
+              ? new Date(Number(row["windowStart"]) * 1000)
+              : OneUptimeDate.fromString(row["windowStart"] as string),
+          count: Number(row["windowCount"] || 0),
+        };
+
+        const visibleUntil: unknown = row["windowVisibleUntil"];
+
+        if (visibleUntil !== undefined && visibleUntil !== null) {
+          window.visibleUntil = new Date(Number(visibleUntil) * 1000);
+        }
+
+        return window;
+      });
     } catch (error) {
       throw this.getException(error as Exception);
     }

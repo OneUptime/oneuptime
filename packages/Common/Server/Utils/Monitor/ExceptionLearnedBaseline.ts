@@ -57,10 +57,11 @@ import crypto from "crypto";
  *     are resolved or archived right now. Its window's count is read with
  *     all of them; a baseline read with fewer would be a wider count than
  *     the one it judges, and a narrow monitor would never leave its range.
- *     Occurrences are sorted by time, so the few hours read here cost far
- *     less than the 24 hours Exception Increase counts on every check. What
- *     it trades away is depth: history is what OneUptime still keeps (15
- *     days unless a service or project says otherwise).
+ *     Occurrences are sorted by time, so what is read of each earlier week
+ *     is only its few hours, as Exception Increase reads only its day
+ *     (ExceptionIncreaseBaseline). What it trades away is depth: history is
+ *     what OneUptime still keeps (15 days unless a service or project says
+ *     otherwise).
  *   - It is built for sparse counts. Logs and spans baseline the minutes
  *     that held something, per minute. An exception-free minute is the
  *     normal case, not a missing sample: read that way, a service throwing

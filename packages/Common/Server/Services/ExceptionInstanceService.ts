@@ -1,5 +1,8 @@
 import ClickhouseDatabase from "../Infrastructure/ClickhouseDatabase";
-import AnalyticsDatabaseService, { Results } from "./AnalyticsDatabaseService";
+import AnalyticsDatabaseService, {
+  Results,
+  WindowCount,
+} from "./AnalyticsDatabaseService";
 import ExceptionInstance from "../../Models/AnalyticsModels/ExceptionInstance";
 import AggregateBy from "../Types/AnalyticsDatabase/AggregateBy";
 import CountBy from "../Types/AnalyticsDatabase/CountBy";
@@ -120,8 +123,9 @@ export class ExceptionInstanceService extends AnalyticsDatabaseService<Exception
     timeColumnName: string;
     windowInSeconds: number;
     windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
     props: DatabaseCommonInteractionProps;
-  }): Promise<Array<{ time: Date; count: number }>> {
+  }): Promise<Array<WindowCount>> {
     return await super.countPerWindow({
       ...data,
       query: readsOriginalOccurrences(data.query),

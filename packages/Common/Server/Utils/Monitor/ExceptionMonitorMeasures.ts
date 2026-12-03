@@ -7,12 +7,10 @@ import Includes from "../../../Types/BaseDatabase/Includes";
 import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import Search from "../../../Types/BaseDatabase/Search";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
-import OneUptimeDate from "../../../Types/Date";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import {
-  EXCEPTION_BASELINE_LOOKBACK_SECONDS,
   ExceptionMonitorNeeds,
   getExceptionIncreasePercent,
   getExceptionMonitorNeeds,
@@ -33,6 +31,7 @@ import AnalyticsQuery from "../../Types/AnalyticsDatabase/Query";
 import DatabaseQuery from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import logger from "../Logger";
+import ExceptionIncreaseBaseline from "./ExceptionIncreaseBaseline";
 import ExceptionLearnedBaselineUtil from "./ExceptionLearnedBaseline";
 
 /*
@@ -51,9 +50,11 @@ import ExceptionLearnedBaselineUtil from "./ExceptionLearnedBaseline";
  * without one reads exactly what it always did. The usual count is the
  * monitor's own occurrence count over the day before its window, with the
  * same filters and the same resolved and archived exceptions left out,
- * spread over windows of its length. What is normal for the hour of the week
- * is that same query over the earlier weeks (ExceptionLearnedBaseline). Each
- * is read only when a criteria checks it (getExceptionMonitorNeeds).
+ * spread over windows of its length; the day's whole ten-minute buckets are
+ * kept for an hour (ExceptionIncreaseBaseline). What is normal for the hour
+ * of the week is that same query over the earlier weeks
+ * (ExceptionLearnedBaseline). Each is read only when a criteria checks it
+ * (getExceptionMonitorNeeds).
  */
 
 /*
@@ -202,7 +203,8 @@ export default class ExceptionMonitorMeasureReader {
           })
         : Promise.resolve(undefined),
       needs.baseline
-        ? ExceptionMonitorMeasureReader.countPreviousOccurrences({
+        ? ExceptionIncreaseBaseline.countDayBefore({
+            projectId: data.projectId,
             countQuery: data.countQuery,
             windowStart,
           })
@@ -557,31 +559,6 @@ export default class ExceptionMonitorMeasureReader {
   }): Promise<number> {
     const count: PositiveNumber = await TelemetryExceptionService.countBy({
       query: data.query,
-      props: { isRoot: true },
-    });
-
-    return count.toNumber();
-  }
-
-  // The window's own occurrence query, moved to the day before it.
-  private static async countPreviousOccurrences(data: {
-    countQuery: AnalyticsQuery<ExceptionInstance>;
-    windowStart: Date;
-  }): Promise<number> {
-    const previousStart: Date = OneUptimeDate.addRemoveSeconds(
-      data.windowStart,
-      -EXCEPTION_BASELINE_LOOKBACK_SECONDS,
-    );
-
-    const count: PositiveNumber = await ExceptionInstanceService.countBy({
-      query: {
-        ...data.countQuery,
-        // Up to the window's start, which the window holds itself.
-        time: TelemetryCheckWindow.from(previousStart, data.windowStart),
-      },
-      // As the window's own count is read (MonitorTelemetryMonitor).
-      skip: 0,
-      limit: LIMIT_PER_PROJECT,
       props: { isRoot: true },
     });
 
