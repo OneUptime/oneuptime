@@ -2935,10 +2935,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         record: await this.findOneBy({
           query: {
             ...query,
-            [data.column]:
-              metadata.type === TableColumnType.ObjectID
-                ? new ObjectID(presentedKey)
-                : presentedKey,
+            /*
+             * Saying it is no ciphertext, which a key as written never is:
+             * the index such keys are found by holds only them (#12210).
+             */
+            [data.column]: QueryHelper.equalsStoredAsWritten(presentedKey),
           } as Query<TBaseModel>,
           select: select,
           props: data.props,

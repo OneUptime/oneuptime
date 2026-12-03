@@ -2798,7 +2798,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     required: false,
@@ -4223,7 +4222,6 @@ export default class StatusPage extends BaseModel {
       Permission.EditProjectStatusPage,
     ],
   })
-  @Index()
   @TableColumn({
     secret: true,
     encrypted: true,

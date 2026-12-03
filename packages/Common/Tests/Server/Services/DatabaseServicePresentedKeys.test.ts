@@ -9,6 +9,7 @@ import ProjectSCIM from "../../../Models/DatabaseModels/ProjectSCIM";
 import TelemetryIngestionKey from "../../../Models/DatabaseModels/TelemetryIngestionKey";
 import Workflow from "../../../Models/DatabaseModels/Workflow";
 import TableColumnType from "../../../Types/Database/TableColumnType";
+import { getNotEncryptedSql } from "../../../Types/Database/EncryptedValue";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import HashedString from "../../../Types/HashedString";
 import ObjectID from "../../../Types/ObjectID";
@@ -582,6 +583,58 @@ describe("findOneByPresentedKey", () => {
     // Once every key is protected, the key is in no query: one read, by its hash.
     expect(table.repository.find).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(table.repository.find.mock.calls)).not.toContain(KEY);
+  });
+
+  /*
+   * The index a key stored as written is found by holds only such keys
+   * (#12210): Postgres reads it only for a lookup that says so, literally.
+   */
+  test("looks a key up as written by its value and the partial index's WHERE, which no ciphertext meets", async () => {
+    const service: DatabaseService<TelemetryIngestionKey> = plainService(
+      TelemetryIngestionKey,
+    );
+    const table: InMemoryTable = useInMemoryTable(service, [
+      {
+        _id: KEY_ROW_ID,
+        projectId: PROJECT_ID.toString(),
+        secretKey: KEY,
+        secretKeyHash: null,
+      },
+    ]);
+    stubKeysAsWritten(service, true);
+
+    expect(
+      (
+        await service.findOneByPresentedKey({
+          column: "secretKey",
+          presentedKey: KEY.toUpperCase(),
+          select: { _id: true },
+          props: { isRoot: true },
+        })
+      )?._id?.toString(),
+    ).toBe(KEY_ROW_ID);
+
+    // The first read is by the hash; the second, as written.
+    expect(table.repository.find).toHaveBeenCalledTimes(2);
+
+    const asWritten: {
+      getSql: (alias: string) => string;
+      objectLiteralParameters: Record<string, unknown>;
+    } = (
+      table.repository.find.mock.calls[1]![0] as {
+        where: Record<string, unknown>;
+      }
+    ).where["secretKey"] as {
+      getSql: (alias: string) => string;
+      objectLiteralParameters: Record<string, unknown>;
+    };
+    const [parameter] = Object.keys(asWritten.objectLiteralParameters);
+
+    expect(asWritten.getSql('"secretKey"')).toBe(
+      `("secretKey" = :${parameter} AND ${getNotEncryptedSql('"secretKey"')})`,
+    );
+    // The key as it is kept: a uuid key in lower case.
+    expect(asWritten.objectLiteralParameters).toEqual({ [parameter!]: KEY });
   });
 
   test("a value that is no uuid is never looked up as written in a uuid key's column", async () => {

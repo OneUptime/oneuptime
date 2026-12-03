@@ -197,7 +197,6 @@ export default class ScheduledMaintenanceNoteTemplate extends BaseModel {
       Permission.EditScheduledMaintenanceNoteTemplate,
     ],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Markdown,
     title: "Note",

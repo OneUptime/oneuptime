@@ -404,7 +404,6 @@ export default class IoTDeviceCredential extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     secret: true,
     encrypted: true,
