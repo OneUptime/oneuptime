@@ -8,6 +8,7 @@ import {
   OneUptimeRequest,
   RequestHandler,
   headerValueToString,
+  noteBodyBytesRead,
 } from "../Utils/Express";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
 import RequestBodyJson from "../Utils/RequestBodyJson";
@@ -120,6 +121,9 @@ export const createJsonBodyParserOptions: (
       buf: Buffer,
       encoding?: string,
     ): void => {
+      // Read, whether or not it is then refused (#12290).
+      noteBodyBytesRead(req, buf.length);
+
       if (!RequestBodyJson.isUtf8(encoding)) {
         throw RequestBodyJson.createCharsetUnsupportedError(encoding || "");
       }
@@ -150,6 +154,7 @@ export const createUrlEncodedBodyParserOptions: (
     limit: limit.bytes,
     extended: true,
     verify: (req: ExpressRequest, _res: ExpressResponse, buf: Buffer): void => {
+      noteBodyBytesRead(req, buf.length);
       keepRawBody(req as OneUptimeRequest, buf, [
         "rawFormUrlEncodedBody",
         "rawBody",
@@ -160,6 +165,18 @@ export const createUrlEncodedBodyParserOptions: (
       );
     },
   };
+};
+
+/*
+ * A body read as its bytes (protobuf here, any type after a key): how many
+ * bytes were read, noted for the request (bodyBytesRead).
+ */
+export const noteBytesReadVerify: BodyParserVerify = (
+  req: ExpressRequest,
+  _res: ExpressResponse,
+  buf: Buffer,
+): void => {
+  noteBodyBytesRead(req, buf.length);
 };
 
 /*
@@ -252,6 +269,7 @@ const protobufParserFor: (limit: RequestBodyLimit) => RequestHandler =
     return RequestBodyParser.create(ExpressRaw, {
       type: PROTOBUF_CONTENT_TYPES,
       limit: limit.bytes,
+      verify: noteBytesReadVerify,
     });
   });
 
