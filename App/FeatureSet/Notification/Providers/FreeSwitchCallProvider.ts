@@ -176,7 +176,7 @@ export default class FreeSwitchCallProvider implements ICallProvider {
       const req: http.ClientRequest = https.request(
         {
           hostname: "api.elevenlabs.io",
-          path: `/v1/text-to-speech/${voiceId}?output_format=pcm_22050`,
+          path: `/v1/text-to-speech/${voiceId}?output_format=pcm_8000`,
           method: "POST",
           headers: {
             "xi-api-key": apiKey,
@@ -200,8 +200,8 @@ export default class FreeSwitchCallProvider implements ICallProvider {
           res.on("end", () => {
             try {
               const pcm: Buffer = Buffer.concat(chunks);
-              // Wrap raw PCM (22050 Hz, 16-bit, mono) in a WAV header
-              const wav: Buffer = pcmToWav(pcm, 22050, 1, 16);
+              // Wrap raw PCM (8000 Hz, 16-bit, mono) in a WAV header — native telephony rate
+              const wav: Buffer = pcmToWav(pcm, 8000, 1, 16);
               fs.writeFileSync(audioPath, new Uint8Array(wav));
               logger.debug(`ElevenLabs TTS audio saved to ${audioPath}`, {
                 service: "notification",
@@ -368,7 +368,7 @@ export default class FreeSwitchCallProvider implements ICallProvider {
             ),
           );
         }
-      }, 30000);
+      }, 120000); // 120s: enough for originate_timeout=60 + audio playback
 
       client.connect(port, host);
 
