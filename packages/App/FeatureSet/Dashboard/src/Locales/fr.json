@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "Il semble que ce flux de travail ne se soit pas exécuté pendant la durée de conservation des journaux d'exécution de ce serveur.",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "Bloqué après"
+  "Stuck After": "Bloqué après",
+  "Logs appear here once this resource's AWS account streams its log group.": "Les journaux apparaissent ici dès que le compte AWS de cette ressource diffuse son groupe de journaux.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Les journaux apparaissent ici dès que l'abonnement Azure de cette ressource diffuse ses journaux de ressources.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Les journaux apparaissent ici dès que le projet Google Cloud de cette ressource diffuse ses journaux.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Les journaux demandent une étape de plus dans AWS : une pile CloudFormation dans chaque région, qui envoie les journaux CloudWatch à OneUptime via Amazon Data Firehose. AWS facture ce que Firehose livre.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Les journaux demandent une étape de plus dans Azure : des hubs d'événements vers lesquels Azure Monitor envoie les journaux de ressources, que OneUptime lit. Azure facture les hubs d'événements.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Les journaux demandent une étape de plus dans Google Cloud : un récepteur de journaux qui envoie les journaux vers un sujet Pub/Sub, lequel les pousse vers OneUptime. Google facture Pub/Sub pour les journaux livrés.",
+  "None in the last 7 days": "Aucun au cours des 7 derniers jours",
+  "None since {{time}}": "Aucun depuis {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Envoyez-les avec un SDK OpenTelemetry, ou diffusez depuis Azure les journaux propres à l'application App Service.",
+  "The connection could not be read.": "La connexion n'a pas pu être lue.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "La première lecture démarre dans la minute ; les ressources apparaissent dans Toutes les ressources au fur et à mesure qu'elle les trouve.",
+  "The last log came {{time}}.": "Le dernier journal est arrivé {{time}}."
 }

@@ -67,14 +67,13 @@ import {
   readCloudStreamHostSubscription,
   stopCloudStreaming,
 } from "./CloudConnectApi";
+import CloudConnectionCollection from "./CloudConnectionCollection";
 import CloudConnectionLogo from "./CloudConnectionLogo";
 import CloudConnectionTestDialog from "./CloudConnectionTestDialog";
 import { getAzureStreamStopCommand } from "./CloudStreamAzureSetup";
-import CloudStreamAzureDialog from "./CloudStreamAzureDialog";
-import CloudStreamDialog from "./CloudStreamDialog";
 import { CLOUD_STREAM_COMMAND_MAX_HEIGHT } from "./CloudStreamParts";
 import { getGcpStreamStopCommand } from "./CloudStreamGcpSetup";
-import CloudStreamGcpDialog from "./CloudStreamGcpDialog";
+import CloudStreamSetupDialog from "./CloudStreamSetupDialog";
 import {
   CloudStreamStatusWords,
   CloudStreamUpdateWords,
@@ -99,7 +98,6 @@ import {
   getCloudConnectionHealth,
   getCloudReadWarnings,
   getCloudReadFailureWords,
-  getCloudReadIntervalWords,
   getCloudRegionNames,
   getReadWarningsWords,
   getResourceCountWords,
@@ -113,10 +111,13 @@ import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 /*
  * The project's cloud connections, a row each, in three columns: the
  * account (its cloud and what it reads); how it is doing, when it was last
- * read and how often it is; and what its last read found - how many
- * resources, a way to them, and where. Kept to what fits beside the side
- * menu at 1280px in every language: what a read found by service is the
- * test's to say, and All Resources lists the resources themselves.
+ * read, and what it collects - its metrics, and how often, and its logs,
+ * which come only once a stream is set up, with the way to set them up
+ * while they are not collected (CloudConnectionCollection, #12549); and
+ * what its last read found - how many resources, a way to them, and where.
+ * Kept to what fits beside the side menu at 1280px in every language: what
+ * a read found by service is the test's to say, and All Resources lists
+ * the resources themselves.
  *
  * What can be done with a connection: read it now (the row then says it
  * is reading, and the list catches up by itself when the read ends), test
@@ -169,8 +170,14 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
   const [warningsItem, setWarningsItem] = useState<CloudConnection | null>(
     null,
   );
-  // The connection whose streaming dialog is open, of whichever cloud.
-  const [streamItem, setStreamItem] = useState<CloudConnection | null>(null);
+  /*
+   * The connection whose streaming dialog is open, of whichever cloud - on
+   * logs when its Logs line's Set up logs opened it.
+   */
+  const [streamTarget, setStreamTarget] = useState<{
+    connection: CloudConnection;
+    forLogs: boolean;
+  } | null>(null);
   const [notice, setNotice] = useState<
     { type: AlertType; text: string } | undefined
   >(undefined);
@@ -407,7 +414,7 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
 
   // The streaming dialog closes: what it saw arrive, in the row too.
   const closeStreamDialog: () => void = (): void => {
-    setStreamItem(null);
+    setStreamTarget(null);
     refresh();
   };
 
@@ -749,7 +756,7 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                 item: CloudConnection,
                 onCompleteAction: VoidFunction,
               ): void => {
-                setStreamItem(item);
+                setStreamTarget({ connection: item, forLogs: false });
                 onCompleteAction();
               },
             },
@@ -768,7 +775,7 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                 item: CloudConnection,
                 onCompleteAction: VoidFunction,
               ): void => {
-                setStreamItem(item);
+                setStreamTarget({ connection: item, forLogs: false });
                 onCompleteAction();
               },
             },
@@ -916,8 +923,10 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
               },
             },
             /*
-             * How it is doing, then when it was last read and how often it
-             * is: one column, so the row fits beside the side menu.
+             * How it is doing, then when it was last read and what it
+             * collects - its metrics and how often, its logs - and how its
+             * stream is doing: one column, so the row fits beside the side
+             * menu.
              */
             {
               field: { lastError: true },
@@ -1037,22 +1046,27 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                     ) : (
                       <></>
                     )}
-                    {/* How often it is read - not while it is turned off. */}
+                    {/*
+                     * What it collects: its metrics and how often, and its
+                     * logs - not while it is turned off, which the pill
+                     * says.
+                     */}
                     {definition && item.isEnabled !== false ? (
-                      <div
-                        className="text-xs text-gray-500"
-                        data-testid="cloud-connection-read-interval"
-                      >
-                        {drawCloudTemplate(
-                          translator,
-                          getCloudReadIntervalWords(
-                            getCloudConnectionReadIntervalInMinutes(
-                              definition,
-                              item.config?.[READ_INTERVAL_FIELD_KEY],
-                            ),
-                          ),
+                      <CloudConnectionCollection
+                        connection={item}
+                        readIntervalInMinutes={getCloudConnectionReadIntervalInMinutes(
+                          definition,
+                          item.config?.[READ_INTERVAL_FIELD_KEY],
                         )}
-                      </div>
+                        now={new Date()}
+                        canSetUpLogs={props.updateGate.isAllowed}
+                        setUpLogsDisabledReason={
+                          props.updateGate.disabledReason
+                        }
+                        onSetUpLogs={(): void => {
+                          setStreamTarget({ connection: item, forLogs: true });
+                        }}
+                      />
                     ) : (
                       <></>
                     )}
@@ -1093,7 +1107,7 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
                           },
                         )}
                         onClick={(): void => {
-                          setStreamItem(item);
+                          setStreamTarget({ connection: item, forLogs: false });
                         }}
                       >
                         <Icon
@@ -1179,24 +1193,10 @@ const CloudConnectionsTable: FunctionComponent<ComponentProps> = (
         />
       </div>
 
-      {streamItem && streamItem.provider === CloudProvider.Azure ? (
-        <CloudStreamAzureDialog
-          key={streamItem.id?.toString()}
-          connection={streamItem}
-          onClose={closeStreamDialog}
-          onChanged={refresh}
-        />
-      ) : streamItem && streamItem.provider === CloudProvider.GCP ? (
-        <CloudStreamGcpDialog
-          key={streamItem.id?.toString()}
-          connection={streamItem}
-          onClose={closeStreamDialog}
-          onChanged={refresh}
-        />
-      ) : streamItem ? (
-        <CloudStreamDialog
-          key={streamItem.id?.toString()}
-          connection={streamItem}
+      {streamTarget ? (
+        <CloudStreamSetupDialog
+          connection={streamTarget.connection}
+          forLogs={streamTarget.forLogs}
           onClose={closeStreamDialog}
           onChanged={refresh}
         />

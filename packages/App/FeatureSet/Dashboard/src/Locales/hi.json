@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें यह वर्कफ़्लो नहीं चला।",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "इसके बाद अटका हुआ माना जाएगा"
+  "Stuck After": "इसके बाद अटका हुआ माना जाएगा",
+  "Logs appear here once this resource's AWS account streams its log group.": "इस संसाधन का AWS खाता इसका लॉग समूह स्ट्रीम करने लगे, तो लॉग यहाँ दिखते हैं।",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "इस संसाधन की Azure सब्सक्रिप्शन इसके संसाधन लॉग स्ट्रीम करने लगे, तो लॉग यहाँ दिखते हैं।",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "इस संसाधन का Google Cloud प्रोजेक्ट इसके लॉग स्ट्रीम करने लगे, तो लॉग यहाँ दिखते हैं।",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "AWS में लॉग के लिए एक और कदम चाहिए: हर क्षेत्र में एक CloudFormation स्टैक, जो CloudWatch Logs को Amazon Data Firehose के ज़रिए OneUptime को भेजता है। Firehose जो डिलीवर करता है, उसका बिल AWS बनाता है।",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Azure में लॉग के लिए एक और कदम चाहिए: इवेंट हब, जिन्हें Azure Monitor संसाधन लॉग भेजता है और OneUptime उन्हें पढ़ता है। इवेंट हब का बिल Azure बनाता है।",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Google Cloud में लॉग के लिए एक और कदम चाहिए: एक लॉग सिंक, जो लॉग को Pub/Sub टॉपिक पर भेजता है, और वह उन्हें OneUptime तक पुश करता है। डिलीवर किए गए लॉग के लिए Google, Pub/Sub का बिल बनाता है।",
+  "None in the last 7 days": "पिछले 7 दिनों में कोई नहीं",
+  "None since {{time}}": "{{time}} से कोई नहीं",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "इन्हें OpenTelemetry SDK से भेजें, या App Service ऐप के अपने लॉग Azure से स्ट्रीम करें।",
+  "The connection could not be read.": "कनेक्शन पढ़ा नहीं जा सका।",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "पहली रीडिंग एक मिनट के भीतर शुरू होती है; जैसे-जैसे संसाधन मिलते हैं, वे सभी संसाधन में दिखते हैं।",
+  "The last log came {{time}}.": "आख़िरी लॉग {{time}} आया।"
 }

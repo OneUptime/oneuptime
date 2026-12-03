@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "このワークフローは、このサーバーが実行ログを保持している期間に実行されていないようです。",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "停滞判定日時"
+  "Stuck After": "停滞判定日時",
+  "Logs appear here once this resource's AWS account streams its log group.": "このリソースの AWS アカウントがロググループをストリーミングすると、ここにログが表示されます。",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "このリソースの Azure サブスクリプションがリソースログをストリーミングすると、ここにログが表示されます。",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "このリソースの Google Cloud プロジェクトがログをストリーミングすると、ここにログが表示されます。",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "AWS のログには、もうひと手間かかります。各リージョンの CloudFormation スタックが、Amazon Data Firehose を通じて CloudWatch Logs を OneUptime に送ります。Firehose が配信した分は AWS から請求されます。",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Azure のログには、もうひと手間かかります。Azure Monitor がリソースログをイベント ハブに送り、OneUptime がそれを読み取ります。イベント ハブの料金は Azure から請求されます。",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Google Cloud のログには、もうひと手間かかります。ログシンクがログを Pub/Sub トピックに送り、トピックがそれを OneUptime にプッシュします。配信したログについて Google から Pub/Sub の料金が請求されます。",
+  "None in the last 7 days": "過去 7 日間なし",
+  "None since {{time}}": "{{time}} 以降なし",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "OpenTelemetry SDK で送信するか、App Service アプリ自体のログを Azure からストリーミングしてください。",
+  "The connection could not be read.": "接続を読み取れませんでした。",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "最初の読み取りは 1 分以内に始まり、見つかったリソースから順に「すべてのリソース」に表示されます。",
+  "The last log came {{time}}.": "最後のログは {{time}} に届きました。"
 }

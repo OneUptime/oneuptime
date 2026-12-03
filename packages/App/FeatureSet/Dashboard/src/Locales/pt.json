@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "Parece que este fluxo de trabalho não foi executado no período em que este servidor guarda os logs de execução.",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "Travado após"
+  "Stuck After": "Travado após",
+  "Logs appear here once this resource's AWS account streams its log group.": "Os logs aparecem aqui quando a conta AWS deste recurso transmite o grupo de logs dele.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Os logs aparecem aqui quando a assinatura do Azure deste recurso transmite os logs de recursos dele.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Os logs aparecem aqui quando o projeto do Google Cloud deste recurso transmite os logs dele.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Os logs exigem mais uma etapa na AWS: uma pilha do CloudFormation em cada região que envia os logs do CloudWatch ao OneUptime pelo Amazon Data Firehose. A AWS cobra o que o Firehose entrega.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Os logs exigem mais uma etapa no Azure: hubs de eventos para os quais o Azure Monitor envia os logs de recursos, para o OneUptime ler. O Azure cobra os hubs de eventos.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Os logs exigem mais uma etapa no Google Cloud: um coletor de logs que envia os logs para um tópico do Pub/Sub, que os envia ao OneUptime. O Google cobra o Pub/Sub pelos logs que entrega.",
+  "None in the last 7 days": "Nenhum nos últimos 7 dias",
+  "None since {{time}}": "Nenhum desde {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Envie-os com um SDK do OpenTelemetry ou transmita a partir do Azure os próprios logs do app do App Service.",
+  "The connection could not be read.": "Não foi possível ler a conexão.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "A primeira leitura começa em até um minuto; os recursos aparecem em Todos os recursos à medida que ela os encontra.",
+  "The last log came {{time}}.": "O último log chegou {{time}}."
 }

@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "이 워크플로는 이 서버가 실행 로그를 보관하는 기간 동안 실행되지 않은 것 같습니다.",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "멈춤 판정 시각"
+  "Stuck After": "멈춤 판정 시각",
+  "Logs appear here once this resource's AWS account streams its log group.": "이 리소스의 AWS 계정이 로그 그룹을 스트리밍하면 여기에 로그가 표시됩니다.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "이 리소스의 Azure 구독이 리소스 로그를 스트리밍하면 여기에 로그가 표시됩니다.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "이 리소스의 Google Cloud 프로젝트가 로그를 스트리밍하면 여기에 로그가 표시됩니다.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "AWS에서는 로그에 한 단계가 더 필요합니다. 각 리전의 CloudFormation 스택이 Amazon Data Firehose를 통해 CloudWatch Logs를 OneUptime으로 보냅니다. Firehose가 전송한 양은 AWS가 청구합니다.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Azure에서는 로그에 한 단계가 더 필요합니다. Azure Monitor가 리소스 로그를 이벤트 허브로 보내고 OneUptime이 이를 읽습니다. 이벤트 허브 요금은 Azure가 청구합니다.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Google Cloud에서는 로그에 한 단계가 더 필요합니다. 로그 싱크가 로그를 Pub/Sub 주제로 보내고, 주제가 이를 OneUptime으로 푸시합니다. Google은 전달된 로그에 대해 Pub/Sub 요금을 청구합니다.",
+  "None in the last 7 days": "지난 7일 동안 없음",
+  "None since {{time}}": "{{time}} 이후 없음",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "OpenTelemetry SDK로 보내거나, App Service 앱 자체의 로그를 Azure에서 스트리밍하세요.",
+  "The connection could not be read.": "연결을 읽을 수 없습니다.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "첫 번째 읽기는 1분 안에 시작되며, 찾은 리소스는 모든 리소스에 차례로 표시됩니다.",
+  "The last log came {{time}}.": "마지막 로그는 {{time}}에 도착했습니다."
 }

@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "يبدو أن سير العمل هذا لم يُشغَّل خلال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل.",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "عالق بعد"
+  "Stuck After": "عالق بعد",
+  "Logs appear here once this resource's AWS account streams its log group.": "تظهر السجلات هنا بعد أن يبثّ حساب AWS الخاص بهذا المورد مجموعة سجلاته.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "تظهر السجلات هنا بعد أن يبثّ اشتراك Azure الخاص بهذا المورد سجلات موارده.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "تظهر السجلات هنا بعد أن يبثّ مشروع Google Cloud الخاص بهذا المورد سجلاته.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "تتطلب السجلات خطوة إضافية في AWS: مكدس CloudFormation في كل منطقة يرسل سجلات CloudWatch إلى OneUptime عبر Amazon Data Firehose. وتفوتر AWS ما يسلّمه Firehose.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "تتطلب السجلات خطوة إضافية في Azure: مراكز أحداث يرسل إليها Azure Monitor سجلات الموارد ليقرأها OneUptime. ويفوتر Azure مراكز الأحداث.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "تتطلب السجلات خطوة إضافية في Google Cloud: مصبّ سجلات (log sink) يرسل السجلات إلى موضوع Pub/Sub، الذي يدفعها إلى OneUptime. وتفوتر Google رسوم Pub/Sub عن السجلات التي يسلّمها.",
+  "None in the last 7 days": "لا شيء خلال آخر 7 أيام",
+  "None since {{time}}": "لا شيء منذ {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "أرسلها باستخدام SDK من OpenTelemetry، أو بُثّ سجلات تطبيق App Service نفسه من Azure.",
+  "The connection could not be read.": "تعذّرت قراءة الاتصال.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "تبدأ القراءة الأولى خلال دقيقة؛ وتظهر الموارد ضمن «كل الموارد» كلما عثرت عليها.",
+  "The last log came {{time}}.": "وصل آخر سجل في {{time}}."
 }

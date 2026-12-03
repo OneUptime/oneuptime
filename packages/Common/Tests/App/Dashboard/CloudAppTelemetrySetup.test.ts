@@ -57,6 +57,7 @@ import {
   CLOUD_APP_ROW_WAITING_FOR_FIRST_READ,
   CLOUD_APP_SEND_WITH_OTEL_HINT,
   CLOUD_APP_SERVICE_LOGS_HINT,
+  CLOUD_APP_SERVICE_STREAM_LOGS_HINT,
   CLOUD_APP_SET_UP_TELEMETRY,
   CLOUD_APP_SETUP_ACTION_LABELS,
   CLOUD_APP_SETUP_DESCRIPTION,
@@ -78,6 +79,7 @@ import {
   formatCloudAppSinceDate,
   getCloudAppArrival,
   getCloudAppInstancesTileNote,
+  getCloudAppLogsConnectionId,
   getCloudAppPlatformName,
   getCloudAppSetupRows,
   getCloudAppTraceTileNote,
@@ -1431,6 +1433,105 @@ describe("the logs' row: the app's own, or its site's that Azure streams", () =>
     ).toBe(CloudAppSetupStatus.NotReceived);
   });
 
+  /*
+   * #12549: while no log came, the row told people in a sentence where to
+   * go and what to choose there, and its one link went to the
+   * OpenTelemetry steps. Once a connection reads the app's site, the link
+   * is Set up logs, to that connection's streaming on its logs.
+   */
+  test("an App Service app whose site a connection reads, and no log came: Set up logs, to that connection's streaming", () => {
+    const since: string = formatCloudAppSinceDate(TRACKED_SINCE, NOW);
+
+    expect(viewOf(logsRow({ azureMonitor: CONNECTED }))).toEqual({
+      status: CloudAppSetupStatus.NeedsSetup,
+      statusLabel: "Needs setup",
+      tone: "setup",
+      text: `None since ${since}.`,
+      hint: CLOUD_APP_SERVICE_STREAM_LOGS_HINT,
+      action: CloudAppSetupAction.SetUpLogs,
+    });
+    expect(getCloudAppLogsConnectionId(CONNECTED)).toBe(
+      "77100000-0000-4000-8000-000000000001",
+    );
+    // The way there is the link: the hint names no menu.
+    expect(CLOUD_APP_SERVICE_STREAM_LOGS_HINT).not.toContain("Cloud > Connect");
+    expect(CLOUD_APP_SETUP_ACTION_LABELS[CloudAppSetupAction.SetUpLogs]).toBe(
+      "Set up logs",
+    );
+  });
+
+  test("its site's logs that came once and not today say when the last came, and ask for nothing: logs come with traffic", () => {
+    const row: CloudAppSetupRow = logsRow({
+      azureMonitor: CONNECTED,
+      diagnosticLogsLastReceivedAt: minutesBefore(26 * 60),
+    });
+
+    expect(row.status).toBe(CloudAppSetupStatus.NotReceived);
+    expect(row.hint).toBeUndefined();
+    expect(row.action).toBeUndefined();
+  });
+
+  test("until a connection reads its site, the Logs row keeps its steps: the Azure Monitor row says what to fix first", () => {
+    for (const lookup of [
+      read({
+        account: null,
+        connection: null,
+        azureConnections: 0,
+        sitesInSubscription: null,
+      }),
+      read(),
+      read({ slot: "staging" }),
+      { status: "checking" } as CloudAppAzureMonitorLookup,
+      { status: "failed" } as CloudAppAzureMonitorLookup,
+      undefined,
+    ]) {
+      const row: CloudAppSetupRow = logsRow({ azureMonitor: lookup });
+
+      expect({
+        lookup: lookup?.status,
+        hint: row.hint,
+        action: row.action,
+      }).toEqual({
+        lookup: lookup?.status,
+        hint: CLOUD_APP_SERVICE_LOGS_HINT,
+        action: CloudAppSetupAction.SetUpTelemetry,
+      });
+      expect(getCloudAppLogsConnectionId(lookup)).toBeNull();
+    }
+  });
+
+  test("a connection turned off, or failing, reads no site: nothing to stream from yet", () => {
+    for (const fields of [
+      { isEnabled: false },
+      { lastError: "AuthorizationFailed", lastSuccessfulPullAt: undefined },
+    ]) {
+      const lookup: CloudAppAzureMonitorLookup = read({
+        site: site(),
+        matchedBy: CloudAppSiteMatch.Name,
+        connection: connection(fields),
+      });
+
+      expect(getCloudAppLogsConnectionId(lookup)).toBeNull();
+      expect(logsRow({ azureMonitor: lookup }).action).toBe(
+        CloudAppSetupAction.SetUpTelemetry,
+      );
+    }
+  });
+
+  test("off App Service there is no Azure stream to set up", () => {
+    expect(
+      viewOf(
+        logsRow({
+          app: { cloudPlatform: ManagedCloudPlatform.AwsEcs },
+          azureMonitor: CONNECTED,
+        }),
+      ),
+    ).toMatchObject({
+      hint: CLOUD_APP_SEND_WITH_OTEL_HINT,
+      action: CloudAppSetupAction.SetUpTelemetry,
+    });
+  });
+
   test("on another platform, how to send them names no Azure setting, and the latest no source", () => {
     expect(
       viewOf(logsRow({ app: { cloudPlatform: ManagedCloudPlatform.AwsEcs } })),
@@ -1860,6 +1961,7 @@ describe("the words, in every language", () => {
     CLOUD_APP_TRACES_HINT,
     CLOUD_APP_SEND_WITH_OTEL_HINT,
     CLOUD_APP_SERVICE_LOGS_HINT,
+    CLOUD_APP_SERVICE_STREAM_LOGS_HINT,
     CLOUD_APP_INSTANCES_HINT,
     CLOUD_APP_REVISION_HINT,
     CLOUD_APP_AZURE_MONITOR_HINT,

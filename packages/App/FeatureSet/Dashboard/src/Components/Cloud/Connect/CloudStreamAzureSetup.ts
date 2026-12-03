@@ -166,14 +166,17 @@ export function getAzureStreamStartSubscriptions(data: {
 }
 
 /*
- * Metrics, and no audit log: what most people open the dialog for. The
- * Activity Log and Entra ID's logs are a switch away, each said in a line.
+ * Metrics, and no audit log: what most people open the dialog for - unless
+ * the stream brings logs already, or the dialog was opened to set them up
+ * (getCloudStreamStartWhat). The Activity Log and Entra ID's logs are a
+ * switch away, each said in a line.
  */
 export function getDefaultAzureStreamChoices(
   subscriptions: Array<string>,
+  what: CloudStreamWhat = CloudStreamWhat.Metrics,
 ): AzureStreamChoices {
   return {
-    what: CloudStreamWhat.Metrics,
+    what,
     subscriptionsText: subscriptions.join(", "),
     activityLog: false,
     entraId: false,

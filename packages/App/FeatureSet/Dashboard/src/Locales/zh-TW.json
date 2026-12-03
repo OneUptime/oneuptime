@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "此工作流程在此伺服器保留執行日誌的期間內似乎沒有執行過。",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "卡住判定時間"
+  "Stuck After": "卡住判定時間",
+  "Logs appear here once this resource's AWS account streams its log group.": "此資源的 AWS 帳戶串流其日誌群組後，日誌就會顯示在這裡。",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "此資源的 Azure 訂用帳戶串流其資源日誌後，日誌就會顯示在這裡。",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "此資源的 Google Cloud 專案串流其日誌後，日誌就會顯示在這裡。",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "在 AWS 中，日誌還需要多一個步驟：每個區域中的一個 CloudFormation 堆疊會透過 Amazon Data Firehose 將 CloudWatch Logs 傳送到 OneUptime。AWS 依 Firehose 傳送的資料量計費。",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "在 Azure 中，日誌還需要多一個步驟：Azure Monitor 會將資源日誌傳送到事件中樞，再由 OneUptime 讀取。Azure 會對事件中樞收費。",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "在 Google Cloud 中，日誌還需要多一個步驟：日誌接收器會將日誌傳送到 Pub/Sub 主題，再由主題推送到 OneUptime。Google 會依傳送的日誌收取 Pub/Sub 費用。",
+  "None in the last 7 days": "過去 7 天沒有",
+  "None since {{time}}": "自 {{time}} 起沒有",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "使用 OpenTelemetry SDK 傳送它們，或從 Azure 串流 App Service 應用程式自身的日誌。",
+  "The connection could not be read.": "無法讀取該連線。",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "第一次讀取會在一分鐘內開始；找到的資源會陸續顯示在「所有資源」中。",
+  "The last log came {{time}}.": "最近一筆日誌於 {{time}} 抵達。"
 }

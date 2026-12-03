@@ -71415,5 +71415,17 @@
   "Looks like this workflow did not run in the time this server keeps run logs.": "Det verkar som att det här arbetsflödet inte har körts under den tid den här servern sparar körningsloggar.",
   "Probe Monitor Steps": "Probe Monitor Steps",
   "Probe Monitor Steps Version": "Probe Monitor Steps Version",
-  "Stuck After": "Fastnat efter"
+  "Stuck After": "Fastnat efter",
+  "Logs appear here once this resource's AWS account streams its log group.": "Loggar visas här när resursens AWS-konto strömmar dess logggrupp.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Loggar visas här när resursens Azure-prenumeration strömmar dess resursloggar.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Loggar visas här när resursens Google Cloud-projekt strömmar dess loggar.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Loggar kräver ett steg till i AWS: en CloudFormation-stack i varje region som skickar CloudWatch-loggar till OneUptime via Amazon Data Firehose. AWS fakturerar det Firehose levererar.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Loggar kräver ett steg till i Azure: händelsehubbar som Azure Monitor skickar resursloggar till, så att OneUptime kan läsa dem. Azure fakturerar händelsehubbarna.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Loggar kräver ett steg till i Google Cloud: en loggsink som skickar loggar till ett Pub/Sub-ämne, som skickar dem vidare till OneUptime. Google fakturerar Pub/Sub för de loggar det levererar.",
+  "None in the last 7 days": "Inga under de senaste 7 dagarna",
+  "None since {{time}}": "Inga sedan {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Skicka dem med ett OpenTelemetry-SDK, eller strömma App Service-appens egna loggar från Azure.",
+  "The connection could not be read.": "Anslutningen kunde inte läsas.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "Den första läsningen startar inom en minut; resurserna visas under Alla resurser allteftersom den hittar dem.",
+  "The last log came {{time}}.": "Den senaste loggen kom {{time}}."
 }
