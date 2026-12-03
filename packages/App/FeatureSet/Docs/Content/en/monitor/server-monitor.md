@@ -205,7 +205,7 @@ Every report carries the server's hostname and:
 | Load | 1-, 5- and 15-minute load averages |
 | Network | For each interface: bytes and packets sent and received, errors and drops in and out; plus established and listening connections |
 | Host | Operating system, platform and version, kernel version and architecture, uptime, boot time, virtualization and process count |
-| Processes | Each running process: name, PID, command, CPU %, memory, status, threads, user and start time; a process whose command line cannot be read, such as a protected Windows process, without its command |
+| Processes | Up to 100 processes, the ones using the most CPU, then memory: name, PID, command, CPU %, memory, status, threads, user and start time; a process whose command line cannot be read, such as a protected Windows process, without its command |
 
 Values the operating system does not provide are left out, and a criteria on a value the report does not have is not met: a missing value is not 0. The monitor's **Metrics** tab charts availability, CPU, memory, disk usage and I/O, load averages, swap, network traffic and errors, connections, uptime and the process count.
 
