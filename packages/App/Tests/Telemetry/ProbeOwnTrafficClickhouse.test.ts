@@ -1,5 +1,6 @@
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import NetworkFlow from "Common/Models/AnalyticsModels/NetworkFlow";
+import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
@@ -7,6 +8,7 @@ import ClickhouseDatabase, {
   ClickhouseClient,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
 import MonitorProbeService from "Common/Server/Services/MonitorProbeService";
+import MonitorService from "Common/Server/Services/MonitorService";
 import NetworkDeviceDiscoveryScanService from "Common/Server/Services/NetworkDeviceDiscoveryScanService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import NetworkFlowService from "Common/Server/Services/NetworkFlowService";
@@ -23,10 +25,15 @@ import FlowSecurityScan from "Common/Server/Utils/SecurityEvent/TelemetryScan/Fl
 import ProbeJobReader from "Common/Server/Utils/SecurityEvent/TelemetryScan/ProbeJobReader";
 import { TelemetryWindowRead } from "Common/Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanTypes";
 import OneUptimeDate from "Common/Types/Date";
+import IP from "Common/Types/IP/IP";
 import { JSONObject } from "Common/Types/JSON";
+import MonitorStep from "Common/Types/Monitor/MonitorStep";
+import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
+import MonitorType from "Common/Types/Monitor/MonitorType";
 import NetworkFlowFormat from "Common/Types/NetFlow/NetworkFlowFormat";
 import NetworkFlowRecord from "Common/Types/NetFlow/NetworkFlowRecord";
 import ObjectID from "Common/Types/ObjectID";
+import Port from "Common/Types/Port";
 import OneUptimeProbeKind from "Common/Types/Probe/OneUptimeProbeKind";
 import NormalizedSecurityEvent from "Common/Types/SecurityEvent/NormalizedSecurityEvent";
 import OcsfSeverity from "Common/Types/SecurityEvent/OcsfSeverity";
@@ -36,6 +43,7 @@ import {
 } from "Common/Types/SecurityEvent/SecurityTelemetrySource";
 import {
   PROBE_FLOW_ATTRIBUTES,
+  ProbeFlowPattern,
   ProbeFlowTraffic,
 } from "Common/Utils/SecurityEvent/TelemetryScan/ProbeFlowSignals";
 import {
@@ -56,13 +64,15 @@ import {
  * one shows what ClickHouse makes of them, on flows written the way ingest
  * writes them:
  *
- *   - everyone's scans and sweeps are read with the probes' addresses left
- *     out (srcIp NOT IN one array parameter), and the probes' alone (IN);
- *   - a probe's sweep is read again host by host, by protocol, with the
+ *   - the window is read for its pairs and its sweeps, once each, the
+ *     probes' rows marked by their addresses (srcIp IN one array
+ *     parameter), and every probe row's destinations in one more read
+ *     (#12245): a sweep's hosts and a scan's ports, by protocol, with the
  *     name the collecting probe gave each host;
  *   - and the window comes out as the scan stores it: the probe's SNMP
- *     polling set aside, its SSH sweep beyond its work reported, and a
- *     neighbour doing the probe's exact polling reported as anyone's.
+ *     polling and its Port monitors' checks set aside, its SSH sweep and
+ *     its scan of a host it monitors nothing on reported, and a neighbour
+ *     doing the probe's exact polling reported as anyone's.
  *
  * Postgres - the probes, and what each is set to do - is stood in for.
  *
@@ -118,6 +128,16 @@ function hostsOf(prefix: string, count: number): Array<string> {
 
 const DEVICES: Array<string> = hostsOf("10.0.0.", 40);
 const STRANGERS: Array<string> = hostsOf("10.7.0.", 45);
+// The hosts the office probe's Port monitors check, on 26 ports each.
+const MONITORED_HOSTS: Array<string> = hostsOf("10.9.0.", 3);
+const MONITORED_PORTS: Array<number> = Array.from(
+  { length: 26 },
+  (_: unknown, index: number): number => {
+    return 8000 + index;
+  },
+);
+// A host the probe monitors nothing on.
+const UNMONITORED_HOST: string = "10.9.1.1";
 
 function record(data: {
   src: string;
@@ -156,12 +176,51 @@ function polling(
   });
 }
 
+function portChecks(
+  src: string,
+  dst: string,
+): Array<Partial<NetworkFlowRecord>> {
+  return MONITORED_PORTS.map((port: number): Partial<NetworkFlowRecord> => {
+    return record({ src, dst, port, protocol: 6 });
+  });
+}
+
+function portMonitor(host: string, port: number): Monitor {
+  const monitor: Monitor = new Monitor();
+  monitor.id = ObjectID.generate();
+  monitor.monitorType = MonitorType.Port;
+
+  const step: MonitorStep = new MonitorStep();
+  step.setMonitorDestination(new IP(host));
+  step.setPort(new Port(port));
+
+  const steps: MonitorSteps = new MonitorSteps();
+  steps.data!.monitorStepsInstanceArray = [step];
+  monitor.monitorSteps = steps;
+
+  return monitor;
+}
+
+const MONITORS: Array<Monitor> = MONITORED_HOSTS.flatMap(
+  (host: string): Array<Monitor> => {
+    return MONITORED_PORTS.map((port: number): Monitor => {
+      return portMonitor(host, port);
+    });
+  },
+);
+
 const FLOWS: Array<Partial<NetworkFlowRecord>> = [
   ...polling(OFFICE_ADDRESS, DEVICES),
   ...polling(NEIGHBOUR_ADDRESS, DEVICES),
   ...STRANGERS.map((dst: string): Partial<NetworkFlowRecord> => {
     return record({ src: OFFICE_ADDRESS, dst, port: 22, protocol: 6 });
   }),
+  ...MONITORED_HOSTS.flatMap(
+    (dst: string): Array<Partial<NetworkFlowRecord>> => {
+      return portChecks(OFFICE_ADDRESS, dst);
+    },
+  ),
+  ...portChecks(OFFICE_ADDRESS, UNMONITORED_HOST),
 ];
 
 async function createTable(
@@ -187,6 +246,16 @@ async function createTable(
 
 function signalOf(event: NormalizedSecurityEvent): unknown {
   return event.attributes[SECURITY_TELEMETRY_SIGNAL_ATTRIBUTE];
+}
+
+function isSetAside(
+  event: NormalizedSecurityEvent,
+  pattern: ProbeFlowPattern,
+): boolean {
+  return (
+    signalOf(event) === SecurityTelemetrySignal.OneUptimeProbeTraffic &&
+    event.attributes[PROBE_FLOW_ATTRIBUTES.pattern] === pattern
+  );
 }
 
 integration(
@@ -305,9 +374,15 @@ integration(
       jest
         .spyOn(NetworkDeviceDiscoveryScanService, "findBy")
         .mockResolvedValue([]);
-      jest
-        .spyOn(MonitorProbeService, "findAllBy")
-        .mockResolvedValue([] as Array<MonitorProbe>);
+      // The office probe's Port monitors, each assigned to it.
+      jest.spyOn(MonitorProbeService, "findAllBy").mockResolvedValue(
+        MONITORS.map((monitor: Monitor): MonitorProbe => {
+          const assignment: MonitorProbe = new MonitorProbe();
+          assignment.monitorId = monitor.id!;
+          return assignment;
+        }),
+      );
+      jest.spyOn(MonitorService, "findBy").mockResolvedValue(MONITORS);
       jest
         .spyOn(ThreatIntelIndicatorService, "hasIndicatorsForProject")
         .mockResolvedValue(false);
@@ -375,25 +450,28 @@ integration(
       }
     });
 
-    test("everyone's reads leave the probe's address out, and the probe's are read alone", () => {
-      expect(
-        statements.filter((query: string): boolean => {
-          return query.includes(" AND srcIp NOT IN (");
-        }),
-      ).toHaveLength(2);
-      expect(
-        statements.filter((query: string): boolean => {
-          return query.includes(" AND srcIp IN (");
-        }),
-      ).toHaveLength(2);
+    /*
+     * #12245: the window was five reads, then one more for each of the
+     * probe's rows - its three sweeps and four scans here - one after
+     * another. Now its pairs, its sweeps, and every row's destinations.
+     */
+    test("the window is three reads, however many of the probe's rows are read again", () => {
+      expect(statements).toHaveLength(3);
+      expect(statements[0]).toContain("AS isPortScan");
+      expect(statements[1]).toContain("AS hosts");
+      expect(statements[2]).toContain(" AS examined");
+
+      // The probe's rows marked by its address, bound as one parameter.
+      for (const query of statements.slice(0, 2)) {
+        expect(query).toContain("srcIp IN ({");
+        expect(query).not.toContain(OFFICE_ADDRESS);
+      }
     });
 
     test("the probe's SNMP polling and its echo requests are set aside, Informational, naming it", () => {
       const setAside: Array<NormalizedSecurityEvent> = read.events.filter(
         (event: NormalizedSecurityEvent): boolean => {
-          return (
-            signalOf(event) === SecurityTelemetrySignal.OneUptimeProbeTraffic
-          );
+          return isSetAside(event, ProbeFlowPattern.NetworkSweep);
         },
       );
 
@@ -438,9 +516,56 @@ integration(
       ]);
     });
 
-    test("the hosts read again count as rows read", () => {
-      // The probe's three sweep rows; 40 + 40 + 45 hosts read again; the neighbour's two rows.
-      expect(read.recordsRead).toBe(3 + 125 + 2);
+    test("the probe's Port monitors' checks are set aside, and its scan of a host it monitors nothing on is reported", () => {
+      const setAside: Array<NormalizedSecurityEvent> = read.events.filter(
+        (event: NormalizedSecurityEvent): boolean => {
+          return isSetAside(event, ProbeFlowPattern.PortScan);
+        },
+      );
+
+      // A set-aside event names no target host, only where the probe's checks went.
+      expect(
+        setAside
+          .map((event: NormalizedSecurityEvent): string => {
+            return String(
+              event.attributes[PROBE_FLOW_ATTRIBUTES.destinationAddress],
+            );
+          })
+          .sort(),
+      ).toEqual(MONITORED_HOSTS);
+
+      for (const event of setAside) {
+        expect(event.attributes).toMatchObject({
+          [PROBE_FLOW_ATTRIBUTES.traffic]: ProbeFlowTraffic.OwnWork,
+          [PROBE_FLOW_ATTRIBUTES.work]: "monitor",
+          [PROBE_FLOW_ATTRIBUTES.ownWorkCount]: "26",
+          [PROBE_FLOW_ATTRIBUTES.otherCount]: "0",
+        });
+      }
+
+      const scans: Array<NormalizedSecurityEvent> = read.events.filter(
+        (event: NormalizedSecurityEvent): boolean => {
+          return signalOf(event) === SecurityTelemetrySignal.PortScan;
+        },
+      );
+
+      expect(scans).toHaveLength(1);
+      expect(scans[0]!.principalIp).toBe(OFFICE_ADDRESS);
+      expect(scans[0]!.targetIp).toBe(UNMONITORED_HOST);
+      expect(scans[0]!.attributes).toMatchObject({
+        [PROBE_FLOW_ATTRIBUTES.traffic]: ProbeFlowTraffic.BeyondOwnWork,
+        [PROBE_FLOW_ATTRIBUTES.ownWorkCount]: "0",
+        [PROBE_FLOW_ATTRIBUTES.otherCount]: "26",
+      });
+    });
+
+    test("the rows read again count as rows read", () => {
+      /*
+       * The probe's four scan rows; its three sweep rows and the
+       * neighbour's two; then 40 + 40 + 45 hosts and 4 x 26 ports read
+       * again.
+       */
+      expect(read.recordsRead).toBe(4 + 5 + 125 + 4 * 26);
     });
   },
 );

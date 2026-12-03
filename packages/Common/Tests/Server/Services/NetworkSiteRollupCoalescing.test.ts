@@ -748,8 +748,8 @@ function stubTheWorld(): Spies {
  * How the status changes are rolled up:
  *
  *   - "today": where each changed, its sites' chains one after another, as
- *     the bridge did before #12355 (a recomputeRollupForSiteAndAncestors
- *     per site);
+ *     the bridge did before #12355 (each site, then each site above it,
+ *     nearest first);
  *   - "queued": marked due, and rolled up by the project's job;
  *   - "inline": where each changed, with no Valkey, each site once.
  */
@@ -805,7 +805,15 @@ function startWorld(mode: Mode): void {
         siteIds: Array<ObjectID>;
       }): Promise<SiteRollupRun> => {
         for (const siteId of data.siteIds) {
-          await NetworkSiteService.recomputeRollupForSiteAndAncestors(siteId);
+          await NetworkSiteService.recomputeRollupForSite(siteId);
+
+          // Root first, so the nearest site above is the last.
+          const ancestorIds: Array<ObjectID> =
+            await NetworkSiteService.getAncestorIds(siteId);
+
+          for (const ancestorId of ancestorIds.reverse()) {
+            await NetworkSiteService.recomputeRollupForSite(ancestorId);
+          }
         }
 
         return { rolledUp: 0, notReached: [] };
@@ -1679,3 +1687,246 @@ describe("without Valkey, a status change rolls its sites up itself", () => {
     expect(findSite(ROOT_ID).currentMonitorStatusId).toBe(OFFLINE_STATUS_ID);
   });
 });
+
+/*
+ * NOTHING BUT THE PROJECT'S JOB ROLLS A SITE UP WHILE VALKEY IS UP (#12526).
+ *
+ * A rollup reads its site - its status and its open alert - then its
+ * devices, and writes what changed. Another rollup of the site in between
+ * wrote the transition first, and the job then wrote it again from what it
+ * had read: a second timeline row for one change, and a second alert that
+ * took the site from the first, which stayed open for good. A maintenance
+ * window starting and a rollup policy edit both did that, rolling their
+ * sites up where they changed. Now they mark them due, as a status change
+ * does, and the project's job after this one rolls them up.
+ */
+describe("a change that lands while the job rolls a site up leaves the site to the project's job", () => {
+  // Every device operational and rolled up; then store 1's first device goes offline.
+  async function storeOneGoesOffline(): Promise<void> {
+    startWorld("queued");
+
+    for (const step of everyDevice(OPERATIONAL_STATUS_ID)) {
+      await statusChanges(step.device, step.statusId);
+    }
+
+    await runJobs();
+    await statusChanges(0, OFFLINE_STATUS_ID);
+  }
+
+  // The change, once the job's rollup of the site has read it and its devices, and before it writes.
+  function whileTheJobRollsUp(
+    siteId: string,
+    landing: () => Promise<void>,
+  ): void {
+    afterHealthRead = async (): Promise<void> => {
+      const calls: Array<Array<unknown>> = spies.rollups.mock.calls;
+
+      if (String(calls[calls.length - 1]![0]) !== siteId) {
+        return;
+      }
+
+      afterHealthRead = null;
+      await landing();
+    };
+  }
+
+  function stateOf(siteId: string): SiteState {
+    return stateOfEverySite().find((state: SiteState): boolean => {
+      return state.site === findSite(siteId).name;
+    })!;
+  }
+
+  interface JobRuns {
+    // The sites each run of the project's job rolled up, in order.
+    runs: Array<Array<string>>;
+    // Every rollup from here, in a run or not.
+    rollups: number;
+  }
+
+  // Runs the project's jobs until none waits.
+  async function runJobsFromHere(): Promise<JobRuns> {
+    const runsBefore: number = rolledUpByRun.length;
+    const rollupsBefore: number = spies.rollups.mock.calls.length;
+
+    await runJobs();
+
+    return {
+      runs: rolledUpByRun.slice(runsBefore),
+      rollups: spies.rollups.mock.calls.length - rollupsBefore,
+    };
+  }
+
+  // Each run rolled each site up once, and the change rolled none up of its own.
+  function expectOnlyTheJobRolledSitesUp(jobRuns: JobRuns): void {
+    for (const run of jobRuns.runs) {
+      expect(new Set(run).size).toBe(run.length);
+    }
+
+    expect(
+      jobRuns.runs.reduce((total: number, run: Array<string>): number => {
+        return total + run.length;
+      }, 0),
+    ).toBe(jobRuns.rollups);
+  }
+
+  it("a maintenance window that starts on the site: one transition, one alert, and the job after rolls it up", async () => {
+    await storeOneGoesOffline();
+
+    jest
+      .spyOn(NetworkSiteService, "getSubtreeSiteIds")
+      .mockImplementation((async (data: {
+        siteIds: Array<ObjectID>;
+      }): Promise<Set<string>> => {
+        return new Set<string>(
+          data.siteIds.flatMap((siteId: ObjectID): Array<string> => {
+            return [siteId.toString(), ...descendantsOf(siteId.toString())];
+          }),
+        );
+      }) as never);
+
+    whileTheJobRollsUp(STORE_IDS[0]!, async (): Promise<void> => {
+      world.maintainedSiteIds.add(STORE_IDS[0]!);
+
+      await NetworkSiteService.recomputeRollupsAfterMaintenanceChange({
+        projectId: PROJECT_ID,
+        siteIds: [new ObjectID(STORE_IDS[0]!)],
+      });
+    });
+
+    const jobRuns: JobRuns = await runJobsFromHere();
+
+    expect(afterHealthRead).toBeNull();
+
+    // A maintained store keeps its own devices: one alert, offline once.
+    expect(stateOf(STORE_IDS[0]!).alerts).toEqual([
+      "Network site Store 1 is Offline (open)",
+    ]);
+    expect(stateOf(STORE_IDS[0]!).timeline).toEqual([
+      "Operational",
+      "Offline (open)",
+    ]);
+    // The sites above it leave its devices out while the window runs.
+    expect(findSite(ROOT_ID).currentMonitorStatusId).toBe(
+      OPERATIONAL_STATUS_ID,
+    );
+
+    expectEverySiteConsistent();
+    expect(stateOfEverySite().map(siteStatus)).toEqual(
+      Object.entries(await statusesFromScratch()).map(siteStatusEntry),
+    );
+
+    // The job the window queued ran after this one, and rolled the store up again.
+    expect(jobRuns.runs).toHaveLength(2);
+    expect(jobRuns.runs[1]).toContain(STORE_IDS[0]);
+    expectOnlyTheJobRolledSitesUp(jobRuns);
+  });
+
+  it("a rollup policy edited on the site: the job after rolls it up under the new policy, with one alert", async () => {
+    await storeOneGoesOffline();
+
+    // The edited site's project, as onUpdateSuccess reads it.
+    jest
+      .spyOn(NetworkSiteService, "findBy")
+      .mockResolvedValue([siteRow(findSite(STORE_IDS[0]!))] as never);
+
+    whileTheJobRollsUp(STORE_IDS[0]!, async (): Promise<void> => {
+      const store: WorldSite = findSite(STORE_IDS[0]!);
+      store.healthRollupPolicy = SiteHealthRollupPolicy.PercentThreshold;
+      store.offlineThresholdPercent = 60;
+
+      await (NetworkSiteService as any).onUpdateSuccess(
+        {
+          updateBy: {
+            query: { _id: STORE_IDS[0] },
+            data: {
+              healthRollupPolicy: SiteHealthRollupPolicy.PercentThreshold,
+              offlineThresholdPercent: 60,
+            },
+            props: { tenantId: PROJECT_ID },
+          },
+          carryForward: null,
+        },
+        [new ObjectID(STORE_IDS[0]!)],
+      );
+    });
+
+    const jobRuns: JobRuns = await runJobsFromHere();
+
+    expect(afterHealthRead).toBeNull();
+
+    /*
+     * The run the edit landed in wrote the store from the policy it had
+     * read; the job after it, from the new one: one of two devices offline
+     * is under 60%, so the store is degraded. One alert all along.
+     */
+    expect(stateOf(STORE_IDS[0]!).alerts).toEqual([
+      "Network site Store 1 is Offline (open)",
+    ]);
+    expect(stateOf(STORE_IDS[0]!).timeline).toEqual([
+      "Operational",
+      "Offline",
+      "Degraded (open)",
+    ]);
+
+    expectEverySiteConsistent();
+    expect(stateOfEverySite().map(siteStatus)).toEqual(
+      Object.entries(await statusesFromScratch()).map(siteStatusEntry),
+    );
+
+    // The edit queued the job after this one.
+    expect(jobRuns.runs).toHaveLength(2);
+    expect(jobRuns.runs[1]).toContain(STORE_IDS[0]);
+    expectOnlyTheJobRolledSitesUp(jobRuns);
+  });
+
+  /*
+   * The stale-rollup sweep marks a project's stale sites due, with one mark
+   * (RecomputeStaleRollups, whose own suite pins that it rolls none up
+   * itself). Its mark landing while the job rolls one of those sites up is
+   * rolled up by the job after it.
+   */
+  it("the stale sweep marking the site due: one open timeline row and one alert, and the job after rolls it up", async () => {
+    await storeOneGoesOffline();
+
+    let marked: boolean | null = null;
+
+    whileTheJobRollsUp(STORE_IDS[0]!, async (): Promise<void> => {
+      marked = await NetworkSiteRollupQueue.markDue({
+        projectId: PROJECT_ID,
+        siteIds: [new ObjectID(STORE_IDS[0]!), new ObjectID(ROOT_ID)],
+      });
+    });
+
+    const jobRuns: JobRuns = await runJobsFromHere();
+
+    expect(afterHealthRead).toBeNull();
+    expect(marked).toBe(true);
+
+    expect(stateOf(STORE_IDS[0]!).alerts).toEqual([
+      "Network site Store 1 is Offline (open)",
+    ]);
+    expect(stateOf(STORE_IDS[0]!).timeline).toEqual([
+      "Operational",
+      "Offline (open)",
+    ]);
+
+    expectEverySiteConsistent();
+    expect(stateOfEverySite().map(siteStatus)).toEqual(
+      Object.entries(await statusesFromScratch()).map(siteStatusEntry),
+    );
+
+    expect(jobRuns.runs).toHaveLength(2);
+    expect(jobRuns.runs[1]).toEqual(
+      expect.arrayContaining([STORE_IDS[0], ROOT_ID]),
+    );
+    expectOnlyTheJobRolledSitesUp(jobRuns);
+  });
+});
+
+function siteStatus(state: SiteState): string {
+  return `${state.site}: ${state.status}`;
+}
+
+function siteStatusEntry(entry: [string, string]): string {
+  return `${entry[0]}: ${entry[1]}`;
+}

@@ -485,7 +485,14 @@ the operator in values.yaml or --set always wins.
 {{- $scale := include "oneuptime.scale" . -}}
 {{- if eq $scale "small" }}
 workerEnabled: true
-telemetryWriterEnabled: true
+# The telemetry writer keeps ClickHouse's inserts at a fixed count however
+# far the workers scale. Here one worker, which does not autoscale, already
+# makes at most telemetryFanInMaxConcurrentInserts (4) at once, so the tier
+# would bound nothing: it would cost a pod (512Mi requested, up to 1536Mi)
+# and a JSON, gzip and HTTP round trip for every batch. medium and up, where
+# the workers autoscale, turn it on. telemetryWriter.enabled: true turns it
+# on here too, at the replicas and resources below (#12141).
+telemetryWriterEnabled: false
 ingestEnabled: false
 pgbouncerEnabled: false
 pdbEnabled: false
@@ -4321,6 +4328,26 @@ Usage: {{- if eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values
 {{- end -}}
 
 {{/*
+The most replicas the HorizontalPodAutoscaler oneuptime.autoscaler renders may
+run: the global autoscaling.maxReplicas, the `scale:` profile's while the
+global is still the stock 100, and the service's own Override above both.
+One definition, so the HPA and the capacity budgets
+(oneuptime.capacityBudgetWarnings) can never disagree about it.
+*/}}
+{{- define "oneuptime.autoscaler.maxReplicas" -}}
+{{- $g := .Values.autoscaling | default dict -}}
+{{- $o := .Override | default dict -}}
+{{- $maxReplicas := $g.maxReplicas -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
+{{- if $scale -}}
+{{- $scaleCfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
+{{- if and (eq (int $g.maxReplicas) 100) (($scaleCfg.autoscaling).maxReplicas) -}}{{- $maxReplicas = $scaleCfg.autoscaling.maxReplicas -}}{{- end -}}
+{{- end -}}
+{{- if hasKey $o "maxReplicas" -}}{{- $maxReplicas = $o.maxReplicas -}}{{- end -}}
+{{- int $maxReplicas -}}
+{{- end -}}
+
+{{/*
 oneuptime.autoscaler renders a HorizontalPodAutoscaler. Each field falls back to
 the global .Values.autoscaling block (or active `scale:` profile defaults), but
 a per-service Override block (passed as .Override, e.g. .Values.nginx.autoscaling)
@@ -4346,9 +4373,7 @@ not set" on upgrade. Mirrors the leading newline that oneuptime.service relies o
 {{- $minReplicas := $g.minReplicas -}}
 {{- if and $scale (eq (int $g.minReplicas) 1) (($scaleCfg.autoscaling).minReplicas) -}}{{- $minReplicas = $scaleCfg.autoscaling.minReplicas -}}{{- end -}}
 {{- if hasKey $o "minReplicas" -}}{{- $minReplicas = $o.minReplicas -}}{{- end -}}
-{{- $maxReplicas := $g.maxReplicas -}}
-{{- if and $scale (eq (int $g.maxReplicas) 100) (($scaleCfg.autoscaling).maxReplicas) -}}{{- $maxReplicas = $scaleCfg.autoscaling.maxReplicas -}}{{- end -}}
-{{- if hasKey $o "maxReplicas" -}}{{- $maxReplicas = $o.maxReplicas -}}{{- end -}}
+{{- $maxReplicas := include "oneuptime.autoscaler.maxReplicas" (dict "Values" .Values "Override" $o) -}}
 {{- $targets := include "oneuptime.autoscalerTargets" (dict "Values" .Values "Override" $o) | fromYaml -}}
 {{- $targetCPU := $targets.cpu -}}
 {{- $targetMemory := $targets.memory -}}
@@ -4700,6 +4725,168 @@ tests/single-process-cpu-target-warning_test.yaml checks them.
 {{- end -}}
 
 {{/*
+The most pods one Postgres-using service can run at once: its KEDA maxReplicas
+when KEDA scales it, its HPA's maxReplicas (or its replicas, if more) when an
+HPA does, and its replicas otherwise - the same decisions its own template
+makes. OwnHpaOnly is the telemetry writer's rule: only its own
+autoscaling.enabled gives it an HPA, never the global one.
+*/}}
+{{- define "oneuptime.capacity.maxPods" -}}
+{{- $V := .Values -}}
+{{- $svc := .ServiceValues | default dict -}}
+{{- $replicas := int (include "oneuptime.effectiveReplicaCount" (dict "Values" $V "Service" .Key "Configured" $svc.replicaCount "StockDefault" (.StockDefault | default 1) "Fallback" .Fallback)) -}}
+{{- if and .KedaCapable $V.keda.enabled (($svc.keda).enabled) (not $svc.disableAutoscaler) -}}
+{{- int (($svc.keda).maxReplicas | default 100) -}}
+{{- else if $svc.disableAutoscaler -}}
+{{- $replicas -}}
+{{- else -}}
+{{- $hpa := false -}}
+{{- if .OwnHpaOnly -}}
+{{- $hpa = (($svc.autoscaling | default dict).enabled) -}}
+{{- else -}}
+{{- $hpa = eq (include "oneuptime.autoscalingEnabled" (dict "Values" $V "Override" $svc.autoscaling)) "true" -}}
+{{- end -}}
+{{- if $hpa -}}
+{{- max (int (include "oneuptime.autoscaler.maxReplicas" (dict "Values" $V "Override" $svc.autoscaling))) $replicas -}}
+{{- else -}}
+{{- $replicas -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+CAPACITY BUDGETS THE CHART CAN CHECK BY ITSELF.
+
+docs/production-checklist.md asked people to do two sums by hand, with numbers
+this chart already has:
+
+  - Postgres connections. Every pod of app, worker, ingest, the telemetry
+    writer and nginx opens up to its pool (databaseMaxOpenConnections; the
+    app's default is 50) - so at full scale-out, pods x pool. Without PgBouncer
+    that all lands on Postgres' max_connections; with it, the pods' total must
+    fit PgBouncer's max_client_conn, and PgBouncer's own server connections
+    (replicas x max_db_connections) must fit max_connections. The migration
+    job connects directly, so it counts on Postgres' side either way.
+  - ClickHouse inserts. Every pod that writes telemetry to ClickHouse (the
+    telemetry writers when that tier is on, else the workers, else app) runs
+    up to telemetryFanInMaxConcurrentInserts inserts at once; that total must
+    stay under about 60% of max_concurrent_queries, so reads and merges still
+    get a turn.
+
+Each line names what was counted and the setting that fixes it. Only a warning,
+in NOTES.txt, never a failure: these ceilings are reached only when every
+autoscaled service is at its maximum at once, and an install that works today
+must keep upgrading. An external database is checked once its limit is given
+(externalPostgres.maxConnections, externalClickhouse.maxConcurrentQueries).
+Tested in tests/capacity-budget-warnings_test.yaml.
+*/}}
+{{- define "oneuptime.capacityBudgetWarnings" -}}
+{{- $V := .Values -}}
+{{- $lines := list -}}
+{{- if not $V.deployment.disableDeployments -}}
+{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true" -}}
+{{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true" -}}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true" -}}
+{{- $services := list -}}
+{{- if $V.app.enabled -}}{{- $services = append $services (dict "Key" "app" "Svc" $V.app "Keda" true "StockDefault" 1) -}}{{- end -}}
+{{- if $workerEnabled -}}{{- $services = append $services (dict "Key" "worker" "Svc" $V.worker "Keda" true "StockDefault" 1) -}}{{- end -}}
+{{- if $ingestEnabled -}}{{- $services = append $services (dict "Key" "ingest" "Svc" $V.ingest "Keda" true "StockDefault" 2) -}}{{- end -}}
+{{- if $twEnabled -}}{{- $services = append $services (dict "Key" "telemetryWriter" "Svc" $V.telemetryWriter "Keda" true "OwnHpaOnly" true "StockDefault" 2) -}}{{- end -}}
+{{- if ($V.nginx).enabled -}}{{- $services = append $services (dict "Key" "nginx" "Svc" $V.nginx "Keda" false "StockDefault" 1) -}}{{- end -}}
+{{- /* Postgres: what the pods can open. */ -}}
+{{- $total := 0 -}}
+{{- $parts := list -}}
+{{- $podsByKey := dict -}}
+{{- range $services -}}
+{{- $pods := int (include "oneuptime.capacity.maxPods" (dict "Values" $V "Key" .Key "ServiceValues" .Svc "KedaCapable" .Keda "OwnHpaOnly" .OwnHpaOnly "StockDefault" .StockDefault "Fallback" $V.deployment.replicaCount)) -}}
+{{- $_ := set $podsByKey .Key $pods -}}
+{{- $poolSetting := include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $V "ServiceOverride" .Svc.databaseMaxOpenConnections) -}}
+{{- $pool := 50 -}}
+{{- if $poolSetting -}}{{- $pool = int $poolSetting -}}{{- end -}}
+{{- $total = add $total (mul $pods $pool) -}}
+{{- $parts = append $parts (printf "%s %d x %d" .Key $pods $pool) -}}
+{{- end -}}
+{{- $migratePoolSetting := include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $V) -}}
+{{- $migratePool := 50 -}}
+{{- if $migratePoolSetting -}}{{- $migratePool = int $migratePoolSetting -}}{{- end -}}
+{{- /* Postgres: what it accepts, when the chart can know. */ -}}
+{{- $pgLimit := 0 -}}
+{{- $pgSource := "" -}}
+{{- $cnpg := ($V.postgresOperator).cnpg | default dict -}}
+{{- if $cnpg.enabled -}}
+{{- $pgLimit = int (toString ((($cnpg.parameters | default dict).max_connections) | default "500")) -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if and $scale (eq $pgLimit 500) -}}
+{{- $scaleCfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if gt (int ($scaleCfg.postgresMaxConnections | default 500)) 500 -}}{{- $pgLimit = int $scaleCfg.postgresMaxConnections -}}{{- end -}}
+{{- end -}}
+{{- $pgSource = "postgresOperator.cnpg.parameters.max_connections" -}}
+{{- else if ($V.postgresql).enabled -}}
+{{- $found := regexFind "(?m)^max_connections = [0-9]+" (include "oneuptime.postgresql.configuration" .) -}}
+{{- if $found -}}{{- $pgLimit = int (regexFind "[0-9]+" $found) -}}{{- end -}}
+{{- $pgSource = "max_connections in postgresql.primary.configuration" -}}
+{{- else if ($V.externalPostgres).maxConnections -}}
+{{- $pgLimit = int ($V.externalPostgres.maxConnections) -}}
+{{- $pgSource = "externalPostgres.maxConnections" -}}
+{{- end -}}
+{{- $counted := join ", " $parts -}}
+{{- if eq (include "oneuptime.pgbouncer.enabled" .) "true" -}}
+{{- $pgbReplicas := int (include "oneuptime.effectiveReplicaCount" (dict "Values" $V "Service" "pgbouncer" "Configured" $V.pgbouncer.replicaCount "StockDefault" 1)) -}}
+{{- $clientCap := mul $pgbReplicas (int $V.pgbouncer.maxClientConn) -}}
+{{- if gt $total $clientCap -}}
+{{- $lines = append $lines (printf "  - Postgres (through PgBouncer): at full scale-out the pods can open %d connections (%s, as pods x pool), and PgBouncer accepts %d (pgbouncer.replicaCount %d x pgbouncer.maxClientConn %d). Raise pgbouncer.maxClientConn or pgbouncer.replicaCount, or lower deployment.databaseMaxOpenConnections or the services' maxReplicas." $total $counted $clientCap $pgbReplicas (int $V.pgbouncer.maxClientConn)) -}}
+{{- end -}}
+{{- $maxDb := int (include "oneuptime.pgbouncer.effectiveMaxDbConnections" .) -}}
+{{- $server := add (mul $pgbReplicas $maxDb) $migratePool -}}
+{{- if and (gt $pgLimit 0) (gt $server $pgLimit) -}}
+{{- $lines = append $lines (printf "  - Postgres: PgBouncer can open %d connections to it (pgbouncer.replicaCount %d x pgbouncer.maxDbConnections %d, plus %d for the migration job), and Postgres accepts %d (%s). Lower pgbouncer.maxDbConnections or pgbouncer.replicaCount, or raise max_connections." $server $pgbReplicas $maxDb $migratePool $pgLimit $pgSource) -}}
+{{- end -}}
+{{- else if gt $pgLimit 0 -}}
+{{- $direct := add $total $migratePool -}}
+{{- if gt $direct $pgLimit -}}
+{{- $lines = append $lines (printf "  - Postgres: at full scale-out the pods can open %d connections (%s, as pods x pool, plus %d for the migration job), and Postgres accepts %d (%s). Turn on PgBouncer (pgbouncer.enabled: true), lower deployment.databaseMaxOpenConnections or the services' maxReplicas, or raise max_connections." $direct $counted $migratePool $pgLimit $pgSource) -}}
+{{- end -}}
+{{- end -}}
+{{- /* ClickHouse: inserts at once, against ~60% of max_concurrent_queries. */ -}}
+{{- $chLimit := 0 -}}
+{{- $chSource := "" -}}
+{{- $altinity := ($V.clickhouseOperator).altinity | default dict -}}
+{{- if $altinity.enabled -}}
+{{- $chLimit = int (toString ((($altinity.settings | default dict).max_concurrent_queries) | default "100")) -}}
+{{- $chSource = "clickhouseOperator.altinity.settings.max_concurrent_queries" -}}
+{{- else if ($V.clickhouse).enabled -}}
+{{- $chLimit = 100 -}}
+{{- $found := regexFind "<max_concurrent_queries>[0-9]+</max_concurrent_queries>" (($V.clickhouse).configuration | default "") -}}
+{{- if $found -}}{{- $chLimit = int (regexFind "[0-9]+" $found) -}}{{- end -}}
+{{- $chSource = "<max_concurrent_queries> in clickhouse.configuration" -}}
+{{- else if ($V.externalClickhouse).maxConcurrentQueries -}}
+{{- $chLimit = int ($V.externalClickhouse.maxConcurrentQueries) -}}
+{{- $chSource = "externalClickhouse.maxConcurrentQueries" -}}
+{{- end -}}
+{{- $inserter := "" -}}
+{{- if $twEnabled -}}{{- $inserter = "telemetryWriter" -}}
+{{- else if $workerEnabled -}}{{- $inserter = "worker" -}}
+{{- else if $V.app.enabled -}}{{- $inserter = "app" -}}
+{{- end -}}
+{{- if and (gt $chLimit 0) $inserter -}}
+{{- $inserterValues := index $V $inserter | default dict -}}
+{{- $perPod := int ($inserterValues.telemetryFanInMaxConcurrentInserts | default 4) -}}
+{{- $pods := int (get $podsByKey $inserter) -}}
+{{- $inserts := mul $pods $perPod -}}
+{{- $budget := div (mul $chLimit 60) 100 -}}
+{{- if gt $inserts $budget -}}
+{{- $fix := printf "Lower %s.telemetryFanInMaxConcurrentInserts or the most %s pods that can run, or raise max_concurrent_queries." $inserter $inserter -}}
+{{- if ne $inserter "telemetryWriter" -}}
+{{- $fix = printf "Turn on the telemetry writer tier (telemetryWriter.enabled: true), which keeps ClickHouse inserts at its own fixed replicaCount x 4 however far %s scales; or lower %s.telemetryFanInMaxConcurrentInserts or the most %s pods that can run, or raise max_concurrent_queries." $inserter $inserter $inserter -}}
+{{- end -}}
+{{- $lines = append $lines (printf "  - ClickHouse: at full scale-out %d %s pods x %d inserts = %d inserts at once, over the %d (60%% of max_concurrent_queries %d, %s) that leave room for reads and merges. %s" $pods $inserter $perPod $inserts $budget $chLimit $chSource $fix) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- join "\n" $lines -}}
+{{- end -}}
+
+{{/*
 PodDisruptionBudget template for a stateless deployment.
 
 Merges the global ".Values.podDisruptionBudget" defaults with an optional
@@ -4806,6 +4993,176 @@ Usage: include "oneuptime.kedaOperatorInstalled" .   ($ or any ctx with .Values)
 {{- if $install }}true{{ end -}}
 {{- end }}
 
+
+{{/*
+Whether this release's KEDA objects have to wait for the KEDA it installs:
+"true" when the bundled operator is part of the release, KEDA's custom resources
+are rendered, the API server does not serve keda.sh/v1alpha1 yet, and the chart
+is rendered against a real cluster (lookup can read kube-system - a release that
+installs KEDA's ClusterRoles can read it; under `helm template` lookup returns
+nothing). See keda-scaledobjects.yaml.
+*/}}
+{{- define "oneuptime.keda.applyAfterInstall" -}}
+{{- if and .Values.keda.enabled (include "oneuptime.kedaOperatorInstalled" .) (not (.Capabilities.APIVersions.Has "keda.sh/v1alpha1")) -}}
+{{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The post-install/post-upgrade hook that applies the release's KEDA objects once
+the KEDA this release installs serves them (oneuptime.keda.applyAfterInstall):
+a ConfigMap holding them, a ServiceAccount allowed to apply them in this
+namespace only, and a Job that retries until the API server takes them. Helm
+waits for the Job for as long as --timeout allows, so `helm install` returns with
+autoscaling in place, and deletes the hook objects once it succeeds.
+
+The Job needs only KEDA's CRDs, which the install has just created and which
+are served within seconds: KEDA's admission webhook is failurePolicy: Ignore in
+the bundled chart, so its pods need not be up. What takes time is the Job's own
+image, which kubelet pulls after every other image of the install on a new node
+(it pulls one at a time by default) - minutes on a slow network. So --timeout is
+the clock, and the Job's own deadline only stops one Helm has given up on.
+Usage: include "oneuptime.keda.applyJob" (dict "Root" . "Manifest" $manifest)
+*/}}
+{{- define "oneuptime.keda.applyJob" }}
+{{- $root := .Root }}
+{{- $name := printf "%s-keda-apply" $root.Release.Name }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["keda.sh"]
+    resources: ["scaledobjects", "triggerauthentications"]
+    verbs: ["get", "list", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $root.Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+data:
+  keda.yaml: |
+{{ .Manifest | indent 4 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 0
+  # Long on purpose: helm's --timeout decides when the install gives up. This
+  # only ends a Job that is still waiting after Helm stopped waiting for it.
+  activeDeadlineSeconds: 1800
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/part-of: oneuptime
+        appname: oneuptime
+    spec:
+      serviceAccountName: {{ $name }}
+      restartPolicy: Never
+      nodeSelector:
+        {{- include "oneuptime.nodeSelector" (dict) | nindent 8 }}
+      {{- if $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml $root.Values.imagePullSecrets | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: apply
+          image: {{ include "oneuptime.imageReference" (dict "Values" $root.Values "Key" "kubectl" "Default" "bitnami/kubectl:latest") | quote }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              # The KEDA CRDs this release installs have just been created and
+              # take a moment to be served. Apply until the API server takes
+              # the objects.
+              give_up_at=$(( $(date +%s) + 1500 ))
+              attempt=1
+              until kubectl apply -f /keda/keda.yaml; do
+                if [ "$(date +%s)" -ge "$give_up_at" ]; then
+                  echo "The API server still does not take KEDA's objects. Check that the KEDA CRDs are there (kubectl get crd scaledobjects.keda.sh), then run helm upgrade again: once they are served, the upgrade applies these objects as part of the release." >&2
+                  exit 1
+                fi
+                echo "The API server does not take KEDA's objects yet (attempt ${attempt}); trying again in 5 seconds."
+                attempt=$((attempt + 1))
+                sleep 5
+              done
+              echo "KEDA's ScaledObjects are applied."
+          volumeMounts:
+            - name: keda
+              mountPath: /keda
+              readOnly: true
+      volumes:
+        - name: keda
+          configMap:
+            name: {{ $name }}
+{{- end }}
 
 {{/*
 KEDA ScaledObject template for metric-based autoscaling

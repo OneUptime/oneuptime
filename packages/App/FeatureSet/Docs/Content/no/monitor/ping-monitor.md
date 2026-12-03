@@ -11,7 +11,7 @@ En ping-monitor sjekker at en vert svarer på ping (ICMP-ekkoforespørsler), og 
 
 ## Slik fungerer det
 
-Ved hver sjekk sender en sonde fem ekkoforespørsler til verten. Kommer minst ett svar tilbake, er verten tilkoblet, og sonden registrerer gjennomsnittlig tur-retur-tid som svartid, sammen med pakketapet, jitteren og det raskeste og tregeste svaret. Kommer det ikke noe svar tilbake, prøver sonden igjen, opptil antallet nye forsøk du tillater. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
+Ved hver sjekk sender en sonde fem ekkoforespørsler til verten, med et femtedels sekund mellom hver. Kommer minst ett svar tilbake, er verten tilkoblet, og sonden registrerer gjennomsnittlig tur-retur-tid som svartid, sammen med pakketapet, jitteren og det raskeste og tregeste svaret. Kommer det ikke noe svar tilbake, prøver sonden igjen, opptil antallet nye forsøk du tillater. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
 
 ```mermaid title="Én sjekk av en vert"
 flowchart TB
@@ -68,7 +68,7 @@ Behold eller endre **Sonder** og **Overvåkingsintervall** (det starter på **Hv
 | Felt | Standard | Hva du angir |
 | --- | --- | --- |
 | **Vertsnavn eller IP-adresse** | Ingen | Verten som skal pinges, som `example.com`, `192.168.1.1` eller `2001:db8::1`. Et vertsnavn slås opp ved hver sjekk, så monitoren følger DNS-endringer. |
-| **Tidsavbrudd for forespørsel (sekunder)** (under **Flere felt**) | `60` | Hvor lenge det ventes på svar ved hvert forsøk. Maksimum er 60 sekunder. |
+| **Tidsavbrudd for forespørsel (sekunder)** (under **Flere felt**) | `5` | Hvor lenge det ventes på svar ved hvert forsøk etter den siste ekkoforespørselen. Maksimum er 60 sekunder. |
 | **Nye forsøk ved feil** (under **Flere felt**) | Sondens standard, som regel `3` | Hvor mange ganger et mislykket forsøk gjentas. Maksimum er 3. |
 
 **Nye forsøk ved feil** teller nye forsøk _etter_ det første forsøket, så `0` kjører sjekken én gang og `2` opptil tre ganger. Står feltet tomt, brukes sondens standard: 3, med mindre sondens `PROBE_MONITOR_RETRY_LIMIT` sier noe annet. Hver feil prøves på nytt, tidsavbrudd medregnet, med ett sekunds pause mellom forsøkene. En vellykket sjekk der svarene tok lenger enn 10 sekunder, sjekkes også på nytt.

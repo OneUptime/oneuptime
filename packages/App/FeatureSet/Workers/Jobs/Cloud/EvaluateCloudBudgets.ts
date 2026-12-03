@@ -1,5 +1,6 @@
 import { EVERY_HOUR } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import CloudBudgetEvaluator from "Common/Server/Utils/CloudConnection/CloudBudgetEvaluator";
 
@@ -14,18 +15,34 @@ import CloudBudgetEvaluator from "Common/Server/Utils/CloudConnection/CloudBudge
  * what comes without a read: a new month (the spend starts from nothing,
  * last month's alerts are resolved) and a budget saved while its
  * accounts' costs were not being read.
+ *
+ * No budget is started once the run's time limit has passed, and the next
+ * run starts with the budgets this one did not reach (JobRotation).
  * ------------------------------------------------------------------
  */
 
 export const EVALUATE_CLOUD_BUDGETS_JOB_NAME: string =
   "Cloud:EvaluateCloudBudgets";
 
+/*
+ * A sixth of the hour between runs. It was the 5-minute default, which only
+ * marked a longer run failed while it went on (#12154).
+ */
+export const EVALUATE_CLOUD_BUDGETS_TIME_LIMIT_MS: number = 10 * 60 * 1000;
+
 RunCron(
   EVALUATE_CLOUD_BUDGETS_JOB_NAME,
-  { schedule: EVERY_HOUR, runOnStartup: false },
-  async (): Promise<void> => {
+  {
+    schedule: EVERY_HOUR,
+    runOnStartup: false,
+    timeoutInMS: EVALUATE_CLOUD_BUDGETS_TIME_LIMIT_MS,
+  },
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     try {
-      const evaluated: number = await CloudBudgetEvaluator.evaluateAll();
+      const evaluated: number = await CloudBudgetEvaluator.evaluateAll({
+        jobName: EVALUATE_CLOUD_BUDGETS_JOB_NAME,
+        deadline: deadline,
+      });
 
       if (evaluated > 0) {
         logger.debug(

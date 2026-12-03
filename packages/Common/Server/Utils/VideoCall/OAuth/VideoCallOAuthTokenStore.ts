@@ -3,6 +3,7 @@ import VideoCallConnectionService, {
   Service as VideoCallConnectionServiceType,
 } from "../../../Services/VideoCallConnectionService";
 import logger, { LogAttributes } from "../../Logger";
+import JobRotation, { JobRotationRun, JobRun } from "../../JobRotation";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import VideoCallConnection from "../../../../Models/DatabaseModels/VideoCallConnection";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
@@ -173,11 +174,16 @@ export default class VideoCallOAuthTokenStore {
    * Every sign-in, kept alive, once each. One that cannot be refreshed - it
    * was removed from the account, or has expired - says so on its
    * connections the day it happens (lastError), not at the next incident.
+   *
+   * A sign-in at a time, from the one after the sign-in the job's last run
+   * started last, until the run's deadline passes (JobRotation): the next
+   * run starts with the sign-ins this one did not reach (#12154).
    */
   @CaptureSpan()
   public static async keepAllAlive(data?: {
     http?: VideoCallHttpClient | undefined;
     now?: Date | undefined;
+    jobRun?: JobRun | undefined;
   }): Promise<void> {
     const connections: Array<VideoCallConnection> =
       await VideoCallConnectionService.findAllBy({
@@ -192,10 +198,35 @@ export default class VideoCallOAuthTokenStore {
         props: { isRoot: true },
       });
 
-    const kept: Set<string> = new Set();
+    // Each sign-in once, by its key: the first of the connections sharing it.
+    const run: JobRotationRun<VideoCallConnection> = await JobRotation.start({
+      jobName: data?.jobRun?.jobName || "VideoCallOAuthTokenStore",
+      keepPlace: Boolean(data?.jobRun),
+      deadline: data?.jobRun?.deadline,
+      items: connections,
+      getKey: (connection: VideoCallConnection): string | null => {
+        // A sign-in that was removed has nothing to keep: it waits for a reconnect.
+        if (
+          !connection.id ||
+          !connection.provider ||
+          !connection.connectedAccount
+        ) {
+          return null;
+        }
 
-    for (const connection of connections) {
-      // A sign-in that was removed has nothing to keep: it waits for a reconnect.
+        return VideoCallOAuthTokenStore.getSignInKey({
+          provider: connection.provider,
+          accountId: connection.connectedAccountId,
+          connectionId: connection.id,
+        });
+      },
+    });
+
+    for (const connection of run.items) {
+      if (!(await run.begin(connection))) {
+        break;
+      }
+
       if (
         !connection.id ||
         !connection.provider ||
@@ -203,18 +234,6 @@ export default class VideoCallOAuthTokenStore {
       ) {
         continue;
       }
-
-      const signInKey: string = VideoCallOAuthTokenStore.getSignInKey({
-        provider: connection.provider,
-        accountId: connection.connectedAccountId,
-        connectionId: connection.id,
-      });
-
-      if (kept.has(signInKey)) {
-        continue;
-      }
-
-      kept.add(signInKey);
 
       try {
         await VideoCallOAuthTokenStore.keepAlive({
@@ -241,6 +260,8 @@ export default class VideoCallOAuthTokenStore {
         });
       }
     }
+
+    run.finish();
   }
 
   /*

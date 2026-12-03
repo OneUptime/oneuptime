@@ -220,6 +220,7 @@ data:
           - {{ . | quote }}
           {{- end }}
         start_at: end
+        poll_interval: {{ include "kubernetes-agent.logPollInterval" . }}
         include_file_path: true
         operators:
           - type: json_parser
@@ -269,6 +270,7 @@ data:
           - /var/log/pods/{{ . }}_*/*/*.log
           {{- end }}
         start_at: end
+        poll_interval: {{ include "kubernetes-agent.logPollInterval" . }}
         include_file_path: true
         include_file_name: false
         operators:

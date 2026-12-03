@@ -35,6 +35,10 @@ import AIConfidenceSignal, { ConfidenceSignal } from "./ConfidenceSignal";
 import FixFromIncidentTaskTrigger from "./FixFromIncidentTaskTrigger";
 import InstrumentationTaskTrigger from "./InstrumentationTaskTrigger";
 import RemediationHandoff from "./RemediationHandoff";
+import InvestigationCoverage, {
+  AlertSignal,
+  CoverageOutcome,
+} from "./InvestigationCoverage";
 import {
   ObservabilityAssistantExtraTool,
   ObservabilityAssistantResult,
@@ -116,6 +120,12 @@ export interface AlertGateDecision {
    * provider: the pick the run is recorded with (Types/AI/LlmProviderChoice).
    */
   llmProviderId?: ObjectID | undefined;
+  /*
+   * To investigate, an alert of a monitor that is not private: its signal,
+   * by which it may join an investigation of the same signal in flight
+   * instead of starting one (InvestigationCoverage, #12350).
+   */
+  signal?: AlertSignal | undefined;
 }
 
 export default class AIAlertInvestigationRunner {
@@ -124,8 +134,10 @@ export default class AIAlertInvestigationRunner {
    * Cheap: gates + a Queued AIRun row; execution happens via the queue.
    * Never throws — all failures are logged.
    *
-   * Returns whether an investigation run was actually enqueued: the create
-   * hook DEFERS auto-remediation when one was (the RCA-first ordering —
+   * Returns whether an investigation run was actually enqueued - or the
+   * alert joined an investigation of its signal in flight
+   * (InvestigationCoverage), which then releases it: the create hook
+   * DEFERS auto-remediation when one was (the RCA-first ordering —
    * remediation is released by RemediationHandoff when the run settles) and
    * applies the rules immediately when none was, so remediation never
    * silently depends on the AI lane.
@@ -282,35 +294,68 @@ export default class AIAlertInvestigationRunner {
         afterWaitMinutes ||
         (isWaitOver && gate.waitMinutes ? gate.waitMinutes : undefined);
 
-      const enqueuedRunId: ObjectID | null = await AIInvestigationQueue.enqueue(
-        {
-          projectId,
-          subjectAlertId: alertId,
-          subjectMonitorId: gate.monitorId,
-          // The LLM provider the alert's investigation rules pick.
-          ...(gate.llmProviderId ? { llmProviderId: gate.llmProviderId } : {}),
-          onNotEnqueued: async (
-            code: InvestigationNotStartedCode,
-            budget?: AutonomousBudgetStatus,
-          ): Promise<void> => {
-            await recordSkipped(code, budget);
-          },
-          ...(ruleWaitMinutes
-            ? {
-                ruleWaitMinutes,
-                admitInsideSubjectLock: async (): Promise<boolean> => {
-                  return !(await InvestigationRuleWait.hasInvestigationRun({
-                    lane: "Alert",
-                    projectId,
-                    subjectId: alertId,
-                  }));
-                },
-              }
-            : {}),
-        },
-      );
+      const enqueue: () => Promise<ObjectID | null> =
+        async (): Promise<ObjectID | null> => {
+          return await AIInvestigationQueue.enqueue({
+            projectId,
+            subjectAlertId: alertId,
+            subjectMonitorId: gate.monitorId,
+            // The LLM provider the alert's investigation rules pick.
+            ...(gate.llmProviderId
+              ? { llmProviderId: gate.llmProviderId }
+              : {}),
+            onNotEnqueued: async (
+              code: InvestigationNotStartedCode,
+              budget?: AutonomousBudgetStatus,
+            ): Promise<void> => {
+              await recordSkipped(code, budget);
+            },
+            ...(ruleWaitMinutes
+              ? {
+                  ruleWaitMinutes,
+                  admitInsideSubjectLock: async (): Promise<boolean> => {
+                    return !(await InvestigationRuleWait.hasInvestigationRun({
+                      lane: "Alert",
+                      projectId,
+                      subjectId: alertId,
+                    }));
+                  },
+                }
+              : {}),
+          });
+        };
 
-      return enqueuedRunId !== null;
+      /*
+       * An alert of a signal OneUptime AI is already investigating joins
+       * that investigation instead of starting its own (#12350): the
+       * report is posted on its timeline too, and its auto remediation
+       * waits for that investigation as it would for its own - so it
+       * counts as one queued for it. Not after a rule's wait: its
+       * remediation did not wait, so it starts its own run, as before.
+       */
+      if (gate.signal && !ruleWaitMinutes) {
+        const outcome: CoverageOutcome =
+          await InvestigationCoverage.coverOrEnqueue({
+            projectId,
+            alertId,
+            signal: gate.signal,
+            llmProviderId: gate.llmProviderId,
+            enqueue,
+          });
+
+        if (outcome.covered) {
+          await recordSkipped("covered_by_investigation", undefined, {
+            ...(outcome.coveringRun.alertNumber
+              ? { coveringAlertNumber: outcome.coveringRun.alertNumber }
+              : {}),
+          });
+          return true;
+        }
+
+        return outcome.enqueuedRunId !== null;
+      }
+
+      return (await enqueue()) !== null;
     } catch (error) {
       await recordSkipped("eligibility_check_failed");
       logger.error(
@@ -579,11 +624,19 @@ export default class AIAlertInvestigationRunner {
           isPermanent: false,
         });
 
-      if (outcome === "finalized" && !isRemediationReleased) {
-        await RemediationHandoff.runForSettledInvestigation({
+      if (outcome === "finalized") {
+        // The alerts it covers waited for it, whatever its own alert did.
+        await InvestigationCoverage.handOffCoveredAlerts({
           projectId,
-          alertId,
+          runId: aiRunId,
         });
+
+        if (!isRemediationReleased) {
+          await RemediationHandoff.runForSettledInvestigation({
+            projectId,
+            alertId,
+          });
+        }
       }
       return;
     }
@@ -829,6 +882,17 @@ export default class AIAlertInvestigationRunner {
           });
 
           /*
+           * The alerts of the same signal that joined this run while it was
+           * in flight (#12350): the run is Completed, so no alert joins it
+           * any more, and each gets the report on its timeline.
+           */
+          await InvestigationCoverage.postReportToCoveredAlerts({
+            projectId,
+            runId: aiRunId,
+            analysisMarkdown: postData.analysisMarkdown,
+          });
+
+          /*
            * Inconclusive means the telemetry was insufficient — while "Fix
            * new alerts automatically" is on and the auto remediation rules
            * have telemetry pull requests on for this alert (on with no
@@ -879,9 +943,15 @@ export default class AIAlertInvestigationRunner {
          * at creation because this investigation was enqueued — release it
          * now that the run has settled (any terminal outcome). A run an
          * investigation rule made wait releases nothing: remediation did
-         * not wait for it.
+         * not wait for it. The alerts the run covers waited for it,
+         * whatever its own alert did: they are released either way.
          */
         onSettled: async (): Promise<void> => {
+          await InvestigationCoverage.handOffCoveredAlerts({
+            projectId,
+            runId: aiRunId,
+          });
+
           if (isRemediationReleased) {
             return;
           }
@@ -925,6 +995,10 @@ export default class AIAlertInvestigationRunner {
           order: true,
           name: true,
         },
+        // Its signal, by which it may join an investigation in flight.
+        createdCriteriaId: true,
+        seriesFingerprint: true,
+        isPrivate: true,
       },
       props: { isRoot: true },
     });
@@ -1039,6 +1113,19 @@ export default class AIAlertInvestigationRunner {
         ? { waitMinutes: scope.waitMinutes, createdAt: alert.createdAt }
         : {}),
       ...(scope.llmProviderId ? { llmProviderId: scope.llmProviderId } : {}),
+      /*
+       * A private alert's report is its own: it neither joins another
+       * alert's investigation nor is joined (InvestigationCoverage).
+       */
+      ...(alert.monitorId && alert.isPrivate !== true
+        ? {
+            signal: {
+              monitorId: alert.monitorId,
+              criteriaId: alert.createdCriteriaId || undefined,
+              seriesFingerprint: alert.seriesFingerprint || undefined,
+            },
+          }
+        : {}),
     };
   }
 

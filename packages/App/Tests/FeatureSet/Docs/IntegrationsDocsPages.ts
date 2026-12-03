@@ -968,6 +968,8 @@ export const KEPT_AS_WRITTEN: Readonly<Record<string, ReadonlyArray<string>>> =
       "Read Drive activity",
       // The scope security cases read groups with (#11552).
       "Read groups for security cases",
+      // The poller's hourly sweep (LATE_SWEEP_CHECK_NAME, #12365).
+      "Read late records",
       "Read late OAuth token activity",
       "Activities available to import",
       "Background workers",
@@ -1348,7 +1350,7 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
   [GOOGLE_WORKSPACE]: [
     "Activities are read by when they happened.",
     "The first poll looks back 24 hours",
-    "Every later poll starts 120 minutes before the saved cursor",
+    "Every later poll starts 5 minutes before the saved cursor",
     "A poll reads at most 24 hours past the cursor.",
     "Drive is read one event at a time",
     "A failed run changes nothing.",

@@ -18,11 +18,11 @@ import {
   TelemetryScanWindow,
   buildAuditRecordsStatement,
   buildFlowAddressesStatement,
+  buildFlowPairsStatement,
   buildFlowsOfAddressesStatement,
-  buildLargeTransferStatement,
   buildMassDeleteStatement,
-  buildNetworkSweepStatement,
-  buildPortScanStatement,
+  buildNetworkSweepsStatement,
+  buildProbeDestinationsStatement,
   buildRumUserCountriesStatement,
   buildTraceCandidatesStatement,
 } from "../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
@@ -260,20 +260,47 @@ describe("the telemetry scans' reads fit one request", () => {
 
   test("the flow reads", () => {
     expectWithinBudget(
-      "buildPortScanStatement",
-      buildPortScanStatement({ ...WINDOW, minPorts: 25, limit: 50 }),
-    );
-    expectWithinBudget(
-      "buildNetworkSweepStatement",
-      buildNetworkSweepStatement({ ...WINDOW, minHosts: 25, limit: 50 }),
-    );
-    expectWithinBudget(
-      "buildLargeTransferStatement",
-      buildLargeTransferStatement({
+      "buildFlowPairsStatement",
+      buildFlowPairsStatement({
         ...WINDOW,
+        minPorts: 25,
         minBytes: 1024 * 1024 * 1024,
         limit: 50,
       }),
+    );
+    expectWithinBudget(
+      "buildNetworkSweepsStatement",
+      buildNetworkSweepsStatement({ ...WINDOW, minHosts: 25, limit: 50 }),
+    );
+    /*
+     * The most rows a window reads again (#12245): every one of the 50
+     * scans and 50 sweeps of everyone's and of the probes' each, from
+     * addresses as long as they come.
+     */
+    expectWithinBudget(
+      "buildProbeDestinationsStatement",
+      buildProbeDestinationsStatement({
+        ...WINDOW,
+        sweeps: Array.from(
+          { length: 100 },
+          (_: unknown, index: number): { srcIp: string; dstPort: number } => {
+            return {
+              srcIp: `2001:db8:ffff:ffff:ffff:ffff:ffff:${index.toString(16)}`,
+              dstPort: 30000 + index,
+            };
+          },
+        ),
+        scans: Array.from(
+          { length: 100 },
+          (_: unknown, index: number): { srcIp: string; dstIp: string } => {
+            return {
+              srcIp: `2001:db8:ffff:ffff:ffff:ffff:ffff:${index.toString(16)}`,
+              dstIp: `2001:db8:eeee:eeee:eeee:eeee:eeee:${index.toString(16)}`,
+            };
+          },
+        ),
+        limit: 20000,
+      })!,
     );
     expectWithinBudget(
       "buildFlowAddressesStatement",

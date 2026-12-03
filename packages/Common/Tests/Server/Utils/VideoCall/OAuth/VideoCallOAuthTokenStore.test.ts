@@ -1,6 +1,9 @@
+import GlobalCache from "../../../../../Server/Infrastructure/GlobalCache";
 import Semaphore, {
   SemaphoreMutex,
 } from "../../../../../Server/Infrastructure/Semaphore";
+import JobDeadline from "../../../../../Server/Utils/JobDeadline";
+import logger from "../../../../../Server/Utils/Logger";
 import VideoCallConnectionService from "../../../../../Server/Services/VideoCallConnectionService";
 import {
   VideoCallOAuthAccessToken,
@@ -369,5 +372,151 @@ describe("VideoCallOAuthTokenStore keep-alive", () => {
         connectionId: CONNECTION_ID,
       }),
     );
+  });
+});
+
+/*
+ * VideoCall:KeepVideoCallSignInsAlive hands its run over (#12154): a sign-in
+ * at a time, in order of its key from the one after the sign-in its last run
+ * started last, and none once the run's deadline has passed - the next run
+ * carries on with the rest. The run's place is kept in memory here, in place
+ * of Valkey.
+ */
+describe("the daily job's run, stopped at its deadline", () => {
+  const JOB_NAME: string = "VideoCall:KeepVideoCallSignInsAlive";
+  const ZOOM: string = "66666666-6666-4666-8666-666666666666";
+  const ZOOM_SIBLING: string = "77777777-7777-4777-8777-777777777777";
+  const GOOGLE: string = "88888888-8888-4888-8888-888888888888";
+  const TEAMS: string = "99999999-9999-4999-8999-999999999999";
+
+  let cursors: Map<string, string>;
+  let keptAlive: Array<string>;
+  let onKeepAlive: (connectionId: string) => void;
+
+  function signedIn(data: {
+    id: string;
+    provider: VideoCallProvider;
+    accountId: string;
+  }): VideoCallConnection {
+    const connection: VideoCallConnection = new VideoCallConnection();
+    connection.id = new ObjectID(data.id);
+    connection.provider = data.provider;
+    connection.connectedAccount = `${data.accountId}@acme.com`;
+    connection.connectedAccountId = data.accountId;
+    return connection;
+  }
+
+  beforeEach(() => {
+    cursors = new Map<string, string>();
+    keptAlive = [];
+    onKeepAlive = (): void => {};
+
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockImplementation(
+        async (_namespace: string, key: string): Promise<string | null> => {
+          return cursors.get(key) || null;
+        },
+      );
+    jest
+      .spyOn(GlobalCache, "setString")
+      .mockImplementation(
+        async (
+          _namespace: string,
+          key: string,
+          value: string,
+        ): Promise<void> => {
+          cursors.set(key, value);
+        },
+      );
+    jest.spyOn(logger, "warn").mockImplementation((() => {}) as never);
+
+    // As Postgres returns them: a Zoom sign-in in two projects, Google's, Teams'.
+    jest.spyOn(VideoCallConnectionService, "findAllBy").mockResolvedValue([
+      signedIn({
+        id: ZOOM,
+        provider: VideoCallProvider.Zoom,
+        accountId: "z",
+      }),
+      signedIn({
+        id: ZOOM_SIBLING,
+        provider: VideoCallProvider.Zoom,
+        accountId: "z",
+      }),
+      signedIn({
+        id: GOOGLE,
+        provider: VideoCallProvider.GoogleMeet,
+        accountId: "g",
+      }),
+      signedIn({
+        id: TEAMS,
+        provider: VideoCallProvider.MicrosoftTeams,
+        accountId: "t",
+      }),
+    ]);
+    jest
+      .spyOn(VideoCallOAuthTokenStore, "keepAlive")
+      .mockImplementation(
+        async (data: { connectionId: ObjectID }): Promise<boolean> => {
+          keptAlive.push(data.connectionId.toString());
+          onKeepAlive(data.connectionId.toString());
+          return true;
+        },
+      );
+  });
+
+  test("without a job's run: each sign-in once, in the order read, and no place kept", async () => {
+    await VideoCallOAuthTokenStore.keepAllAlive();
+
+    expect(keptAlive).toEqual([ZOOM, GOOGLE, TEAMS]);
+    expect(GlobalCache.getString).not.toHaveBeenCalled();
+    expect(GlobalCache.setString).not.toHaveBeenCalled();
+  });
+
+  test("starts no sign-in once its deadline has passed, and the next run carries on with the rest", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    onKeepAlive = (connectionId: string): void => {
+      if (connectionId === GOOGLE) {
+        deadline.end();
+      }
+    };
+
+    await VideoCallOAuthTokenStore.keepAllAlive({
+      jobRun: { jobName: JOB_NAME, deadline: deadline },
+    });
+
+    // By the sign-in's key: GoogleMeet-g, then MicrosoftTeams-t, then Zoom-z.
+    expect(keptAlive).toEqual([GOOGLE]);
+    expect(cursors.get(JOB_NAME)).toBe("GoogleMeet-g");
+
+    keptAlive = [];
+    onKeepAlive = (): void => {};
+
+    await VideoCallOAuthTokenStore.keepAllAlive({
+      jobRun: { jobName: JOB_NAME, deadline: new JobDeadline() },
+    });
+
+    expect(keptAlive).toEqual([TEAMS, ZOOM, GOOGLE]);
+  });
+
+  test("a sign-in that cannot be kept alive is recorded, and the run goes on", async () => {
+    onKeepAlive = (connectionId: string): void => {
+      if (connectionId === GOOGLE) {
+        throw new BadDataException("Google no longer accepts the sign-in");
+      }
+    };
+    const recordSignInProblem: jest.SpiedFunction<
+      typeof VideoCallConnectionService.recordSignInProblem
+    > = jest
+      .spyOn(VideoCallConnectionService, "recordSignInProblem")
+      .mockResolvedValue(undefined);
+
+    await VideoCallOAuthTokenStore.keepAllAlive({
+      jobRun: { jobName: JOB_NAME, deadline: new JobDeadline() },
+    });
+
+    expect(keptAlive).toEqual([GOOGLE, TEAMS, ZOOM]);
+    expect(recordSignInProblem).toHaveBeenCalledTimes(1);
+    expect(cursors.get(JOB_NAME)).toBe("Zoom-z");
   });
 });

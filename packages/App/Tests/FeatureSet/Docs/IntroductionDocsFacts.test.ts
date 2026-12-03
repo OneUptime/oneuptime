@@ -1157,9 +1157,29 @@ describe("Quickstart", () => {
     expect(payAsYouGo).toContain(
       'if (plan.getName() !== PlanType.Free) { return "paid-plan"; }',
     );
+    /*
+     * The card is read from the payment provider, or taken from the answer
+     * the project keeps of its last read (#12353): either way, only a card
+     * on file answers "payment-method".
+     */
     expect(payAsYouGo).toContain(
-      'if ( await BillingService.hasPaymentMethods(project.paymentProviderCustomerId) ) { return "payment-method"; }',
+      "const hasPaymentMethod: boolean = await BillingService.hasPaymentMethods( project.paymentProviderCustomerId, );",
     );
+    expect(payAsYouGo).toContain(
+      'return hasPaymentMethod ? "payment-method" : null;',
+    );
+    expect(payAsYouGo).toContain(
+      'if (keptAnswer !== undefined) { return keptAnswer ? "payment-method" : null; }',
+    );
+    /*
+     * A monitor's create asks without allowStaleDenial, so it never takes a
+     * kept "no card": it reads the provider again, and a card added a
+     * moment ago lets the website setup check at once.
+     */
+    expect(payAsYouGo).toContain(
+      'keptPaymentMethod: options.allowStaleDenial ? "either" : "card-on-file",',
+    );
+    expect(payAsYouGo).toContain('if (use !== "either") { return undefined; }');
     expect(payAsYouGo).toContain(
       '"Add a payment method in Project Settings > Billing and Invoices > Billing before using paid monitoring or telemetry. These features have usage charges even on the Free plan.',
     );

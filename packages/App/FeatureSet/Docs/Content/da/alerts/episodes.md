@@ -115,7 +115,7 @@ Uden en skabelon navngives en episode efter monitoren for dens første advarsel 
 | `{{monitorName}}`      | Navnet på den første advarsels monitor.                                                             |
 | `{{alertCount}}`       | Hvor mange advarsler episoden rummer, skrevet igen, når advarsler slutter sig til eller forlader den. |
 
-En variabel, som den første advarsel ikke har en værdi for, eller en, der ikke står på denne liste, udelades. Når den første advarsel er privat, står der "Private alert" i `{{alertTitle}}` og `{{alertDescription}}`, fordi episoden ikke er privat.
+En variabel, som den første advarsel ikke har en værdi for, eller en, der ikke står på denne liste, udelades. Når den første advarsel er privat, står der "Private alert" i `{{alertTitle}}` og `{{alertDescription}}`, fordi episoden ikke er privat. En beskrivelse bevares hel, uanset hvor lang den er, og en titel på mere end 500 tegn afkortes, så den passer, og ender med "…". Hvis en regel matcher en advarsel, men ikke kan åbne en episode til den, viser advarslens feed **Episode ikke åbnet** med årsagen, og du kan føje advarslen til en episode fra listen over advarsler.
 
 ## Sådan opfører en episode sig
 

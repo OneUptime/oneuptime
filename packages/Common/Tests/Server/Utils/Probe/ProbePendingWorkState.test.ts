@@ -51,8 +51,8 @@ function hasWorkAfter(writes: Array<Array<string>>): boolean | undefined {
 function poll(data: {
   hasWork: boolean;
   startedAtMs: number;
-  nextDueAtMs?: number | null;
-  feature?: ProbePendingWorkFeature;
+  nextDueAtMs?: number | null | undefined;
+  feature?: ProbePendingWorkFeature | undefined;
 }): Array<string> {
   return ProbePendingWorkState.getPollOutcomeFields({
     feature: data.feature || VMWARE,

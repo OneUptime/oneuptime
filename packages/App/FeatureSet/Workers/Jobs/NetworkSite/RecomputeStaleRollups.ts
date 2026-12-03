@@ -10,6 +10,8 @@ import Semaphore, {
 } from "Common/Server/Infrastructure/Semaphore";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
+import NetworkSiteRollupQueue from "Common/Server/Utils/NetworkSite/NetworkSiteRollupQueue";
+import ObjectID from "Common/Types/ObjectID";
 
 /*
  * Cron backstop for the event-driven network-site rollup engine.
@@ -20,11 +22,18 @@ import logger from "Common/Server/Utils/Logger";
  * passage of time changes the answer. This job sweeps sites whose rollup has
  * not run recently (or ever) so that drift is bounded.
  *
- * Each stale site is recomputed individually (not with its ancestors): a
- * stale ancestor matches the same query and is picked up in the same sweep,
- * so recomputing chains here would only redo work. Oldest rollups go first
- * and the sweep is capped, so a large install converges over a few runs
- * instead of hammering the database in one.
+ * The stale sites are marked due for their projects' rollup jobs, which roll
+ * them up, and the sites above them, a few seconds later
+ * (NetworkSiteRollupQueue). Only that job rolls a project's sites up, one at
+ * a time per project, so the sweep never rolls up a site while the job does
+ * (#12526): two rollups of one site at once can both write its transition.
+ * A stale ancestor matches the same query and is marked in the same sweep,
+ * and the job rolls each site up once however many marked it. Oldest
+ * rollups go first and the sweep is capped, so a large install converges
+ * over a few runs instead of hammering the database in one.
+ *
+ * A project whose sites cannot be marked (the queue cannot take its job)
+ * has them rolled up here, each by itself, as before the job existed.
  */
 const STALE_AFTER_MINUTES: number = 10;
 const MAX_SITES_PER_RUN: number = 500;
@@ -115,6 +124,7 @@ RunCron(
           },
           select: {
             _id: true,
+            projectId: true,
           },
           sort: {
             createdAt: SortOrder.Ascending,
@@ -139,6 +149,7 @@ RunCron(
               },
               select: {
                 _id: true,
+                projectId: true,
               },
               sort: {
                 lastRollupAt: SortOrder.Ascending,
@@ -177,20 +188,84 @@ RunCron(
         OneUptimeDate.convertMinutesToMilliseconds(SWEEP_TIMEOUT_MINUTES) *
           SOFT_BUDGET_SHARE;
 
-      let recomputed: number = 0;
+      const whyOutOfTime: () => string | null = (): string | null => {
+        if (deadline.hasPassed()) {
+          return "the run's deadline has passed";
+        }
+
+        return Date.now() > softBudgetEndsAt
+          ? "out of time for this sweep"
+          : null;
+      };
+
+      // Each project's sites, the oldest first, in the order the projects first come.
+      const siteIdsByProject: Map<
+        string,
+        { projectId: ObjectID; siteIds: Array<ObjectID> }
+      > = new Map();
 
       for (const site of sitesToRecompute) {
+        if (!site.id || !site.projectId) {
+          continue;
+        }
+
+        const projectKey: string = site.projectId.toString();
+        const project: { projectId: ObjectID; siteIds: Array<ObjectID> } =
+          siteIdsByProject.get(projectKey) || {
+            projectId: site.projectId,
+            siteIds: [],
+          };
+
+        project.siteIds.push(site.id);
+        siteIdsByProject.set(projectKey, project);
+      }
+
+      // Marked due for the project's rollup job, one Valkey write and one queue add a project.
+      let markedDue: number = 0;
+      const projectsNotMarked: Set<string> = new Set<string>();
+
+      for (const [projectKey, project] of siteIdsByProject) {
+        const outOfTime: string | null = whyOutOfTime();
+
+        if (outOfTime) {
+          logger.debug(
+            `RecomputeStaleRollups: stopping after marking ${markedDue} of ${sitesToRecompute.length} site(s) due — ${outOfTime}. The rest are still the oldest and lead the next one.`,
+          );
+          return;
+        }
+
+        if (await NetworkSiteRollupQueue.markDue(project)) {
+          markedDue += project.siteIds.length;
+        } else {
+          projectsNotMarked.add(projectKey);
+        }
+      }
+
+      /*
+       * A site of a project whose sites could not be marked - or a site
+       * with no project to mark it for - is rolled up here, each by itself,
+       * the oldest first, as before the rollup job existed.
+       */
+      const sitesToRollUpHere: Array<NetworkSite> = sitesToRecompute.filter(
+        (site: NetworkSite): boolean => {
+          return (
+            !site.projectId || projectsNotMarked.has(site.projectId.toString())
+          );
+        },
+      );
+
+      let recomputed: number = 0;
+
+      for (const site of sitesToRollUpHere) {
         if (!site.id) {
           continue;
         }
 
-        if (deadline.hasPassed() || Date.now() > softBudgetEndsAt) {
+        const outOfTime: string | null = whyOutOfTime();
+
+        if (outOfTime) {
           logger.debug(
-            `RecomputeStaleRollups: stopping after ${recomputed} of ${sitesToRecompute.length} site(s) — ${
-              deadline.hasPassed()
-                ? "the run's deadline has passed"
-                : "out of time for this sweep"
-            }. The rest are still the oldest and lead the next one.`,
+            `RecomputeStaleRollups: stopping after ${recomputed} of ${sitesToRollUpHere.length} site(s) — ${outOfTime}. The rest are still the oldest and lead the next one.`,
           );
           break;
         }

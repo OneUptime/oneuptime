@@ -58,6 +58,7 @@ import MonitorStep, {
   clampMonitorRequestTimeoutInMs,
   clampMonitorRetryCount,
   DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS,
+  DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
 } from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
@@ -891,6 +892,17 @@ export default class MonitorUtil {
 
       result.monitorDestination = monitorStep.data.monitorDestination;
 
+      /*
+       * Ping and IP wait 5 seconds for a reply unless the step sets its own
+       * timeout (#12301), and the port-80 check that stands in for them
+       * when the probe cannot ping waits as long: it is the same field.
+       */
+      const pingRequestTimeoutInMs: number = MonitorUtil.resolveTimeoutInMs({
+        stepRequestTimeoutInMs: monitorStep.data.requestTimeoutInMs,
+        monitorConfigTimeoutInMs: undefined,
+        defaultTimeoutInMs: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
+      });
+
       if (ProbeCapabilityCheck.isIcmpFallbackActive()) {
         // ICMP is currently degraded or blocked; temporarily fall back to TCP port 80 monitoring until ProbeCapabilityCheck recovers.
 
@@ -900,7 +912,7 @@ export default class MonitorUtil {
           {
             retry: retryCount,
             monitorId: monitorId,
-            timeout: new PositiveNumber(requestTimeoutInMs),
+            timeout: new PositiveNumber(pingRequestTimeoutInMs),
           },
         );
 
@@ -922,7 +934,7 @@ export default class MonitorUtil {
           {
             retry: retryCount,
             monitorId: monitorId,
-            timeout: new PositiveNumber(requestTimeoutInMs),
+            timeout: new PositiveNumber(pingRequestTimeoutInMs),
           },
         );
 

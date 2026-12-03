@@ -148,7 +148,9 @@ jest.mock("Common/Server/EnvironmentConfig", () => {
  * above those `let`/`const`s would touch them in their temporal dead zone.
  */
 import "../../../../FeatureSet/Workers/Jobs/HardDelete/HardDeleteItemsInDatabase";
-import DatabaseService from "Common/Server/Services/DatabaseService";
+import DatabaseService, {
+  ServerLogRetentionOfTable,
+} from "Common/Server/Services/DatabaseService";
 import NetworkEndpointService from "Common/Server/Services/NetworkEndpointService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
@@ -252,6 +254,29 @@ function fakeService(options: {
     }
 
     return remaining.length > 0 ? (remaining.shift() as number) : 0;
+  });
+
+  return service;
+}
+
+/*
+ * A log table's service: it says which kind of log the table holds by
+ * overriding DatabaseService.serverLogRetention, as each log service does
+ * (#12202).
+ */
+function holdingLogs(
+  service: FakeService,
+  kind: LogRetentionKind,
+): FakeService {
+  const declared: ServerLogRetentionOfTable = {
+    kind: kind,
+    columnName: "createdAt",
+  };
+
+  Object.defineProperty(service, "serverLogRetention", {
+    get: (): ServerLogRetentionOfTable => {
+      return declared;
+    },
   });
 
   return service;
@@ -1430,13 +1455,12 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
       retentionDays: 30,
       deletedPerCall: [2, 0],
     });
-    const notifications: FakeService = fakeService({
-      modelType: asModel(WhatsAppLog),
-      deletedPerCall: [7, 0],
-    });
-    notifications.hardDeleteItemsOlderThanServerLogRetention(
+    const notifications: FakeService = holdingLogs(
+      fakeService({
+        modelType: asModel(WhatsAppLog),
+        deletedPerCall: [7, 0],
+      }),
       LogRetentionKind.NotificationLogs,
-      "createdAt",
     );
     mockServices.push(session, notifications);
 
@@ -1458,21 +1482,19 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
       [LogRetentionKind.RunLogs]: 0,
     });
 
-    const notifications: FakeService = fakeService({
-      modelType: asModel(WhatsAppLog),
-      deletedPerCall: [1000, 12, 0],
-    });
-    notifications.hardDeleteItemsOlderThanServerLogRetention(
+    const notifications: FakeService = holdingLogs(
+      fakeService({
+        modelType: asModel(WhatsAppLog),
+        deletedPerCall: [1000, 12, 0],
+      }),
       LogRetentionKind.NotificationLogs,
-      "createdAt",
     );
-    const runs: FakeService = fakeService({
-      modelType: asModel(AlertLabelRule),
-      deletedPerCall: [5, 0],
-    });
-    runs.hardDeleteItemsOlderThanServerLogRetention(
+    const runs: FakeService = holdingLogs(
+      fakeService({
+        modelType: asModel(AlertLabelRule),
+        deletedPerCall: [5, 0],
+      }),
       LogRetentionKind.RunLogs,
-      "createdAt",
     );
     mockServices.push(notifications, runs);
 

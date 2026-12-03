@@ -101,6 +101,14 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
   icon: IconProp.Logs,
   tableDescription: "Timeline events for user on-call log.",
 })
+/*
+ * Deleting a team clears it from these rows (ON DELETE SET NULL). Without an
+ * index the database reads the whole table to find them, inside the delete
+ * (#12206). Partial, so a row that names none costs no entry.
+ */
+@Index(["userBelongsToTeamId"], {
+  where: '"userBelongsToTeamId" IS NOT NULL',
+})
 export default class UserOnCallLogTimeline extends BaseModel {
   @ColumnAccessControl({
     create: [],

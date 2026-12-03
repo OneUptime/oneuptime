@@ -37,6 +37,7 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * A COLUMN ONLY THOSE WHO MAY CHANGE A KIND READ FOLLOWS ITS OWNERS, EVEN
@@ -238,6 +239,7 @@ function ownsOnly(id: string): void {
   jest
     .spyOn(OwnedScopePermission as never, "getAllowedResourceIds")
     .mockResolvedValue([new ObjectID(id)] as never);
+  readOwnedRecordsAsLists();
 }
 
 function runner(id: string | null, key: string): Runner {

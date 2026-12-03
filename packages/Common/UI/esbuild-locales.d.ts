@@ -59,11 +59,77 @@ export interface RuntimeLocalesPluginOptions {
    * (getRuntimeLocale), as the Dashboard's and the Admin Dashboard's do.
    */
   shipsWholeLocales?: boolean | undefined;
+  /*
+   * Ship each language but the fallback in parts by area, in a production
+   * build (esbuild-locale-areas.js): the Dashboard's.
+   */
+  areas?: LocaleAreasOptions | undefined;
+}
+
+export interface LocaleDataSources {
+  // Absolute paths of the directories whose TypeScript is read.
+  directories: ReadonlyArray<string>;
+  // Absolute paths of directories under those that are not.
+  except?: ReadonlyArray<string> | undefined;
+}
+
+export interface LocaleAreasOptions {
+  // Absolute path of the module whose dynamic imports load the areas (src/App.tsx).
+  importer: string;
+  // The English a group of sentences several areas spell needs to be a shard of its own.
+  minimumSharedBytes?: number | undefined;
+  /*
+   * The code that can hand a page a sentence as data - the server's, and
+   * the code it shares with the page: each sentence it spells loads first.
+   */
+  dataSources?: LocaleDataSources | undefined;
 }
 
 export interface RuntimeLocalesPlugin {
   name: string;
   setup: (build: unknown) => void;
+}
+
+// The plan of a language's parts (getLocaleAreaPlan, esbuild-locale-areas.js).
+export interface LocaleAreaPlan {
+  // Each area, as the importer imports it ("./Routes/LogsRoutes").
+  areas: Array<string>;
+  // Each import of the importer's that is not an area, and why.
+  skipped: Array<{ area: string; reason: string }>;
+  // Each shard: its name, the areas that load it and its sentences.
+  shards: Array<{
+    name: string;
+    areas: Array<string>;
+    sentences: Array<string>;
+  }>;
+  // Every sentence of the fallback (getLocaleSentences).
+  sentences: Set<string>;
+  // The shards each sentence is in, by index; a sentence in none loads first.
+  shardsOfSentence: Map<string, Array<number>>;
+  // The shards each area loads, by index.
+  shardsOfArea: Map<string, Array<number>>;
+  // How many sentences load first, and how many of those only as data.
+  coreSentences: number;
+  dataSentences: number;
+  // A digest of the shards, which a locale's cached module is kept by.
+  digest: string;
+}
+
+// A language's parts: its core and each shard's entries, by the plan's indices.
+export interface LocaleSplit {
+  core: RuntimeLocaleTree;
+  shards: Array<RuntimeLocaleTree>;
+}
+
+// What a production build() plans a plugin made with areas through.
+export interface LocaleAreasHandle {
+  importer: string;
+  minimumSharedBytes: number | undefined;
+  dataSources: LocaleDataSources | undefined;
+  readFallback: () => RuntimeLocaleTree;
+  analyze: () => void;
+  split: (plan: LocaleAreaPlan) => void;
+  whole: () => void;
 }
 
 export const RUNTIME_LOCALES_PLUGIN_NAME: string;
@@ -112,6 +178,40 @@ export function getMarkedLocale(
 // A shipped locale as one default export, its JSON handed to JSON.parse.
 export function getLocaleModule(locale: RuntimeLocaleTree): string;
 
+/*
+ * The sentence a key words: the key without its same-as-English mark, and
+ * without a plural form's suffix when the rest is a sentence of its own.
+ */
+export function getSentenceOfKey(key: string, sentences: Set<string>): string;
+
+// The sentences of a parsed fallback locale: one for each key and its plural forms.
+export function getLocaleSentences(fallback: RuntimeLocaleTree): Set<string>;
+
+// A shipped locale in its parts, by the plan.
+export function splitLocaleByPlan(
+  locale: RuntimeLocaleTree,
+  plan: LocaleAreaPlan,
+): LocaleSplit;
+
+// The name of the export that hands each area its shards' loaders.
+export const AREA_SHARDS_EXPORT: string;
+
+// The namespace a language's shards are modules in.
+export const LOCALE_SHARD_NAMESPACE: string;
+
+// A language's module when it ships in parts: its core, and each area's shards.
+export function getAreaLocaleModule(options: {
+  core: RuntimeLocaleTree;
+  shards: Array<RuntimeLocaleTree>;
+  plan: LocaleAreaPlan;
+  specifierOf: (index: number) => string;
+}): string;
+
 export function createRuntimeLocalesPlugin(
   options: RuntimeLocalesPluginOptions,
 ): RuntimeLocalesPlugin;
+
+// The handle of a plugin made with areas; undefined for any other.
+export function getLocaleAreasHandle(
+  plugin: unknown,
+): LocaleAreasHandle | undefined;

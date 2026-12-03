@@ -405,8 +405,9 @@ describe("every route is actually mounted", () => {
         element: "<MessageQueueRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(appRaw)).toContain(
-      'lazy(()=>{returnimport("./Routes/MessageQueueRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/MessageQueueRoutes",()=>{returnimport("./Routes/MessageQueueRoutes");});})',
     );
 
     // Each the only route at its path, so where it sits is where it mounts.

@@ -171,6 +171,27 @@ const PAGES = [
   },
 ];
 
+/*
+ * What a reader of a language but English loads of its words before the
+ * Dashboard's first render: the language's core (#12408). The Dashboard
+ * loaded each language whole before its first render, 2.1-2.7 MB gzipped
+ * of every page's words; a production build ships each in parts, its core
+ * - what the first load can draw, and what the server can send - and the
+ * words only an area draws, which load with the area
+ * (Common/UI/esbuild-locale-areas.js). One ceiling holds every language's
+ * core: what a change adds to them, it adds to each.
+ */
+const LANGUAGE_CORES = [
+  {
+    frontend: "Dashboard",
+    // Where its languages are: a chunk for each <code>.json, but English's.
+    locales: "src/Locales",
+    fallbackLanguage: "en",
+    // 2026-12-03: 827,760 (Norwegian) to 1,113,777 bytes (Persian), the ceiling about 2% above the heaviest; German 978,784 bytes and Japanese 1,071,991, which loaded 2,363 KiB and 2,558 KiB whole before.
+    ceiling: 1110 * KIB,
+  },
+];
+
 // The output file esbuild built from an entry point (the entry, or a route).
 function outputFor(metafile, entryPoint) {
   const found = Object.entries(metafile.outputs).find(([, output]) => {
@@ -359,8 +380,97 @@ function measurePage(
   };
 }
 
+/*
+ * A frontend's languages' cores (LANGUAGE_CORES): each language's chunk but
+ * its fallback's, gzipped, heaviest first, and the ceiling's verdict on
+ * each. readOutput reads a built file by its metafile path.
+ */
+function measureLanguageCores(metafile, cores, readOutput) {
+  const prefix = `${cores.locales}/`;
+  const languages = [];
+
+  for (const [file, output] of Object.entries(metafile.outputs)) {
+    const entryPoint = output.entryPoint || "";
+
+    if (!entryPoint.startsWith(prefix) || !entryPoint.endsWith(".json")) {
+      continue;
+    }
+
+    const language = entryPoint.slice(prefix.length, -".json".length);
+
+    if (language.includes("/") || language === cores.fallbackLanguage) {
+      continue;
+    }
+
+    languages.push({
+      language,
+      file,
+      bytes: gzipBytes(readOutput(file)),
+    });
+  }
+
+  if (languages.length === 0) {
+    throw new Error(
+      `${cores.frontend} built no language from ${cores.locales}: have its locales moved? Update LANGUAGE_CORES in ${path.basename(__filename)}.`,
+    );
+  }
+
+  languages.sort((a, b) => {
+    return b.bytes - a.bytes || (a.language < b.language ? -1 : 1);
+  });
+
+  const heaviest = languages[0].bytes;
+  const over = heaviest > cores.ceiling;
+
+  return {
+    ...cores,
+    languages,
+    over,
+    headroom: cores.ceiling - heaviest,
+    nearCeiling:
+      !over &&
+      cores.ceiling - heaviest < cores.ceiling * WARNING_HEADROOM_SHARE,
+  };
+}
+
 function kib(bytes) {
   return `${(bytes / KIB).toFixed(1)} KiB`;
+}
+
+/*
+ * "Dashboard's 17 languages but en load 808.4 KiB (no) to 1087.7 KiB (fa)
+ * of their words gzipped before the first render, ceiling 1110.0 KiB,
+ * 22.3 KiB under it", naming each language over it.
+ */
+function describeLanguageCores(result) {
+  const heaviest = result.languages[0];
+  const lightest = result.languages[result.languages.length - 1];
+  const line = `${result.frontend}'s ${result.languages.length} languages but ${result.fallbackLanguage} load ${kib(lightest.bytes)} (${lightest.language}) to ${kib(heaviest.bytes)} (${heaviest.language}) of their words gzipped before the first render, ceiling ${kib(result.ceiling)}`;
+
+  if (!result.over) {
+    return `${line}, ${kib(result.headroom)} under it`;
+  }
+
+  return [
+    `${line} - OVER: ${result.languages
+      .filter((language) => {
+        return language.bytes > result.ceiling;
+      })
+      .map((language) => {
+        return `${language.language} by ${kib(language.bytes - result.ceiling)}`;
+      })
+      .join(", ")}.`,
+    "  A language's core holds each sentence the code its entry loads spells, other than through an area of src/App.tsx (Common/UI/esbuild-locale-areas.js). Load a page's code through withLocaleArea where src/App.tsx imports it lazily, keep what the first load does not draw out of its static imports, or raise the ceiling in packages/Common/Scripts/first-load-budgets.js, saying when and why.",
+  ].join("\n");
+}
+
+// The warning a frontend's languages close to their ceiling give.
+function warnLanguageCoresNearCeiling(result) {
+  const share = `${Math.round(WARNING_HEADROOM_SHARE * 100)}%`;
+
+  return `::warning title=First-load budget::${escapeAnnotation(
+    `${result.frontend}'s heaviest language, ${result.languages[0].language}, is ${kib(result.headroom)} under its ceiling of ${kib(result.ceiling)}, less than ${share} of it: the next change that adds to what its languages load first fails the Compile workflow, as packages/Common/Scripts/first-load-budgets.js says beside LANGUAGE_CORES.`,
+  )}`;
 }
 
 /*
@@ -508,11 +618,13 @@ function describeSingleCopies(result) {
 /*
  * What the run prints for the pages it measured, and whether it fails: a
  * line for each page, and a warning for each that is close to its ceiling;
- * then, for each frontend checked for its copies (singleCopies), what
- * describeSingleCopies says of it. A page over its ceiling fails the run,
- * as does a package a frontend's code imports from two installs.
+ * then a line for each frontend's languages (measureLanguageCores), with
+ * the same warning; then, for each frontend checked for its copies
+ * (singleCopies), what describeSingleCopies says of it. A page or a
+ * language over its ceiling fails the run, as does a package a frontend's
+ * code imports from two installs.
  */
-function report(results, copies = []) {
+function report(results, copies = [], cores = []) {
   return {
     lines: [
       ...results.map(describe),
@@ -521,10 +633,19 @@ function report(results, copies = []) {
           return result.nearCeiling;
         })
         .map(warnNearCeiling),
+      ...cores.map(describeLanguageCores),
+      ...cores
+        .filter((result) => {
+          return result.nearCeiling;
+        })
+        .map(warnLanguageCoresNearCeiling),
       ...copies.flatMap(describeSingleCopies),
     ],
     failed:
       results.some((result) => {
+        return result.over;
+      }) ||
+      cores.some((result) => {
         return result.over;
       }) ||
       copies.some((result) => {
@@ -577,6 +698,7 @@ function installedVersion(folder, install, name) {
 function main() {
   const results = [];
   const copies = [];
+  const cores = [];
 
   // One frontend at a time: the Dashboard's metafile alone is some 28 MB.
   for (const frontend of FRONTENDS) {
@@ -585,6 +707,16 @@ function main() {
     const head = headAssets(fs.readdirSync(path.join(folder, DIST)), (name) => {
       return fs.readFileSync(path.join(folder, DIST, name));
     });
+
+    for (const languages of LANGUAGE_CORES) {
+      if (languages.frontend === frontend) {
+        cores.push(
+          measureLanguageCores(metafile, languages, (file) => {
+            return fs.readFileSync(path.join(folder, file));
+          }),
+        );
+      }
+    }
 
     for (const page of PAGES) {
       if (page.frontend === frontend) {
@@ -608,7 +740,7 @@ function main() {
     );
   }
 
-  const { lines, failed } = report(results, copies);
+  const { lines, failed } = report(results, copies, cores);
 
   for (const line of lines) {
     console.log(line);
@@ -626,15 +758,18 @@ if (require.main === module) {
 module.exports = {
   FRONTENDS,
   GZIP_LEVEL,
+  LANGUAGE_CORES,
   PAGES,
   TAILWIND_RUNTIME_FILES,
   WARNING_HEADROOM_SHARE,
   describe,
+  describeLanguageCores,
   describeSingleCopies,
   escapeAnnotation,
   firstLoadOutputs,
   headAssets,
   heaviest,
+  measureLanguageCores,
   measurePage,
   outputFor,
   report,

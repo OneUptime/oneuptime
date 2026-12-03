@@ -142,7 +142,7 @@ function mockDeviceAndMonitor(data: {
     .mockResolvedValue(undefined as never);
 
   const rollup: jest.SpyInstance = jest
-    .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+    .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
     .mockResolvedValue(undefined as never);
 
   return { update, rollup, findMonitor };
@@ -257,8 +257,11 @@ describe("NetworkDeviceService.refreshStampedMonitorStatus", () => {
       clearWhenNotMonitorBacked: false,
     });
 
+    // By the project's rollup job, like every other change (#12526).
     expect(rollup).toHaveBeenCalledTimes(1);
-    expect(rollup.mock.calls[0]![0].toString()).toBe(SITE_ID.toString());
+    expect(rollup).toHaveBeenCalledWith([
+      { projectId: PROJECT_ID, siteId: SITE_ID },
+    ]);
   });
 
   it("skips the rollup for a device that belongs to no site", async () => {
@@ -1041,7 +1044,7 @@ describe("NetworkDeviceService.onUpdateSuccess re-stamps a changed binding", () 
       .mockResolvedValue(undefined as never);
 
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockRejectedValue(new Error("rollup exploded") as never);
 
     await expect(
@@ -1082,7 +1085,7 @@ describe("NetworkDeviceService.onCreateSuccess stamps a device created bound", (
       .spyOn(NetworkDeviceService, "applySiteAssignmentRulesToDevice")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
   }
 

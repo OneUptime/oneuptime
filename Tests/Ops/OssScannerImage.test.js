@@ -529,7 +529,11 @@ describe("the image is built on the versions the repository runs", () => {
 
   test("the final stage is the Probe image's Node base", () => {
     const final = FROMS[FROMS.length - 1];
-    const probeFrom = /^FROM\s+(?<image>\S+)\s*$/m.exec(read(PROBE_TEMPLATE));
+    // The Probe image's base stage, which its build stage and the image it
+    // ships both start from.
+    const probeFrom = /^FROM\s+(?<image>\S+)\s+AS\s+base\s*$/m.exec(
+      read(PROBE_TEMPLATE),
+    );
 
     expect(final.stage).toBeNull();
     expect(final.pinned).not.toBeNull();

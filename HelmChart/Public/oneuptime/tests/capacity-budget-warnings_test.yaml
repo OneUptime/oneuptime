@@ -1,0 +1,262 @@
+# docs/production-checklist.md asked people to work out two budgets by hand:
+# Postgres connections (every Postgres-using pod x its pool, at full
+# scale-out) and ClickHouse inserts (every inserting pod x
+# telemetryFanInMaxConcurrentInserts, kept under ~60% of
+# max_concurrent_queries). The chart has every number involved, so it does the
+# sums itself and says in NOTES.txt which one is over and what to change
+# (oneuptime.capacityBudgetWarnings). Only ever a warning: an install that works
+# today keeps upgrading.
+suite: capacity budgets the chart checks by itself
+templates:
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: says nothing for the stock install
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "could ask its databases for more than they accept"
+
+  - it: says nothing for any scale profile - the profiles' own numbers fit
+    set:
+      scale: small
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "could ask its databases for more than they accept"
+
+  - it: says nothing for the medium profile, with its HPAs at their maximum
+    set:
+      scale: medium
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "could ask its databases for more than they accept"
+
+  - it: says nothing for the large profile
+    set:
+      scale: large
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "could ask its databases for more than they accept"
+
+  - it: says nothing for the petabyte profile
+    set:
+      scale: petabyte
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "could ask its databases for more than they accept"
+
+  - it: says nothing for a profile with KEDA scaling workers to their maximum, behind PgBouncer
+    set:
+      scale: large
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "could ask its databases for more than they accept"
+
+  - it: warns when the HPAs could open more connections than Postgres accepts, and names PgBouncer
+    set:
+      autoscaling.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\nWARNING: at full scale-out OneUptime could ask its databases for more than they accept:\\n"
+      # app and nginx each run up to 100 pods, app with a pool of 50 and
+      # nginx with its own 5; the migration job adds 50: 5550, against the
+      # built-in 500.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "  - Postgres: at full scale-out the pods can open 5550 connections \\(app 100 x 50, nginx 100 x 5, as pods x pool, plus 50 for the migration job\\), and Postgres accepts 500 \\(max_connections in postgresql\\.primary\\.configuration\\)\\. Turn on PgBouncer \\(pgbouncer\\.enabled: true\\)"
+
+  - it: counts each service's own pool and its own maxReplicas - the HPA's own numbers
+    set:
+      autoscaling.enabled: true
+      autoscaling.maxReplicas: 7
+      app.autoscaling.maxReplicas: 9
+      app.databaseMaxOpenConnections: 40
+      nginx.databaseMaxOpenConnections: 5
+      deployment.databaseMaxOpenConnections: 60
+      postgresql.primary.configuration: |-
+        max_connections = 100
+    asserts:
+      # app 9 x 40 = 360, nginx 7 x 5 = 35, migration job 60: 455 > 100.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "can open 455 connections \\(app 9 x 40, nginx 7 x 5, as pods x pool, plus 60 for the migration job\\), and Postgres accepts 100"
+
+  - it: does not count the global HPA for the telemetry writer - only its own autoscaling turns it on
+    set:
+      telemetryWriter.enabled: true
+      autoscaling.enabled: true
+      autoscaling.maxReplicas: 3
+      postgresql.primary.configuration: |-
+        max_connections = 50
+    asserts:
+      # telemetryWriter keeps its 2 replicas with a pool of 10.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "telemetryWriter 2 x 10"
+
+  - it: counts KEDA's maxReplicas for a KEDA-scaled worker
+    set:
+      worker.enabled: true
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: true
+      worker.keda.maxReplicas: 30
+      postgresql.primary.configuration: |-
+        max_connections = 100
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "worker 30 x 50"
+
+  - it: with PgBouncer, checks PgBouncer's own connections against Postgres
+    set:
+      pgbouncer.enabled: true
+      pgbouncer.replicaCount: 2
+      pgbouncer.maxDbConnections: 450
+    asserts:
+      # 2 x 450 + 50 for the migration job = 950 > 500.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "  - Postgres: PgBouncer can open 950 connections to it \\(pgbouncer\\.replicaCount 2 x pgbouncer\\.maxDbConnections 450, plus 50 for the migration job\\), and Postgres accepts 500 \\(max_connections in postgresql\\.primary\\.configuration\\)\\. Lower pgbouncer\\.maxDbConnections or pgbouncer\\.replicaCount, or raise max_connections\\."
+
+  - it: with PgBouncer, checks the pods' total against PgBouncer's client limit
+    set:
+      pgbouncer.enabled: true
+      pgbouncer.maxClientConn: 100
+      autoscaling.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "  - Postgres \\(through PgBouncer\\): at full scale-out the pods can open 5500 connections \\(app 100 x 50, nginx 100 x 5, as pods x pool\\), and PgBouncer accepts 100 \\(pgbouncer\\.replicaCount 1 x pgbouncer\\.maxClientConn 100\\)\\."
+
+  - it: does not tell a PgBouncer install to turn PgBouncer on
+    set:
+      pgbouncer.enabled: true
+      autoscaling.enabled: true
+      autoscaling.maxReplicas: 5
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "Turn on PgBouncer"
+
+  - it: reads CloudNativePG's max_connections, and the scale profile's raise of it
+    set:
+      postgresOperator.cnpg.enabled: true
+      postgresOperator.cnpg.parameters.max_connections: "60"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "and Postgres accepts 60 \\(postgresOperator\\.cnpg\\.parameters\\.max_connections\\)"
+
+  - it: leaves an external Postgres unchecked until its limit is given
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      autoscaling.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - Postgres"
+
+  - it: checks an external Postgres against externalPostgres.maxConnections
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+      externalPostgres.maxConnections: 100
+    asserts:
+      # app 1 x 50 + nginx 1 x 5 (its own default) + 50 for the migration
+      # job = 105 > 100.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "can open 105 connections \\(app 1 x 50, nginx 1 x 5, as pods x pool, plus 50 for the migration job\\), and Postgres accepts 100 \\(externalPostgres\\.maxConnections\\)"
+
+  - it: warns when KEDA workers would insert into ClickHouse past its budget, and names the writer tier
+    set:
+      worker.enabled: true
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: true
+      clickhouse.enabled: false
+      externalClickhouse.host: ch.example.com
+      externalClickhouse.maxConcurrentQueries: 100
+    asserts:
+      # 100 worker pods x 4 = 400 inserts, over 60% of 100.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "  - ClickHouse: at full scale-out 100 worker pods x 4 inserts = 400 inserts at once, over the 60 \\(60% of max_concurrent_queries 100, externalClickhouse\\.maxConcurrentQueries\\) that leave room for reads and merges\\. Turn on the telemetry writer tier \\(telemetryWriter\\.enabled: true\\)"
+
+  - it: counts the telemetry writers, not the workers, once that tier is on
+    set:
+      worker.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.replicaCount: 20
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: true
+      clickhouse.enabled: false
+      externalClickhouse.host: ch.example.com
+      externalClickhouse.maxConcurrentQueries: 100
+    asserts:
+      # 20 writers x 4 = 80 > 60; the advice is about the writers.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "  - ClickHouse: at full scale-out 20 telemetryWriter pods x 4 inserts = 80 inserts at once, over the 60 .* Lower telemetryWriter\\.telemetryFanInMaxConcurrentInserts or the most telemetryWriter pods that can run, or raise max_concurrent_queries\\."
+
+  - it: stays quiet for the built-in ClickHouse, which allows 10000 queries
+    set:
+      worker.enabled: true
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - ClickHouse"
+
+  - it: reads the Altinity operator's max_concurrent_queries
+    set:
+      worker.enabled: true
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: true
+      clickhouseOperator.altinity.enabled: true
+      clickhouseOperator.altinity.settings.max_concurrent_queries: "200"
+    asserts:
+      # 100 x 4 = 400 > 120.
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "over the 120 \\(60% of max_concurrent_queries 200, clickhouseOperator\\.altinity\\.settings\\.max_concurrent_queries\\)"
+
+  - it: treats max_concurrent_queries 0 as ClickHouse does - unlimited, nothing to check
+    set:
+      worker.enabled: true
+      keda.enabled: true
+      keda.install: false
+      worker.keda.enabled: true
+      clickhouse.enabled: false
+      externalClickhouse.host: ch.example.com
+      externalClickhouse.maxConcurrentQueries: 0
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "  - ClickHouse"
+
+  - it: says nothing when the chart runs no deployments of its own
+    set:
+      deployment.disableDeployments: true
+      autoscaling.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "could ask its databases for more than they accept"

@@ -29,7 +29,11 @@ import OneUptimeProbeAddresses, {
 } from "../../../../../Server/Utils/Probe/OneUptimeProbeAddresses";
 import FlowSecurityScan from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/FlowSecurityScan";
 import ProbeJobReader from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/ProbeJobReader";
-import { TelemetryScanWindow } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
+import {
+  FlowPairSignal,
+  ProbeDestinationKind,
+  TelemetryScanWindow,
+} from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
 import { TelemetryWindowRead } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanTypes";
 import IP from "../../../../../Types/IP/IP";
 import Includes from "../../../../../Types/BaseDatabase/Includes";
@@ -178,16 +182,10 @@ function isServicePort(port: number): boolean {
   return port > 0 && port < EPHEMERAL_PORT_START;
 }
 
-// The source addresses a statement is held to, and how.
-function sourceFilterOf(statement: Statement): {
-  addresses: Array<string>;
-  only: boolean;
-} | null {
-  const only: boolean = statement.query.includes(" AND srcIp IN (");
-  const excluded: boolean = statement.query.includes(" AND srcIp NOT IN (");
-
-  if (!only && !excluded) {
-    return null;
+// The addresses a read marks the probes' rows by: none, when it marks none.
+function probeSourcesOf(statement: Statement): Array<string> {
+  if (!statement.query.includes("srcIp IN ({")) {
+    return [];
   }
 
   const list: unknown = readStatementValues(statement).find(
@@ -195,24 +193,27 @@ function sourceFilterOf(statement: Statement): {
       return value instanceof Includes || Array.isArray(value);
     },
   );
-  const addresses: Array<string> = (
+
+  return (
     list instanceof Includes ? list.values : (list as Array<unknown>)
   ).map(String);
-
-  return { addresses, only };
 }
 
-function heldTo(
-  flow: Flow,
-  filter: { addresses: Array<string>; only: boolean } | null,
-): boolean {
-  if (!filter) {
-    return true;
-  }
+// Every text a read is bound to: the sources, hosts and rows it reads again.
+function boundTexts(statement: Statement): Set<string> {
+  return new Set(
+    readStatementValues(statement).flatMap((value: unknown): Array<string> => {
+      if (value instanceof Includes) {
+        return value.values.map(String);
+      }
 
-  return filter.only
-    ? filter.addresses.includes(flow.srcIp)
-    : !filter.addresses.includes(flow.srcIp);
+      return Array.isArray(value) ? value.map(String) : [];
+    }),
+  );
+}
+
+function compareTexts(a: unknown, b: unknown): number {
+  return String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0;
 }
 
 const SUMS: JSONObject = {
@@ -246,6 +247,69 @@ interface Reads {
   statements: Array<Statement>;
 }
 
+/*
+ * The rows a read of destinations names (#12245): each sweep's hosts on its
+ * port, by its source and port, and each scan's service ports of its host,
+ * by its source and host - a row per protocol, in the read's order.
+ */
+function destinationsOf(
+  flows: Array<Flow>,
+  statement: Statement,
+): Array<JSONObject> {
+  const named: Set<string> = boundTexts(statement);
+  const rows: Array<JSONObject> = [];
+
+  const add: (examined: ProbeDestinationKind, read: Array<Flow>) => void = (
+    examined: ProbeDestinationKind,
+    read: Array<Flow>,
+  ): void => {
+    for (const [, group] of groupBy(read, (flow: Flow): string => {
+      return `${flow.srcIp}|${flow.dstIp}|${flow.dstPort}|${flow.protocol}`;
+    })) {
+      rows.push({
+        examined,
+        srcIp: group[0]!.srcIp,
+        dstPort: group[0]!.dstPort,
+        dstIp: group[0]!.dstIp,
+        protocol: group[0]!.protocol,
+        dstName: group[0]!.dstName || "",
+        flows: String(group.length),
+      });
+    }
+  };
+
+  if (statement.query.includes(`'${ProbeDestinationKind.Sweep}' AS examined`)) {
+    add(
+      ProbeDestinationKind.Sweep,
+      flows.filter((flow: Flow): boolean => {
+        return named.has(`${flow.srcIp} ${flow.dstPort}`);
+      }),
+    );
+  }
+
+  if (statement.query.includes(`'${ProbeDestinationKind.Scan}' AS examined`)) {
+    add(
+      ProbeDestinationKind.Scan,
+      flows.filter((flow: Flow): boolean => {
+        return (
+          named.has(`${flow.srcIp} ${flow.dstIp}`) &&
+          isServicePort(flow.dstPort)
+        );
+      }),
+    );
+  }
+
+  return rows.sort((a: JSONObject, b: JSONObject): number => {
+    return (
+      compareTexts(a["examined"], b["examined"]) ||
+      compareTexts(a["srcIp"], b["srcIp"]) ||
+      compareTexts(a["dstIp"], b["dstIp"]) ||
+      Number(a["dstPort"]) - Number(b["dstPort"]) ||
+      Number(a["protocol"]) - Number(b["protocol"])
+    );
+  });
+}
+
 function standFlows(
   flows: Array<Flow>,
   options?: { failDestinations?: boolean },
@@ -258,84 +322,25 @@ function standFlows(
     reads.statements.push(statement);
 
     const query: string = statement.query;
-    const values: Array<unknown> = readStatementValues(statement);
 
-    if (query.includes("GROUP BY dstIp, protocol")) {
+    // The probes' rows' destinations, read again together.
+    if (query.includes(" AS examined")) {
       if (options?.failDestinations) {
         throw new Error("The read timed out.");
       }
 
-      // A sweep's hosts, read again: by the bound source and port.
-      const rows: Array<JSONObject> = [];
-
-      for (const [key, group] of groupBy(
-        flows.filter((flow: Flow): boolean => {
-          return values.includes(flow.srcIp) && values.includes(flow.dstPort);
-        }),
-        (flow: Flow): string => {
-          return `${flow.dstIp}|${flow.protocol}`;
-        },
-      )) {
-        rows.push({
-          dstIp: key.split("|")[0]!,
-          protocol: Number(key.split("|")[1]),
-          dstName: group[0]!.dstName || "",
-          flows: String(group.length),
-        });
-      }
-
-      return answer(
-        rows.sort((a: JSONObject, b: JSONObject): number => {
-          return String(a["dstIp"]).localeCompare(String(b["dstIp"]));
-        }),
-      );
+      return answer(destinationsOf(flows, statement));
     }
 
-    if (query.includes("GROUP BY dstPort, protocol")) {
-      if (options?.failDestinations) {
-        throw new Error("The read timed out.");
-      }
+    const probes: Array<string> = probeSourcesOf(statement);
 
-      // A scan's ports, read again: by the bound source and host.
+    // The window's pairs: its port scans - none of these flows moves a gigabyte.
+    if (query.includes("AS isPortScan")) {
       const rows: Array<JSONObject> = [];
 
-      for (const [key, group] of groupBy(
-        flows.filter((flow: Flow): boolean => {
-          return (
-            values.includes(flow.srcIp) &&
-            values.includes(flow.dstIp) &&
-            isServicePort(flow.dstPort)
-          );
-        }),
-        (flow: Flow): string => {
-          return `${flow.dstPort}|${flow.protocol}`;
-        },
-      )) {
-        rows.push({
-          dstPort: Number(key.split("|")[0]),
-          protocol: Number(key.split("|")[1]),
-          dstName: group[0]!.dstName || "",
-          flows: String(group.length),
-        });
-      }
-
-      return answer(rows);
-    }
-
-    const filter: { addresses: Array<string>; only: boolean } | null =
-      sourceFilterOf(statement);
-
-    if (query.includes("AS ports")) {
-      const rows: Array<JSONObject> = [];
-
-      for (const [key, group] of groupBy(
-        flows.filter((flow: Flow): boolean => {
-          return heldTo(flow, filter);
-        }),
-        (flow: Flow): string => {
-          return `${flow.srcIp}|${flow.dstIp}`;
-        },
-      )) {
+      for (const [key, group] of groupBy(flows, (flow: Flow): string => {
+        return `${flow.srcIp}|${flow.dstIp}`;
+      })) {
         const ports: Array<number> = distinct(
           group
             .map((flow: Flow): number => {
@@ -345,9 +350,14 @@ function standFlows(
         );
 
         if (ports.length >= PORT_SCAN_MIN_PORTS) {
+          const srcIp: string = key.split("|")[0]!;
+
           rows.push({
-            srcIp: key.split("|")[0]!,
+            srcIp,
             dstIp: key.split("|")[1]!,
+            signal: probes.includes(srcIp)
+              ? FlowPairSignal.ProbePortScan
+              : FlowPairSignal.PortScan,
             ports: String(ports.length),
             samplePorts: ports.slice(0, 10),
             ...SUMS,
@@ -364,7 +374,6 @@ function standFlows(
       for (const [key, group] of groupBy(
         flows.filter((flow: Flow): boolean => {
           return (
-            heldTo(flow, filter) &&
             isServicePort(flow.dstPort) &&
             !SWEEP_IGNORED_PORTS.includes(flow.dstPort)
           );
@@ -380,9 +389,12 @@ function standFlows(
         );
 
         if (hosts.length >= NETWORK_SWEEP_MIN_HOSTS) {
+          const srcIp: string = key.split("|")[0]!;
+
           rows.push({
-            srcIp: key.split("|")[0]!,
+            srcIp,
             dstPort: Number(key.split("|")[1]),
+            isProbe: probes.includes(srcIp) ? 1 : 0,
             hosts: String(hosts.length),
             sampleHosts: hosts.slice(0, 10),
             ...SUMS,
@@ -393,8 +405,7 @@ function standFlows(
       return answer(rows);
     }
 
-    // Large transfers: none of these flows moves a gigabyte.
-    return answer([]);
+    throw new Error(`No flow read stood in for: ${query}`);
   }) as never);
 
   return reads;
@@ -992,39 +1003,28 @@ describe("fail toward a person", () => {
     );
     expect(
       reads.statements.some((statement: Statement): boolean => {
-        return statement.query.includes("GROUP BY dstIp, protocol");
+        return statement.query.includes(" AS examined");
       }),
     ).toBe(false);
   });
 });
 
 describe("how the window is read", () => {
-  test("everyone's scans and sweeps are read without the probes' addresses, and the probes' apart", async () => {
+  test("the window's pairs and sweeps are read once each, the probes' rows marked by their addresses", async () => {
     const reads: Reads = standFlows([]);
     standProbes({ own: [OFFICE] });
     standWork({});
 
     await readWindow();
 
-    const held: Array<{ addresses: Array<string>; only: boolean } | null> =
-      reads.statements
-        .filter((statement: Statement): boolean => {
-          return (
-            statement.query.includes("AS ports") ||
-            statement.query.includes("AS hosts")
-          );
-        })
-        .map(sourceFilterOf);
-
-    expect(held).toEqual([
-      { addresses: [OFFICE_ADDRESS], only: false },
-      { addresses: [OFFICE_ADDRESS], only: false },
-      { addresses: [OFFICE_ADDRESS], only: true },
-      { addresses: [OFFICE_ADDRESS], only: true },
-    ]);
+    expect(
+      reads.statements.map((statement: Statement): Array<string> => {
+        return probeSourcesOf(statement);
+      }),
+    ).toEqual([[OFFICE_ADDRESS], [OFFICE_ADDRESS]]);
   });
 
-  test("a project with none of OneUptime's probes reads as it always did", async () => {
+  test("a project with none of OneUptime's probes marks no row a probe's", async () => {
     const reads: Reads = standFlows(polling(NEIGHBOUR_ADDRESS, DEVICES));
     standProbes({});
 
@@ -1032,12 +1032,60 @@ describe("how the window is read", () => {
 
     expect(
       reads.statements.map((statement: Statement): unknown => {
-        return sourceFilterOf(statement);
+        return statement.query.includes(" 0 AS isProbe, ");
       }),
-    ).toEqual([null, null, null]);
+    ).toEqual([true, true]);
     expect(eventsOf(read, SecurityTelemetrySignal.NetworkSweep)).toHaveLength(
       2,
     );
+  });
+
+  /*
+   * #12245: each of a probe's scans and sweeps was read again on its own,
+   * a read of the window each, one after another, after five reads of the
+   * window. Now a window is read for its pairs and its sweeps, and every
+   * probe row's destinations together.
+   */
+  test("however many of the probes' rows are read again, the window is three reads", async () => {
+    const monitoredHosts: Array<string> = hostsOf("10.0.9.", 6);
+    const reads: Reads = standFlows([
+      ...polling(OFFICE_ADDRESS, DEVICES),
+      ...sshSweep(OFFICE_ADDRESS, SCANNED_RANGE_HOSTS),
+      ...monitoredHosts.flatMap((host: string): Array<Flow> => {
+        return portChecks(OFFICE_ADDRESS, host, MONITORED_PORTS);
+      }),
+    ]);
+    standProbes({ own: [OFFICE] });
+    standWork({
+      [OFFICE_ID]: {
+        devices: DEVICES,
+        monitors: monitoredHosts.flatMap((host: string): Array<Monitor> => {
+          return MONITORED_PORTS.map((port: number): Monitor => {
+            return portMonitor(host, port);
+          });
+        }),
+      },
+    });
+
+    const read: TelemetryWindowRead = await readWindow();
+
+    expect(reads.statements).toHaveLength(3);
+    expect(reads.statements[2]!.query).toContain(" AS examined");
+    // Its polling, two sweeps, and its Port monitors' six scans: set aside.
+    expect(
+      eventsOf(read, SecurityTelemetrySignal.OneUptimeProbeTraffic),
+    ).toHaveLength(8);
+    // Its SSH sweep beyond its work: reported.
+    expect(eventsOf(read, SecurityTelemetrySignal.NetworkSweep)).toHaveLength(
+      1,
+    );
+    expect(findings(read)).toEqual([`sweep from ${OFFICE_ADDRESS}`]);
+    /*
+     * Six scan rows and three sweep rows, then every one's destinations:
+     * 40 devices pinged and 40 polled, 35 hosts swept, 26 ports of each of
+     * the six hosts.
+     */
+    expect(read.recordsRead).toBe(6 + 3 + 40 + 40 + 35 + 6 * 26);
   });
 
   test("the rows read again count as rows read", async () => {

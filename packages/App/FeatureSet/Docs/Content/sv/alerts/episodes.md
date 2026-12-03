@@ -115,7 +115,7 @@ Utan en mall får en episod namn efter monitorn för dess första larm, eller ef
 | `{{monitorName}}`      | Namnet på det första larmets monitor.                                                           |
 | `{{alertCount}}`       | Hur många larm episoden innehåller, skrivet på nytt när larm ansluter eller lämnar den.         |
 
-En variabel som det första larmet inte har något värde för, eller en som inte finns i den här listan, utelämnas. När det första larmet är privat står det "Private alert" i `{{alertTitle}}` och `{{alertDescription}}`, eftersom episoden inte är privat.
+En variabel som det första larmet inte har något värde för, eller en som inte finns i den här listan, utelämnas. När det första larmet är privat står det "Private alert" i `{{alertTitle}}` och `{{alertDescription}}`, eftersom episoden inte är privat. En beskrivning behålls hel, hur lång den än är, och en titel på mer än 500 tecken kortas så att den får plats och slutar med "…". Om en regel matchar ett larm men inte kan öppna en episod för det visar larmflödet **Episod inte öppnad** med orsaken, och du kan lägga till larmet i en episod från listan över larm.
 
 ## Hur en episod beter sig
 

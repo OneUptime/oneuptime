@@ -500,6 +500,38 @@ export function getKubernetesInventoryJson(
   };
 }
 
+// An object of a cluster's inventory: its row's key, and which object of that name it is.
+export interface KubernetesInventoryObjectRef {
+  kind: string;
+  namespaceKey: string;
+  name: string;
+  uid: string | null;
+}
+
+/*
+ * An object's row key, its values clamped as the upsert clamps them: two
+ * snapshots with the same key write the same row.
+ */
+export function getKubernetesInventoryKey(object: {
+  kind: string;
+  namespaceKey: string;
+  name: string;
+}): string {
+  return [
+    truncateShortText(object.kind),
+    truncateShortText(object.namespaceKey || ""),
+    truncateLongText(object.name),
+  ].join("\u0000");
+}
+
+// The rows an UPDATE or DELETE ... RETURNING sent back ([rows, count]), or an INSERT's.
+function returnedRows<T>(result: unknown): Array<T> {
+  if (Array.isArray(result) && Array.isArray(result[0])) {
+    return result[0] as Array<T>;
+  }
+  return Array.isArray(result) ? (result as Array<T>) : [];
+}
+
 /*
  * KubernetesResource's text columns are bounded varchars — name and
  * controllerDeploymentName at 500 chars, kind / namespaceKey / uid /
@@ -678,13 +710,7 @@ export class Service extends DatabaseService<Model> {
 
   // Whether a row the upsert returned says the inventory changed.
   private static anyInventoryChanged(result: unknown): boolean {
-    const rows: Array<unknown> =
-      Array.isArray(result) && Array.isArray(result[0])
-        ? (result[0] as Array<unknown>)
-        : Array.isArray(result)
-          ? result
-          : [];
-    return rows.some((row: unknown): boolean => {
+    return returnedRows<unknown>(result).some((row: unknown): boolean => {
       return (
         (row as { inventoryChanged?: unknown } | null)?.inventoryChanged ===
         true
@@ -1269,6 +1295,70 @@ export class Service extends DatabaseService<Model> {
     }
 
     return affected;
+  }
+
+  /*
+   * Delete the rows of objects a watch said were deleted (#12488), and
+   * return the ones that went. A row goes only while it holds the object
+   * that was deleted: one whose uid is another's - an object of the same
+   * name made since, sent before the deletion was - stays. A row or a
+   * deletion with no uid cannot tell, and goes.
+   */
+  @CaptureSpan()
+  public async deleteObjects(data: {
+    projectId: ObjectID;
+    kubernetesClusterId: ObjectID;
+    objects: Array<KubernetesInventoryObjectRef>;
+  }): Promise<Array<KubernetesInventoryObjectRef>> {
+    const deleted: Array<KubernetesInventoryObjectRef> = [];
+
+    for (let i: number = 0; i < data.objects.length; i += UPSERT_BATCH_SIZE) {
+      const chunk: Array<KubernetesInventoryObjectRef> = data.objects.slice(
+        i,
+        i + UPSERT_BATCH_SIZE,
+      );
+      const params: Array<unknown> = [
+        data.projectId.toString(),
+        data.kubernetesClusterId.toString(),
+      ];
+      const valueFragments: Array<string> = chunk.map(
+        (object: KubernetesInventoryObjectRef): string => {
+          params.push(
+            truncateShortText(object.kind),
+            truncateShortText(object.namespaceKey || ""),
+            truncateLongText(object.name),
+            truncateShortText(object.uid || null),
+          );
+          const at: number = params.length;
+          return `($${at - 3}::text, $${at - 2}::text, $${at - 1}::text, $${at}::text)`;
+        },
+      );
+
+      deleted.push(
+        ...returnedRows<KubernetesInventoryObjectRef>(
+          await this.getRepository().manager.query(
+            `DELETE FROM "KubernetesResource" AS r
+              USING (VALUES ${valueFragments.join(", ")})
+                AS v("kind", "namespaceKey", "name", "uid")
+              WHERE r."projectId" = $1
+                AND r."kubernetesClusterId" = $2
+                AND r."kind" = v."kind"
+                AND r."namespaceKey" = v."namespaceKey"
+                AND r."name" = v."name"
+                AND (v."uid" IS NULL OR r."uid" IS NULL OR r."uid" = v."uid")
+            RETURNING r."kind", r."namespaceKey", r."name", r."uid"`,
+            params,
+          ),
+        ),
+      );
+    }
+
+    // Objects went: the cluster's inventory changed.
+    if (deleted.length > 0) {
+      await this.markInventoryChanged(data.kubernetesClusterId);
+    }
+
+    return deleted;
   }
 
   /**

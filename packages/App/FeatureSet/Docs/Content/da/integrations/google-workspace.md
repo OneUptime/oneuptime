@@ -5,7 +5,7 @@ Importér auditlogs fra [Google Workspace](https://workspace.google.com) i OneUp
 :::cards
 - [Opsæt forbindelsen](#opsæt-forbindelsen): En tjenestekonto, domænedækkende delegering og forbindelsens formular.
 - [Hvad der importeres](#hvad-der-importeres): Hvilke aktiviteter, og hvordan hver bliver en sikkerhedsbegivenhed.
-- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvorfor det overlapper med 2 timer.
+- [Sådan fungerer polling](#sådan-fungerer-polling): Det vindue, hver poll læser, og hvordan den læser igen, hvad Google gør læsbart for sent.
 - [Fejlfinding](#fejlfinding): Hvad hver fejl betyder, og hvad du skal ændre.
 :::
 
@@ -84,7 +84,7 @@ Regelbibliotekets regler for Google Workspace læser dem, som de importeres her,
 
 - **Aktiviteter læses efter, hvornår de skete.** Reports API har intet andet tidspunkt at vise dem efter, og Google dokumenterer, at dets logs ankommer minutter til timer for sent.
 - **Den første poll ser 24 timer tilbage**, så en ny forbindelse straks viser sine nylige aktiviteter.
-- **Hver senere poll starter 120 minutter før den gemte markør**, så en aktivitet, som Google gør læsbar op til 2 timer for sent, læses ved den næste poll, og dubletter kasseres efter hver begivenheds id i projektet. En, der ankommer senere end det, læses ikke af pollingen, undtagen OAuth-tokenaktivitet, som Google dokumenterer kan ankomme op til et par timer for sent: Hver 6. time læser én poll også dagen før sit vindue igen for den, højst 5 sider, og dens tjek **Read late OAuth token activity** fortæller, hvad den fandt. For de andre logs skal du importere tidsintervallet fra **Diagnosticering**.
+- **Hver senere poll starter 5 minutter før den gemte markør**, da Google dokumenterer de fleste af sine logs som læsbare inden for et par minutter, og dubletter kasseres efter hver begivenheds id i projektet. Kontosikkerhedsaktivitet, som Google dokumenterer tager længere tid, læses fra en time før markøren, så en, som Google gør læsbar op til en time for sent, læses ved den næste poll. En gang i timen læser én poll også de 3 timer før markøren igen, og dens tjek **Read late records** fortæller, hvad den fandt, så enhver aktivitet, som Google gør læsbar op til 2 timer for sent, læses inden for cirka en time. OAuth-tokenaktivitet, som Google dokumenterer kan ankomme op til et par timer for sent, læses også længere tilbage: Hver 6. time læser én poll dagen før sit vindue igen for den, højst 5 sider, og dens tjek **Read late OAuth token activity** fortæller, hvad den fandt. En aktivitet, der ankommer senere end det, læses ikke af pollingen; importér dens tidsinterval fra **Diagnosticering**.
 - **En poll læser højst 24 timer forbi markøren.** En forbindelse, hvis markør er kommet bagud, indhenter i en række vinduer på 24 timer.
 - **Drev læses én begivenhed ad gangen**, da Drev registrerer hver fil, nogen åbner. Når Google afviser Drevs log, advarer kørslen, og de andre logs importeres stadig.
 - **En mislykket kørsel ændrer intet.** Efter en netværksfejl, eller en fejlstatus fra Google, forbliver markøren og vindueslængden, som de var, og den næste poll læser det samme vindue igen. Den eneste undtagelse er en anmodning, der fik timeout: markøren bliver, men det næste vindue er halvt så langt, fordi et vindue, der er for tungt til at blive besvaret i tide, ville få timeout ved hvert forsøg.

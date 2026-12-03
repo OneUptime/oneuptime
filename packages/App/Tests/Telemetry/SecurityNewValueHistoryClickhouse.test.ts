@@ -32,6 +32,12 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import {
+  SecurityEventShards,
+  countShardEvents,
+  dropSecurityEventShards,
+  shardSecurityEvents,
+} from "./Helpers/SecurityEventShards";
 
 /*
  * ------------------------------------------------------------------
@@ -42,17 +48,27 @@ import {
  * reads the history once, not once for its groups and again for its
  * pairs (four times under the older analyzer). Both analyzers.
  *
+ * Each read is also made through a Distributed table over two shards, as a
+ * sharded install reads, and finds the same (#12528).
+ *
  * Opt in locally by pointing TEST_CLICKHOUSE_URL at a disposable server,
- * credentials in the URL:
+ * credentials in the URL, and TEST_CLICKHOUSE_TWO_SHARD_CLUSTER at the
+ * cluster of two shards that Fixtures/ClickhouseTwoShardCluster.xml gives
+ * it (which also defines this suite's own cluster of two,
+ * security_new_value_two_shards). From packages/App:
  *
  *   docker run -d --rm --name new-value-ch -p 18244:8123 \
- *     -e CLICKHOUSE_PASSWORD=test clickhouse/clickhouse-server:26.7
+ *     -e CLICKHOUSE_PASSWORD=test \
+ *     -v "$(pwd)/Tests/Telemetry/Fixtures/ClickhouseTwoShardCluster.xml:/etc/clickhouse-server/config.d/two-shards.xml" \
+ *     clickhouse/clickhouse-server:26.7
  *   TEST_CLICKHOUSE_URL=http://default:test@localhost:18244 \
+ *   TEST_CLICKHOUSE_TWO_SHARD_CLUSTER=paged_find_bound_two_shards \
  *     npx jest Tests/Telemetry/SecurityNewValueHistoryClickhouse.test.ts
  *
- * The suite creates and drops only its own uniquely named database. The
- * App Test workflow provides the server, and the guard at the bottom
- * fails the run there if it ever goes missing.
+ * The suite creates and drops only its own databases: one uniquely named,
+ * and its cluster's two shard databases. The App Test workflow provides
+ * the server and the cluster, and the guard at the bottom fails the run
+ * there if either ever goes missing.
  * ------------------------------------------------------------------
  */
 
@@ -70,9 +86,20 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 const endpoint: string | undefined = process.env["TEST_CLICKHOUSE_URL"];
 
+/*
+ * Set where Fixtures/ClickhouseTwoShardCluster.xml is installed, which
+ * defines this suite's own cluster of two, security_new_value_two_shards.
+ */
+const twoShardFixture: string | undefined =
+  process.env["TEST_CLICKHOUSE_TWO_SHARD_CLUSTER"];
+const TWO_SHARD_CLUSTER: string = "security_new_value_two_shards";
+
 jest.setTimeout(300000);
 
 const integration: typeof describe.skip = endpoint ? describe : describe.skip;
+const sharded: typeof describe.skip = twoShardFixture
+  ? describe
+  : describe.skip;
 
 const database: string = `security_new_value_test_${process.pid}_${Date.now()}`;
 
@@ -372,10 +399,19 @@ function busyInsert(data: {
     )`;
 }
 
+// A read made on one table and through two shards.
+interface ShardedRead {
+  name: string;
+  yaml: string;
+  projectId: ObjectID;
+  limit: number;
+}
+
 interface Connection {
   name: string;
   database: ClickhouseDatabase;
   client: ClickhouseClient;
+  options: ClickHouseClientConfigOptions;
 }
 
 type ConnectableService = {
@@ -567,6 +603,7 @@ integration("a First seen rule's read against ClickHouse (#12244)", () => {
       name: "the current analyzer",
       database: currentDatabase,
       client: await currentDatabase.connect(currentOptions),
+      options: currentOptions,
     });
 
     const [setting] = await readJson<{ name: string }>(
@@ -590,6 +627,7 @@ integration("a First seen rule's read against ClickHouse (#12244)", () => {
         name: "the older analyzer",
         database: olderDatabase,
         client: await olderDatabase.connect(olderOptions),
+        options: olderOptions,
       });
     }
 
@@ -821,12 +859,148 @@ integration("a First seen rule's read against ClickHouse (#12244)", () => {
     ).toHaveLength(1);
     expect(plan).toContain("Strictness: semi");
   });
+  /*
+   * A sharded install (#12528): the same events through a Distributed
+   * table over two shards, each event on the shard its eventUid sends it
+   * to. The history read keeps to the run's groups with an IN of the run's
+   * own read, which every shard would have read again from both: ClickHouse
+   * refused that (Code 288, distributed_product_mode = 'deny'), so a First
+   * seen rule failed on a sharded install. The read now asks for 'global':
+   * the run's groups are read once and handed to both shards. What it
+   * reads is what one table reads, and each shard's copy of the run's
+   * groups besides.
+   */
+  sharded("through two shards", () => {
+    const READS: Array<ShardedRead> = [
+      {
+        name: "a new address",
+        yaml: NEW_ADDRESS,
+        projectId: SIGN_INS,
+        limit: 50,
+      },
+      { name: "a new route", yaml: NEW_ROUTE, projectId: DEVICES, limit: 50 },
+      {
+        name: "the busy project",
+        yaml: NEW_ADDRESS,
+        projectId: BUSY,
+        limit: 500,
+      },
+    ];
+    let shards: SecurityEventShards | null = null;
+    const shardedConnections: Array<Connection> = [];
+    // What each read finds on one table.
+    const onOneTable: Map<string, Array<Found>> = new Map<
+      string,
+      Array<Found>
+    >();
+
+    beforeAll(async (): Promise<void> => {
+      useConnection(connections[0]!);
+
+      for (const read of READS) {
+        onOneTable.set(read.name, found((await readNewValues(read)).rows));
+      }
+
+      shards = await shardSecurityEvents({
+        client,
+        clickhouse,
+        cluster: TWO_SHARD_CLUSTER,
+        fromTable: `${database}.${TABLE_NAME}`,
+        shardOf: "cityHash64(eventUid) % 2",
+      });
+
+      for (const connection of connections) {
+        const options: ClickHouseClientConfigOptions = {
+          ...connection.options,
+          database: shards.readDatabase,
+        };
+        const shardedDatabase: ClickhouseDatabase = new ClickhouseDatabase(
+          options,
+        );
+
+        shardedConnections.push({
+          name: connection.name,
+          database: shardedDatabase,
+          client: await shardedDatabase.connect(options),
+          options,
+        });
+      }
+    });
+
+    afterAll(async (): Promise<void> => {
+      useConnection(connections[0]!);
+
+      for (const connection of shardedConnections) {
+        await connection.database.disconnect();
+      }
+
+      await dropSecurityEventShards({ client, shards });
+    });
+
+    test("each shard holds some of each project's events", async () => {
+      for (const projectId of [SIGN_INS, DEVICES, BUSY]) {
+        const counts: Array<number> = await countShardEvents({
+          client,
+          shards: shards!,
+          projectId: projectId.toString(),
+        });
+
+        expect(counts).toHaveLength(2);
+        expect(counts[0]!).toBeGreaterThan(0);
+        expect(counts[1]!).toBeGreaterThan(0);
+      }
+    });
+
+    describe.each([
+      ["the current analyzer", 0],
+      ["the older analyzer", 1],
+    ])("through %s", (name: string, position: number) => {
+      beforeEach((): void => {
+        useConnection(shardedConnections[position]!);
+      });
+
+      test.each(
+        READS.map((read: ShardedRead): [string, ShardedRead] => {
+          return [read.name, read];
+        }),
+      )(
+        "%s: what one table finds",
+        async (_readName: string, read: ShardedRead): Promise<void> => {
+          const { rows, rowsRead } = await readNewValues(read);
+
+          expect(rows.length).toBeGreaterThan(0);
+          expect(found(rows)).toEqual(onOneTable.get(read.name));
+
+          if (read.projectId === BUSY) {
+            lines.push(
+              `A First seen read through two shards and ${name}: ${rowsRead} rows.`,
+            );
+
+            /*
+             * The history once and the run's events twice at most, as on
+             * one table - and each shard's copy of the run's groups, a row
+             * for each of the run's pairs: 262,050 rows here, where one
+             * table reads 240,000. Read twice, the history alone would be
+             * 400,000.
+             */
+            expect(rowsRead).toBeGreaterThanOrEqual(
+              busyHistoryRows + busyRunRows,
+            );
+            expect(rowsRead).toBeLessThanOrEqual(
+              busyHistoryRows + 2 * busyRunRows + 4 * GRANULE,
+            );
+          }
+        },
+      );
+    });
+  });
 });
 
 describe("a First seen rule's read against ClickHouse: suite wiring", () => {
-  test("runs whenever the suite is under CI", () => {
+  test("runs whenever the suite is under CI, on one shard and on two", () => {
     if (process.env["GITHUB_ACTIONS"] === "true") {
       expect(endpoint).toBeTruthy();
+      expect(twoShardFixture).toBeTruthy();
     }
   });
 });

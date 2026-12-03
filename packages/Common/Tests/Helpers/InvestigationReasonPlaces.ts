@@ -134,6 +134,14 @@ export function getInvestigationReasonPlace(
       },
       // Nothing to change: it was over before it was recorded.
       created_resolved: { names: ["ask OneUptime AI below"], page: null },
+      /*
+       * Nothing to change: another alert's investigation of the same
+       * signal covers it, and its report is on its timeline (#12350).
+       */
+      covered_by_investigation: {
+        names: ["ask OneUptime AI below"],
+        page: null,
+      },
       // The wait that let it resolve is set on the AI rules.
       resolved_before_investigation: {
         names: ["ask OneUptime AI below", "AI rules", "More settings"],

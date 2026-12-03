@@ -7,6 +7,8 @@ import CloudCostService from "../../../../Server/Services/CloudCostService";
 import CloudCostViewService from "../../../../Server/Services/CloudCostViewService";
 import CloudResourceService from "../../../../Server/Services/CloudResourceService";
 import TeamService from "../../../../Server/Services/TeamService";
+import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
+import JobDeadline from "../../../../Server/Utils/JobDeadline";
 import {
   SQL,
   Statement,
@@ -602,6 +604,158 @@ describe("the hourly job, between reads of the costs", () => {
         ],
       }),
     ]);
+  });
+
+  /*
+   * Cloud:MakeCloudCostGroups hands its run over (#12154): a view at a time,
+   * in order of id from the one after the view its last run started last,
+   * and none once the run's deadline has passed. The run's place is kept in
+   * memory here, in place of Valkey.
+   */
+  describe("the hourly job's run, stopped at its deadline", () => {
+    const JOB_NAME: string = "Cloud:MakeCloudCostGroups";
+    let cursors: Map<string, string>;
+    let placesKept: Array<string>;
+
+    beforeEach(() => {
+      cursors = new Map<string, string>();
+      placesKept = [];
+
+      jest
+        .spyOn(GlobalCache, "getString")
+        .mockImplementation(
+          async (_namespace: string, key: string): Promise<string | null> => {
+            return cursors.get(key) || null;
+          },
+        );
+      jest
+        .spyOn(GlobalCache, "setString")
+        .mockImplementation(
+          async (
+            _namespace: string,
+            key: string,
+            value: string,
+          ): Promise<void> => {
+            placesKept.push(value);
+            cursors.set(key, value);
+          },
+        );
+      jest.spyOn(logger, "warn").mockImplementation((() => {}) as never);
+
+      // Both projects' costs read since the views' groups were made: every view is due.
+      fixture.accounts.push(
+        { projectId: P1, readAt: "2026-12-03T09:30:00.000Z" },
+        { projectId: P2, readAt: "2026-12-03T09:30:00.000Z" },
+      );
+      // Read from Postgres in another order than their ids'.
+      fixture.views = [...fixture.views].reverse();
+    });
+
+    function madeFor(): Array<string> {
+      return madeAt.map((entry: { viewId: string }): string => {
+        return entry.viewId;
+      });
+    }
+
+    // The run's deadline passes as the view's groups are made.
+    function endDeadlineAt(viewId: string, deadline: JobDeadline): void {
+      jest
+        .spyOn(CloudCostViewService, "updateOneById")
+        .mockImplementation((async (data: {
+          id: ObjectID;
+          data: { groupsMadeAt: Date };
+        }) => {
+          madeAt.push({
+            viewId: data.id.toString(),
+            at: data.data.groupsMadeAt,
+          });
+
+          if (data.id.toString() === viewId) {
+            deadline.end();
+          }
+        }) as never);
+    }
+
+    test("without a job's run: the views in the order read, and no place read or kept", async () => {
+      await CloudCostViewSync.makeGroupsForAllViews(RUN_AT);
+
+      expect(madeFor()).toEqual([
+        OWNER_VIEW,
+        OTHER_PROJECT_VIEW,
+        TEAM_VIEW_TOO,
+        TEAM_VIEW,
+      ]);
+      expect(GlobalCache.getString).not.toHaveBeenCalled();
+      expect(placesKept).toEqual([]);
+    });
+
+    test("the job's run: every view once, in order of id", async () => {
+      await CloudCostViewSync.makeGroupsForAllViews(RUN_AT, {
+        jobName: JOB_NAME,
+        deadline: new JobDeadline(),
+      });
+
+      expect(madeFor()).toEqual([
+        TEAM_VIEW,
+        TEAM_VIEW_TOO,
+        OTHER_PROJECT_VIEW,
+        OWNER_VIEW,
+      ]);
+      expect(cursors.get(JOB_NAME)).toBe(OWNER_VIEW);
+    });
+
+    test("starts no view once its deadline has passed; the view in flight is finished", async () => {
+      const deadline: JobDeadline = new JobDeadline();
+      endDeadlineAt(TEAM_VIEW_TOO, deadline);
+
+      await CloudCostViewSync.makeGroupsForAllViews(RUN_AT, {
+        jobName: JOB_NAME,
+        deadline: deadline,
+      });
+
+      expect(madeFor()).toEqual([TEAM_VIEW, TEAM_VIEW_TOO]);
+      expect(createdFor(TEAM_VIEW_TOO)).toEqual(["search"]);
+      expect(createdFor(OTHER_PROJECT_VIEW)).toEqual([]);
+      expect(cursors.get(JOB_NAME)).toBe(TEAM_VIEW_TOO);
+      expect(logger.warn).toHaveBeenCalledWith(
+        `${JOB_NAME}: started 2 of 4 before its deadline passed; its next run carries on with the rest.`,
+      );
+    });
+
+    test("the next run starts with the views the stopped one did not reach", async () => {
+      const deadline: JobDeadline = new JobDeadline();
+      endDeadlineAt(TEAM_VIEW_TOO, deadline);
+
+      await CloudCostViewSync.makeGroupsForAllViews(RUN_AT, {
+        jobName: JOB_NAME,
+        deadline: deadline,
+      });
+      keepMadeAt();
+      madeAt = [];
+
+      await CloudCostViewSync.makeGroupsForAllViews(minutes(RUN_AT, 60), {
+        jobName: JOB_NAME,
+        deadline: new JobDeadline(),
+      });
+
+      // Project 2's view, then the owner view; project 1's, made an hour ago, have nothing to do.
+      expect(madeFor()).toEqual([OTHER_PROJECT_VIEW, OWNER_VIEW]);
+      expect(createdFor(OTHER_PROJECT_VIEW)).toEqual(["data"]);
+      expect(cursors.get(JOB_NAME)).toBe(OWNER_VIEW);
+    });
+
+    test("a view with nothing to do is passed over without keeping the run's place", async () => {
+      fixture.accounts = [];
+
+      await CloudCostViewSync.makeGroupsForAllViews(RUN_AT, {
+        jobName: JOB_NAME,
+        deadline: new JobDeadline(),
+      });
+
+      // Only the view per owner team had work: one place kept, not four.
+      expect(madeFor()).toEqual([OWNER_VIEW]);
+      expect(placesKept).toEqual([OWNER_VIEW]);
+    });
   });
 });
 

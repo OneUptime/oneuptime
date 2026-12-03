@@ -18,6 +18,11 @@
  *     runbook deleted (the database takes them out of every rule, of every
  *     project, and a rule a delete leaves limited to nothing is switched
  *     off, #9066); a runbook renamed;
+ *   - a delete of a record the rules name reads again the rules of its own
+ *     project and of the projects whose rules name it, read in one
+ *     statement before the DELETE - and no other project's (#12188): a
+ *     third project, whose rules name none of the records, keeps its reads
+ *     through every delete but a person's;
  *   - and while nothing changes, a create reads no rule at all: the
  *     statements the reads cost a create, cold and warm, are counted.
  *
@@ -111,6 +116,13 @@ const DASHES: RegExp = /-/g;
 const TRANSACTION_CONTROL: RegExp =
   /^\s*(START TRANSACTION|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE SAVEPOINT)/i;
 
+// The read of whose rules name the records a delete removes (#12188).
+const NAMING_READ: RegExp =
+  /^SELECT (r\.)?"projectId"::text AS "projectId" FROM /;
+
+// The DELETE of the records themselves.
+const DELETE_STATEMENT: RegExp = /^\s*DELETE FROM /i;
+
 /*
  * Read by the engines' create paths before or after their rules, so their
  * rows can be looked for (and found missing) without failing the read.
@@ -155,6 +167,11 @@ describePostgres("rules kept between creates (Postgres)", () => {
 
   const projectId: ObjectID = ObjectID.generate();
   const otherProjectId: ObjectID = ObjectID.generate();
+  // Rules of every kind, naming nothing: no delete below changes them (#12188).
+  const quietProjectId: ObjectID = ObjectID.generate();
+
+  // A monitor of the project that no rule names.
+  const unnamedMonitorId: string = ObjectID.generate().toString();
 
   // The records the rules name, by table: two of each in the project.
   const named: Map<string, Array<string>> = new Map<string, Array<string>>();
@@ -371,6 +388,7 @@ describePostgres("rules kept between creates (Postgres)", () => {
     for (const [id, name] of [
       [projectId, "Rules"],
       [otherProjectId, "Other rules"],
+      [quietProjectId, "Quiet rules"],
     ] as Array<[ObjectID, string]>) {
       await database.query(
         `INSERT INTO "Project" ("_id", "name", "slug", "isBlocked", "enableAi", "enableAutomaticIncidentRemediation", "enableAutomaticAlertRemediation")
@@ -438,6 +456,11 @@ describePostgres("rules kept between creates (Postgres)", () => {
         [labelId, projectId.toString(), `Shared ${index + 1}`],
       );
     }
+
+    await database.query(
+      `INSERT INTO "Monitor" ("_id", "projectId", "name") VALUES ($1, $2, $3)`,
+      [unnamedMonitorId, projectId.toString(), "Named by no rule"],
+    );
   }
 
   // A row of `table` with this id, as a relation names it.
@@ -449,10 +472,18 @@ describePostgres("rules kept between creates (Postgres)", () => {
     return row;
   }
 
-  // A rule of `modelType` naming two records in each of its lists.
+  /*
+   * A rule of `modelType` naming two records in each of its lists - or, with
+   * `namesNothing`, none: empty lists, no record in its own columns.
+   */
   function newRule(
     modelType: { new (): BaseModel },
-    data: { projectId: ObjectID; name: string; trigger?: string },
+    data: {
+      projectId: ObjectID;
+      name: string;
+      trigger?: string;
+      namesNothing?: boolean;
+    },
   ): BaseModel {
     const rule: BaseModel = new modelType();
     const metadata: ReturnType<DataSource["getMetadata"]> =
@@ -483,6 +514,14 @@ describePostgres("rules kept between creates (Postgres)", () => {
         table === "Project" ||
         relation.propertyName.endsWith("ByUser")
       ) {
+        continue;
+      }
+
+      if (data.namesNothing) {
+        if (relation.isManyToMany) {
+          record[relation.propertyName] = [];
+        }
+
         continue;
       }
 
@@ -815,6 +854,33 @@ describePostgres("rules kept between creates (Postgres)", () => {
         }
       }
 
+      // The quiet project's: a rule of every kind too, naming nothing.
+      for (const modelType of RULE_SET_MODELS) {
+        const triggers: Array<string> = database
+          .getMetadata(modelType)
+          .findColumnWithPropertyName("triggerEntityType")
+          ? ["Incident", "Alert"]
+          : [undefined as unknown as string];
+
+        for (const trigger of triggers) {
+          await reads
+            .find((read: AnyRead) => {
+              return (
+                read.service.getModel().tableName === new modelType().tableName
+              );
+            })!
+            .service.create({
+              data: newRule(modelType, {
+                projectId: quietProjectId,
+                name: `Quiet ${modelType.name} ${trigger || ""}`.trim(),
+                trigger,
+                namesNothing: true,
+              }),
+              props: { isRoot: true, ignoreHooks: true },
+            });
+        }
+      }
+
       // The other project's rule names labels of this project.
       await reads
         .find((read: AnyRead) => {
@@ -839,10 +905,15 @@ describePostgres("rules kept between creates (Postgres)", () => {
 
       await expectEveryReadAsTheDatabase();
       await expectEveryReadAsTheDatabase(otherProjectId);
+      await expectEveryReadAsTheDatabase(quietProjectId);
 
       for (const read of reads) {
         expect(
           (await rulesOf(read.service.getModel().tableName!)).length,
+        ).toBeGreaterThan(0);
+        expect(
+          (await rulesOf(read.service.getModel().tableName!, quietProjectId))
+            .length,
         ).toBeGreaterThan(0);
       }
 
@@ -1043,12 +1114,14 @@ describePostgres("rules kept between creates (Postgres)", () => {
   );
 
   test(
-    "a record the rules name deleted: the database takes it out of every rule, of every project, and the reads say so",
+    "a record the rules name deleted: the database takes it out of every rule, of every project, and the reads say so - read again in its project and the projects whose rules name it alone",
     async () => {
       const deletes: Array<{
         table: string;
         service: DatabaseService<BaseModel>;
         id: string;
+        // A retention purge's delete, rather than a person's.
+        isHardDelete?: boolean;
       }> = [
         {
           table: "Label",
@@ -1081,13 +1154,38 @@ describePostgres("rules kept between creates (Postgres)", () => {
           table: "Runbook",
           service: RunbookService as unknown as DatabaseService<BaseModel>,
           id: named.get("Runbook")![0]!,
+          isHardDelete: true,
         },
       ];
+
+      // Whether the other project's rule named the record deleted, by table.
+      const namedByOtherProject: Record<string, boolean> = {};
 
       for (const deleted of deletes) {
         // Every read kept before the delete.
         await countReads();
         await countReads(otherProjectId);
+        await countReads(quietProjectId);
+
+        /*
+         * The other project's rule, saved before rules were held to their
+         * project, names this project's records in its lists.
+         */
+        const otherProjectNamesIt: boolean = JSON.stringify(
+          await Promise.all(
+            reads.map(async (read: AnyRead) => {
+              return normalize(
+                await RuleSetCache.findEnabledRules({
+                  ...read,
+                  projectId: otherProjectId,
+                }),
+                read.select,
+              );
+            }),
+          ),
+        ).includes(deleted.id);
+
+        namedByOtherProject[deleted.table] = otherProjectNamesIt;
 
         const before: string = JSON.stringify(
           await Promise.all(
@@ -1102,11 +1200,74 @@ describePostgres("rules kept between creates (Postgres)", () => {
 
         expect(before).toContain(deleted.id);
 
-        await deleted.service.deleteBy({
-          query: { _id: deleted.id } as never,
-          limit: 1,
-          skip: 0,
-          props: { isRoot: true, ignoreHooks: true },
+        statementLog.statements = [];
+        statementLog.isCounting = true;
+
+        if (deleted.isHardDelete) {
+          await deleted.service.hardDeleteBy({
+            query: { _id: deleted.id } as never,
+            limit: 1,
+            skip: 0,
+            props: { isRoot: true, ignoreHooks: true },
+          });
+        } else {
+          await deleted.service.deleteBy({
+            query: { _id: deleted.id } as never,
+            limit: 1,
+            skip: 0,
+            props: { isRoot: true, ignoreHooks: true },
+          });
+        }
+
+        statementLog.isCounting = false;
+
+        /*
+         * Whose rules name it: one statement, before the DELETE - none for
+         * a person, whose delete reads every project's rules again.
+         */
+        const isEveryProject: boolean = deleted.table === "User";
+        const statements: Array<string> = [...statementLog.statements];
+        const namingReads: Array<number> = statements
+          .map((statement: string, index: number) => {
+            return NAMING_READ.test(statement) ? index : -1;
+          })
+          .filter((index: number) => {
+            return index >= 0;
+          });
+
+        expect({
+          table: deleted.table,
+          namingReads: namingReads.length,
+        }).toEqual({
+          table: deleted.table,
+          namingReads: isEveryProject ? 0 : 1,
+        });
+
+        if (!isEveryProject) {
+          expect(namingReads[0]!).toBeLessThan(
+            statements.findIndex((statement: string) => {
+              return DELETE_STATEMENT.test(statement);
+            }),
+          );
+        }
+
+        /*
+         * Read again: the rules of its project; of the other project when
+         * its rule named it; of the quiet project only for a person.
+         */
+        const readAgain: Record<string, boolean> = {
+          project: (await countReads()).statements > 0,
+          otherProject: (await countReads(otherProjectId)).statements > 0,
+          quietProject: (await countReads(quietProjectId)).statements > 0,
+        };
+
+        expect({ table: deleted.table, readAgain }).toEqual({
+          table: deleted.table,
+          readAgain: {
+            project: true,
+            otherProject: isEveryProject || otherProjectNamesIt,
+            quietProject: isEveryProject,
+          },
         });
 
         const after: string = JSON.stringify(
@@ -1123,7 +1284,19 @@ describePostgres("rules kept between creates (Postgres)", () => {
         // Gone from the rules kept, as from the database's.
         expect(after).not.toContain(deleted.id);
         await expectEveryReadAsTheDatabase();
+        await expectEveryReadAsTheDatabase(otherProjectId);
+        await expectEveryReadAsTheDatabase(quietProjectId);
       }
+
+      // Both kinds of delete were seen: named by the other project, and not.
+      expect(namedByOtherProject).toEqual({
+        Label: true,
+        Monitor: true,
+        Team: false,
+        User: false,
+        IncidentSeverity: true,
+        Runbook: false,
+      });
 
       // The other project's rule, as its project's reads hand it out.
       const otherProjectLabelRules: () => Promise<string> =
@@ -1154,13 +1327,16 @@ describePostgres("rules kept between creates (Postgres)", () => {
       /*
        * The other project's rule named two labels of this one. The first
        * deleted leaves it limited to the second, and on: nothing writes the
-       * rule, so only the delete's new generation of every project shows
-       * the other project's reads the label gone.
+       * rule, so only the delete's new generation of the projects whose
+       * rules name the label - read before the DELETE - shows the other
+       * project's reads the label gone. The quiet project's are kept.
        */
       expect(await otherProjectLabelRules()).toContain(crossProjectLabelIds[0]);
+      await countReads(quietProjectId);
 
       await deleteLabel(crossProjectLabelIds[0]!);
 
+      expect((await countReads(quietProjectId)).statements).toBe(0);
       expect(await rulesOf("IncidentLabelRule", otherProjectId)).toHaveLength(
         1,
       );
@@ -1181,6 +1357,91 @@ describePostgres("rules kept between creates (Postgres)", () => {
         0,
       );
       await expectEveryReadAsTheDatabase(otherProjectId);
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a monitor no rule names deleted: its project's rules are read again, and no other project's (#12188)",
+    async () => {
+      await countReads();
+      await countReads(otherProjectId);
+      await countReads(quietProjectId);
+
+      statementLog.statements = [];
+      statementLog.isCounting = true;
+
+      await MonitorService.deleteBy({
+        query: { _id: unnamedMonitorId } as never,
+        limit: 1,
+        skip: 0,
+        props: { isRoot: true, ignoreHooks: true },
+      });
+
+      statementLog.isCounting = false;
+
+      expect(
+        await database.query(`SELECT 1 FROM "Monitor" WHERE "_id" = $1`, [
+          unnamedMonitorId,
+        ]),
+      ).toHaveLength(0);
+
+      // One statement, of the 13 lists a monitor can be in.
+      const namingReads: Array<string> = statementLog.statements.filter(
+        (statement: string) => {
+          return NAMING_READ.test(statement);
+        },
+      );
+
+      expect(namingReads).toHaveLength(1);
+      expect(namingReads[0]!.split(" UNION ")).toHaveLength(13);
+
+      /*
+       * Its own project's rules, the only ones that could have come to
+       * name it meanwhile; no other project's.
+       */
+      expect((await countReads()).statements).toBeGreaterThan(0);
+      expect((await countReads(otherProjectId)).statements).toBe(0);
+      expect((await countReads(quietProjectId)).statements).toBe(0);
+
+      await expectEveryReadAsTheDatabase();
+      await expectEveryReadAsTheDatabase(otherProjectId);
+      await expectEveryReadAsTheDatabase(quietProjectId);
+
+      if (PRINT) {
+        // What the read costs a delete, by table: median of 50, warm.
+        const tables: ReturnType<typeof RuleSetCache.getTables> =
+          RuleSetCache.getTables();
+        const lines: Array<string> = [];
+
+        for (const table of ["Monitor", "Label", "Team", "IncidentSeverity"]) {
+          const sql: string = RuleSetCache.buildNamingProjectsQuery(
+            tables!.namingColumns.get(table)!,
+          );
+          const ids: Array<string> = [ObjectID.generate().toString()];
+          const times: Array<number> = [];
+
+          for (let round: number = 0; round < 55; round++) {
+            const startedAt: number = performance.now();
+            await database.query(sql, [ids]);
+
+            if (round >= 5) {
+              times.push(performance.now() - startedAt);
+            }
+          }
+
+          times.sort((a: number, b: number) => {
+            return a - b;
+          });
+
+          lines.push(
+            `${table}: ${tables!.namingColumns.get(table)!.length} lists and columns, ${times[Math.floor(times.length / 2)]!.toFixed(2)} ms`,
+          );
+        }
+
+        // eslint-disable-next-line no-console
+        console.log(`Whose rules a delete changes:\n${lines.join("\n")}`);
+      }
     },
     TEST_TIMEOUT_MS,
   );
@@ -1222,6 +1483,7 @@ describePostgres("rules kept between creates (Postgres)", () => {
     "a rule deleted: read again, as the database has it, and the other project's kept",
     async () => {
       await countReads(otherProjectId);
+      await countReads(quietProjectId);
 
       for (const read of reads) {
         for (const rule of await rulesOf(read.service.getModel().tableName!)) {
@@ -1248,6 +1510,9 @@ describePostgres("rules kept between creates (Postgres)", () => {
 
       expect(otherProject.statements).toBe(0);
       await expectEveryReadAsTheDatabase(otherProjectId);
+
+      expect((await countReads(quietProjectId)).statements).toBe(0);
+      await expectEveryReadAsTheDatabase(quietProjectId);
     },
     TEST_TIMEOUT_MS,
   );

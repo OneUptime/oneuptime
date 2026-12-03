@@ -2888,6 +2888,11 @@ externalPostgres:
     # This is the key in the secret where the password is stored.
     passwordKey:
   database:
+  # Optional: your Postgres' max_connections. Only read by the chart's
+  # capacity check, which then warns after install or upgrade when the pods
+  # could open more connections than this at full scale-out. Empty: not
+  # checked (the chart cannot see an external database's limit).
+  maxConnections:
   # Optional read-replica endpoint (DATABASE_READ_REPLICA_HOST /
   # DATABASE_READ_REPLICA_PORT) for offloading read-only queries.
   readReplica:
@@ -2974,6 +2979,11 @@ externalClickhouse:
     # This is the key in the secret where the password is stored.
     passwordKey:
   database:
+  # Optional: your ClickHouse's max_concurrent_queries (ClickHouse's own
+  # default is 100). Only read by the chart's capacity check, which then warns
+  # after install or upgrade when ClickHouse inserts at full scale-out would
+  # take more than 60% of it. Empty: not checked.
+  maxConcurrentQueries:
   # Optional dedicated ClickHouse read-replica endpoint (CLICKHOUSE_READ_HOST /
   # CLICKHOUSE_READ_PORT / optional credentials) for routing dashboard queries
   # separately from high-volume ingest writes.
@@ -4182,6 +4192,11 @@ queueDashboard:
 #
 #   enabled: true                  bundled operator + this chart's ScaledObjects.
 #                                  The default relationship — leave install unset.
+#                                  One install is enough even on a cluster with no
+#                                  KEDA yet: that install applies the ScaledObjects
+#                                  from a post-install hook once KEDA serves them,
+#                                  and the next upgrade takes them into the release
+#                                  (HelmChart/Docs/Keda.md).
 #
 #   enabled: true, install: false  your platform team already runs KEDA. The chart
 #                                  renders only the ScaledObjects and leaves the
@@ -4190,17 +4205,10 @@ queueDashboard:
 #                                  release already owns ("ClusterRole
 #                                  keda-operator ... cannot be imported").
 #
-#   enabled: false, install: true  the one-time bootstrap pass on a cluster with
-#                                  no KEDA. The bundled subchart ships its CRDs as
-#                                  templates rather than in a crds/ directory, and
-#                                  only a crds/ directory is applied ahead of the
-#                                  rest of the release — so the first install
-#                                  aborts on "no matches for kind ScaledObject"
-#                                  before anything lands at all. This pass installs
-#                                  the operator and its CRDs and renders no custom
-#                                  resources; the next one renders the
-#                                  ScaledObjects. Walkthrough:
-#                                  HelmChart/Docs/Keda.md.
+#   enabled: false, install: true  the operator and its CRDs alone, with no
+#                                  custom resources: the bootstrap pass the first
+#                                  install used to need. No longer needed, still
+#                                  accepted. HelmChart/Docs/Keda.md.
 #
 # Setting a per-service `keda.enabled` while keda.enabled stays false is a hard
 # error unless install is explicitly true (the bootstrap pass above) — it would

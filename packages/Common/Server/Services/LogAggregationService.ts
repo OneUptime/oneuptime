@@ -1,5 +1,6 @@
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import { getAnalyticsDimensionAlias } from "../Utils/Telemetry/AnalyticsDimensionAlias";
 import Timezone from "../../Types/Timezone";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
 import HashedAddressSearch, {
@@ -834,8 +835,8 @@ export class LogAggregationService {
     return rows.map((row: JSONObject): AnalyticsTimeseriesRow => {
       const groupValues: Record<string, string> = {};
 
-      for (const key of groupByKeys) {
-        const alias: string = LogAggregationService.groupByAlias(key);
+      for (const [index, key] of groupByKeys.entries()) {
+        const alias: string = LogAggregationService.groupByAlias(key, index);
         groupValues[key] = String(row[alias] || "");
       }
 
@@ -903,8 +904,8 @@ export class LogAggregationService {
     return rows.map((row: JSONObject): AnalyticsTableRow => {
       const groupValues: Record<string, string> = {};
 
-      for (const key of groupByKeys) {
-        const alias: string = LogAggregationService.groupByAlias(key);
+      for (const [index, key] of groupByKeys.entries()) {
+        const alias: string = LogAggregationService.groupByAlias(key, index);
         groupValues[key] = String(row[alias] || "");
       }
 
@@ -915,26 +916,29 @@ export class LogAggregationService {
     });
   }
 
-  private static groupByAlias(key: string): string {
-    if (LogAggregationService.isTopLevelColumn(key)) {
-      return key;
-    }
-
-    // For attribute keys, use a sanitized alias
-    return `attr_${key.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+  /*
+   * The alias a dimension is selected and grouped under, a column's as an
+   * attribute's: never the name of a log's column, which a filter beside it
+   * (traceIds reads traceId) would read in its place, and never one alias
+   * for two keys that read alike (http.route, http_route) -
+   * getAnalyticsDimensionAlias (#12543).
+   */
+  private static groupByAlias(key: string, index: number): string {
+    return getAnalyticsDimensionAlias(key, index);
   }
 
   private static appendGroupBySelect(
     statement: Statement,
     groupByKeys: Array<string>,
   ): void {
-    for (const key of groupByKeys) {
+    for (const [index, key] of groupByKeys.entries()) {
       LogAggregationService.validateFacetKey(key);
 
+      const alias: string = LogAggregationService.groupByAlias(key, index);
+
       if (LogAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, toString(${key}) AS ${key}`);
+        statement.append(`, toString(${key}) AS ${alias}`);
       } else {
-        const alias: string = LogAggregationService.groupByAlias(key);
         statement.append(
           SQL`, attributes[${{
             type: TableColumnType.Text,
@@ -949,13 +953,8 @@ export class LogAggregationService {
     statement: Statement,
     groupByKeys: Array<string>,
   ): void {
-    for (const key of groupByKeys) {
-      if (LogAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, ${key}`);
-      } else {
-        const alias: string = LogAggregationService.groupByAlias(key);
-        statement.append(`, ${alias}`);
-      }
+    for (const [index, key] of groupByKeys.entries()) {
+      statement.append(`, ${LogAggregationService.groupByAlias(key, index)}`);
     }
   }
 
@@ -1286,13 +1285,11 @@ export class LogAggregationService {
     LogAggregationService.appendAggregationFilter(statement, request);
 
     // Build GROUP BY from aliases
-    const aliases: Array<string> = groupByKeys.map((key: string) => {
-      if (LogAggregationService.isTopLevelColumn(key)) {
-        return key;
-      }
-
-      return LogAggregationService.groupByAlias(key);
-    });
+    const aliases: Array<string> = groupByKeys.map(
+      (key: string, index: number): string => {
+        return LogAggregationService.groupByAlias(key, index);
+      },
+    );
 
     statement.append(` GROUP BY ${aliases.join(", ")}`);
 
@@ -2050,7 +2047,7 @@ export class LogAggregationService {
     return rows
       .map((row: JSONObject): ErrorPatternTrace => {
         return {
-          traceId: String(row["traceId"] || ""),
+          traceId: String(row["patternTraceId"] || ""),
           count: Number(row["cnt"] || 0),
           lastSeenAt: String(row["lastSeen"] || ""),
           resourceId: String(row["resourceId"] || ""),
@@ -2076,11 +2073,11 @@ export class LogAggregationService {
       return {
         logId: String(row["_id"] || ""),
         time: String(row["time"] || ""),
-        body: String(row["body"] || ""),
-        severityText: String(row["severityText"] || ""),
+        body: String(row["sampleBody"] || ""),
+        severityText: String(row["sampleSeverity"] || ""),
         resourceId: String(row["resourceId"] || ""),
-        traceId: String(row["traceId"] || ""),
-        spanId: String(row["spanId"] || ""),
+        traceId: String(row["sampleTraceId"] || ""),
+        spanId: String(row["sampleSpanId"] || ""),
       };
     });
   }
@@ -2899,8 +2896,14 @@ export class LogAggregationService {
 
     const statement: Statement = new Statement();
 
+    /*
+     * The trace id is selected as patternTraceId, never as traceId: a
+     * trace filter of the scope (traceId IN ...) would read the alias in
+     * place of the column, so the trace id's bloom filter would skip
+     * nothing (#12543).
+     */
     statement.append(
-      `SELECT ifNull(traceId, '') AS traceId, count() AS cnt, max(time) AS lastSeen, any(toString(primaryEntityId)) AS resourceId FROM ${LogAggregationService.TABLE_NAME}`,
+      `SELECT ifNull(traceId, '') AS patternTraceId, count() AS cnt, max(time) AS lastSeen, any(toString(primaryEntityId)) AS resourceId FROM ${LogAggregationService.TABLE_NAME}`,
     );
 
     LogAggregationService.appendErrorPatternScope(statement, request);
@@ -2912,7 +2915,7 @@ export class LogAggregationService {
     statement.append(" AND ifNull(traceId, '') != ''");
 
     statement.append(
-      SQL` GROUP BY traceId ORDER BY cnt DESC LIMIT ${{
+      SQL` GROUP BY patternTraceId ORDER BY cnt DESC LIMIT ${{
         type: TableColumnType.Number,
         value: limit,
       }}`,
@@ -2932,8 +2935,15 @@ export class LogAggregationService {
 
     const statement: Statement = new Statement();
 
+    /*
+     * Each column is selected under a name of its own (sampleBody, ...),
+     * never its own: the scope's filters (traceId IN ..., the severities,
+     * the pattern, which reads body) would read the alias in place of the
+     * column, so the trace and span ids' bloom filters would skip nothing
+     * (#12543).
+     */
     statement.append(
-      `SELECT _id, time, ifNull(body, '') AS body, toString(severityText) AS severityText, toString(primaryEntityId) AS resourceId, ifNull(traceId, '') AS traceId, ifNull(spanId, '') AS spanId FROM ${LogAggregationService.TABLE_NAME}`,
+      `SELECT _id, time, ifNull(body, '') AS sampleBody, toString(severityText) AS sampleSeverity, toString(primaryEntityId) AS resourceId, ifNull(traceId, '') AS sampleTraceId, ifNull(spanId, '') AS sampleSpanId FROM ${LogAggregationService.TABLE_NAME}`,
     );
 
     LogAggregationService.appendErrorPatternScope(statement, request);
