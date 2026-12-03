@@ -118,19 +118,11 @@ export default class ExceptionMonitorMeasureReader {
     }
 
     const windowSeconds: number =
-      data.config.lastXSecondsOfExceptions &&
-      data.config.lastXSecondsOfExceptions > 0
-        ? data.config.lastXSecondsOfExceptions
-        : 60;
-    /*
-     * The check's window, as its count reads it: its start and not its end
-     * (TelemetryCheckWindow), so a group first seen, or back, on the edge
-     * between two windows is new or regressed in one check, the later one.
-     */
-    const window: InBetween<Date> = TelemetryCheckWindow.ofSeconds(
-      windowSeconds,
-      data.evaluateUntil,
-    );
+      ExceptionMonitorMeasureReader.getWindowSeconds(data.config);
+    const window: InBetween<Date> = ExceptionMonitorMeasureReader.getWindow({
+      config: data.config,
+      evaluateUntil: data.evaluateUntil,
+    });
     const windowStart: Date = window.startValue;
     const windowEnd: Date = window.endValue;
 
@@ -283,6 +275,31 @@ export default class ExceptionMonitorMeasureReader {
     }
 
     return measures;
+  }
+
+  // The length of the step's window, in seconds: a minute when it names none.
+  public static getWindowSeconds(config: MonitorStepExceptionMonitor): number {
+    return config.lastXSecondsOfExceptions &&
+      config.lastXSecondsOfExceptions > 0
+      ? config.lastXSecondsOfExceptions
+      : 60;
+  }
+
+  /*
+   * The check's window, as its count reads it: its start and not its end
+   * (TelemetryCheckWindow), so a group first seen, or back, on the edge
+   * between two windows is new or regressed in one check, the later one.
+   * What an incident's or alert's {{exceptions}} lists the new and
+   * regressed exceptions of too (ExceptionMonitorTemplateExceptions).
+   */
+  public static getWindow(data: {
+    config: MonitorStepExceptionMonitor;
+    evaluateUntil?: Date | undefined;
+  }): InBetween<Date> {
+    return TelemetryCheckWindow.ofSeconds(
+      ExceptionMonitorMeasureReader.getWindowSeconds(data.config),
+      data.evaluateUntil,
+    );
   }
 
   /*

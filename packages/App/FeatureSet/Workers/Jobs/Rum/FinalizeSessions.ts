@@ -539,7 +539,8 @@ export interface SessionChunkAggregate {
  * digit writes a SECOND row instead of replacing the first — which is
  * exactly the duplicate-header bug the argMax read path exists to hide.
  * Round-tripping through Date would truncate DateTime64 precision, so
- * the text is preserved byte for byte.
+ * the text is preserved byte for byte. It is the earliest start of any of
+ * the session's versions, the rest being the newest version's (#12524).
  */
 export interface ProvisionalSessionHeader {
   startTimeText: string;
@@ -1050,11 +1051,23 @@ export function buildProvisionalHeaderStatement(data: {
    * an earlier finalization (or a retried provisional write) leaves older
    * versions visible until merge, and reading one of those would resurrect
    * stale metadata.
+   *
+   * The start, though, is the earliest any version has, not the newest
+   * version's (#12524). Without its Redis memo the ingest clamps each
+   * chunk's start on its own, so the versions can disagree, and a row at
+   * another start is another sort key that nothing replaces. Finalized at
+   * a later start than an older version's, a session had that older row
+   * below its newest: once the session list's cursor passed the newest
+   * start, its keyset bound (startTime <= cursor) hid the newest row and
+   * the older one listed the session again, still recording. Finalized
+   * at the earliest, the row there is replaced, and every other version
+   * starts at or after the newest. A window aggregate, like the identity
+   * below, so it reads every version of the session.
    */
   return SQL`
     SELECT
-      toString(startTime) AS startTimeText,
-      toUnixTimestamp64Milli(startTime) AS startTimeUnixMs,
+      toString(min(startTime) OVER ()) AS startTimeText,
+      toUnixTimestamp64Milli(min(startTime) OVER ()) AS startTimeUnixMs,
       toString(clientReportedStartTime) AS clientReportedStartTimeText,
       toString(retentionDate) AS retentionDateText,
       rumApplicationId AS rumApplicationId,
@@ -1834,12 +1847,14 @@ export function buildFinalizedSessionRow(data: {
   const header: ProvisionalSessionHeader | null = data.header;
 
   /*
-   * startTime must be byte-identical to the provisional header's, because
+   * startTime must be byte-identical to a provisional header's, because
    * it is both a sort-key element and the partition key: a different
-   * rendering inserts a second row rather than replacing the first. When
-   * no header exists (chunk 0's header write was lost, or the session was
-   * only ever provisional) the clamped sessionStartTime the ingest path
-   * stamped on every chunk is the same value, so it is a safe fallback.
+   * rendering inserts a second row rather than replacing the first. It is
+   * the earliest start any version of the session has (see
+   * buildProvisionalHeaderStatement, #12524). When no header exists
+   * (chunk 0's header write was lost, or the session was only ever
+   * provisional) the earliest clamped sessionStartTime the ingest path
+   * stamped on the chunks is the same value, so it is a safe fallback.
    */
   const startTimeUnixMs: number =
     header && header.startTimeUnixMs > 0

@@ -66,6 +66,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const vm = require("vm");
 
 const RUNTIME_LOCALES_PLUGIN_NAME = "runtime-locales";
 
@@ -469,6 +470,106 @@ function assertOptionalAbsolutePath(value, name) {
   assertAbsolutePath(value, name);
 }
 
+/*
+ * A LANGUAGE'S WORDS, SET AS IT SETS A LINE, ONCE (#12409).
+ *
+ * A page draws a language's words with a no-break space where a line may
+ * not break: between a number and its unit, and beside French's marks
+ * (Common/Types/NoBreakSpaces.ts). The Dashboard and the Admin Dashboard
+ * set every word of a language as i18next loaded it, the same for every
+ * reader, on the main thread: for each of the Dashboard's language cores,
+ * 35 to 70 ms of a server's core in Node before the first render, and
+ * more on a phone; then again for each area's shards. With
+ * setsNoBreakSpaces the build sets them instead, once, with that same
+ * module compiled for this process (getNoBreakSpacesSetter): every
+ * language but the fallback, against the fallback as it ships, as the
+ * page set them. The language's module says so
+ * (NO_BREAK_SPACES_SET_EXPORT), and the page sets only words whose module
+ * does not: a test's import of the locale file.
+ */
+const NO_BREAK_SPACES_SOURCE = path.join(
+  __dirname,
+  "..",
+  "Types",
+  "NoBreakSpaces.ts",
+);
+
+// The export a language's module says its words are set under.
+const NO_BREAK_SPACES_SET_EXPORT = "noBreakSpacesSet";
+
+// Each module getNoBreakSpacesSetter compiled, by its path.
+const compiledSetters = new Map();
+
+function digestOfFiles(files) {
+  const hash = crypto.createHash("sha1");
+
+  for (const file of files) {
+    hash.update(`${file}\u0000`);
+    hash.update(fs.existsSync(file) ? fs.readFileSync(file) : "");
+    hash.update("\u0000");
+  }
+
+  return hash.digest("base64");
+}
+
+/**
+ * The withNoBreakSpacesInLocale a module exports (NO_BREAK_SPACES_SOURCE),
+ * compiled for this process by esbuild with what it imports, and the files
+ * it was compiled from, with their digest. Compiled once, and again when
+ * one of those files changes, as in watch mode.
+ * @param {Object} [options]
+ * @param {Object} [options.esbuild] - The esbuild to compile with: the plugin's build's own; else this package's
+ * @param {string} [options.source] - The module, by its absolute path
+ * @returns {{withNoBreakSpacesInLocale: Function, files: Array<string>, digest: string}}
+ */
+function getNoBreakSpacesSetter(options) {
+  const source = (options && options.source) || NO_BREAK_SPACES_SOURCE;
+  const compiled = compiledSetters.get(source);
+
+  if (compiled && digestOfFiles(compiled.files) === compiled.digest) {
+    return compiled;
+  }
+
+  // Required here: a build that sets no language's words compiles nothing.
+  const esbuild = (options && options.esbuild) || require("esbuild");
+  const directory = path.dirname(source);
+  const result = esbuild.buildSync({
+    entryPoints: [source],
+    absWorkingDir: directory,
+    bundle: true,
+    write: false,
+    metafile: true,
+    format: "cjs",
+    platform: "node",
+    logLevel: "silent",
+  });
+  const files = Object.keys(result.metafile.inputs)
+    .map((input) => {
+      return path.resolve(directory, input);
+    })
+    .sort();
+  const loaded = { exports: {} };
+
+  vm.runInThisContext(
+    `(function (exports, module, require) {\n${result.outputFiles[0].text}\n})`,
+    { filename: source },
+  )(loaded.exports, loaded, require);
+
+  if (typeof loaded.exports.withNoBreakSpacesInLocale !== "function") {
+    throw new Error(`${source} exports no withNoBreakSpacesInLocale.`);
+  }
+
+  const setter = {
+    withNoBreakSpacesInLocale: loaded.exports.withNoBreakSpacesInLocale,
+    files: files,
+    digest: digestOfFiles(files),
+  };
+
+  compiledSetters.set(source, setter);
+
+  return setter;
+}
+
 /**
  * A shipped locale as the module the bundle carries: one default export, the
  * locale's JSON text handed to JSON.parse (#8650).
@@ -488,12 +589,24 @@ function assertOptionalAbsolutePath(value, name) {
  * charset: "utf8" writes them as they are.)
  *
  * Every importer reads the default export: a static `import en from
- * ".../en.json"`, and a lazy loader's `(await import(...)).default`.
+ * ".../en.json"`, and a lazy loader's `(await import(...)).default`. A
+ * language whose words the build set as it sets a line says so beside it
+ * (NO_BREAK_SPACES_SET_EXPORT, #12409).
  * @param {Object} locale - The locale as it ships
+ * @param {Object} [options]
+ * @param {boolean} [options.noBreakSpacesSet] - Its words are set as its language sets a line
  * @returns {string} The module's source
  */
-function getLocaleModule(locale) {
-  return `export default JSON.parse(${JSON.stringify(JSON.stringify(locale))});\n`;
+function getLocaleModule(locale, options) {
+  const lines = [
+    `export default JSON.parse(${JSON.stringify(JSON.stringify(locale))});`,
+  ];
+
+  if (options && options.noBreakSpacesSet) {
+    lines.push(`export const ${NO_BREAK_SPACES_SET_EXPORT} = true;`);
+  }
+
+  return `${lines.join("\n")}\n`;
 }
 
 /*
@@ -627,10 +740,11 @@ const LOCALE_SHARD_SPECIFIER = new RegExp(
  * @param {Array<Object>} options.shards - Each shard's entries, by the plan's indices
  * @param {Object} options.plan - The plan (above)
  * @param {Function} options.specifierOf - The specifier the module imports the shard at an index by
+ * @param {boolean} [options.noBreakSpacesSet] - Its words, the shards' too, are set as its language sets a line (getLocaleModule)
  * @returns {string} The module's source
  */
 function getAreaLocaleModule(options) {
-  const { core, shards, plan, specifierOf } = options;
+  const { core, shards, plan, specifierOf, noBreakSpacesSet } = options;
   const loaders = [];
   const positions = new Map();
 
@@ -660,7 +774,7 @@ function getAreaLocaleModule(options) {
   }
 
   return [
-    getLocaleModule(core),
+    getLocaleModule(core, { noBreakSpacesSet: noBreakSpacesSet }),
     "const shards = [",
     ...loaders,
     "];",
@@ -737,6 +851,12 @@ function assertOptionalAreas(areas) {
  * (esbuild-locale-areas.js); until then it ships each language whole, as a
  * development build and watch mode do. While the build reads which code
  * spells which sentence (handle.analyze()), each locale is an empty module.
+ *
+ * With setsNoBreakSpaces, every language but the fallback ships with its
+ * words set as the language sets a line, against the fallback as it ships
+ * (getNoBreakSpacesSetter), its parts too, and its module says so
+ * (NO_BREAK_SPACES_SET_EXPORT): the page sets only a language whose module
+ * does not.
  * @param {Object} options
  * @param {string} options.localesDirectory - Absolute path of the directory holding <code>.json
  * @param {string} options.fallbackLanguage - The statically bundled language i18next falls back to, e.g. "en"
@@ -744,6 +864,7 @@ function assertOptionalAreas(areas) {
  * @param {string} [options.progressDirectory] - Absolute path of the directory holding each language's <code>.json progress file, whose "sameAsEnglish" array lists the texts that language holds as they are
  * @param {boolean} [options.shipsWholeLocales] - Ship every locale whole, adding only the marks (getMarkedLocale), rather than without what the fallback reads the same (getRuntimeLocale)
  * @param {Object} [options.areas] - Ship each language in parts by area: { importer, minimumSharedBytes, dataSources }, importer the absolute path of the module whose dynamic imports load the areas, dataSources ({ directories, except }) the code that can hand a page a sentence as data, whose every sentence loads first
+ * @param {boolean} [options.setsNoBreakSpaces] - Ship each language but the fallback with its words set as it sets a line, and say so in its module
  * @returns {{ name: string, setup: Function }}
  */
 function createRuntimeLocalesPlugin(options) {
@@ -754,6 +875,7 @@ function createRuntimeLocalesPlugin(options) {
     progressDirectory,
     shipsWholeLocales,
     areas,
+    setsNoBreakSpaces,
   } = options || {};
 
   assertNonEmptyString(localesDirectory, "localesDirectory");
@@ -763,6 +885,7 @@ function createRuntimeLocalesPlugin(options) {
   assertOptionalAbsolutePath(progressDirectory, "progressDirectory");
   assertOptionalBoolean(shipsWholeLocales, "shipsWholeLocales");
   assertOptionalAreas(areas);
+  assertOptionalBoolean(setsNoBreakSpaces, "setsNoBreakSpaces");
 
   const shipLocale = shipsWholeLocales ? getMarkedLocale : getRuntimeLocale;
 
@@ -772,7 +895,15 @@ function createRuntimeLocalesPlugin(options) {
    * of the texts it was made from and reused while they are unchanged.
    */
   const results = new Map();
-  const parsedFallback = { digest: undefined, tree: undefined };
+  /*
+   * The fallback as its file holds it, and as it ships: what each other
+   * language's words are set against, as the page set them (#12409).
+   */
+  const parsedFallback = {
+    digest: undefined,
+    tree: undefined,
+    shipped: undefined,
+  };
   const parsedSameAsEnglish = { digest: undefined, list: [] };
 
   /*
@@ -841,12 +972,18 @@ function createRuntimeLocalesPlugin(options) {
         const progressText = readsProgress
           ? fs.readFileSync(languageProgressPath, "utf8")
           : "";
+        // What sets every language's words but the fallback's (#12409).
+        const setter =
+          setsNoBreakSpaces && !isFallback
+            ? getNoBreakSpacesSetter({ esbuild: build.esbuild })
+            : undefined;
         const inputs = [
           digestOf(text),
           fallbackDigest,
           readsSameAsEnglish ? sameAsEnglishDigest : "",
           readsProgress ? digestOf(progressText) : "",
           splitsLanguage ? shipping.plan.digest : "",
+          setter ? setter.digest : "",
         ].join(" ");
         const cached = results.get(args.path);
 
@@ -860,7 +997,18 @@ function createRuntimeLocalesPlugin(options) {
 
         if (!isFallback && parsedFallback.digest !== fallbackDigest) {
           parsedFallback.tree = parseLocaleText(fallbackText, fallbackPath);
+          parsedFallback.shipped = undefined;
           parsedFallback.digest = fallbackDigest;
+        }
+
+        if (setter && parsedFallback.shipped === undefined) {
+          parsedFallback.shipped = shipLocale({
+            language: fallbackLanguage,
+            fallbackLanguage: fallbackLanguage,
+            locale: parsedFallback.tree,
+            fallback: undefined,
+            sameAsEnglish: [],
+          });
         }
 
         if (
@@ -882,13 +1030,18 @@ function createRuntimeLocalesPlugin(options) {
         ];
 
         /*
-         * A change to the fallback, or to a list this locale was marked
-         * from, changes what this locale ships.
+         * A change to the fallback, to a list this locale was marked from,
+         * or to the code that sets its words, changes what this locale
+         * ships.
          */
         const watchFiles = [];
 
         if (!isFallback) {
           watchFiles.push(fallbackPath);
+        }
+
+        if (setter) {
+          watchFiles.push(...setter.files);
         }
 
         if (readsSameAsEnglish) {
@@ -899,13 +1052,25 @@ function createRuntimeLocalesPlugin(options) {
           watchFiles.push(languageProgressPath);
         }
 
-        const shipped = shipLocale({
+        const trimmed = shipLocale({
           language: language,
           fallbackLanguage: fallbackLanguage,
           locale: parseLocaleText(text, args.path),
           fallback: isFallback ? undefined : parsedFallback.tree,
           sameAsEnglish: sameAsEnglish,
         });
+        /*
+         * Its words as the page draws them, set once here (#12409), before
+         * a split: each entry is set against its own English, so the core
+         * and each shard read as the language would whole.
+         */
+        const shipped = setter
+          ? setter.withNoBreakSpacesInLocale({
+              locale: trimmed,
+              language: language,
+              english: parsedFallback.shipped,
+            })
+          : trimmed;
         const split = splitsLanguage
           ? splitLocaleByPlan(shipped, shipping.plan)
           : undefined;
@@ -923,8 +1088,9 @@ function createRuntimeLocalesPlugin(options) {
                 specifierOf: (index) => {
                   return `${LOCALE_SHARD_NAMESPACE}:${language}/${index}`;
                 },
+                noBreakSpacesSet: Boolean(setter),
               })
-            : getLocaleModule(shipped),
+            : getLocaleModule(shipped, { noBreakSpacesSet: Boolean(setter) }),
           loader: "js",
           watchFiles: watchFiles,
         };
@@ -1050,6 +1216,9 @@ module.exports = {
   getSameAsEnglishMarks,
   getRuntimeLocale,
   getMarkedLocale,
+  NO_BREAK_SPACES_SOURCE,
+  NO_BREAK_SPACES_SET_EXPORT,
+  getNoBreakSpacesSetter,
   getLocaleModule,
   getSentenceOfKey,
   getLocaleSentences,

@@ -717,7 +717,11 @@ describe("reading whether a delivery is part of a page again", () => {
       .calls[0]![0] as { id: ObjectID; select: JSONObject };
 
     expect(arg.id.toString()).toBe(RUN.toString());
-    expect(arg.select).toEqual({
+    /*
+     * One read of the run for the three readers of a page (#12333): a page
+     * again's number and its policy's timeout among what it selects.
+     */
+    expect(arg.select).toMatchObject({
       pageAgainNumber: true,
       onCallDutyPolicy: { acknowledgementTimeoutInMinutes: true },
     });

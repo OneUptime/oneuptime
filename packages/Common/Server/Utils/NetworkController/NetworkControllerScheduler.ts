@@ -70,7 +70,12 @@ export default class NetworkControllerScheduler {
       job.jobId,
       job.jobName,
       job.data,
-      job.options,
+      /*
+       * This minute's read may be stored still, done or failed: "Read now",
+       * or a device added or refreshed, replaces it, so the controller is
+       * read again.
+       */
+      { ...job.options, replaceExisting: true },
     );
   }
 

@@ -1273,6 +1273,7 @@ import { AddIncidentSlaOpenIndex1809188530000 } from "./1809188530000-AddInciden
 import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-AddTelemetryUsageBillingReportId";
 import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
 import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
+import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
 
 export default [
   InitialMigration,
@@ -2550,4 +2551,5 @@ export default [
   AddTelemetryUsageBillingReportId1809188540000,
   AddTwoFactorAndForeignKeyIndexes1809188550000,
   AddCoveredAlertsToInvestigations1809188560000,
+  AddIncidentPostmortemDocumentEditLog1809188570000,
 ];

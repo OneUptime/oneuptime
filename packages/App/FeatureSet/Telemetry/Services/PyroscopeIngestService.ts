@@ -315,6 +315,9 @@ export default class PyroscopeIngestService {
       // Set the converted body on the request for the queue processor
       req.body = otlpBody;
 
+      // Built here as OTLP JSON: the queue stores it as it is (#12283).
+      (req as TelemetryRequest).bodyIsPlainJson = true;
+
       /*
        * The queue worker resolves the decoder from productType — the
        * route middleware sets it, but keep a guard for callers that
@@ -477,6 +480,9 @@ export default class PyroscopeIngestService {
 
       // Set the merged OTLP body on the request for the queue processor
       req.body = { resourceProfiles: allResourceProfiles };
+
+      // Built here as OTLP JSON: the queue stores it as it is (#12283).
+      (req as TelemetryRequest).bodyIsPlainJson = true;
 
       /*
        * The queue worker resolves the decoder from productType — the

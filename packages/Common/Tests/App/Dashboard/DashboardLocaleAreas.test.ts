@@ -108,19 +108,6 @@ async function openPage(
 
       return words ? { ...words } : undefined;
     },
-    // As the page keeps them: marked here with the language they were prepared for.
-    prepare: (
-      resource: LocaleAreaResource,
-      lng: string,
-    ): LocaleAreaResource => {
-      const prepared: LocaleAreaResource = {};
-
-      for (const [key, value] of Object.entries(resource)) {
-        prepared[key] = `${value} [${lng}]`;
-      }
-
-      return prepared;
-    },
   });
 
   return { i18n, loader, fetched, failNext };
@@ -137,14 +124,14 @@ afterEach(() => {
 });
 
 describe("an area's words, loaded with its code", () => {
-  test("show in the page's language once the area opens, as the page keeps them, beside the core", async () => {
+  test("show in the page's language once the area opens, beside the core", async () => {
     const page: Page = await openPage("de");
 
     expect(page.i18n.t("Logs page")).toBe("Logs page");
 
     await page.loader.loadArea("./Routes/Logs");
 
-    expect(page.i18n.t("Logs page")).toBe("Protokollseite [de]");
+    expect(page.i18n.t("Logs page")).toBe("Protokollseite");
     expect(page.i18n.t("Home")).toBe("Startseite");
     // An area not opened reads in English until it is.
     expect(page.i18n.t("Traces page")).toBe("Traces page");
@@ -190,7 +177,7 @@ describe("an area's words, loaded with its code", () => {
         return "the logs' code";
       }),
     ).resolves.toBe("the logs' code");
-    expect(page.i18n.t("Logs page")).toBe("Protokollseite [de]");
+    expect(page.i18n.t("Logs page")).toBe("Protokollseite");
     expect(areaFetches(page)).toEqual([
       "area:de:./Routes/Logs",
       "area:de:./Routes/Logs",
@@ -244,18 +231,14 @@ describe("a language switch (switchDashboardLanguage)", () => {
       "area:de:./Routes/Logs",
       "area:de:./Routes/Traces",
     ]);
-    expect(drawn).toEqual([
-      "Startseite",
-      "Protokollseite [de]",
-      "Ablaufverfolgung [de]",
-    ]);
+    expect(drawn).toEqual(["Startseite", "Protokollseite", "Ablaufverfolgung"]);
 
     // And back to a language whose shards hold less: the rest reads in English.
     await switchDashboardLanguage(page.i18n, "fr");
 
     expect(drawn.slice(3)).toEqual([
       "Accueil",
-      "Page des journaux [fr]",
+      "Page des journaux",
       "Traces page",
     ]);
   });

@@ -234,6 +234,7 @@ import {
   isLiveRowsHeld,
 } from "./LiveRows";
 import useLiveRows from "./UseLiveRows";
+import useVisibilityAwareInterval from "../../Hooks/useVisibilityAwareInterval";
 import useTwinMarks, { TwinMarks, markTwinsInColumn } from "./TwinMarks";
 import {
   TWIN_RENAME_ACTION,
@@ -612,15 +613,30 @@ export interface DeleteConfirmationAlternative {
   onClick: () => Promise<void>;
 }
 
+// What onFetchSuccess is told of the read that brought its rows.
+export interface ModelTableRead {
+  // The list keeping itself current, not a read the reader made.
+  isBackground: boolean;
+}
+
 export interface BaseTableProps<
   TBaseModel extends BaseModel | AnalyticsBaseModel,
 > {
   modelType: { new (): TBaseModel };
   id: string;
   onFetchInit?: undefined | ((pageNumber: number, itemsOnPage: number) => void);
+  /*
+   * The rows a read brought, and whether it was a read nobody asked for -
+   * the list keeping itself current (useLiveRows, livePollIntervalInMs) -
+   * rather than one the reader made, by paging, searching or Refresh.
+   */
   onFetchSuccess?:
     | undefined
-    | ((data: Array<TBaseModel>, totalCount: number) => void);
+    | ((
+        data: Array<TBaseModel>,
+        totalCount: number,
+        read?: ModelTableRead | undefined,
+      ) => void);
   cardProps?: CardComponentProps | undefined;
   /**
    * Optional content rendered inside the card body, above the table rows.
@@ -802,7 +818,10 @@ export interface BaseTableProps<
    * Visibility-aware periodic background refresh for active war-room queues
    * (e.g. Active Incidents / Active Alerts): pauses while the tab is hidden or
    * the reader is interacting with rows/modals, refreshes silently when visible,
-   * and shows a quiet pulsing "Live" pill beside the card title.
+   * and shows a quiet pulsing "Live" pill beside the card title. A safety net
+   * under the live rows (useLiveRows), which read again as the records
+   * change: each tab's reads drift apart a little (useVisibilityAwareInterval),
+   * and one waits for the last to answer.
    */
   livePollIntervalInMs?: number | undefined;
   fetchRequestOptions?: RequestOptions | undefined;
@@ -4138,7 +4157,9 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
          * The count the list shows: a live read of a capped list counts
          * only to its page's end, and keeps the cap it showed (ListCount).
          */
-        props.onFetchSuccess(listResult.data, listCount.total);
+        props.onFetchSuccess(listResult.data, listCount.total, {
+          isBackground: isBackground,
+        });
       }
     } catch (err) {
       if (isBackground) {
@@ -4623,82 +4644,35 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     },
   });
 
-  const livePollTickRef: React.MutableRefObject<() => void> = React.useRef<
-    () => void
-  >(() => {});
-  livePollTickRef.current = (): void => {
-    const isHeld: boolean = isLiveRowsHeld({
-      isLoading: isLoading,
-      hasSelection: bulkSelectedItems.length > 0,
-      isReordering: isReordering,
-      isDialogOrMenuOpen: isDialogOrMenuOpen(),
-      hasTextSelection: hasTextSelection(),
-    });
+  /*
+   * The safety net's look (livePollIntervalInMs): none while hidden, a
+   * catch-up when the tab is shown again after a whole interval, none while
+   * the reader is at work on the rows, and none while the last is out.
+   */
+  useVisibilityAwareInterval(
+    (): Promise<void> | void => {
+      const isHeld: boolean = isLiveRowsHeld({
+        isLoading: isLoading,
+        hasSelection: bulkSelectedItems.length > 0,
+        isReordering: isReordering,
+        isDialogOrMenuOpen: isDialogOrMenuOpen(),
+        hasTextSelection: hasTextSelection(),
+      });
 
-    if (isHeld) {
-      return;
-    }
-
-    fetchItems({ isBackground: true }).catch(() => {
-      // Background poll failures leave currently rendered rows intact.
-    });
-  };
-
-  useEffect(() => {
-    const intervalInMs: number | undefined = props.livePollIntervalInMs;
-
-    if (!intervalInMs || intervalInMs <= 0 || props.isLive === false) {
-      return undefined;
-    }
-
-    let wasHiddenWhileLive: boolean =
-      typeof document !== "undefined" && document.visibilityState !== "visible";
-
-    const pollIfVisible: () => void = (): void => {
-      if (
-        typeof document !== "undefined" &&
-        document.visibilityState !== "visible"
-      ) {
-        wasHiddenWhileLive = true;
+      if (isHeld) {
         return;
       }
 
-      livePollTickRef.current();
-    };
-
-    const timer: ReturnType<typeof setInterval> = setInterval(
-      pollIfVisible,
-      intervalInMs,
-    );
-
-    const onVisibilityChange: () => void = (): void => {
-      if (typeof document === "undefined") {
-        return;
-      }
-
-      if (document.visibilityState !== "visible") {
-        wasHiddenWhileLive = true;
-        return;
-      }
-
-      if (wasHiddenWhileLive) {
-        wasHiddenWhileLive = false;
-        livePollTickRef.current();
-      }
-    };
-
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
-
-    return () => {
-      clearInterval(timer);
-
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
-    };
-  }, [props.livePollIntervalInMs, props.isLive]);
+      return fetchItems({ isBackground: true }).catch(() => {
+        // Background poll failures leave currently rendered rows intact.
+      });
+    },
+    props.isLive !== false &&
+      props.livePollIntervalInMs &&
+      props.livePollIntervalInMs > 0
+      ? props.livePollIntervalInMs
+      : null,
+  );
 
   type ShouldDisableSortFunction = (
     column: ModelTableColumn<TBaseModel>,

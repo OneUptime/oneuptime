@@ -148,8 +148,14 @@ ClickHouse's own system logs (`system.query_log`, `system.trace_log`, …) have
 no TTL in the stock config, so they grow forever;
 `system.processors_profile_log` reached 536 GiB on the hosted deployment before
 it was disabled. Both the Helm path and
-`Clickhouse/config.d/system-log-ttl.xml` (docker-compose) cap six of them at 6h
-and remove `processors_profile_log`.
+`Clickhouse/config.d/system-log-ttl.xml` (docker-compose) cap the ones OneUptime
+reads (`query_log`, `text_log`, `part_log`, `asynchronous_insert_log`) at 6h and
+remove `processors_profile_log` and the ones nothing reads (`trace_log`,
+`metric_log`, `asynchronous_metric_log`, `error_log`, #12227). The suite also
+keeps the profilers that only fed `trace_log` off on every path, checks that
+the Altinity operator's `config.d` files, read in name order, end with those
+tables removed, and that `compose.quickstart.yml` embeds the repository's
+drop-ins element for element.
 
 **The TTL keys off `event_time`, not `event_date`, and the tests pin that.**
 Both files carried `event_date + INTERVAL 6 HOUR DELETE` for a long time.
@@ -157,7 +163,7 @@ Both files carried `event_date + INTERVAL 6 HOUR DELETE` for a long time.
 the expiry lands at 06:00 on the row's _own_ date, meaning a row written at
 23:00 is born seventeen hours expired. That is not a 6 hour cap — in steady
 state it discards nearly everything written after 06:00. `event_time` is the
-`DateTime` column every one of these six tables has, and
+`DateTime` column every one of these tables has, and
 `event_time + INTERVAL 6 HOUR DELETE` is what actually retains six hours.
 `the shared TTL really is 6 hours from a DateTime column in both files` fails on
 the old expression, so it cannot come back.

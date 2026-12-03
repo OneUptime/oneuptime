@@ -24,8 +24,8 @@ import {
  *
  * A person's rule is claimed on their log before it is sent, so two ticks
  * never send it twice. Between the claim and the send, the send reads the
- * rule, the project's Twilio settings, the incident, and writes the
- * notification's row: a database error in any of those kept the claim
+ * rule, the project's Twilio settings (a text's or a call's), the incident,
+ * and writes the notification's row: a database error in any of those kept the claim
  * with nothing sent, and the next tick found the rule claimed - "call me
  * after 10 minutes" was never sent at all.
  *
@@ -135,12 +135,31 @@ describe("a database error after a rule's claim, before anything was sent", () =
     expect(anybodyPagedTwice()).toBe(false);
   });
 
+  /*
+   * A push reads no project's Twilio settings (#12333): only a text or a
+   * call does, so a failing read of them - the step their sends still take
+   * first - holds a push back no longer.
+   */
+  test("a push reads no Twilio settings, so a failing read of them holds nothing back: sent at once, once", async () => {
+    const call: UserNotificationRule = world.rule(1, 10);
+    const log: UserOnCallLog = world.log(1, { minutesAgo: 10 });
+    world.failAt(PersonPageStep.ReadTwilioSettings);
+
+    await world.workerTickAfter(0);
+
+    expect(world.timesPushed(log, call)).toBe(1);
+    expect(world.claimsOn(log)).toEqual([call.id!.toString()]);
+
+    await world.workerTickAfter(1);
+    await world.workerTickAfter(1);
+
+    // Sent: the log is done, and nothing is sent again.
+    expect(world.timesPushed(log, call)).toBe(1);
+    expect(world.statusOf(log)).toBe(UserNotificationExecutionStatus.Completed);
+  });
+
   test.each([
     ["the read of the rule", PersonPageStep.ReadRule],
-    [
-      "the read of the project's Twilio settings",
-      PersonPageStep.ReadTwilioSettings,
-    ],
     ["the read of the incident", PersonPageStep.ReadIncident],
     ["the write of the notification's row", PersonPageStep.WriteNotification],
     [

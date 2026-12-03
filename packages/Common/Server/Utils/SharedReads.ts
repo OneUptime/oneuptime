@@ -14,15 +14,18 @@ import { AsyncLocalStorage } from "async_hooks";
  * So the level pages inside share(), and such a read is made through
  * once(key, read): the first message that needs it reads it, and every later
  * one in the pass is handed the same answer - one still being read too, so
- * messages composed at the same moment wait for the one read. Outside
- * share() - a worker sending a later rule, a test page - once() reads every
- * time it is called, as before.
+ * messages composed at the same moment wait for the one read. So are the
+ * run a page is part of, the record it is about, the project's Twilio
+ * settings and each person's language (UserNotificationRuleService,
+ * #12333); a direct page's people are paged in one pass too, and a rule's
+ * delivery is a pass of its own when no level's holds it. Outside share(),
+ * once() reads every time it is called, as before.
  *
  * What the pass shares:
  *
- *   - Only what is the same for everyone it reaches, under a key naming what
- *     was read and for whom (the record, its project): never a person's own
- *     settings.
+ *   - Only what every message that asks for it would read alike, under a
+ *     key naming what was read and for whom: the record and its project,
+ *     the run - or the person, for what their own messages read of them.
  *   - One answer, handed to every reader as it is: a reader copies it before
  *     changing it.
  *   - Not a failure. A read that fails is forgotten, so the next message

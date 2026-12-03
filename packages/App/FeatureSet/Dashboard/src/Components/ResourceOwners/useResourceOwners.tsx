@@ -75,6 +75,26 @@ import {
 
 const PICKER_PAGE_SIZE: number = 50;
 
+/*
+ * How long the owners on show are kept through the list's own reads (#12431).
+ *
+ * A list that keeps itself current - its rows read again as its records
+ * change (useLiveRows), and an active queue's every two minutes on top -
+ * read its rows' owners again with every read: two more requests, for owners
+ * that had not changed. Such a read of the same rows now keeps the owners on
+ * show while they are younger than this; a read the reader makes (a page, a
+ * search, a filter, Refresh) reads them, and so do new rows. Owners are a
+ * table of their own, whose changes the list does not hear: one shows with
+ * the first read after this long, or with the reader's next.
+ */
+export const OWNERS_KEPT_FOR_IN_MS: number = 5 * 60 * 1000;
+
+// What onResourcesFetched is told of the read that brought the rows.
+export interface ResourcesFetchedRead {
+  // The list keeping itself current, not a read the reader made.
+  isBackground?: boolean | undefined;
+}
+
 // What the Owner chip offers: people, then teams, as the owners picker does.
 const OWNER_PICKER_KINDS: Array<PeoplePickerKind> = [
   PeoplePickerKind.User,
@@ -177,7 +197,10 @@ export interface UseResourceOwnersResult<TResource extends BaseModel> {
     resource: TResource,
   ) => Array<ResourceOwnerEntry> | undefined;
   isLoadingOwners: boolean;
-  onResourcesFetched: (resources: Array<TResource>) => void;
+  onResourcesFetched: (
+    resources: Array<TResource>,
+    read?: ResourcesFetchedRead,
+  ) => void;
   /**
    * Compact row of chip-dropdowns (one per filter type). Render it via the
    * `topContent` prop of ModelTable so it sits inside the table card.
@@ -311,6 +334,14 @@ const useResourceOwners: <TResource extends BaseModel>(
     [resourceId: string]: Array<ResourceOwnerEntry>;
   }>({});
   const [isLoadingOwners, setIsLoadingOwners] = useState<boolean>(false);
+  // The rows whose owners are on show, and when they were read.
+  const shownOwnersRef: React.MutableRefObject<{
+    key: string;
+    readAt: number;
+  } | null> = React.useRef<{ key: string; readAt: number } | null>(null);
+  // Bumped by each read of owners: only the last one's answer is shown.
+  const ownersReadCountRef: React.MutableRefObject<number> =
+    React.useRef<number>(0);
 
   /*
    * Selections that were on the URL when this page was opened — a Back
@@ -423,8 +454,12 @@ const useResourceOwners: <TResource extends BaseModel>(
     };
   }, []);
 
-  const onResourcesFetched: (resources: Array<TResource>) => void = (
+  const onResourcesFetched: (
     resources: Array<TResource>,
+    read?: ResourcesFetchedRead,
+  ) => void = (
+    resources: Array<TResource>,
+    read?: ResourcesFetchedRead,
   ): void => {
     if (!showOwnerFacet) {
       return;
@@ -490,9 +525,33 @@ const useResourceOwners: <TResource extends BaseModel>(
       });
 
     if (ids.length === 0) {
+      // A read of owners still out answers for rows no longer on show.
+      ownersReadCountRef.current += 1;
+      shownOwnersRef.current = null;
+      setIsLoadingOwners(false);
       setOwnersByResourceId({});
       return;
     }
+
+    // The owners on show are these rows', and recent (OWNERS_KEPT_FOR_IN_MS).
+    const ownersKey: string = `${projectId.toString()}|${[...ids]
+      .sort()
+      .join(",")}`;
+    const shownOwners: { key: string; readAt: number } | null =
+      shownOwnersRef.current;
+
+    if (
+      read?.isBackground &&
+      shownOwners &&
+      shownOwners.key === ownersKey &&
+      Date.now() - shownOwners.readAt < OWNERS_KEPT_FOR_IN_MS
+    ) {
+      return;
+    }
+
+    ownersReadCountRef.current += 1;
+    const ownersRead: number = ownersReadCountRef.current;
+    const readAt: number = Date.now();
 
     setIsLoadingOwners(true);
 
@@ -650,6 +709,11 @@ const useResourceOwners: <TResource extends BaseModel>(
           }),
         ]);
 
+        // A later read went out meanwhile: its owners are the ones shown.
+        if (ownersRead !== ownersReadCountRef.current) {
+          return;
+        }
+
         const map: { [k: string]: Array<ResourceOwnerEntry> } = {};
 
         for (const id of ids) {
@@ -677,6 +741,7 @@ const useResourceOwners: <TResource extends BaseModel>(
         }
 
         setOwnersByResourceId(map);
+        shownOwnersRef.current = { key: ownersKey, readAt: readAt };
       } catch (err) {
         // Surface the error so the empty state is debuggable.
         // eslint-disable-next-line no-console
@@ -685,7 +750,9 @@ const useResourceOwners: <TResource extends BaseModel>(
           err,
         );
       } finally {
-        setIsLoadingOwners(false);
+        if (ownersRead === ownersReadCountRef.current) {
+          setIsLoadingOwners(false);
+        }
       }
     };
 

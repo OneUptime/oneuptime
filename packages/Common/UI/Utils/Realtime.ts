@@ -116,11 +116,13 @@ interface ListenToProjectUsageJSON {
 
 /*
  * One subscription a caller holds: what the server has to be asked for (again
- * after every reconnect) - the join's event and its request - and the handler
- * listening on its room.
+ * after every reconnect) - the join's event and its request - the event that
+ * asks the server to leave the room with the same request once nobody holds
+ * it, and the handler listening on its room.
  */
 interface RealtimeSubscription {
   joinEvent: EventName;
+  leaveEvent: EventName;
   request: ListenToModelEventJSON | ListenToProjectUsageJSON;
   roomId: string;
   handler: (data: JSONObject) => void;
@@ -145,6 +147,19 @@ export default abstract class Realtime {
   public static readonly MAX_AUTHENTICATION_RETRY_DELAY_IN_MS: number =
     15 * 60 * 1000;
 
+  /*
+   * How long a room nothing on the page listens to any more is kept before
+   * the server is asked to leave it (#12410). A page that goes and comes
+   * back within it - a route change between pages of the same lists, a
+   * component mounted twice, a list that subscribes again with new
+   * options - listens again in the room the socket is still in. Without
+   * the leave, the socket stayed in every room it ever joined until the
+   * connection was replaced (the session's renewal, every 15 minutes), and
+   * each of those rooms' events cost the server a decision of who may read
+   * the record, for this socket's person too.
+   */
+  public static readonly ROOM_LEAVE_DELAY_IN_MS: number = 10 * 1000;
+
   private static socket: Socket;
 
   /*
@@ -154,6 +169,14 @@ export default abstract class Realtime {
    * this is what gets re-sent on every (re)connect.
    */
   private static subscriptions: Set<RealtimeSubscription> = new Set();
+
+  /*
+   * The rooms no subscription holds any more, each with its leave waiting
+   * for ROOM_LEAVE_DELAY_IN_MS: a subscription to the room meanwhile keeps
+   * it, and a new connection, which is in no room, has none to leave.
+   */
+  private static pendingLeaves: Map<string, ReturnType<typeof setTimeout>> =
+    new Map();
 
   private static isRecoveringAuthentication: boolean = false;
 
@@ -193,6 +216,7 @@ export default abstract class Realtime {
 
     // Initial connect and every reconnect: the new connection is in no rooms.
     socket.on("connect", (): void => {
+      this.forgetPendingLeaves();
       this.resubscribeAll();
     });
 
@@ -265,6 +289,7 @@ export default abstract class Realtime {
 
     return this.subscribe(
       EventName.ListenToModalEvent,
+      EventName.StopListenToModelEvent,
       listenToModelEventJSON,
       roomId,
       (data: JSONObject): void => {
@@ -300,6 +325,7 @@ export default abstract class Realtime {
 
     return this.subscribe(
       EventName.ListenToProjectUsage,
+      EventName.StopListenToProjectUsage,
       { tenantId: tenantId.toString() },
       RealtimeUtil.getProjectUsageRoomId(tenantId),
       (): void => {
@@ -323,6 +349,7 @@ export default abstract class Realtime {
 
     return this.subscribe(
       EventName.ListenToModalEvent,
+      EventName.StopListenToModelEvent,
       listenToModelEventJSON,
       roomId,
       (model: JSONObject): void => {
@@ -552,18 +579,23 @@ export default abstract class Realtime {
 
   private static subscribe(
     joinEvent: EventName,
+    leaveEvent: EventName,
     request: ListenToModelEventJSON | ListenToProjectUsageJSON,
     roomId: string,
     handler: (data: JSONObject) => void,
   ): () => void {
     const subscription: RealtimeSubscription = {
       joinEvent: joinEvent,
+      leaveEvent: leaveEvent,
       request: request,
       roomId: roomId,
       handler: handler,
     };
 
     this.subscriptions.add(subscription);
+
+    // Let go a moment ago, and not left yet: the room is kept.
+    this.cancelLeave(roomId);
 
     this.socket.on(roomId, handler);
 
@@ -572,6 +604,11 @@ export default abstract class Realtime {
      * 'connect' handler sends every registered subscription, this one
      * included. Emitting now as well would have socket.io buffer this one and
      * send it a second time on connect.
+     *
+     * Asked even when another subscription holds the room: the server does
+     * not answer a join, so this is how one it refused or could not decide
+     * (its permission cache down, say) is asked again, as it always was. A
+     * join of a room the socket is in changes nothing.
      */
     if (this.socket.connected) {
       this.socket.emit(joinEvent, request);
@@ -579,16 +616,82 @@ export default abstract class Realtime {
 
     // Stop listening to the event.
     const stopListening: () => void = (): void => {
-      this.subscriptions.delete(subscription);
+      // Stopped already: nothing more to let go.
+      if (!this.subscriptions.delete(subscription)) {
+        return;
+      }
 
       /*
        * Only this subscription's handler. Removing every listener on the room
        * would also silence any other subscription to the same room.
        */
       this.socket.off(roomId, handler);
+
+      // The room's last listener: the server is asked to leave it, a moment later.
+      if (!this.isRoomHeld(roomId)) {
+        this.leaveLater(subscription);
+      }
     };
 
     return stopListening;
+  }
+
+  // Whether a subscription still listens in the room.
+  private static isRoomHeld(roomId: string): boolean {
+    for (const subscription of this.subscriptions) {
+      if (subscription.roomId === roomId) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /*
+   * Asks the server to leave the room of the subscription stopped last, once
+   * ROOM_LEAVE_DELAY_IN_MS has gone by with nothing listening there, with
+   * the request it was joined with (the server names the room from it, as
+   * the join did). Disconnected by then, there is nothing to leave: the
+   * server let go of every room with the connection, and the next one joins
+   * only the rooms still held.
+   */
+  private static leaveLater(subscription: RealtimeSubscription): void {
+    const roomId: string = subscription.roomId;
+
+    this.cancelLeave(roomId);
+
+    this.pendingLeaves.set(
+      roomId,
+      setTimeout((): void => {
+        this.pendingLeaves.delete(roomId);
+
+        if (!this.socket.connected || this.isRoomHeld(roomId)) {
+          return;
+        }
+
+        this.socket.emit(subscription.leaveEvent, subscription.request);
+      }, this.ROOM_LEAVE_DELAY_IN_MS),
+    );
+  }
+
+  // The room's leave, if one is waiting, is not asked.
+  private static cancelLeave(roomId: string): void {
+    const pendingLeave: ReturnType<typeof setTimeout> | undefined =
+      this.pendingLeaves.get(roomId);
+
+    if (pendingLeave !== undefined) {
+      clearTimeout(pendingLeave);
+      this.pendingLeaves.delete(roomId);
+    }
+  }
+
+  // A new connection is in no room: no leave waiting is asked.
+  private static forgetPendingLeaves(): void {
+    for (const pendingLeave of this.pendingLeaves.values()) {
+      clearTimeout(pendingLeave);
+    }
+
+    this.pendingLeaves.clear();
   }
 
   private static resubscribeAll(): void {

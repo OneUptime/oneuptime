@@ -92,7 +92,7 @@ Die Cache-Schicht führt [Valkey](https://valkey.io) aus, den BSD-lizenzierten F
 
 ## Rechenleistung der Anwendung
 
-Neben den Datenspeichern dimensionieren Sie die zustandslosen Workloads. Bis Sie ihre `resources` festlegen, läuft jeder mit **kleinen Requests und einem Speicherlimit**: 4 Gi für die App und jede Probe, 3 Gi für die Worker und den Telemetry Writer und 2 Gi für das Ingress-Gateway, ohne CPU-Limit. Was Sie in den `resources` eines Workloads festlegen, ersetzt all das, legen Sie also seine Requests und sein Limit zusammen fest. Jeder läuft mit einem Replikat, außer dem Telemetry Writer, der zwei hat.
+Neben den Datenspeichern dimensionieren Sie die zustandslosen Workloads. Bis Sie ihre `resources` festlegen, läuft jeder mit **kleinen Requests und einem Speicherlimit**: 4 Gi für die App und jede Sonde, 3 Gi für die Worker und den Telemetry Writer und 2 Gi für das Ingress-Gateway, ohne CPU-Limit. Was Sie in den `resources` eines Workloads festlegen, ersetzt all das, legen Sie also seine Requests und sein Limit zusammen fest. Jeder läuft mit einem Replikat, außer dem Telemetry Writer, der zwei hat.
 
 | Workload | Values-Schlüssel | Wächst mit |
 | --- | --- | --- |

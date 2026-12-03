@@ -14,9 +14,21 @@ import LlmCostBudgetEvaluator, {
   LLM_BUDGET_PROVIDER_ATTRIBUTE,
   LLM_BUDGET_SERVICE_ID_ATTRIBUTE,
   LLM_BUDGET_SPEND_METRIC_NAME,
+  LlmProjectSpendRows,
   LlmResolvedSpend,
 } from "../../../../Server/Utils/Telemetry/LlmCostBudgetEvaluator";
-import { LlmUsageReadQuery } from "../../../../Server/Utils/Telemetry/LlmUsageReader";
+import LlmUsageReader, {
+  LLM_USAGE_MAX_ROWS,
+  LlmUsageReadQuery,
+} from "../../../../Server/Utils/Telemetry/LlmUsageReader";
+import LlmMetricUsageReader from "../../../../Server/Utils/Telemetry/LlmMetricUsageReader";
+import LlmProviderSpend from "../../../../Server/Utils/LlmObservability/LlmProviderSpend";
+import { getLlmProviderStoredValues } from "../../../../Types/Telemetry/LlmProviders";
+import {
+  SeededRandom,
+  seededRandom,
+  shuffled,
+} from "../../../Helpers/SeededRandom";
 import LlmCostBudgetService from "../../../../Server/Services/LlmCostBudgetService";
 import MetricService from "../../../../Server/Services/MetricService";
 import SpanService from "../../../../Server/Services/SpanService";
@@ -66,7 +78,8 @@ jest.mock("../../../../Server/Services/LlmCostBudgetService", () => {
   return {
     __esModule: true,
     default: {
-      findBy: jest.fn(),
+      // The enabled budgets, a page at a time (loadEnabledBudgets).
+      forEachBatchByKeyset: jest.fn(),
       updateOneById: jest.fn(),
     },
   };
@@ -97,12 +110,28 @@ const mockedMetricService: {
 };
 
 const mockedBudgetService: {
-  findBy: MockedFn;
+  forEachBatchByKeyset: MockedFn;
   updateOneById: MockedFn;
 } = LlmCostBudgetService as unknown as {
-  findBy: MockedFn;
+  forEachBatchByKeyset: MockedFn;
   updateOneById: MockedFn;
 };
+
+// The budget table as the keyset read pages through it, `pageSize` at a time.
+function mockEnabledBudgets(
+  budgets: Array<LlmCostBudget>,
+  pageSize: number = 1000,
+): void {
+  mockedBudgetService.forEachBatchByKeyset.mockImplementation((async (options: {
+    onBatch: (batch: Array<LlmCostBudget>) => Promise<void>;
+  }): Promise<number> => {
+    for (let start: number = 0; start < budgets.length; start += pageSize) {
+      await options.onBatch(budgets.slice(start, start + pageSize));
+    }
+
+    return budgets.length;
+  }) as never);
+}
 
 const mockedTelemetryUtil: { indexMetricNameServiceNameMap: MockedFn } =
   TelemetryUtil as unknown as {
@@ -199,6 +228,20 @@ function makeBudget(overrides?: Partial<LlmCostBudget>): LlmCostBudget {
   budget.dailyBudgetInUSD = 100;
 
   return Object.assign(budget, overrides);
+}
+
+// A project id that sorts at `rank` among the projects a test makes.
+function projectRanked(rank: number): ObjectID {
+  return new ObjectID(`c${String(rank).padStart(31, "0")}`);
+}
+
+// The budgets whose spend was stamped, in the order they were.
+function stampedBudgetIds(): Array<string> {
+  return mockedBudgetService.updateOneById.mock.calls.map(
+    (call: Array<unknown>): string => {
+      return (call[0] as { id: ObjectID }).id.toString();
+    },
+  );
 }
 
 describe("LlmCostBudgetEvaluator.computePercentUsed", () => {
@@ -616,23 +659,28 @@ describe("LlmCostBudgetEvaluator.evaluateAllBudgets — sweep resilience", () =>
     const failing: LlmCostBudget = makeBudget({ name: "failing" });
     const healthy: LlmCostBudget = makeBudget({ name: "healthy" });
 
-    mockedBudgetService.findBy.mockResolvedValue([failing, healthy] as never);
-    mockedSpanService.executeQuery
-      .mockRejectedValueOnce(new Error("ClickHouse timeout") as never)
-      .mockResolvedValueOnce(
-        answer([
-          {
-            serviceKey: APP,
-            groupKey: "",
-            calls: 1,
-            erroredCalls: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            totalTokens: 0,
-            costUsd: 5,
-          },
-        ]) as never,
-      );
+    mockEnabledBudgets([failing, healthy]);
+    // The failing budget's read times out, whichever project goes first.
+    mockedSpanService.executeQuery.mockImplementation((async (
+      statement: Statement,
+    ): Promise<unknown> => {
+      if (values(statement).includes(failing.projectId!.toString())) {
+        throw new Error("ClickHouse timeout");
+      }
+
+      return answer([
+        {
+          serviceKey: APP,
+          groupKey: "",
+          calls: 1,
+          erroredCalls: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          costUsd: 5,
+        },
+      ]);
+    }) as never);
 
     await LlmCostBudgetEvaluator.evaluateAllBudgets();
 
@@ -649,7 +697,7 @@ describe("LlmCostBudgetEvaluator.evaluateAllBudgets — sweep resilience", () =>
   });
 
   test("no enabled budgets means no ClickHouse queries at all", async () => {
-    mockedBudgetService.findBy.mockResolvedValue([] as never);
+    mockEnabledBudgets([]);
 
     await LlmCostBudgetEvaluator.evaluateAllBudgets();
 
@@ -657,24 +705,78 @@ describe("LlmCostBudgetEvaluator.evaluateAllBudgets — sweep resilience", () =>
     expect(mockedMetricService.executeQuery).not.toHaveBeenCalled();
   });
 
-  test("only enabled budgets are loaded", async () => {
-    mockedBudgetService.findBy.mockResolvedValue([] as never);
+  test("only enabled budgets are loaded, with when each was last evaluated", async () => {
+    mockEnabledBudgets([]);
 
     await LlmCostBudgetEvaluator.evaluateAllBudgets();
 
-    const findArg: { query: Record<string, unknown> } = mockedBudgetService
-      .findBy.mock.calls[0]![0] as {
+    const findArg: {
       query: Record<string, unknown>;
+      select: Record<string, unknown>;
+      props: Record<string, unknown>;
+    } = mockedBudgetService.forEachBatchByKeyset.mock.calls[0]![0] as {
+      query: Record<string, unknown>;
+      select: Record<string, unknown>;
+      props: Record<string, unknown>;
     };
-    expect(findArg.query["isEnabled"]).toBe(true);
+    expect(findArg.query).toEqual({ isEnabled: true });
+    expect(findArg.props).toEqual({ isRoot: true });
+    expect(findArg.select).toEqual({
+      _id: true,
+      projectId: true,
+      name: true,
+      dailyBudgetInUSD: true,
+      serviceId: true,
+      llmSystem: true,
+      llmModel: true,
+      spendSource: true,
+      spendLastEvaluatedAt: true,
+    });
+  });
+
+  test("budgets an evaluation skips are not read for", async () => {
+    const noAmount: LlmCostBudget = makeBudget({ name: "no amount" });
+    delete noAmount.dailyBudgetInUSD;
+    mockEnabledBudgets([noAmount]);
+
+    await LlmCostBudgetEvaluator.evaluateAllBudgets();
+
+    expect(mockedSpanService.executeQuery).not.toHaveBeenCalled();
+    expect(mockedMetricService.executeQuery).not.toHaveBeenCalled();
+    expect(mockedBudgetService.updateOneById).not.toHaveBeenCalled();
+  });
+
+  test("a project whose evaluation throws never stops the other projects", async () => {
+    const first: LlmCostBudget = makeBudget({ name: "first" });
+    const second: LlmCostBudget = makeBudget({ name: "second" });
+    mockEnabledBudgets([first, second]);
+    mockSpanTotals([{ service: APP, costUsd: 2 }]);
+
+    const evaluateProject: jest.SpyInstance = jest.spyOn(
+      LlmCostBudgetEvaluator,
+      "evaluateProjectBudgets",
+    );
+    evaluateProject.mockRejectedValueOnce(new Error("unexpected") as never);
+    let projectsEvaluated: number = 0;
+
+    try {
+      await LlmCostBudgetEvaluator.evaluateAllBudgets();
+      projectsEvaluated = evaluateProject.mock.calls.length;
+    } finally {
+      evaluateProject.mockRestore();
+    }
+
+    expect(projectsEvaluated).toBe(2);
+    expect(mockedBudgetService.updateOneById).toHaveBeenCalledTimes(1);
   });
 });
 
 /*
  * A sweep stops at the run's deadline (issue #8103): its time limit, or its
- * lease lost (RunCron, CronLock). The budget in flight finishes; no further
- * one starts, and the next tick evaluates every budget again. The job takes
- * no lock of its own any more: RunCron runs one sweep at a time.
+ * lease lost (RunCron, CronLock). The projects in flight finish; no further
+ * one starts, and the next tick starts with the projects this one did not
+ * reach (#12262). The job takes no lock of its own any more: RunCron runs
+ * one sweep at a time.
  */
 describe("LlmCostBudgetEvaluator.evaluateAllBudgets — the run's deadline", () => {
   const spendRow: Array<JSONObject> = [
@@ -698,7 +800,7 @@ describe("LlmCostBudgetEvaluator.evaluateAllBudgets — the run's deadline", () 
     const first: LlmCostBudget = makeBudget({ name: "first" });
     const second: LlmCostBudget = makeBudget({ name: "second" });
 
-    mockedBudgetService.findBy.mockResolvedValue([first, second] as never);
+    mockEnabledBudgets([first, second]);
     mockedSpanService.executeQuery.mockResolvedValue(answer(spendRow) as never);
 
     await LlmCostBudgetEvaluator.evaluateAllBudgets({
@@ -708,35 +810,72 @@ describe("LlmCostBudgetEvaluator.evaluateAllBudgets — the run's deadline", () 
     expect(mockedBudgetService.updateOneById).toHaveBeenCalledTimes(2);
   });
 
-  test("stops before the next budget once the deadline has passed", async () => {
-    const first: LlmCostBudget = makeBudget({ name: "first" });
-    const second: LlmCostBudget = makeBudget({ name: "second" });
+  test("the projects in flight finish; no further one starts once the deadline has passed", async () => {
+    // Six projects of one budget each, never evaluated: they go by project id.
+    const budgets: Array<LlmCostBudget> = [1, 2, 3, 4, 5, 6].map(
+      (rank: number): LlmCostBudget => {
+        return makeBudget({
+          name: `budget ${rank}`,
+          projectId: projectRanked(rank),
+        });
+      },
+    );
     const deadline: JobDeadline = new JobDeadline();
+    let release: () => void = (): void => {};
+    const held: Promise<void> = new Promise<void>(
+      (resolve: () => void): void => {
+        release = resolve;
+      },
+    );
 
-    mockedBudgetService.findBy.mockResolvedValue([first, second] as never);
-    // The time limit runs out while the first budget's spend is read.
-    mockedSpanService.executeQuery.mockImplementation((async () => {
-      deadline.end();
-      return answer(spendRow);
-    }) as never);
+    mockEnabledBudgets(budgets);
+    // Every read waits until the test lets it answer.
+    mockedSpanService.executeQuery.mockImplementation(
+      (async (): Promise<unknown> => {
+        await held;
+        return answer(spendRow);
+      }) as never,
+    );
+    mockedMetricService.executeQuery.mockImplementation(
+      (async (): Promise<unknown> => {
+        await held;
+        return answer([]);
+      }) as never,
+    );
 
-    await LlmCostBudgetEvaluator.evaluateAllBudgets({ deadline: deadline });
+    const sweep: Promise<void> = LlmCostBudgetEvaluator.evaluateAllBudgets({
+      deadline: deadline,
+    });
 
-    // The first budget finished: its spend stamped, its points published.
-    expect(mockedBudgetService.updateOneById).toHaveBeenCalledTimes(1);
-    const updateArg: { id: ObjectID } = mockedBudgetService.updateOneById.mock
-      .calls[0]![0] as { id: ObjectID };
-    expect(updateArg.id.toString()).toBe(first.id!.toString());
-    expect(mockedMetricService.insertJsonRows).toHaveBeenCalledTimes(1);
+    // Four projects are read at once: their reads are in flight.
+    await new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, 0);
+    });
+    expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(4);
+    expect(mockedMetricService.executeQuery).toHaveBeenCalledTimes(4);
+
+    // The time limit runs out while they are read.
+    deadline.end();
+    release();
+    await sweep;
+
+    // The four in flight finished: their spend stamped, their points published.
+    expect(stampedBudgetIds()).toEqual(
+      budgets.slice(0, 4).map((budget: LlmCostBudget): string => {
+        return budget.id!.toString();
+      }),
+    );
+    expect(mockedMetricService.insertJsonRows).toHaveBeenCalledTimes(4);
+    // The other two were never read.
+    expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(4);
+    expect(mockedMetricService.executeQuery).toHaveBeenCalledTimes(4);
   });
 
   test("evaluates no budget when the deadline passed before the sweep", async () => {
     const deadline: JobDeadline = new JobDeadline();
     deadline.end();
 
-    mockedBudgetService.findBy.mockResolvedValue([
-      makeBudget({ name: "first" }),
-    ] as never);
+    mockEnabledBudgets([makeBudget({ name: "first" })]);
 
     await LlmCostBudgetEvaluator.evaluateAllBudgets({ deadline: deadline });
 
@@ -744,6 +883,991 @@ describe("LlmCostBudgetEvaluator.evaluateAllBudgets — the run's deadline", () 
     expect(mockedBudgetService.updateOneById).not.toHaveBeenCalled();
     expect(mockedMetricService.insertJsonRows).not.toHaveBeenCalled();
   });
+});
+
+describe("LlmCostBudgetEvaluator.groupByProjectStalestFirst", () => {
+  function at(hour: number): Date {
+    return new Date(Date.UTC(2026, 7, 22, hour, 0, 0));
+  }
+
+  function names(projects: Array<Array<LlmCostBudget>>): Array<Array<string>> {
+    return projects.map((budgets: Array<LlmCostBudget>): Array<string> => {
+      return budgets.map((budget: LlmCostBudget): string => {
+        return budget.name || "";
+      });
+    });
+  }
+
+  test("a project never evaluated goes first, then the one evaluated longest ago", () => {
+    const projects: Array<Array<LlmCostBudget>> =
+      LlmCostBudgetEvaluator.groupByProjectStalestFirst([
+        makeBudget({
+          name: "recent",
+          projectId: projectRanked(1),
+          spendLastEvaluatedAt: at(12),
+        }),
+        makeBudget({
+          name: "older",
+          projectId: projectRanked(2),
+          spendLastEvaluatedAt: at(9),
+        }),
+        makeBudget({ name: "never", projectId: projectRanked(3) }),
+      ]);
+
+    expect(names(projects)).toEqual([["never"], ["older"], ["recent"]]);
+  });
+
+  test("a project waits as long as its budget that has waited longest", () => {
+    const projects: Array<Array<LlmCostBudget>> =
+      LlmCostBudgetEvaluator.groupByProjectStalestFirst([
+        makeBudget({
+          name: "a, just now",
+          projectId: projectRanked(1),
+          spendLastEvaluatedAt: at(12),
+        }),
+        makeBudget({
+          name: "b",
+          projectId: projectRanked(2),
+          spendLastEvaluatedAt: at(10),
+        }),
+        makeBudget({
+          name: "a, long ago",
+          projectId: projectRanked(1),
+          spendLastEvaluatedAt: at(8),
+        }),
+        makeBudget({
+          name: "c",
+          projectId: projectRanked(3),
+          spendLastEvaluatedAt: at(11),
+        }),
+        // A budget added since: never evaluated, so its project goes first.
+        makeBudget({ name: "c, new", projectId: projectRanked(3) }),
+      ]);
+
+    expect(names(projects)).toEqual([
+      ["c", "c, new"],
+      ["a, just now", "a, long ago"],
+      ["b"],
+    ]);
+  });
+
+  test("ties go by the project's id; a project's budgets keep the order they were read in", () => {
+    const projects: Array<Array<LlmCostBudget>> =
+      LlmCostBudgetEvaluator.groupByProjectStalestFirst([
+        makeBudget({ name: "third", projectId: projectRanked(3) }),
+        makeBudget({ name: "first, read first", projectId: projectRanked(1) }),
+        makeBudget({ name: "second", projectId: projectRanked(2) }),
+        makeBudget({ name: "first, read last", projectId: projectRanked(1) }),
+      ]);
+
+    expect(names(projects)).toEqual([
+      ["first, read first", "first, read last"],
+      ["second"],
+      ["third"],
+    ]);
+  });
+
+  test("an evaluation time that is not a time counts as never evaluated", () => {
+    const unreadable: LlmCostBudget = makeBudget({
+      name: "unreadable",
+      projectId: projectRanked(2),
+    });
+    unreadable.spendLastEvaluatedAt = new Date("not a time");
+
+    const projects: Array<Array<LlmCostBudget>> =
+      LlmCostBudgetEvaluator.groupByProjectStalestFirst([
+        makeBudget({
+          name: "evaluated",
+          projectId: projectRanked(1),
+          spendLastEvaluatedAt: at(1),
+        }),
+        unreadable,
+      ]);
+
+    expect(names(projects)).toEqual([["unreadable"], ["evaluated"]]);
+  });
+});
+
+describe("LlmCostBudgetEvaluator.loadEnabledBudgets", () => {
+  beforeEach(() => {
+    resetReads();
+  });
+
+  // One read of at most 10,000 once left every budget past it never evaluated.
+  test("reads every enabled budget, a page at a time, past the 10,000 one read held", async () => {
+    const budgets: Array<LlmCostBudget> = Array.from(
+      { length: 12001 },
+      (_value: unknown, index: number): LlmCostBudget => {
+        return makeBudget({ name: `budget ${index}` });
+      },
+    );
+    mockEnabledBudgets(budgets, 1000);
+
+    const loaded: Array<LlmCostBudget> =
+      await LlmCostBudgetEvaluator.loadEnabledBudgets();
+
+    expect(loaded).toHaveLength(12001);
+    expect(loaded[0]).toBe(budgets[0]);
+    expect(loaded[12000]).toBe(budgets[12000]);
+    expect(
+      (
+        mockedBudgetService.forEachBatchByKeyset.mock.calls[0]![0] as {
+          batchSize: number;
+        }
+      ).batchSize,
+    ).toBe(1000);
+  });
+});
+
+// A service that sends calls without a price, and its own cost metric.
+const SEARCH: string = "a1000000000000000000000000000004";
+// An app that calls Azure OpenAI, some of its calls stored under the older spelling.
+const CHAT: string = "a1000000000000000000000000000005";
+
+// One row of a project's AI calls by service, provider and model.
+interface ScopeCalls {
+  service: string;
+  system?: string | undefined;
+  model?: string | undefined;
+  calls?: number | undefined;
+  inputTokens?: number | undefined;
+  costUsd?: number | undefined;
+}
+
+// One row of a project's usage metrics by metric, service, provider, model and token type.
+interface ScopeMetric {
+  service: string;
+  metric?: string | undefined;
+  system?: string | undefined;
+  providerName?: string | undefined;
+  model?: string | undefined;
+  tokenType?: string | undefined;
+  value: number;
+}
+
+// The row ClickHouse answers for it (LlmUsageReader.buildBudgetScopesSpanStatement).
+function scopeCallsRow(row: ScopeCalls): JSONObject {
+  return {
+    serviceKey: row.service,
+    llmSystemKey: row.system ?? "",
+    llmModelKey: row.model ?? "",
+    calls: row.calls ?? 1,
+    erroredCalls: 0,
+    inputTokens: row.inputTokens ?? 0,
+    outputTokens: 0,
+    totalTokens: row.inputTokens ?? 0,
+    costUsd: row.costUsd ?? 0,
+  };
+}
+
+// The row ClickHouse answers for it (LlmMetricUsageReader.buildBudgetScopesStatement).
+function scopeMetricRow(row: ScopeMetric): JSONObject {
+  return {
+    metric: row.metric || "claude_code.cost.usage",
+    serviceKey: row.service,
+    systemKey: row.system ?? "",
+    providerNameKey: row.providerName ?? "",
+    modelKey: row.model ?? "",
+    tokenType: row.tokenType ?? "",
+    value: row.value,
+  };
+}
+
+// Whether a statement is a project's read by service, provider and model.
+function isProjectRead(statement: Statement): boolean {
+  return (
+    statement.query.includes("llmSystemKey") ||
+    statement.query.includes("providerNameKey")
+  );
+}
+
+// What ClickHouse answers a project's two reads by service, provider and model.
+function mockProjectReads(data: {
+  calls: Array<ScopeCalls>;
+  metrics: Array<ScopeMetric>;
+}): void {
+  mockedSpanService.executeQuery.mockResolvedValue(
+    answer(data.calls.map(scopeCallsRow)) as never,
+  );
+  mockedMetricService.executeQuery.mockResolvedValue(
+    answer(data.metrics.map(scopeMetricRow)) as never,
+  );
+}
+
+// The spend stamped on each budget, by its id.
+function stampedSpend(): Map<string, number> {
+  const spend: Map<string, number> = new Map();
+
+  for (const call of mockedBudgetService.updateOneById.mock.calls) {
+    const update: { id: ObjectID; data: Record<string, unknown> } = call[0] as {
+      id: ObjectID;
+      data: Record<string, unknown>;
+    };
+    spend.set(
+      update.id.toString(),
+      update.data["currentDaySpendInUSD"] as number,
+    );
+  }
+
+  return spend;
+}
+
+describe("LlmCostBudgetEvaluator.evaluateProjectBudgets — one read of the project's day (#12262)", () => {
+  const PROJECT: ObjectID = projectRanked(1);
+
+  /*
+   * One project's day: an app's calls through OpenAI (some stored under
+   * the older spelling) and its own cost metric too, an app on Azure
+   * OpenAI under both spellings, a service whose calls carry no price and
+   * whose cost metric does, Claude Code's and Codex's metrics.
+   */
+  const CALLS: Array<ScopeCalls> = [
+    { service: APP, system: "openai", model: "gpt-4o", costUsd: 3 },
+    { service: APP, system: "OpenAI", model: "gpt-4o", costUsd: 1 },
+    { service: APP, system: "openai", model: "gpt-4o-mini", costUsd: 0.5 },
+    { service: CHAT, system: "azure.ai.openai", model: "gpt-4o", costUsd: 2 },
+    { service: CHAT, system: "az.ai.openai", model: "gpt-4o", costUsd: 0.25 },
+    {
+      service: SEARCH,
+      system: "anthropic",
+      model: "claude-haiku",
+      inputTokens: 1000,
+    },
+  ];
+
+  const METRICS: Array<ScopeMetric> = [
+    // The app's own cost metric: its calls report a cost, so they count instead.
+    {
+      service: APP,
+      metric: "gen_ai.client.cost",
+      system: "openai",
+      model: "gpt-4o",
+      value: 4,
+    },
+    { service: CLAUDE_CODE, model: "claude-sonnet-4", value: 6 },
+    { service: CODEX, metric: "codex.turn.cost_microusd", value: 2500000 },
+    {
+      service: SEARCH,
+      metric: "gen_ai.client.cost",
+      providerName: "anthropic",
+      model: "claude-haiku",
+      value: 0.75,
+    },
+  ];
+
+  // Each budget, and the spend its own read makes of the day above.
+  const CASES: Array<{
+    name: string;
+    scope: Partial<LlmCostBudget>;
+    spend: number;
+  }> = [
+    // Calls 4.5 + 2.25, metrics 6 + 2.5 + 0.75.
+    { name: "unscoped", scope: {}, spend: 16 },
+    {
+      name: "the OpenAI app",
+      scope: { serviceId: new ObjectID(APP) },
+      spend: 4.5,
+    },
+    // Both spellings of OpenAI; the app's cost metric does not count twice.
+    { name: "OpenAI", scope: { llmSystem: "openai" }, spend: 4.5 },
+    // Both spellings of Azure OpenAI.
+    {
+      name: "Azure OpenAI",
+      scope: { llmSystem: "azure.ai.openai" },
+      spend: 2.25,
+    },
+    { name: "gpt-4o", scope: { llmModel: "gpt-4o" }, spend: 6.25 },
+    {
+      name: "Claude Code's model",
+      scope: { llmModel: "claude-sonnet-4" },
+      spend: 6,
+    },
+    // gen_ai.provider.name names the provider of the search's cost metric.
+    { name: "Anthropic", scope: { llmSystem: "anthropic" }, spend: 0.75 },
+    {
+      name: "the search, on Anthropic, on its model",
+      scope: {
+        serviceId: new ObjectID(SEARCH),
+        llmSystem: "anthropic",
+        llmModel: "claude-haiku",
+      },
+      spend: 0.75,
+    },
+    { name: "a model nobody called", scope: { llmModel: "gpt-5" }, spend: 0 },
+  ];
+
+  beforeEach(() => {
+    resetReads();
+  });
+
+  function budgetsOf(projectId: ObjectID): Array<LlmCostBudget> {
+    return CASES.map(
+      (item: {
+        name: string;
+        scope: Partial<LlmCostBudget>;
+      }): LlmCostBudget => {
+        return makeBudget({
+          name: item.name,
+          projectId: projectId,
+          ...item.scope,
+        });
+      },
+    );
+  }
+
+  test("a project's budgets on the telemetry cost two reads, whatever their number, each with its own scope's spend", async () => {
+    const budgets: Array<LlmCostBudget> = budgetsOf(PROJECT);
+    mockProjectReads({ calls: CALLS, metrics: METRICS });
+
+    await LlmCostBudgetEvaluator.evaluateProjectBudgets({
+      budgets: budgets,
+      now: NOW,
+    });
+
+    // One read of the calls and one of the metrics, by service, provider and model.
+    expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(1);
+    expect(mockedMetricService.executeQuery).toHaveBeenCalledTimes(1);
+    expect(spanStatement().query).toContain(
+      "GROUP BY serviceKey, llmSystemKey, llmModelKey",
+    );
+    expect(metricStatement().query).toContain(
+      "GROUP BY metric, serviceKey, systemKey, providerNameKey, modelKey, tokenType",
+    );
+
+    // The project's UTC day so far, and nothing narrower.
+    const dayStart: string = OneUptimeDate.toClickhouseDateTime64(
+      LlmCostBudgetEvaluator.getUtcDayStart(NOW),
+    );
+    for (const statement of [spanStatement(), metricStatement()]) {
+      expect(values(statement)).toContain(PROJECT.toString());
+      expect(values(statement)).toContain(dayStart);
+      expect(values(statement)).toContain(
+        OneUptimeDate.toClickhouseDateTime64(NOW),
+      );
+      expect(statement.query).not.toContain("AND primaryEntityId = ");
+      expect(statement.query).toContain("timeout_overflow_mode = 'throw'");
+    }
+
+    const spend: Map<string, number> = stampedSpend();
+    expect(spend.size).toBe(CASES.length);
+    budgets.forEach((budget: LlmCostBudget, index: number) => {
+      expect({
+        name: budget.name,
+        spend: spend.get(budget.id!.toString()),
+      }).toEqual({ name: budget.name, spend: CASES[index]!.spend });
+    });
+    expect(mockedMetricService.insertJsonRows).toHaveBeenCalledTimes(
+      CASES.length,
+    );
+  });
+
+  test("three projects of three, one and two budgets: two reads each", async () => {
+    const budgets: Array<LlmCostBudget> = [
+      ...budgetsOf(projectRanked(1)).slice(0, 3),
+      ...budgetsOf(projectRanked(2)).slice(0, 1),
+      ...budgetsOf(projectRanked(3)).slice(0, 2),
+    ];
+    mockEnabledBudgets(budgets);
+    mockedSpanService.executeQuery.mockImplementation((async (
+      statement: Statement,
+    ): Promise<unknown> => {
+      return answer(
+        isProjectRead(statement)
+          ? CALLS.map(scopeCallsRow)
+          : [
+              {
+                serviceKey: APP,
+                groupKey: "",
+                calls: 1,
+                erroredCalls: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                totalTokens: 0,
+                costUsd: 6.75,
+              },
+            ],
+      );
+    }) as never);
+
+    await LlmCostBudgetEvaluator.evaluateAllBudgets();
+
+    // Each budget once read both signals: six reads of each.
+    expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(3);
+    expect(mockedMetricService.executeQuery).toHaveBeenCalledTimes(3);
+    expect(mockedBudgetService.updateOneById).toHaveBeenCalledTimes(6);
+  });
+
+  test("a project with one budget on the telemetry reads it as before, narrowed to its scope", async () => {
+    const budget: LlmCostBudget = makeBudget({
+      projectId: PROJECT,
+      serviceId: new ObjectID(APP),
+    });
+    mockSpanTotals([{ service: APP, costUsd: 4.5 }]);
+
+    await LlmCostBudgetEvaluator.evaluateProjectBudgets({
+      budgets: [budget],
+      now: NOW,
+    });
+
+    expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(1);
+    expect(isProjectRead(spanStatement())).toBe(false);
+    expect(isProjectRead(metricStatement())).toBe(false);
+    expect(spanStatement().query).toContain("AND primaryEntityId = ");
+    expect(stampedSpend().get(budget.id!.toString())).toBe(4.5);
+  });
+
+  test("a budget on the provider accounts reads their bill beside the project's read", async () => {
+    const budgets: Array<LlmCostBudget> = budgetsOf(PROJECT).slice(0, 2);
+    const onBill: LlmCostBudget = makeBudget({
+      name: "the bill",
+      projectId: PROJECT,
+      spendSource: LlmBudgetSpendSource.Providers,
+      llmSystem: "openai",
+    });
+    mockProjectReads({ calls: CALLS, metrics: METRICS });
+    const bill: jest.SpyInstance = jest
+      .spyOn(LlmProviderSpend, "getCostInUSD")
+      .mockResolvedValue(7.5 as never);
+
+    let billsRead: number = 0;
+
+    try {
+      await LlmCostBudgetEvaluator.evaluateProjectBudgets({
+        budgets: [budgets[0]!, onBill, budgets[1]!],
+        now: NOW,
+      });
+      billsRead = bill.mock.calls.length;
+    } finally {
+      bill.mockRestore();
+    }
+
+    expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(1);
+    expect(isProjectRead(spanStatement())).toBe(true);
+    expect(billsRead).toBe(1);
+    expect(stampedSpend()).toEqual(
+      new Map([
+        [budgets[0]!.id!.toString(), 16],
+        [onBill.id!.toString(), 7.5],
+        [budgets[1]!.id!.toString(), 4.5],
+      ]),
+    );
+  });
+
+  test("a project's rows past what one read returns: each budget reads its own", async () => {
+    const budgets: Array<LlmCostBudget> = budgetsOf(PROJECT).slice(0, 2);
+    // More rows than one read returns: the read cannot be trusted whole.
+    const tooMany: Array<JSONObject> = Array.from(
+      { length: LLM_USAGE_MAX_ROWS + 1 },
+      (_value: unknown, index: number): JSONObject => {
+        return scopeCallsRow({
+          service: APP,
+          model: `model ${index}`,
+          costUsd: 1,
+        });
+      },
+    );
+    mockedSpanService.executeQuery.mockImplementation((async (
+      statement: Statement,
+    ): Promise<unknown> => {
+      return answer(
+        isProjectRead(statement)
+          ? tooMany
+          : [
+              {
+                serviceKey: APP,
+                groupKey: "",
+                calls: 1,
+                erroredCalls: 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                totalTokens: 0,
+                costUsd: 5,
+              },
+            ],
+      );
+    }) as never);
+
+    await LlmCostBudgetEvaluator.evaluateProjectBudgets({
+      budgets: budgets,
+      now: NOW,
+    });
+
+    // The project's read, then each budget's own.
+    expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(3);
+    expect(mockedMetricService.executeQuery).toHaveBeenCalledTimes(3);
+    expect(Array.from(stampedSpend().values())).toEqual([5, 5]);
+  });
+
+  test("a failed project read fails its budgets on the telemetry, never its bill's budget or another project", async () => {
+    const failing: Array<LlmCostBudget> = budgetsOf(projectRanked(1)).slice(
+      0,
+      2,
+    );
+    const onBill: LlmCostBudget = makeBudget({
+      name: "the bill",
+      projectId: projectRanked(1),
+      spendSource: LlmBudgetSpendSource.Providers,
+    });
+    const healthy: Array<LlmCostBudget> = budgetsOf(projectRanked(2)).slice(
+      0,
+      2,
+    );
+    mockEnabledBudgets([...failing, onBill, ...healthy]);
+    mockProjectReads({ calls: CALLS, metrics: METRICS });
+    mockedSpanService.executeQuery.mockImplementation((async (
+      statement: Statement,
+    ): Promise<unknown> => {
+      if (values(statement).includes(projectRanked(1).toString())) {
+        throw new Error("ClickHouse timeout");
+      }
+
+      return answer(CALLS.map(scopeCallsRow));
+    }) as never);
+    const bill: jest.SpyInstance = jest
+      .spyOn(LlmProviderSpend, "getCostInUSD")
+      .mockResolvedValue(7.5 as never);
+
+    try {
+      await LlmCostBudgetEvaluator.evaluateAllBudgets();
+    } finally {
+      bill.mockRestore();
+    }
+
+    // A failed read is not "nothing spent": those budgets keep their last figure.
+    expect(stampedSpend()).toEqual(
+      new Map([
+        [onBill.id!.toString(), 7.5],
+        [healthy[0]!.id!.toString(), 16],
+        [healthy[1]!.id!.toString(), 4.5],
+      ]),
+    );
+  });
+});
+
+/*
+ * A budget's spend from its project's rows is the figure its own read
+ * makes: the rows of its scope, folded the same way. Each seeded project
+ * is read both ways - its own read answered with what ClickHouse answers
+ * a read narrowed to the budget's scope (the calls of its service,
+ * provider under any spelling and model, added up by service; the metric
+ * points likewise, either provider key, by metric, service and token type).
+ */
+describe("LlmCostBudgetEvaluator.resolveSpendFromRows — the figure a budget's own read makes (#12262)", () => {
+  const DAY_START: Date = new Date(Date.UTC(2026, 7, 22, 0, 0, 0));
+  const SERVICES: Array<string> = [APP, CLAUDE_CODE, CODEX, SEARCH, CHAT];
+  const CALL_PROVIDERS: Array<string> = [
+    "openai",
+    "OpenAI",
+    "azure.ai.openai",
+    "az.ai.openai",
+    "anthropic",
+    "",
+  ];
+  const METRIC_PROVIDERS: Array<string> = [
+    "openai",
+    "azure.ai.openai",
+    "az.ai.openai",
+    "anthropic",
+    "",
+  ];
+  const MODELS: Array<string> = [
+    "gpt-4o",
+    "gpt-4o-mini",
+    "claude-sonnet-4",
+    "",
+  ];
+  const METRICS: Array<{ name: string; tokenTypes: Array<string> }> = [
+    { name: "claude_code.cost.usage", tokenTypes: [""] },
+    { name: "gen_ai.client.cost", tokenTypes: [""] },
+    { name: "codex.turn.cost_microusd", tokenTypes: [""] },
+    { name: "gen_ai.client.token.usage", tokenTypes: ["input", "output"] },
+    {
+      name: "claude_code.token.usage",
+      tokenTypes: ["input", "output", "cacheRead"],
+    },
+  ];
+  const BUDGET_PROVIDERS: Array<string | undefined> = [
+    undefined,
+    "openai",
+    "azure.ai.openai",
+    "anthropic",
+  ];
+  const BUDGET_MODELS: Array<string | undefined> = [
+    undefined,
+    "gpt-4o",
+    "claude-sonnet-4",
+    "",
+  ];
+
+  beforeEach(() => {
+    resetReads();
+  });
+
+  function pick<T>(random: SeededRandom, items: Array<T>): T {
+    return items[random(items.length)] as T;
+  }
+
+  // A cost in cents, now and then none at all.
+  function cost(random: SeededRandom): number {
+    return random(10) < 3 ? 0 : random(50001) / 100;
+  }
+
+  // Rows that share their keys are one row, as ClickHouse groups them.
+  function merge<T extends { value: number }>(
+    rows: Array<{ key: string; row: T }>,
+  ): Array<T> {
+    const merged: Map<string, T> = new Map();
+
+    for (const item of rows) {
+      const kept: T | undefined = merged.get(item.key);
+      merged.set(
+        item.key,
+        kept ? { ...kept, value: kept.value + item.row.value } : item.row,
+      );
+    }
+
+    return Array.from(merged.values());
+  }
+
+  test("400 seeded projects, five budgets each: the same spend and source both ways", async () => {
+    const random: SeededRandom = seededRandom(12262);
+    const sources: Map<string, number> = new Map();
+    let compared: number = 0;
+
+    for (let project: number = 0; project < 400; project++) {
+      const calls: Array<ScopeCalls & { value: number }> = merge(
+        Array.from(
+          { length: random(9) },
+          (): {
+            key: string;
+            row: ScopeCalls & { value: number };
+          } => {
+            const row: ScopeCalls & { value: number } = {
+              service: pick(random, SERVICES),
+              system: pick(random, CALL_PROVIDERS),
+              model: pick(random, MODELS),
+              calls: 1 + random(20),
+              inputTokens: random(5000),
+              value: cost(random),
+            };
+
+            return {
+              key: `${row.service}|${row.system}|${row.model}`,
+              row: row,
+            };
+          },
+        ),
+      ).map(
+        (
+          row: ScopeCalls & { value: number },
+        ): ScopeCalls & {
+          value: number;
+        } => {
+          return { ...row, costUsd: row.value };
+        },
+      );
+
+      const metrics: Array<ScopeMetric> = merge(
+        Array.from(
+          { length: random(9) },
+          (): {
+            key: string;
+            row: ScopeMetric;
+          } => {
+            const metric: { name: string; tokenTypes: Array<string> } = pick(
+              random,
+              METRICS,
+            );
+            const row: ScopeMetric = {
+              service: pick(random, SERVICES),
+              metric: metric.name,
+              system: pick(random, METRIC_PROVIDERS),
+              providerName: pick(random, METRIC_PROVIDERS),
+              model: pick(random, MODELS),
+              tokenType: pick(random, metric.tokenTypes),
+              value:
+                metric.name === "codex.turn.cost_microusd"
+                  ? random(5000000)
+                  : metric.name.includes("token")
+                    ? random(100000)
+                    : cost(random),
+            };
+
+            return {
+              key: [
+                row.metric,
+                row.service,
+                row.system,
+                row.providerName,
+                row.model,
+                row.tokenType,
+              ].join("|"),
+              row: row,
+            };
+          },
+        ),
+      );
+
+      const rows: LlmProjectSpendRows = {
+        calls: LlmUsageReader.toBudgetScopeSpanRows(calls.map(scopeCallsRow)),
+        metrics: LlmMetricUsageReader.toBudgetScopeRows(
+          metrics.map(scopeMetricRow),
+        ),
+      };
+
+      for (let index: number = 0; index < 5; index++) {
+        // Drawn in this order: a service now and then, a provider, a model.
+        const scope: Partial<LlmCostBudget> = {};
+
+        if (random(3) === 0) {
+          scope.serviceId = new ObjectID(pick(random, SERVICES));
+        }
+
+        const drawnSystem: string | undefined = pick(random, BUDGET_PROVIDERS);
+        const drawnModel: string | undefined = pick(random, BUDGET_MODELS);
+
+        if (drawnSystem !== undefined) {
+          scope.llmSystem = drawnSystem;
+        }
+
+        if (drawnModel !== undefined) {
+          scope.llmModel = drawnModel;
+        }
+
+        const budget: LlmCostBudget = makeBudget(scope);
+        const serviceId: string | undefined = budget.serviceId?.toString();
+        const spellings: Array<string> | undefined = budget.llmSystem
+          ? getLlmProviderStoredValues(budget.llmSystem)
+          : undefined;
+        const model: string | undefined = budget.llmModel || undefined;
+
+        // The calls a read narrowed to the budget's scope adds up, by service.
+        const ownCalls: Map<string, JSONObject> = new Map();
+        for (const row of calls) {
+          if (
+            (serviceId !== undefined && row.service !== serviceId) ||
+            (spellings !== undefined &&
+              !spellings.includes(row.system || "")) ||
+            (model !== undefined && row.model !== model)
+          ) {
+            continue;
+          }
+
+          const total: JSONObject = ownCalls.get(row.service) || {
+            serviceKey: row.service,
+            groupKey: "",
+            calls: 0,
+            erroredCalls: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            costUsd: 0,
+          };
+          total["calls"] = (total["calls"] as number) + (row.calls ?? 0);
+          total["inputTokens"] =
+            (total["inputTokens"] as number) + (row.inputTokens ?? 0);
+          total["totalTokens"] =
+            (total["totalTokens"] as number) + (row.inputTokens ?? 0);
+          total["costUsd"] = (total["costUsd"] as number) + (row.costUsd ?? 0);
+          ownCalls.set(row.service, total);
+        }
+
+        // The metric points it adds up, by metric, service and token type.
+        const ownMetrics: Map<string, JSONObject> = new Map();
+        for (const row of metrics) {
+          if (
+            (serviceId !== undefined && row.service !== serviceId) ||
+            (spellings !== undefined &&
+              !spellings.includes(row.system || "") &&
+              !spellings.includes(row.providerName || "")) ||
+            (model !== undefined && row.model !== model)
+          ) {
+            continue;
+          }
+
+          const key: string = `${row.metric}|${row.service}|${row.tokenType}`;
+          const total: JSONObject = ownMetrics.get(key) || {
+            metric: row.metric || "",
+            serviceKey: row.service,
+            groupKey: "",
+            groupAttribute: "",
+            tokenType: row.tokenType || "",
+            value: 0,
+          };
+          total["value"] = (total["value"] as number) + row.value;
+          ownMetrics.set(key, total);
+        }
+
+        mockedSpanService.executeQuery.mockResolvedValue(
+          answer(Array.from(ownCalls.values())) as never,
+        );
+        mockedMetricService.executeQuery.mockResolvedValue(
+          answer(Array.from(ownMetrics.values())) as never,
+        );
+
+        const own: LlmResolvedSpend = await LlmCostBudgetEvaluator.resolveSpend(
+          { budget: budget, dayStart: DAY_START, now: NOW },
+        );
+        const fromRows: LlmResolvedSpend =
+          LlmCostBudgetEvaluator.resolveSpendFromRows({
+            budget: budget,
+            rows: rows,
+          });
+
+        expect(fromRows.source).toBe(own.source);
+        expect(fromRows.spendInUSD).toBeCloseTo(own.spendInUSD, 6);
+        sources.set(own.source, (sources.get(own.source) || 0) + 1);
+        compared++;
+      }
+    }
+
+    expect(compared).toBe(2000);
+    // Every way a budget's figure comes about was met many times.
+    for (const source of ["spans", "metrics", "both", "none"]) {
+      expect(sources.get(source) || 0).toBeGreaterThan(50);
+    }
+  });
+});
+
+/*
+ * With more budgets than a sweep reaches before its deadline, each sweep
+ * starts with the projects waiting longest: successive sweeps reach every
+ * budget, where a fixed order cut the same last budgets every time and they
+ * never fed their monitors (#12262).
+ */
+describe("LlmCostBudgetEvaluator.evaluateAllBudgets — every budget in turn (#12262)", () => {
+  beforeEach(() => {
+    resetReads();
+  });
+
+  test("12,000 budgets and a short deadline: successive sweeps reach every budget, the longest waiting first", async () => {
+    const random: SeededRandom = seededRandom(120000);
+    // 4,000 projects: 1,000 of one budget, 2,000 of four, 1,000 of three.
+    const budgets: Array<LlmCostBudget> = [];
+    for (let project: number = 0; project < 4000; project++) {
+      const count: number = project < 1000 ? 1 : project < 3000 ? 4 : 3;
+      for (let index: number = 0; index < count; index++) {
+        budgets.push(makeBudget({ projectId: projectRanked(project) }));
+      }
+    }
+    expect(budgets).toHaveLength(12000);
+
+    const byId: Map<string, LlmCostBudget> = new Map(
+      budgets.map((budget: LlmCostBudget): [string, LlmCostBudget] => {
+        return [budget.id!.toString(), budget];
+      }),
+    );
+    // The table in no particular order.
+    mockEnabledBudgets(shuffled(budgets, random));
+
+    // The table stamps each evaluation with its sweep's time.
+    let clock: number = Date.UTC(2026, 7, 22, 0, 0, 0);
+    mockedBudgetService.updateOneById.mockImplementation((async (options: {
+      id: ObjectID;
+    }): Promise<void> => {
+      byId.get(options.id.toString())!.spendLastEvaluatedAt = new Date(clock);
+    }) as never);
+    mockedMetricService.executeQuery.mockResolvedValue(answer([]) as never);
+
+    // Each sweep's deadline passes once 700 projects' reads have started.
+    const PROJECTS_BEFORE_DEADLINE: number = 700;
+    let sweeps: number = 0;
+
+    const waitingSince: () => Map<string, number> = (): Map<string, number> => {
+      const since: Map<string, number> = new Map();
+      for (const budget of budgets) {
+        const project: string = budget.projectId!.toString();
+        const at: number = budget.spendLastEvaluatedAt
+          ? budget.spendLastEvaluatedAt.getTime()
+          : Number.NEGATIVE_INFINITY;
+        since.set(project, Math.min(since.get(project) ?? Infinity, at));
+      }
+      return since;
+    };
+
+    while (
+      budgets.some((budget: LlmCostBudget): boolean => {
+        return !budget.spendLastEvaluatedAt;
+      })
+    ) {
+      sweeps++;
+      expect(sweeps).toBeLessThanOrEqual(6);
+      clock += 15 * 60 * 1000;
+
+      const before: Map<string, number> = waitingSince();
+      const deadline: JobDeadline = new JobDeadline();
+      let started: number = 0;
+      mockedSpanService.executeQuery.mockClear();
+      mockedMetricService.executeQuery.mockClear();
+      mockedBudgetService.updateOneById.mockClear();
+      mockedSpanService.executeQuery.mockImplementation(
+        (async (): Promise<unknown> => {
+          started++;
+          if (started >= PROJECTS_BEFORE_DEADLINE) {
+            deadline.end();
+          }
+          return answer([]);
+        }) as never,
+      );
+
+      await LlmCostBudgetEvaluator.evaluateAllBudgets({ deadline: deadline });
+
+      const evaluated: Set<string> = new Set(
+        stampedBudgetIds().map((id: string): string => {
+          return byId.get(id)!.projectId!.toString();
+        }),
+      );
+
+      // The projects in flight finish, no further one starts.
+      expect(evaluated.size).toBeGreaterThanOrEqual(PROJECTS_BEFORE_DEADLINE);
+      expect(evaluated.size).toBeLessThan(PROJECTS_BEFORE_DEADLINE + 4);
+      // Two reads a project, whatever its number of budgets.
+      expect(mockedSpanService.executeQuery).toHaveBeenCalledTimes(
+        evaluated.size,
+      );
+      expect(mockedMetricService.executeQuery).toHaveBeenCalledTimes(
+        evaluated.size,
+      );
+
+      // No project left out had waited longer than one evaluated.
+      let oldestLeft: number = Number.POSITIVE_INFINITY;
+      let newestTaken: number = Number.NEGATIVE_INFINITY;
+      for (const [project, since] of before) {
+        if (evaluated.has(project)) {
+          newestTaken = Math.max(newestTaken, since);
+        } else {
+          oldestLeft = Math.min(oldestLeft, since);
+        }
+      }
+      expect(newestTaken).toBeLessThanOrEqual(oldestLeft);
+    }
+
+    // 4,000 projects, 700 and a few a sweep.
+    expect(sweeps).toBe(6);
+
+    // Once every budget was reached, the next sweep starts with the first sweep's.
+    const before: Map<string, number> = waitingSince();
+    const firstSweep: number = Date.UTC(2026, 7, 22, 0, 15, 0);
+    clock += 15 * 60 * 1000;
+    mockedBudgetService.updateOneById.mockClear();
+    const deadline: JobDeadline = new JobDeadline();
+    let started: number = 0;
+    mockedSpanService.executeQuery.mockImplementation(
+      (async (): Promise<unknown> => {
+        started++;
+        if (started >= 10) {
+          deadline.end();
+        }
+        return answer([]);
+      }) as never,
+    );
+
+    await LlmCostBudgetEvaluator.evaluateAllBudgets({ deadline: deadline });
+
+    for (const id of stampedBudgetIds()) {
+      expect(before.get(byId.get(id)!.projectId!.toString())).toBe(firstSweep);
+    }
+  }, 120000);
 });
 
 describe("LlmCostBudgetEvaluator.resolveSpend — each service from its signal", () => {

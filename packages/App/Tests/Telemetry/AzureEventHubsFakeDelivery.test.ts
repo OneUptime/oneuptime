@@ -77,6 +77,7 @@ import {
   metricRecord,
   vaultAuditRecord,
 } from "./Helpers/AzureDiagnosticEvents";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 
 /*
  * A FAKE EVENT HUBS NAMESPACE, READ BY THE REAL READER, INTO THE REAL
@@ -125,6 +126,8 @@ let logJobs: Array<{
   body: JSONObject;
   productType: string;
 }>;
+// Every job queued, metrics and logs, as it was handed to the queue (#12283).
+let queuedJobs: Array<unknown>;
 let redis: Map<string, string>;
 let summaries: Map<string, CloudStreamSummary>;
 
@@ -275,6 +278,7 @@ beforeEach(async () => {
   rows = new Map();
   metricJobs = [];
   logJobs = [];
+  queuedJobs = [];
   redis = new Map();
   summaries = new Map();
   CloudStreamReader.reset();
@@ -379,6 +383,7 @@ beforeEach(async () => {
         body: request["body"] as JSONObject,
         productType: request["productType"] as string,
       });
+      queuedJobs.push(job);
     },
   );
   (LogsQueueService.addLogIngestJob as jest.Mock).mockImplementation(
@@ -389,6 +394,7 @@ beforeEach(async () => {
         body: request["body"] as JSONObject,
         productType: request["productType"] as string,
       });
+      queuedJobs.push(job);
     },
   );
 
@@ -569,5 +575,41 @@ describe("an Azure connection's event hub", () => {
         logGroups: ["AuditEvent"],
       }),
     ]);
+  });
+});
+
+describe("what a read queues (#12283)", () => {
+  test("metrics and logs are OTLP JSON it built, stored without the binary replacer", async () => {
+    brokerOf(CONNECTION_A).addEvents(0, [
+      eventOf([
+        metricRecord({
+          resourceId: VM_ID,
+          metricName: "Percentage CPU",
+          total: 48.5,
+          count: 4,
+          minimum: 6.25,
+          maximum: 20,
+        }),
+        metricRecord({
+          resourceId: SITE_ID,
+          metricName: "Requests",
+          total: 930,
+          count: 60,
+          minimum: 0,
+          maximum: 31,
+        }),
+      ]),
+      eventOf([vaultAuditRecord(), appServiceConsoleRecord()]),
+    ]);
+
+    await read(CONNECTION_A);
+
+    expect(metricJobs).toHaveLength(1);
+    expect(logJobs).toHaveLength(1);
+    expect(queuedJobs).toHaveLength(2);
+
+    for (const job of queuedJobs) {
+      expectQueuedAsPlainJson(job);
+    }
   });
 });

@@ -5111,6 +5111,7 @@ export default class OtelMetricsIngestService extends OtelIngestBaseService {
         body: { resourceMetrics: resourceMetrics },
         headers: {},
         productType: ProductType.Metrics,
+        bodyIsPlainJson: true,
       } as unknown as TelemetryRequest);
     }
   }

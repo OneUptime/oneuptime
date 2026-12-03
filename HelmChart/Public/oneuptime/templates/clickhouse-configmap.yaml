@@ -20,6 +20,8 @@ data:
   # users.d (not the config.d/custom.xml overlay above) because these are profile settings,
   # read from the users config. Mirrors clickhouseOperator.altinity.profiles and the
   # docker-compose Clickhouse/users.d drop-in. No secrets, so it needs no envsubst.
+  # The query profilers are off: their stacks went only to system.trace_log, which
+  # clickhouse.configuration removes (#12227).
   distributed-insert-tuning.xml: |
     <?xml version="1.0"?>
     <clickhouse>
@@ -32,6 +34,9 @@ data:
                 <async_insert_busy_timeout_ms>1000</async_insert_busy_timeout_ms>
                 <max_bytes_before_external_group_by>2147483648</max_bytes_before_external_group_by>
                 <max_bytes_before_external_sort>2147483648</max_bytes_before_external_sort>
+                <query_profiler_real_time_period_ns>0</query_profiler_real_time_period_ns>
+                <query_profiler_cpu_time_period_ns>0</query_profiler_cpu_time_period_ns>
+                <memory_profiler_step>0</memory_profiler_step>
             </default>
         </profiles>
     </clickhouse>

@@ -44,6 +44,11 @@ interface MockCapturedJob {
   body: JSONObject;
   projectId: ObjectID;
   productType: ProductType;
+  /*
+   * The request as the queue was handed it: its body itself, not a copy
+   * (#12283). Absent on a job a test builds by hand.
+   */
+  queued?: { body: unknown; bodyIsPlainJson?: boolean | undefined };
 }
 
 const mockCapturedJobs: Array<MockCapturedJob> = [];
@@ -59,11 +64,13 @@ jest.mock(
             body: JSONObject;
             projectId: ObjectID;
             productType: ProductType;
+            bodyIsPlainJson?: boolean | undefined;
           }): Promise<void> => {
             mockCapturedJobs.push({
               body: JSON.parse(JSON.stringify(req.body)) as JSONObject,
               projectId: req.projectId,
               productType: req.productType,
+              queued: { body: req.body, bodyIsPlainJson: req.bodyIsPlainJson },
             });
           },
         ),
@@ -76,6 +83,7 @@ import Express, { ExpressApplication } from "Common/Server/Utils/Express";
 import { expressErrorHandler } from "Common/Server/Utils/StartServer";
 import PyroscopeAPI from "../../FeatureSet/Telemetry/API/Pyroscope";
 import OtelProfilesIngestService from "../../FeatureSet/Telemetry/Services/OtelProfilesIngestService";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import ProfileService from "Common/Server/Services/ProfileService";
@@ -1568,6 +1576,50 @@ describe("push.v1 from other clients", () => {
       ).toBe(expected);
     },
   );
+});
+
+describe("what the Pyroscope endpoints queue (#12283)", () => {
+  test("a pprof /ingest is OTLP JSON the endpoint built, stored without the binary replacer", async () => {
+    const result: HttpResult = await send(
+      legacyIngestRequest({
+        pprof: defaultDotnetCpuPprof(),
+        from: String(WINDOW_START_MS),
+        until: String(WINDOW_END_MS),
+        authorization: `Bearer ${KEY}`,
+        staticTags: [["env", "e2e"]],
+      }),
+    );
+
+    expect(result.status).toBe(200);
+    expectQueuedAsPlainJson(onlyJob().queued);
+  });
+
+  test("folded text is too", async () => {
+    const request: HttpRequestSpec = legacyIngestRequest({
+      pprof: Buffer.from("main;work;inner 12\nmain;idle 3\n"),
+      from: String(WINDOW_START_SECONDS),
+      until: String(WINDOW_START_SECONDS + 15),
+      authorization: `Bearer ${KEY}`,
+    });
+    request.urlPath += "&format=folded";
+
+    expect((await send(request)).status).toBe(200);
+    expectQueuedAsPlainJson(onlyJob().queued);
+  });
+
+  test("a push.v1 of several series, merged into one job, is too", async () => {
+    const result: HttpResult = await push(
+      encodePush([
+        { labels: dotnetPushLabels("process_cpu"), pprof: recentPprof() },
+        { labels: dotnetPushLabels("memory"), pprof: recentPprof() },
+      ]),
+      { "Content-Type": "application/proto", Authorization: `Bearer ${KEY}` },
+    );
+
+    expect(result.status).toBe(200);
+    expect(resourceProfilesOf(onlyJob()).length).toBeGreaterThan(1);
+    expectQueuedAsPlainJson(onlyJob().queued);
+  });
 });
 
 /*

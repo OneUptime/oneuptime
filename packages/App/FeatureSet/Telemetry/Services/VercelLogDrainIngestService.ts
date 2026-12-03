@@ -148,6 +148,8 @@ export default class VercelLogDrainIngestService {
       }
 
       req.body = VercelLogDrain.toOtlpLogs(records);
+      // Built here as OTLP JSON: the queue stores it as it is (#12283).
+      (req as TelemetryRequest).bodyIsPlainJson = true;
       delete req.headers["content-encoding"];
       req.headers["content-type"] = "application/json";
 

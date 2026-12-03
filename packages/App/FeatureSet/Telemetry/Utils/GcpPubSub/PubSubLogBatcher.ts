@@ -62,6 +62,7 @@ export default class PubSubLogBatcher {
       productType: ProductType.Logs,
       path: CLOUD_STREAM_PUBSUB_LOGS_PATH,
       url: CLOUD_STREAM_PUBSUB_LOGS_PATH,
+      bodyIsPlainJson: true,
     };
 
     await LogsQueueService.addLogIngestJob(job as TelemetryRequest);

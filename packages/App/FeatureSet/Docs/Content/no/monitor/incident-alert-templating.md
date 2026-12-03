@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **Tittelen er ren tekst.** Uansett hvor den vises, leses den nøyaktig slik malen gjengav den.
+- **Tittelen er ren tekst.** Uansett hvor den vises, leses den nøyaktig slik malen gjengav den. En tittel på over 500 tegn kuttes til 500 og slutter med `...`.
 - **Beskrivelsen og utbedringsnotatene er Markdown.** Markdown du skriver, gjengis, og hver verdi som det overvåkede systemet sendte, settes inn som tekst, så ingenting i den kan legge til en lenke, et bilde eller en omtale. Se [Verdier i beskrivelser og utbedringsnotater](#verdier-i-beskrivelser-og-utbedringsnotater).
 - **En gruppert monitor fyller ut hver hendelse for sin egen serie.** En monitor som åpner én hendelse per vert, pod eller enhet, fyller ut hver mal med den seriens verdier, og legger seriens navn til tittelen når malen din ikke allerede nevner det.
 
@@ -465,9 +465,29 @@ Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenSta
 
 Grupperte har de også verdien til hvert attributt i **Grupper etter**, og `seriesLabels`: se [Verdier fra en gruppert monitor](#verdier-fra-en-gruppert-monitor). Malene til IoT-enhet-monitoren grupperer etter enhet, så en monitor laget fra en av dem har også `{{device.id}}`.
 
+### Unntak-monitorer
+
+En hendelse eller et varsel fra en [unntak-monitor](/docs/monitor/exceptions-monitor) kan nevne unntakene det gjelder. `exceptions` lister opp høyst 5 av dem, de med flest forekomster i monitorens vindu først. Når kriteriet som åpnet hendelsen eller varselet sjekker etter nye unntak eller unntak med regresjon, er det dem som listes opp; ellers unntakene monitoren telte. Les ett etter posisjonen, som i `{{exceptions[0].message}}`, eller hvert av dem med `{{#each exceptions}}`.
+
+| Variabel | Hva den inneholder | Type |
+| --- | --- | --- |
+| `exceptionCount` | Hvor mange unntak monitoren telte i vinduet sitt. | `number` |
+| `exceptions` | Unntakene hendelsen eller varselet gjelder, høyst 5, de med flest forekomster først. | `Array<Object>` |
+| `exceptions[].type` | Unntakets type, som `TypeError`. | `string` |
+| `exceptions[].message` | Unntakets melding, opptil 1 000 tegn. | `string` |
+| `exceptions[].stackTrace` | Unntakets stack trace, opptil 2 000 tegn: de første og siste linjene når den er lengre. | `string` |
+| `exceptions[].serviceName` | Tjenesten som rapporterte unntaket. | `string` |
+| `exceptions[].environment` | Miljøet til den siste forekomsten i vinduet, som `production`, når et ble rapportert. | `string` |
+| `exceptions[].occurrenceCount` | Hvor mange ganger unntaket oppsto i vinduet. | `number` |
+| `exceptions[].url` | Lenken til unntakets side i OneUptime. | `string` |
+
+I en tittel kuttes hver av dem til én linje på høyst 150 tegn, unntatt `url`. Beskrivelser og utbedringsnotater får hele verdien: legg en stack trace der i en kodeblokk, med en linje med tre backticks over `{{exceptions[0].stackTrace}}` og en under, så linjene blir som de er.
+
+Unntakene leses når hendelsen eller varselet opprettes, og bare når tittelen, beskrivelsen eller utbedringsnotatene bruker `exceptions`. Meldinger og stack traces er slik de er lagret, etter [scrub-reglene](/docs/telemetry/drop-filters-and-scrub-rules) dine. Når det ikke er noe unntak å liste opp, skriver en løkke over `exceptions` ingenting, og en plassholder som `{{exceptions[0].message}}` blir stående slik den er skrevet.
+
 ### Andre monitortyper
 
-Logs-, Traces-, Exceptions-, Sikkerhetshendelser-, AI / LLM- og SQL-spørring-monitorer har ingen egne variabler. Bruk [variablene som alle monitorer har](#variabler-som-alle-monitorer-har), og på en gruppert Logs-monitor [gruppeverdiene](#verdier-fra-en-gruppert-monitor).
+Logs-, Traces-, Sikkerhetshendelser-, AI / LLM- og SQL-spørring-monitorer har ingen egne variabler. Bruk [variablene som alle monitorer har](#variabler-som-alle-monitorer-har), og på en gruppert Logs-monitor [gruppeverdiene](#verdier-fra-en-gruppert-monitor).
 
 ## Eksempler
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### Unntak i en tjeneste
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

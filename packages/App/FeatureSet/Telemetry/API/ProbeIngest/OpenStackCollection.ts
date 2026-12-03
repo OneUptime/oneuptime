@@ -349,6 +349,7 @@ export function createOpenStackCollectionRouter(
               body: { resourceMetrics: payload.resourceMetrics },
               headers: {},
               productType: ProductType.Metrics,
+              bodyIsPlainJson: true,
             } as unknown as TelemetryRequest);
 
             queuedResourceCount = payload.resourceCount;
@@ -369,6 +370,7 @@ export function createOpenStackCollectionRouter(
               body: { resourceLogs: logs.resourceLogs },
               headers: {},
               productType: ProductType.Logs,
+              bodyIsPlainJson: true,
             } as unknown as TelemetryRequest);
           }
         }

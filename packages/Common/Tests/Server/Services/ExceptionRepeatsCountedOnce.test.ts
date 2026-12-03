@@ -209,6 +209,18 @@ describe("every way the service reads the table", () => {
     expect(inline(captured[0]!)).toContain(ORIGINALS_ONLY);
   });
 
+  test("the exceptions an Exceptions monitor's incident or alert names, counted per fingerprint (#12517)", async () => {
+    const captured: Array<Statement> = captureStatements([]);
+
+    await ExceptionInstanceService.countPerFingerprint({
+      query: pastDay(),
+      limit: 25,
+      props: ROOT,
+    });
+
+    expect(inline(captured[0]!)).toContain(ORIGINALS_ONLY);
+  });
+
   test("a read that asks for an occurrence's repeats reads them", async () => {
     const captured: Array<Statement> = captureStatements([]);
 

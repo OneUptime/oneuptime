@@ -2059,24 +2059,32 @@ export class TeamMemberService extends ProjectReferencesService<TeamMember> {
         );
 
       if (ownedGrantTeamIds !== null) {
-        const allowedTeamIds: Set<string> = new Set<string>(
-          (
-            await OwnedScopePermission.getOwnedIds(
-              TeamMember,
-              updateBy.props,
-              ownedGrantTeamIds,
-            )
-          ).map((id: ObjectID): string => {
-            return id.toString().toLowerCase();
-          }),
-        );
-
         const targetMemberships: Array<TeamMember> =
           await this.findRowsAndHoldUpdateToThem(updateBy, {
             _id: true,
             teamId: true,
             projectId: true,
           });
+
+        // Who owns the memberships' teams: those teams' owner rows alone (#12191).
+        const allowedTeamIds: Set<string> = new Set<string>(
+          (
+            await OwnedScopePermission.getOwnedIds(
+              TeamMember,
+              updateBy.props,
+              ownedGrantTeamIds,
+              targetMemberships
+                .map((membership: TeamMember): string => {
+                  return membership.teamId?.toString() || "";
+                })
+                .filter((teamId: string): boolean => {
+                  return teamId.length > 0;
+                }),
+            )
+          ).map((id: ObjectID): string => {
+            return id.toString().toLowerCase();
+          }),
+        );
 
         if (
           targetMemberships.some((membership: TeamMember): boolean => {
