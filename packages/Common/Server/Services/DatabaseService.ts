@@ -8008,11 +8008,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       progress: new WriteProgress(),
     };
 
-    try {
-      await this.markWriteForReadReplica(createBy.props, () => {
-        return [this.getTenantIdOfCreate(createBy)];
-      });
+    /*
+     * Marked for the read replica as it starts (markWriteForReadReplica):
+     * before the try, as nothing is held yet and the mark cannot throw.
+     */
+    await this.markWriteForReadReplica(createBy.props, () => {
+      return [this.getTenantIdOfCreate(createBy)];
+    });
 
+    try {
       return await this._create(createBy, handedBack);
     } catch (error) {
       await this.onCreateError(

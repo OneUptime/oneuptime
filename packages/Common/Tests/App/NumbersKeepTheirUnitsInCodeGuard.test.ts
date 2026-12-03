@@ -100,6 +100,9 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     SERVER_LOG,
   "packages/Common/Server/Infrastructure/Postgres/SchemaMigrationWait.ts":
     SERVER_LOG,
+  // That a process reads from the primary for a while: Valkey did not answer for the marks of recent writes (#12186).
+  "packages/Common/Server/Infrastructure/Postgres/ReadReplicaRouting.ts":
+    SERVER_LOG,
   "packages/Common/Server/Utils/RateLimit/WrongKeyLimit.ts": SERVER_LOG,
   "packages/Common/Server/Utils/Alert/AlertOnCallRulesOnOwnerChange.ts":
     SERVER_LOG,
