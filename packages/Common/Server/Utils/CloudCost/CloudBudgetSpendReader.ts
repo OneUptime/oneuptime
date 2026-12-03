@@ -108,13 +108,19 @@ const SERVICE_SQL: string = "service";
  * What a budget asks of a cost group's read besides its figures: nothing
  * for its days and months, and its top services for an alert's "where the
  * money went" - never the view's unallocated tops or the rules' overlap.
+ *
+ * Read as a read is made, not copied as this module loads:
+ * CloudCostAllocation is of this module's import cycle, so a copy made as
+ * it loads would be undefined whenever CloudCostAllocation loads after it
+ * (ModuleLoadReadsGuard).
  */
-const GROUP_FIGURES_ONLY: Readonly<CloudCostAllocationExtras> =
-  CLOUD_COST_ALLOCATION_NO_EXTRAS;
-const GROUP_TOP_SERVICES: Readonly<CloudCostAllocationExtras> = {
-  ...CLOUD_COST_ALLOCATION_NO_EXTRAS,
-  groupTops: ["service"],
-};
+function groupFiguresOnly(): Readonly<CloudCostAllocationExtras> {
+  return CLOUD_COST_ALLOCATION_NO_EXTRAS;
+}
+
+function groupTopServices(): Readonly<CloudCostAllocationExtras> {
+  return { ...CLOUD_COST_ALLOCATION_NO_EXTRAS, groupTops: ["service"] };
+}
 
 function toNumber(value: unknown): number {
   const number: number = Number(value);
@@ -381,7 +387,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Day,
-          extras: GROUP_FIGURES_ONLY,
+          extras: groupFiguresOnly(),
         }),
         false,
       );
@@ -411,7 +417,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Month,
-          extras: GROUP_FIGURES_ONLY,
+          extras: groupFiguresOnly(),
         }),
         true,
       );
@@ -489,7 +495,7 @@ export class CloudBudgetSpendReaderClass {
           read,
           ...window,
           interval: CloudCostAllocationInterval.Month,
-          extras: GROUP_TOP_SERVICES,
+          extras: groupTopServices(),
         })
       ).group;
 
