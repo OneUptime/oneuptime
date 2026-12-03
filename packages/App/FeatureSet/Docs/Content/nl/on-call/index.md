@@ -87,7 +87,7 @@ Open **Bereikbaarheid** via het menu **Producten** in de bovenste balk. Het open
 | Sectie | Pagina's |
 | --- | --- |
 | **Beleidsregels** | **Bereikbaarheidsbeleid**, **Gereedheid**: wie je beleid echt bereikt, en **Beleid inkomende gesprekken**: een telefoonnummer dat overgaat bij wie dienst heeft |
-| **Schema's** | **Bereikbaarheidsschema's**, **Tijdlijn van bereikbaarheidsschema's**, **Gebruikersoverschrijvingen**: wie iemand vervangt terwijl die afwezig is, en **Agendafeeds** |
+| **Schema's** | **Bereikbaarheidsschema's**, **Tijdlijn van bereikbaarheidsschema's**, **Gebruikersoverschrijvingen**: wie iemand vervangt terwijl die afwezig is, **Feestdagenagenda's**: feestdagen, één keer bijgehouden voor de lagen en werktijden die ze overslaan, en **Agendafeeds** |
 | **Geavanceerd** | **Uitvoeringslogboeken** en **Gearchiveerde beleidsregels** |
 | **Rapporten** | **Bereikbaarheidstijd gebruiker**: hoe lang elke persoon dienst had |
 | **Werkruimte** | **Slack**, **Microsoft Teams** en **Mattermost**: regels die bereikbaarheidsgebeurtenissen in een kanaal plaatsen |
