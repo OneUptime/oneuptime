@@ -4,11 +4,14 @@ server_names_hash_bucket_size ${SERVER_NAMES_HASH_BUCKET_SIZE};
 server_names_hash_max_size ${SERVER_NAMES_HASH_MAX_SIZE};
 
 ## Upstream connection pools for the app backend. The block below is kept only
-## when NGINX_UPSTREAM_KEEPALIVE=true (Kubernetes, where the backend is a stable
-## Service ClusterIP); envsubst-on-templates.sh strips it otherwise so
-## docker-compose keeps the resolver + per-request $backend_app path that
-## tolerates the app container changing IP. proxy_pass targets follow the same
-## toggle via ${BACKEND_APP_TARGET} / ${BACKEND_APP_GRPC_TARGET}.
+## when NGINX_UPSTREAM_KEEPALIVE=true, which Docker Compose and the Helm chart
+## set unless told otherwise (#12139); envsubst-on-templates.sh strips it
+## otherwise, for the resolver + per-request $backend_app path. Each server is
+## marked `resolve` (nginx 1.27.3+), so nginx starts while the name does not
+## resolve yet and looks it up again every 30 seconds (`valid=30s`): it follows
+## an app container that comes back at a new IP, or a Service recreated with a
+## new ClusterIP, without a reload. proxy_pass targets follow the same toggle
+## via ${BACKEND_APP_TARGET} / ${BACKEND_INGEST_TARGET}.
 # BEGIN upstream-keepalive
 upstream backend_app {
     zone backend_app 64k;
