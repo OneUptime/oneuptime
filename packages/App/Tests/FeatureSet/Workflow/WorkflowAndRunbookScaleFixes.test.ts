@@ -330,9 +330,11 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
 
     /*
      * A schedule's firing is counted in Valkey for the plan as its row is
-     * written (#12482; WorkflowRunQuotaValkey, with billing on). Billing is
-     * off here, as on every self-hosted install: there is no plan and no
-     * count, so a firing does not ask Valkey for one.
+     * written (#12482; WorkflowRunQuotaValkey, with billing on). Here the
+     * project has no plan, as with billing off on every self-hosted install:
+     * there is no count, so a firing does not ask Valkey for one. The plan
+     * is pinned to none, as the firing asks for it (#12521) and CI's
+     * config.env turns billing on.
      */
     test("a schedule's firing does not touch the plan's run count where there are no plans", async () => {
       registry[TEST_COMPONENT_ID] = {
@@ -351,6 +353,11 @@ describe("Workflow & Runbook scale fixes (#11749)", () => {
       jest
         .spyOn(WorkflowService, "findOneById")
         .mockResolvedValue(workflow as never);
+
+      jest.spyOn(ProjectService, "getCurrentPlan").mockResolvedValue({
+        plan: null,
+        isSubscriptionUnpaid: false,
+      } as never);
 
       const createLogSpy: ReturnType<typeof jest.spyOn> = jest
         .spyOn(WorkflowLogService, "create")

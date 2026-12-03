@@ -66,7 +66,6 @@ import {
   getChildWorkflowTurnedOffMessage,
   getWorkflowTestRunLogLine,
 } from "Common/Types/Workflow/WorkflowEnabled";
-import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import ProjectService from "Common/Server/Services/ProjectService";
 import RunbookVariableService from "Common/Server/Services/RunbookVariableService";
 import WorkflowLogService from "Common/Server/Services/WorkflowLogService";
@@ -101,7 +100,7 @@ import ComponentCode, {
   RunReturnType,
 } from "Common/Server/Types/Workflow/ComponentCode";
 import Components from "Common/Server/Types/Workflow/Components/Index";
-import QueueWorkflow from "./QueueWorkflow";
+import QueueWorkflow, { WorkflowPlanCheck } from "./QueueWorkflow";
 import { RunProps } from "Common/Server/Types/Workflow/Workflow";
 import WorkflowRunArguments from "../Utils/WorkflowRunArguments";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
@@ -737,6 +736,46 @@ export default class RunWorkflow {
     });
   }
 
+  /*
+   * The row of a schedule's firing that the project's plan refused
+   * (#12521), written as QueueWorkflow.addWorkflowToQueue writes a refused
+   * run's: Execution Exceeded Current Plan, the refusal its only line, and
+   * what the firing started with, so a person can run it again. It is not
+   * a run, so it does not count towards the plan (#12482).
+   */
+  private async recordFiringRefusedByPlan(data: {
+    workflowId: ObjectID;
+    projectId: ObjectID;
+    runAgain: RunAgainColumns;
+    refusal: string;
+  }): Promise<void> {
+    logger.debug(
+      "A scheduled run of a workflow came due, and the project's plan refused it. Skipping it and keeping its schedule.",
+      this.getLogAttributes(),
+    );
+
+    const runLog: WorkflowLog = new WorkflowLog();
+    runLog.workflowId = data.workflowId;
+    runLog.projectId = data.projectId;
+    runLog.workflowStatus = WorkflowStatus.WorkflowCountExceeded;
+    runLog.canRunAgain = data.runAgain.canRunAgain;
+
+    if (data.runAgain.triggerValues) {
+      runLog.triggerValues = data.runAgain.triggerValues;
+    }
+
+    runLog.logs = `${OneUptimeDate.getCurrentDateAsFormattedString({
+      showSeconds: true,
+    })}: ${data.refusal}`;
+
+    await WorkflowLogService.create({
+      data: runLog,
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
   private static recordWorkflowRunMetric(data: {
     outcome: "success" | "error" | "timeout" | "suspended" | "cancelled";
     mode: "live" | "dry_run" | "test_run";
@@ -1089,15 +1128,40 @@ export default class RunWorkflow {
 
       let createdRunLogNow: boolean = false;
       if (!runProps.workflowLogId) {
-        /*
-         * Create the workflow log already in Running state with startedAt and
-         * default runAs so scheduled runs do not need separate startup UPDATEs.
-         */
         const runAgain: RunAgainColumns = getRunAgainColumns({
           returnValues: runProps.arguments,
           runOnlyComponentId: runProps.runOnlyComponentId,
         });
 
+        /*
+         * A schedule's firing asks the project's plan first, as a run queued
+         * any other way does (QueueWorkflow.addWorkflowToQueue). Its schedule
+         * was asked only when it was registered, so a project at its plan's
+         * limit kept running every schedule it had, and their runs kept it
+         * at the limit (#12521). Refused, the firing does not run, and its
+         * row says why in the words a refused webhook run's does. Its
+         * schedule is kept, so it runs again once the project's runs in the
+         * last 30 days are under the limit. With billing off there is no
+         * plan, and nothing is read.
+         */
+        const planCheck: WorkflowPlanCheck = await QueueWorkflow.checkPlan(
+          workflow.projectId!,
+        );
+
+        if (planCheck.refusal) {
+          await this.recordFiringRefusedByPlan({
+            workflowId: runProps.workflowId,
+            projectId: workflow.projectId!,
+            runAgain: runAgain,
+            refusal: planCheck.refusal,
+          });
+          return "cancelled";
+        }
+
+        /*
+         * Create the workflow log already in Running state with startedAt and
+         * default runAs so scheduled runs do not need separate startup UPDATEs.
+         */
         const runLog: WorkflowLog = new WorkflowLog();
         runLog.workflowId = runProps.workflowId;
         runLog.projectId = workflow.projectId!;
@@ -1130,9 +1194,9 @@ export default class RunWorkflow {
          * other way is (QueueWorkflow.addWorkflowToQueue counts those): it is
          * added to the count kept in Valkey as its row is written, so that
          * count agrees with Postgres's until it is read again (#12482). Only
-         * where there are plans, whose runs are counted.
+         * where there is a plan, whose runs are counted.
          */
-        if (IsBillingEnabled) {
+        if (planCheck.plan) {
           await QueueWorkflow.incrementMonthlyWorkflowRunCount(
             workflow.projectId!,
           );
