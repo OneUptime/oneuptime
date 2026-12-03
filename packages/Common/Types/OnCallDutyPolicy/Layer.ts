@@ -5,6 +5,10 @@ import EventInterval from "../Events/EventInterval";
 import Recurring from "../Events/Recurring";
 import StartAndEndTime from "../Time/StartAndEndTime";
 import Typeof from "../Typeof";
+import HolidayCalendarUtil, {
+  HolidayDates,
+  HolidayPeriod,
+} from "./HolidayCalendar";
 import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
@@ -24,6 +28,15 @@ export interface LayerProps {
    * time exactly as before — fully backward compatible.
    */
   timezone?: string | undefined;
+  /*
+   * The holidays the layer is off on (HolidayCalendar, #12639): the days of
+   * its holiday calendar, read midnight to midnight on `timezone`'s clock.
+   * They are cut out of the layer's turns after its restriction times, so
+   * the layer covers nobody on them and the layers below it take over -
+   * while whose turn it is goes on exactly as without them. Absent or empty,
+   * the layer is on as its restriction times say.
+   */
+  holidays?: Array<HolidayDates> | undefined;
   /*
    * Identity of the layer these props were built from. Optional and purely
    * informational: the engine never reads them, it only stamps them onto every
@@ -213,6 +226,22 @@ export default class LayerUtil {
 
     const withTurnIndex: boolean = options?.withTurnIndex === true;
 
+    /*
+     * The holidays the layer is off on, as time on the layer's clock: cut
+     * out of each turn's times after the restriction times are, and only
+     * from what is handed out - never from what decides whether a turn was
+     * had (#2413), so a turn that falls on a holiday still passes to the
+     * next person, as it would have, and the rotation is not moved by it.
+     */
+    const holidayPeriods: Array<HolidayPeriod> = HolidayCalendarUtil.getPeriods(
+      {
+        holidays: data.holidays,
+        timezone: data.timezone,
+        from: start,
+        until: end,
+      },
+    );
+
     // Looop vars
     let currentUserIndex: number = 0;
     let currentEventStartTime: Date = start;
@@ -280,7 +309,7 @@ export default class LayerUtil {
       events = [
         ...events,
         ...this.getCalendarEventsFromStartAndEndDates(
-          trimmedStartAndEndTimes,
+          HolidayCalendarUtil.cutOut(trimmedStartAndEndTimes, holidayPeriods),
           data.users,
           currentUserIndex,
           firstPeriodTrueStart,
@@ -393,7 +422,7 @@ export default class LayerUtil {
        */
       events.push(
         ...this.getCalendarEventsFromStartAndEndDates(
-          trimmedStartAndEndTimes,
+          HolidayCalendarUtil.cutOut(trimmedStartAndEndTimes, holidayPeriods),
           data.users,
           currentUserIndex,
           /*
@@ -1733,6 +1762,7 @@ export default class LayerUtil {
           handOffTime: layer.handOffTime,
           rotation: layer.rotation,
           timezone: layer.timezone,
+          holidays: layer.holidays,
           calendarStartDate: data.calendarStartDate,
           calendarEndDate: data.calendarEndDate,
         },
