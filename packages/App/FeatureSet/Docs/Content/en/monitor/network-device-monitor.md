@@ -1048,7 +1048,7 @@ Traps are matched through the device inventory:
 
 1. A trap arrives at a probe's receiver and is forwarded to OneUptime.
 2. OneUptime looks for the network devices assigned to that probe whose hostname, or one of whose **Other Addresses**, is the trap's source IP address, or whose DNS name resolves to it.
-3. The trap is logged in the device's trap history, and every Network Device monitor on a matching device evaluates it against its criteria, typically an **SNMP Trap Received (Trap OID)** filter.
+3. The trap is logged in the device's trap history, and every Network Device monitor on a matching device evaluates it against its criteria, typically an **SNMP Trap Received (Trap OID)** filter. On a self-hosted server with telemetry ingestion switched off (`DISABLE_TELEMETRY_INGESTION=true`), traps are not logged, but the monitors still evaluate them and raise incidents and alerts.
 
 Matching is by address, not by credentials, so a ping-only device can still receive v1 and v2c traps: a device you hold no read credentials for can still send them. An SNMPv3 trap also needs the user it is signed with (see [SNMPv3 Traps and Informs](#snmpv3-traps-and-informs)), and is then matched by its address too, and by who signed it when devices share the address. Register the device with the address it sends traps from, or add that address to its **Other Addresses** on its **Settings** page. SNMPv1 generic traps (coldStart, linkDown, linkUp and so on) are turned into their standard SNMPv2 notification OIDs, so linkDown matches trap OID `1.3.6.1.6.3.1.1.5.3` whatever the SNMP version.
 

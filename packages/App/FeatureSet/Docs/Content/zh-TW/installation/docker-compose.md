@@ -491,7 +491,7 @@ MQTT_INGEST_ENABLED=false
 | 設定 | 作用 |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | 每個專案提供監測器、事件、待命、狀態頁面和排定維護。 |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime 不保存傳送給它的任何日誌、指標、追蹤或效能剖析資料。日誌、指標、追蹤、效能設定檔和例外顯示為已關閉。 |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime 不保存傳送給它的任何日誌、指標、追蹤或效能剖析資料。探測器轉發的 SNMP Trap 也不會作為日誌保存，但仍會透過監測它們的監測器產生事件和警示。日誌、指標、追蹤、效能設定檔和例外顯示為已關閉。 |
 | `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` 服務不會啟動。只有運行手冊和 OneUptime AI 的程式碼修正會用到它。 |
 | `MQTT_INGEST_ENABLED=false` | 關閉 IoT 裝置傳送資料所用的 MQTT 監聽器。 |
 

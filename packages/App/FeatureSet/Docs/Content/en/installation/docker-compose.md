@@ -491,7 +491,7 @@ MQTT_INGEST_ENABLED=false
 | Setting | What it does |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | Every project offers Monitors, Incidents, On-Call, Status Pages and Scheduled Maintenance. |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime keeps none of the logs, metrics, traces or profiles it is sent. Logs, Metrics, Traces, Profiles and Exceptions show as off. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime keeps none of the logs, metrics, traces or profiles it is sent. The SNMP traps probes forward are not kept as logs either, but still raise incidents and alerts through the monitors that watch for them. Logs, Metrics, Traces, Profiles and Exceptions show as off. |
 | `GLOBAL_RUNNER_REPLICAS=0` | The `global-runner` service does not start. Only runbooks and OneUptime AI's code fixes use it. |
 | `MQTT_INGEST_ENABLED=false` | The MQTT listeners that IoT devices send to are turned off. |
 

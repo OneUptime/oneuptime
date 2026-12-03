@@ -1048,7 +1048,7 @@ Trap 會透過裝置清單進行比對：
 
 1. Trap 到達探測器的接收器，並被轉送給 OneUptime。
 2. OneUptime 會尋找指派給該探測器、且主機名稱或某個**其他位址**是 Trap 來源 IP 位址，或 DNS 名稱解析到該位址的網路裝置。
-3. Trap 會記錄到裝置的 Trap 歷史中，比對到的裝置上的每個 網路裝置 監測器都會根據其條件（通常是 **收到的 SNMP Trap（Trap OID）** 篩選器）評估它。
+3. Trap 會記錄到裝置的 Trap 歷史中，比對到的裝置上的每個 網路裝置 監測器都會根據其條件（通常是 **收到的 SNMP Trap（Trap OID）** 篩選器）評估它。在關閉了遙測資料擷取的自架伺服器上（`DISABLE_TELEMETRY_INGESTION=true`），Trap 不會被記錄，但監測器仍會評估它們並產生事件和警示。
 
 比對依據的是位址而不是憑證，所以僅 Ping 裝置也能接收 v1 和 v2c 的 Trap：你沒有讀取憑證的裝置仍然可以傳送 Trap。SNMPv3 Trap 還需要簽署時所用的使用者（請參閱 [SNMPv3 Trap 和 Inform](#snmpv3-trap-和-inform)），之後同樣依位址比對；當多台裝置共用該位址時，還會依簽署者比對。請用裝置傳送 Trap 時使用的位址註冊裝置，或在其**設定**頁面上把該位址加到**其他位址**。SNMPv1 一般 Trap（coldStart、linkDown、linkUp 等）會轉換為其標準的 SNMPv2 通知 OID，所以不論 SNMP 版本為何，linkDown 都會比對到 Trap OID `1.3.6.1.6.3.1.1.5.3`。
 

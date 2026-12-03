@@ -32,7 +32,7 @@ import {
   SiteCsvParseResult,
   parseSiteCsv,
 } from "../../../FeatureSet/Dashboard/src/Utils/NetworkSiteCsv";
-import { readPage } from "./DocsContentSupport";
+import { TRANSLATED_LANGUAGES, readPage } from "./DocsContentSupport";
 import {
   NETWORK_DEVICE_PAGE,
   NETWORK_SITES_PAGE,
@@ -960,6 +960,52 @@ describe("the Network Device Monitor page: receivers on the probe", () => {
       `The probe takes SNMP traps on UDP ${probeDefault("PROBE_SNMP_TRAP_RECEIVER_PORT")}, syslog on UDP and TCP ${DEFAULT_SYSLOG_RECEIVER_PORT}, and flow records on UDP ${DEFAULT_NETFLOW_COLLECTOR_PORT}, ${DEFAULT_IPFIX_COLLECTOR_PORT} and ${DEFAULT_SFLOW_COLLECTOR_PORT}`,
     );
   });
+});
+
+/*
+ * A trap's log row is telemetry, and the evaluation of the monitors that
+ * watch for it is monitoring (#12637). With telemetry ingestion off, the
+ * trap ingest keeps no trap history, and still hands the trap to its
+ * monitors.
+ */
+describe("the Network Device Monitor page: traps with telemetry ingestion off", () => {
+  const INGESTION_OFF: string =
+    "On a self-hosted server with telemetry ingestion switched off (`DISABLE_TELEMETRY_INGESTION=true`), traps are not logged, but the monitors still evaluate them and raise incidents and alerts.";
+
+  it("says traps are not logged but still raise incidents and alerts, as the trap ingest does", () => {
+    const ingest: string = readSource(
+      "App/FeatureSet/Telemetry/Jobs/ProbeIngest/ProcessProbeIngest.ts",
+    );
+
+    expect(ingest).toContain(
+      "if (!TelemetryIngestionDisabled.isDisabled()) {\n    await keepSnmpTrapHistory({",
+    );
+    expect(ingest).toContain(
+      "await MonitorResourceUtil.monitorResource(trapResponse);",
+    );
+    expect(DEVICE).toContain(INGESTION_OFF);
+
+    // In the step that says what happens to a trap that matched.
+    const step: string | undefined = DEVICE.split("\n").find(
+      (line: string): boolean => {
+        return line.startsWith("3. The trap is logged");
+      },
+    );
+
+    expect(step).toContain(INGESTION_OFF);
+  });
+
+  it.each(TRANSLATED_LANGUAGES)(
+    "says so in %s too, with the setting as it is set",
+    (language: string) => {
+      const page: string = readPage(language, NETWORK_DEVICE_PAGE);
+
+      expect({
+        language,
+        says: page.includes("`DISABLE_TELEMETRY_INGESTION=true`"),
+      }).toEqual({ language, says: true });
+    },
+  );
 });
 
 describe("the Network Device Monitor page: discovery", () => {

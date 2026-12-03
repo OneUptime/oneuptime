@@ -491,7 +491,7 @@ MQTT_INGEST_ENABLED=false
 | Indstilling | Hvad den gør |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | Alle projekter tilbyder Monitorer, Hændelser, Vagt, Statussider og Planlagt vedligeholdelse. |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime gemmer ingen af de logs, metrikker, traces eller profiler, det får tilsendt. Protokoller, Metrikker, Spor, Ydeevneprofiler og Undtagelser vises som slået fra. |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime gemmer ingen af de logs, metrikker, traces eller profiler, det får tilsendt. SNMP-traps, som sonderne videresender, gemmes heller ikke som logs, men de opretter stadig hændelser og advarsler gennem de monitorer, der holder øje med dem. Protokoller, Metrikker, Spor, Ydeevneprofiler og Undtagelser vises som slået fra. |
 | `GLOBAL_RUNNER_REPLICAS=0` | Tjenesten `global-runner` starter ikke. Kun runbooks og OneUptime AI's koderettelser bruger den. |
 | `MQTT_INGEST_ENABLED=false` | De MQTT-lyttere, som IoT-enheder sender til, er slået fra. |
 

@@ -491,7 +491,7 @@ MQTT_INGEST_ENABLED=false
 | 設定 | 役割 |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | すべてのプロジェクトで、モニター、インシデント、オンコール、ステータスページ、定期メンテナンスを使えます。 |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime は、送られてきたログ、メトリクス、トレース、プロファイルを一切保存しません。ログ、メトリクス、トレース、パフォーマンスプロファイル、例外はオフとして表示されます。 |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime は、送られてきたログ、メトリクス、トレース、プロファイルを一切保存しません。プローブが転送する SNMP トラップもログとしては保存されませんが、それを待ち受けるモニターを通じて引き続きインシデントとアラートを発生させます。ログ、メトリクス、トレース、パフォーマンスプロファイル、例外はオフとして表示されます。 |
 | `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` サービスは起動しません。これを使うのは Runbook と OneUptime AI のコード修正だけです。 |
 | `MQTT_INGEST_ENABLED=false` | IoT デバイスの送信先である MQTT リスナーがオフになります。 |
 
