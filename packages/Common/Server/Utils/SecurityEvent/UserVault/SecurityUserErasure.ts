@@ -45,12 +45,16 @@ import {
   SecurityUserErasureCheckPass,
   SecurityUserErasureFindingsPass,
   SecurityUserErasureProgress,
+  SecurityUserErasureTellPass,
+  SecurityUserErasureTellStep,
   getEventsUnnamed,
 } from "./SecurityUserErasureProgress";
 import SecurityUserErasureRecords, {
   SecurityUserErasureRecordCounts,
 } from "./SecurityUserErasureRecords";
-import SecurityUserErasureThreatStamps from "./SecurityUserErasureThreatStamps";
+import SecurityUserErasureThreatStamps, {
+  MAX_STAMPS_PER_RUN,
+} from "./SecurityUserErasureThreatStamps";
 
 /*
  * THE ERASURE WORKER (#10908): carries out the erasure requests filed to
@@ -71,7 +75,8 @@ import SecurityUserErasureThreatStamps from "./SecurityUserErasureThreatStamps";
  *     1. who the vault named: what the requester typed, the vault's own
  *        rows of the tokens, the users the events it named hold - the
  *        names Security Events may have copied onward - and the names an
- *        earlier run kept on the request;
+ *        earlier run kept on the request. The events are read a stretch at
+ *        a time, and each name is kept on the request as it is found;
  *     2. Postgres: the person taken out of detections, cases, entity risk
  *        and proposals, and every fingerprint of a value that named them
  *        rewritten - a detection's, an alert's, an incident's, a firing's
@@ -82,10 +87,15 @@ import SecurityUserErasureThreatStamps from "./SecurityUserErasureThreatStamps";
  *        later runs need them (#11044);
  *     3. ClickHouse: the threat intel stamps on the person's events - the
  *        address a feed lists, and the feed's indicator - rewritten
- *        (SecurityUserErasureThreatStamps, #11230), the events the vault
- *        named counted and the token put back in them
- *        (SecurityUserErasureEvents), the vault's rows of the tokens counted
- *        and deleted. Queued mutations, durable from then on.
+ *        (SecurityUserErasureThreatStamps, #11230) and the events the vault
+ *        named counted, a stretch of the events at a time; then the token
+ *        put back in those events (SecurityUserErasureEvents), and the
+ *        vault's rows of the tokens counted and deleted. Queued mutations,
+ *        durable from then on.
+ *     Each of the tell's reads of the events is of one stretch of them, held
+ *     to its time limit (#12609): a project with more events than one run
+ *     reads is told over several runs, each going on from where the last
+ *     one stopped (`progress.tell`).
  *     Then, this run and every one after it, the project's Detection
  *     Findings are read and changed (SecurityUserErasureFindings: they
  *     carry no token to be found by), in passes from the first to the last,
@@ -142,19 +152,20 @@ export const ERASURE_RUN_TIME_LIMIT_MS: number = 10 * 60 * 1000;
 
 /*
  * How long each read of a check of whether anything still names the person
- * may run (#12246). No read has a cap on how much it reads: past one it
- * would either fail on every stretch larger than the cap, or stop early and
- * could read as clean. A read is of one stretch of the project's events
+ * may run (#12246), and each read of the events a tell makes (#12609). No
+ * read has a cap on how much it reads: past one it would either fail on
+ * every stretch larger than the cap, or stop early and could read as clean.
+ * A read is of one stretch of the project's events
  * (ERASURE_CHECK_EVENTS_PER_READ, #12590), which takes seconds, so one that
  * runs out of its time is a ClickHouse that is struggling: it fails its run
- * (SecurityUserErasureCheckTimeout).
+ * (SecurityUserErasureReadTimeout).
  */
 export const ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS: number = 2 * 60;
 
 /*
- * How many of the project's events one read of a check reads, at most
- * (#12590): a check plans its stretches by the hours the events happened
- * in, so a stretch holds more only when one hour alone does.
+ * How many of the project's events one read of a check (#12590) or a tell
+ * (#12609) reads, at most: each plans its stretches by the hours the events
+ * happened in, so a stretch holds more only when one hour alone does.
  */
 export const ERASURE_CHECK_EVENTS_PER_READ: number = 10 * 1000 * 1000;
 
@@ -163,12 +174,14 @@ export const ERASURE_CHECK_EVENTS_PER_READ: number = 10 * 1000 * 1000;
  * check: its three reads - when the events happened, then the named events
  * and the threat intel stamps in the stretch - each at its time limit, so a
  * check never outlives its run. A run with less leaves the rest to a later
- * one.
+ * one. A tell's stretch takes as many (#12609): when the events happened,
+ * then who they name as each role, or their stamps and how many name the
+ * person.
  */
 export const ERASURE_CHECK_ROOM_MS: number =
   3 * ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS * 1000;
 
-// How a check's reads are sent: on the migration pool, as every read of the erasure is, with their time limit.
+// How a check's reads, and a tell's of the events, are sent: on the migration pool, as every read of the erasure is, with their time limit.
 export const ERASURE_CHECK_EXECUTE_OPTIONS: ClickhouseExecuteOptions = {
   ...MigrationExecuteOptions,
   clickhouseSettings: {
@@ -179,13 +192,19 @@ export const ERASURE_CHECK_EXECUTE_OPTIONS: ClickhouseExecuteOptions = {
 };
 
 /*
- * A read of a check that ran out of its time
- * (ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS): the request's failure, even
- * when the run's own time ran out too, so a project whose check can never
- * finish is reported - Failed after MAX_ERASURE_ATTEMPTS, with the
- * project's owners emailed - rather than read again and again.
+ * A read that ran out of its time (ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS):
+ * the request's failure, even when the run's own time ran out too, so a
+ * project whose check or tell can never finish is reported - Failed after
+ * MAX_ERASURE_ATTEMPTS, with the project's owners emailed - rather than read
+ * again and again.
  */
-export class SecurityUserErasureCheckTimeout extends Error {}
+export class SecurityUserErasureReadTimeout extends Error {}
+
+// A read of a check that ran out of its time (#12246).
+export class SecurityUserErasureCheckTimeout extends SecurityUserErasureReadTimeout {}
+
+// A read of the events a tell makes that ran out of its time (#12609).
+export class SecurityUserErasureTellTimeout extends SecurityUserErasureReadTimeout {}
 
 // What a check of whether anything still names the person found (#12246).
 export enum ErasureCheck {
@@ -233,6 +252,17 @@ export interface SecurityUserErasureRunResult {
 
 function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+// Whether a run has `roomMs` of its time left: none has passed its deadline, and one with no deadline always has.
+function hasRoomFor(deadline: JobDeadline, roomMs: number): boolean {
+  if (deadline.hasPassed()) {
+    return false;
+  }
+
+  const remaining: number | null = deadline.getRemainingMs();
+
+  return remaining === null || remaining >= roomMs;
 }
 
 function timeOf(value: Date | string | undefined | null): number {
@@ -369,15 +399,19 @@ export default class SecurityUserErasure {
         return;
       }
 
-      // Its last run failed, and its backoff is over: run it again.
-      if (this.didLastRunFail(request)) {
+      const progress: SecurityUserErasureProgress =
+        readErasureRequestProgress(request);
+
+      /*
+       * Its last run failed, and its backoff is over: run it again. A tell
+       * a run left part read goes on from where it got to (#12609), before
+       * anything else is read about the request.
+       */
+      if (this.didLastRunFail(request) || progress.tell) {
         await this.runErasure(request, deadline, data.now);
 
         return;
       }
-
-      const progress: SecurityUserErasureProgress =
-        readErasureRequestProgress(request);
 
       // ClickHouse is still applying what it was told: nothing is read until it has (#12246).
       if (await this.isApplyingChanges(request)) {
@@ -449,11 +483,12 @@ export default class SecurityUserErasure {
     } catch (error) {
       /*
        * The run's own time ran out, not the request: a later run carries
-       * on. A check that ran out of its own time is the request's.
+       * on. A read of a check or a tell that ran out of its own time is the
+       * request's.
        */
       if (
         deadline.hasPassed() &&
-        !(error instanceof SecurityUserErasureCheckTimeout)
+        !(error instanceof SecurityUserErasureReadTimeout)
       ) {
         logger.info(
           `SecurityUserErasure: erasure request ${request.id.toString()} stopped when the run ran out of time; a later run carries on.`,
@@ -537,8 +572,10 @@ export default class SecurityUserErasure {
 
   /*
    * Who the vault named the person as, and what the rule left in each
-   * name's place: each spelling of what the requester typed, the vault's
-   * own rows of the tokens, and the users the events it named hold.
+   * name's place, outside the events: each spelling of what the requester
+   * typed, the names an earlier run kept, and the vault's own rows of the
+   * tokens. The users the events it named hold are read by a tell, a
+   * stretch of the events at a time (#12609).
    */
   public static async findNames(data: {
     projectId: ObjectID;
@@ -562,24 +599,101 @@ export default class SecurityUserErasure {
       names.push({ named: entry.user, hashed: entry.token });
     }
 
-    const pairs: Array<SecurityUserErasurePair> =
-      await SecurityUserErasureEvents.findNamedPairs({
-        projectId: data.projectId,
-        tokens: data.tokens,
-      });
-
-    for (const pair of pairs) {
-      names.push({ named: pair.named, hashed: pair.hashed });
-    }
-
     return distinctNames(names);
   }
 
+  // How many events one read of a tell reads at most: as many as a check's (ERASURE_CHECK_EVENTS_PER_READ).
+  public static getEventsPerTellRead(): number {
+    return ERASURE_CHECK_EVENTS_PER_READ;
+  }
+
+  // Whether the run has the time the next stretch of a tell takes (ERASURE_CHECK_ROOM_MS): a tell never outlives its run.
+  public static hasRoomToTell(deadline: JobDeadline): boolean {
+    return hasRoomFor(deadline, ERASURE_CHECK_ROOM_MS);
+  }
+
   /*
-   * Telling the erasure, the first time and every time it is told again:
-   * Postgres, then ClickHouse's vault rows and events, the counts kept as
-   * each part is done - then on with the findings, from where their read
-   * got to. The request stays InProgress; a later run checks it is done.
+   * One step of a tell, a stretch of the project's events at a time, on
+   * from where it got to (`tell.readFrom`, #12609): `readStretch` reads a
+   * stretch, then `keep` keeps where the step got to. The stretches are
+   * planned as a check's are (planEventsStretch), and each read is held to
+   * its time limit. True once the step has read the last stretch; false
+   * when the run has too little time left for the next one, and a later run
+   * goes on from where it got to. A read that runs out of its time is the
+   * request's failure (SecurityUserErasureTellTimeout).
+   */
+  private static async readTellStretches(data: {
+    request: SecurityUserErasureRequest;
+    tell: SecurityUserErasureTellPass;
+    deadline: JobDeadline;
+    readStretch: (stretch: SecurityEventsStretch) => Promise<void>;
+    keep: () => Promise<void>;
+  }): Promise<boolean> {
+    const tell: SecurityUserErasureTellPass = data.tell;
+    let byHour: SecurityEventsByHour | null = null;
+    let stretches: number = 0;
+
+    try {
+      for (;;) {
+        if (!this.hasRoomToTell(data.deadline)) {
+          logger.info(
+            `SecurityUserErasure: erasure request ${data.request.id!.toString()} read ${stretches} stretch(es) of its project's events for its tell's ${tell.step} step, up to ${tell.readFrom || "the first event"}; a later run goes on from there.`,
+          );
+
+          return false;
+        }
+
+        const fromMs: number | null = tell.readFrom
+          ? timeOf(tell.readFrom)
+          : null;
+
+        if (!byHour || !canPlanStretchFrom(byHour, fromMs)) {
+          byHour = await SecurityUserErasureEvents.countEventsByHour({
+            projectId: data.request.projectId!,
+            fromMs,
+            executeOptions: ERASURE_CHECK_EXECUTE_OPTIONS,
+          });
+        }
+
+        const stretch: SecurityEventsStretch = planEventsStretch({
+          fromMs,
+          byHour,
+          maxEvents: this.getEventsPerTellRead(),
+        });
+
+        await data.readStretch(stretch);
+        stretches++;
+
+        if (stretch.toMs === null) {
+          return true;
+        }
+
+        tell.readFrom = new Date(stretch.toMs).toISOString();
+        await data.keep();
+      }
+    } catch (error) {
+      if (AnalyticsDatabaseService.isQueryTimeoutError(error)) {
+        throw new SecurityUserErasureTellTimeout(
+          "Telling ClickHouse to take the person out of Security Events ran out of its time limit before it read a stretch of the project's events.",
+        );
+      }
+
+      throw error;
+    }
+  }
+
+  /*
+   * Telling the erasure, the first time and every time it is told again,
+   * over as many runs as it takes (#12609): who the vault named the person
+   * as, read a stretch of the events at a time; Postgres, by those names;
+   * the threat intel stamps on the person's events and how many events
+   * name them, read a stretch at a time again; then ClickHouse told to put
+   * the token back in the events and delete the vault's rows. The counts
+   * are kept as each part is done, then the findings are read on from
+   * where their read got to. A run with too little time left for the next
+   * stretch keeps where the tell got to (`progress.tell`), and a later run
+   * goes on from there. The request stays InProgress; a later run checks it
+   * is done.
    */
   @CaptureSpan()
   public static async runErasure(
@@ -592,77 +706,180 @@ export default class SecurityUserErasure {
     const tokens: Array<string> = readErasureRequestTokens(request);
     const progress: SecurityUserErasureProgress =
       readErasureRequestProgress(request);
-
-    const found: Array<ErasedName> = await this.findNames({
-      projectId,
-      tokens,
-      userToErase: request.userToErase,
-      keptNames: readErasureRequestNames(request),
-    });
-
-    /*
-     * And each correlation's group value that holds one of them (#11130):
-     * once its detection is un-named nothing else says what it was, and the
-     * alerts, incidents and risk carrying its fingerprint are found by it.
-     */
-    const names: Array<ErasedName> = distinctNames([
-      ...found,
-      ...(await SecurityUserErasureRecords.findCorrelationValues({
-        projectId,
-        names: found,
-      })),
-    ]);
-
     const counts: SecurityUserErasureCounts = countsOf(request);
 
-    /*
-     * The names are kept before anything changes: once Postgres has, and
-     * the vault's rows and the events in ClickHouse, nothing else says who
-     * the findings name or what a correlation's value was.
-     */
-    await SecurityUserErasureRequestService.markInProgress({
-      requestId,
-      counts,
-      names,
-    });
+    if (!progress.tell) {
+      progress.tell = {
+        startedAt: now.toISOString(),
+        step: SecurityUserErasureTellStep.Names,
+        readFrom: null,
+        namedEvents: 0,
+        stamps: 0,
+      };
 
-    const records: SecurityUserErasureRecordCounts =
-      await SecurityUserErasureRecords.unnameRecords({
+      // Kept at once: a run that stops before it reads a stretch leaves the tell to the next one.
+      await SecurityUserErasureRequestService.markProgress({
+        requestId,
+        progress,
+      });
+    }
+
+    const tell: SecurityUserErasureTellPass = progress.tell;
+    let names: Array<ErasedName> = this.getKeptNames(request);
+
+    if (tell.step === SecurityUserErasureTellStep.Names) {
+      const found: Array<ErasedName> = await this.findNames({
         projectId,
-        names,
-        deadline,
+        tokens,
+        userToErase: request.userToErase,
+        keptNames: readErasureRequestNames(request),
       });
 
-    // Kept at once: Postgres is done, and a retry would find nothing left to count.
-    counts.casesUnnamed += records.cases;
-    counts.proposalsWithdrawn += records.proposals;
+      /*
+       * The users the events the vault named hold, a stretch at a time,
+       * each name kept as it is found: a later run goes on from where this
+       * one got to, with every name found before it.
+       */
+      const isRead: boolean = await this.readTellStretches({
+        request,
+        tell,
+        deadline,
+        readStretch: async (stretch: SecurityEventsStretch): Promise<void> => {
+          const pairs: Array<SecurityUserErasurePair> =
+            await SecurityUserErasureEvents.findNamedPairs({
+              projectId,
+              tokens,
+              stretch,
+              executeOptions: ERASURE_CHECK_EXECUTE_OPTIONS,
+            });
 
-    await SecurityUserErasureRequestService.markInProgress({
-      requestId,
-      counts,
+          for (const pair of pairs) {
+            found.push({ named: pair.named, hashed: pair.hashed });
+          }
+        },
+        keep: async (): Promise<void> => {
+          await SecurityUserErasureRequestService.markInProgress({
+            requestId,
+            counts,
+            names: distinctNames(found),
+            progress,
+          });
+        },
+      });
+
+      names = distinctNames(found);
+
+      if (!isRead) {
+        return { names, counts };
+      }
+
+      tell.step = SecurityUserErasureTellStep.Records;
+      tell.readFrom = null;
+    }
+
+    if (tell.step === SecurityUserErasureTellStep.Records) {
+      /*
+       * And each correlation's group value that holds one of them (#11130):
+       * once its detection is un-named nothing else says what it was, and
+       * the alerts, incidents and risk carrying its fingerprint are found by
+       * it.
+       */
+      names = distinctNames([
+        ...names,
+        ...(await SecurityUserErasureRecords.findCorrelationValues({
+          projectId,
+          names,
+        })),
+      ]);
+
+      /*
+       * The names are kept before anything changes: once Postgres has, and
+       * the vault's rows and the events in ClickHouse, nothing else says who
+       * the findings name or what a correlation's value was.
+       */
+      await SecurityUserErasureRequestService.markInProgress({
+        requestId,
+        counts,
+        names,
+        progress,
+      });
+
+      const records: SecurityUserErasureRecordCounts =
+        await SecurityUserErasureRecords.unnameRecords({
+          projectId,
+          names,
+          deadline,
+        });
+
+      // Kept at once: Postgres is done, and a retry would find nothing left to count.
+      counts.casesUnnamed += records.cases;
+      counts.proposalsWithdrawn += records.proposals;
+      tell.step = SecurityUserErasureTellStep.Events;
+      tell.readFrom = null;
+
+      logger.info(
+        `SecurityUserErasure: erasure request ${requestId.toString()} took the person out of ${records.cases} case(s) and ${records.proposals} proposal(s); its project's events are read next for the threat intel stamps on theirs and how many name them.`,
+      );
+
+      await SecurityUserErasureRequestService.markInProgress({
+        requestId,
+        counts,
+        progress,
+      });
+    }
+
+    const isRead: boolean = await this.readTellStretches({
+      request,
+      tell,
+      deadline,
+      readStretch: async (stretch: SecurityEventsStretch): Promise<void> => {
+        /*
+         * The threat intel stamps on the person's events first (#11230): the
+         * address a feed lists, and the feed's indicator, where the enricher
+         * stamped an event the vault named them in. Read while the events
+         * still name their users, so each stamp is matched to its own
+         * event's user. At most MAX_STAMPS_PER_RUN a tell: the next tell
+         * rewrites the rest.
+         */
+        if (tell.stamps < MAX_STAMPS_PER_RUN) {
+          tell.stamps += await SecurityUserErasureThreatStamps.rewriteStamps({
+            projectId,
+            tokens,
+            names,
+            stretch,
+            maxRewrites: MAX_STAMPS_PER_RUN - tell.stamps,
+            executeOptions: ERASURE_CHECK_EXECUTE_OPTIONS,
+          });
+        }
+
+        /*
+         * Counted before ClickHouse is told to put the token back, as it
+         * answers a mutation with no count. A tell again after one that was
+         * told counts what is still there, so the larger of the two is
+         * kept, never their sum.
+         */
+        tell.namedEvents += await SecurityUserErasureEvents.countNamedEvents({
+          projectId,
+          tokens,
+          stretch,
+          executeOptions: ERASURE_CHECK_EXECUTE_OPTIONS,
+        });
+      },
+      keep: async (): Promise<void> => {
+        await SecurityUserErasureRequestService.markInProgress({
+          requestId,
+          counts,
+          progress,
+        });
+      },
     });
 
-    /*
-     * The threat intel stamps on the person's events first (#11230): the
-     * address a feed lists, and the feed's indicator, where the enricher
-     * stamped an event the vault named them in. Read while the events still
-     * name their users, so each stamp is matched to its own event's user.
-     */
-    const stamps: number = await SecurityUserErasureThreatStamps.rewriteStamps({
-      projectId,
-      tokens,
-      names,
-    });
+    if (!isRead) {
+      return { names, counts };
+    }
 
-    /*
-     * Counted before each is queued, as ClickHouse answers a mutation with
-     * no count. A run again after one that queued them counts what is still
-     * there, so the larger of the two is kept, never their sum.
-     */
-    const events: number = await SecurityUserErasureEvents.countNamedEvents({
-      projectId,
-      tokens,
-    });
+    const stamps: number = tell.stamps;
+    const events: number = tell.namedEvents;
 
     await SecurityUserErasureEvents.unnameEvents({ projectId, tokens });
 
@@ -674,6 +891,7 @@ export default class SecurityUserErasure {
     await SecurityUserVaultService.eraseTokens({ projectId, tokens });
 
     progress.toldAt = now.toISOString();
+    progress.tell = null;
     // A check part read read the events as they were before this tell: the next starts from the first event.
     progress.check = null;
     progress.namedEvents = Math.max(progress.namedEvents, events);
@@ -693,7 +911,7 @@ export default class SecurityUserErasure {
     });
 
     logger.info(
-      `SecurityUserErasure: erasure request ${requestId.toString()} took the person out of ${records.cases} case(s) and ${records.proposals} proposal(s), and queued the token back into ${events} event(s), into the threat intel stamps of ${stamps} event(s), and the delete of ${vaultRows} vault row(s); its Detection Findings are read next.`,
+      `SecurityUserErasure: erasure request ${requestId.toString()} queued the token back into ${events} event(s), into the threat intel stamps of ${stamps} event(s), and the delete of ${vaultRows} vault row(s); its Detection Findings are read next.`,
     );
 
     // Nothing named the person here before it was told: nothing does now.
@@ -737,13 +955,7 @@ export default class SecurityUserErasure {
 
   // Whether the run has the time the next stretch of a check takes (ERASURE_CHECK_ROOM_MS): a check never outlives its run.
   public static hasRoomToCheck(deadline: JobDeadline): boolean {
-    if (deadline.hasPassed()) {
-      return false;
-    }
-
-    const remaining: number | null = deadline.getRemainingMs();
-
-    return remaining === null || remaining >= ERASURE_CHECK_ROOM_MS;
+    return hasRoomFor(deadline, ERASURE_CHECK_ROOM_MS);
   }
 
   // How many events one read of a check reads at most (ERASURE_CHECK_EVENTS_PER_READ).

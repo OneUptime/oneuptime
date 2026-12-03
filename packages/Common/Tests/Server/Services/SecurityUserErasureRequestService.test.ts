@@ -636,6 +636,7 @@ describe("the worker's moves keep and wipe the names (#11044)", () => {
     toldAt: "2026-11-26T10:02:00.000Z",
     checkedAt: "2026-11-26T10:03:00.000Z",
     check: null,
+    tell: null,
     namedEvents: 3,
     cleanSince: null,
     unnamedFindings: 0,

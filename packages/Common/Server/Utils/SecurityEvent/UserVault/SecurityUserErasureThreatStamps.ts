@@ -84,8 +84,8 @@ export const STAMPED_EVENTS_PAGE_SIZE: number = 5000;
 export const MAX_STAMPS_PER_MUTATION: number = 1000;
 
 /*
- * The most stamps one run rewrites: past it, a later run rewrites the rest
- * (the request stays Erasing while any is left).
+ * The most stamps one tell rewrites: past it, the next tell rewrites the
+ * rest (the request stays Erasing while any is left).
  */
 export const MAX_STAMPS_PER_RUN: number = 50000;
 
@@ -602,13 +602,19 @@ export default class SecurityUserErasureThreatStamps {
   }
 
   /*
-   * Finds the person's stamps and queues the mutations that rewrite them;
-   * returns how many events they change, once ClickHouse holds them.
+   * Finds the person's stamps - on every event, or in a stretch of them (a
+   * tell's, #12609) - and queues the mutations that rewrite them; returns
+   * how many events they change, once ClickHouse holds them.
    */
   public static async rewriteStamps(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
     names: ReadonlyArray<ErasedName>;
+    stretch?: SecurityEventsStretch | undefined;
+    // The most it rewrites: MAX_STAMPS_PER_RUN when not given.
+    maxRewrites?: number | undefined;
+    // How each page is read (readStampedEvents).
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<number> {
     const rewrites: Array<StampRewrite> = await this.findStampRewrites(data);
     let changed: number = 0;

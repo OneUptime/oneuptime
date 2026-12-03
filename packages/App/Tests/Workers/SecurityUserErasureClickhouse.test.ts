@@ -37,7 +37,8 @@ import {
  *     nothing about the request while ClickHouse still holds one it has
  *     not applied (#12246), and checking the events a stretch at a time,
  *     over as many runs as it takes, never clean while one names the
- *     person (#12590).
+ *     person (#12590) - and telling ClickHouse the same way, every name a
+ *     stretch finds kept for the runs after it (#12609).
  *
  * ClickHouse's ON CLUSTER statements need a Keeper and a cluster a
  * disposable server does not have: here the cluster helpers name the
@@ -135,6 +136,7 @@ import SecurityUserErasureFindings, {
 } from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasureFindings";
 import {
   SecurityUserErasureProgress,
+  SecurityUserErasureTellStep,
   readErasureProgress,
   toStoredErasureProgress,
 } from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasureProgress";
@@ -175,6 +177,7 @@ import SecurityEventsReadTelemetry from "Common/Server/Utils/SecurityEvent/Secur
 import SecurityUserErasedTokens from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasedTokens";
 import SecurityUserErasure, {
   DETECTION_TURN_SETTLE_MS,
+  ERASURE_CHECK_EXECUTE_OPTIONS,
   RESUBMIT_AFTER_MS,
   SUPPRESSION_SETTLE_MS,
 } from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasure";
@@ -2795,6 +2798,253 @@ integration("erasing a person from the user vault, against ClickHouse", () => {
       );
       expect(readErasureProgress(stored(request).progress)).toEqual(
         expect.objectContaining({ check: null, cleanSince: null }),
+      );
+    });
+
+    test("a project with more events than one read of a tell gets through is told a stretch at a time, each run on from where the last stopped: a name found in one run reaches Postgres in a later one, and ClickHouse is told once (#12609)", async () => {
+      const HOUR: number = 60 * 60 * 1000;
+      const DAY: number = 24 * HOUR;
+      const thisHour: number = Math.floor(Date.now() / HOUR) * HOUR;
+      // Four days of events, ten minutes into an hour of each: one event in each hour.
+      const hours: Array<number> = [4, 3, 2, 1].map((ago: number): number => {
+        return thisHour - ago * DAY;
+      });
+      const minutesInto: (hour: number, minutes: number) => Date = (
+        hour: number,
+        minutes: number,
+      ): Date => {
+        return new Date(hour + minutes * 60 * 1000);
+      };
+      const STRETCHES: Array<SecurityEventsStretch> = [
+        { fromMs: null, toMs: hours[1]! },
+        { fromMs: hours[1]!, toMs: hours[2]! },
+        { fromMs: hours[2]!, toMs: hours[3]! },
+        { fromMs: hours[3]!, toMs: null },
+      ];
+
+      await writeVault(PROJECT_ID, [
+        { token: ALICE_TOKEN, user: ALICE },
+        { token: BOB_TOKEN, user: BOB },
+      ]);
+      await writeEvents([
+        // The one event that names her as auth0 does: in the first stretch.
+        {
+          ...namedEvent({
+            uid: "alice-day-4",
+            role: ScrubbedUserRole.Target,
+            named: ALICE_IN_AUTH0,
+            hashed: `auth0|${ALICE_TOKEN}`,
+          }),
+          time: minutesInto(hours[0]!, 10),
+        },
+        {
+          ...namedEvent({
+            uid: "bob-day-3",
+            role: ScrubbedUserRole.Principal,
+            named: BOB,
+            hashed: BOB_TOKEN,
+          }),
+          time: minutesInto(hours[1]!, 10),
+        },
+        {
+          ...namedEvent({
+            uid: "alice-day-2",
+            role: ScrubbedUserRole.Principal,
+            named: ALICE,
+            hashed: ALICE_TOKEN,
+          }),
+          time: minutesInto(hours[2]!, 10),
+        },
+        {
+          ...namedEvent({
+            uid: "bob-day-1",
+            role: ScrubbedUserRole.Target,
+            named: BOB,
+            hashed: BOB_TOKEN,
+          }),
+          time: minutesInto(hours[3]!, 10),
+        },
+      ]);
+
+      // One event a read: each hour a stretch of its own.
+      jest
+        .spyOn(SecurityUserErasure, "getEventsPerTellRead")
+        .mockReturnValue(1);
+
+      // Each run has the time for this many stretches of its tell.
+      let room: number = 0;
+
+      jest
+        .spyOn(SecurityUserErasure, "hasRoomToTell")
+        .mockImplementation((): boolean => {
+          room--;
+          return room >= 0;
+        });
+
+      const pairReads: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        SecurityUserErasureEvents,
+        "findNamedPairs",
+      );
+      const countReads: ReturnType<typeof jest.spyOn> = jest.spyOn(
+        SecurityUserErasureEvents,
+        "countNamedEvents",
+      );
+      const readsOf: (spy: ReturnType<typeof jest.spyOn>) => Array<{
+        stretch?: SecurityEventsStretch;
+        executeOptions?: unknown;
+      }> = (
+        spy: ReturnType<typeof jest.spyOn>,
+      ): Array<{
+        stretch?: SecurityEventsStretch;
+        executeOptions?: unknown;
+      }> => {
+        return spy.mock.calls.map(
+          (
+            call: Array<unknown>,
+          ): { stretch?: SecurityEventsStretch; executeOptions?: unknown } => {
+            return call[0] as {
+              stretch?: SecurityEventsStretch;
+              executeOptions?: unknown;
+            };
+          },
+        );
+      };
+      const stretchesOf: (
+        spy: ReturnType<typeof jest.spyOn>,
+      ) => Array<SecurityEventsStretch | undefined> = (
+        spy: ReturnType<typeof jest.spyOn>,
+      ): Array<SecurityEventsStretch | undefined> => {
+        return readsOf(spy).map(
+          (read: {
+            stretch?: SecurityEventsStretch;
+          }): SecurityEventsStretch | undefined => {
+            return read.stretch;
+          },
+        );
+      };
+      const filedAt: Date = new Date();
+      const request: SecurityUserErasureRequest = fileRequest({
+        user: ALICE,
+        requestedAt: filedAt,
+      });
+      const told: number = filedAt.getTime() + SUPPRESSION_SETTLE_MS + 1000;
+      const namedNow: () => Promise<number> = async (): Promise<number> => {
+        return await SecurityUserErasureEvents.countNamedEvents({
+          projectId: PROJECT_ID,
+          tokens: [ALICE_TOKEN],
+        });
+      };
+
+      // The first run: claimed, and two stretches read for who the vault named.
+      room = 2;
+      await SecurityUserErasure.processOpenRequests(new Date(told));
+
+      expect(stretchesOf(pairReads)).toEqual(STRETCHES.slice(0, 2));
+      expect(readErasureProgress(stored(request).progress).tell).toEqual({
+        startedAt: new Date(told).toISOString(),
+        step: SecurityUserErasureTellStep.Names,
+        readFrom: new Date(hours[2]!).toISOString(),
+        namedEvents: 0,
+        stamps: 0,
+      });
+      // The name the first stretch found kept on the request, and nothing changed yet.
+      expect(readErasureRequestNames(stored(request))).toContainEqual({
+        named: ALICE_IN_AUTH0,
+        hashed: `auth0|${ALICE_TOKEN}`,
+      });
+      expect(erasedNames).toEqual([]);
+      expect(await namedNow()).toBe(2);
+
+      // The second: the names' last two stretches, then Postgres - handed the name the first run found.
+      room = 2;
+      await SecurityUserErasure.processOpenRequests(new Date(told + 60000));
+
+      expect(stretchesOf(pairReads)).toEqual(STRETCHES);
+      expect(erasedNames).toHaveLength(1);
+      expect(erasedNames[0]).toEqual(
+        expect.arrayContaining([
+          { named: ALICE, hashed: ALICE_TOKEN },
+          { named: ALICE_IN_AUTH0, hashed: `auth0|${ALICE_TOKEN}` },
+        ]),
+      );
+      expect(readErasureProgress(stored(request).progress).tell).toEqual(
+        expect.objectContaining({
+          step: SecurityUserErasureTellStep.Events,
+          readFrom: null,
+        }),
+      );
+
+      countReads.mockClear();
+
+      // The third: two stretches of the stamps and the count, and ClickHouse not told yet.
+      room = 2;
+      await SecurityUserErasure.processOpenRequests(new Date(told + 120000));
+
+      const tellCounts: Array<{
+        stretch?: SecurityEventsStretch;
+        executeOptions?: unknown;
+      }> = readsOf(countReads);
+
+      expect(stretchesOf(countReads)).toEqual(STRETCHES.slice(0, 2));
+      expect(readErasureProgress(stored(request).progress).tell).toEqual(
+        expect.objectContaining({
+          step: SecurityUserErasureTellStep.Events,
+          readFrom: new Date(hours[2]!).toISOString(),
+          namedEvents: 1,
+        }),
+      );
+      await mutationsApplied();
+      expect(await namedNow()).toBe(2);
+
+      countReads.mockClear();
+
+      // The fourth: the last two, then ClickHouse told.
+      room = 2;
+      await SecurityUserErasure.processOpenRequests(new Date(told + 180000));
+
+      tellCounts.push(...readsOf(countReads));
+
+      expect(
+        tellCounts.map(
+          (read: {
+            stretch?: SecurityEventsStretch;
+          }): SecurityEventsStretch | undefined => {
+            return read.stretch;
+          },
+        ),
+      ).toEqual(STRETCHES);
+
+      // Every read the tell made of the events held to its time limit.
+      for (const read of [...readsOf(pairReads), ...tellCounts]) {
+        expect(read.executeOptions).toBe(ERASURE_CHECK_EXECUTE_OPTIONS);
+      }
+
+      expect(readErasureProgress(stored(request).progress)).toEqual(
+        expect.objectContaining({
+          tell: null,
+          toldAt: new Date(told + 180000).toISOString(),
+          namedEvents: 2,
+        }),
+      );
+
+      await mutationsApplied();
+      countReads.mockClear();
+
+      expect(await namedNow()).toBe(0);
+      // Bob's events still name him.
+      expect(
+        await SecurityUserErasureEvents.countNamedEvents({
+          projectId: PROJECT_ID,
+          tokens: [BOB_TOKEN],
+        }),
+      ).toBe(2);
+      expect(stored(request).eventsUnnamed).toBe(2);
+      expect(erasedNames).toHaveLength(1);
+
+      await runUntilChecked(told + 240000);
+
+      expect(stored(request).status).toBe(
+        SecurityUserErasureRequestStatus.Completed,
       );
     });
 

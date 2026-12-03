@@ -33,6 +33,12 @@ import type { FindingsCursor } from "./SecurityUserErasureFindings";
  * #12590) - so a project with more events than one read gets through in
  * its time limit is checked all the same.
  *
+ * Telling ClickHouse reads the events the same way (`tell`, #12609): a
+ * stretch at a time, first for who the vault named the person as, then for
+ * the threat intel stamps on their events and how many events name them.
+ * Each run goes on from where the last one stopped, and ClickHouse is told
+ * to put the token back once both have read the last stretch.
+ *
  * Nothing of the person is here: times, counts, and a finding's _id and
  * time, which are random and the event's own.
  */
@@ -72,6 +78,39 @@ export interface SecurityUserErasureCheckPass {
   readFrom: string | null;
 }
 
+/*
+ * What a tell reads the events for, in the order it does (#12609): who the
+ * vault named the person as (Names); then Postgres, by those names, once
+ * they are all kept (Records); then the threat intel stamps on their events,
+ * and how many events name them (Events).
+ */
+export enum SecurityUserErasureTellStep {
+  Names = "Names",
+  Records = "Records",
+  Events = "Events",
+}
+
+/*
+ * A tell while it reads (#12609): the project's events a stretch at a time,
+ * over as many runs as it takes. ClickHouse is told to put the token back in
+ * the events, and the vault's rows deleted, once its Events step has read
+ * the last stretch.
+ */
+export interface SecurityUserErasureTellPass {
+  // When it started (ISO 8601).
+  startedAt: string;
+  step: SecurityUserErasureTellStep;
+  /*
+   * Every event that happened before this time has been read for the step
+   * (ISO 8601). Null before the step's first stretch is read.
+   */
+  readFrom: string | null;
+  // How many events the Events step's stretches found naming the person, so far.
+  namedEvents: number;
+  // How many events' threat intel stamps the Events step has queued a rewrite of, so far.
+  stamps: number;
+}
+
 export interface SecurityUserErasureProgress {
   // When ClickHouse was last told to put the token back and delete the vault's rows (ISO 8601).
   toldAt: string | null;
@@ -83,6 +122,8 @@ export interface SecurityUserErasureProgress {
   checkedAt: string | null;
   // The check that is reading, over as many runs as it takes; null when none is (#12590).
   check: SecurityUserErasureCheckPass | null;
+  // The tell that is reading, over as many runs as it takes; null when none is (#12609).
+  tell: SecurityUserErasureTellPass | null;
   // The most events a tell counted naming the person.
   namedEvents: number;
   // Since when no vault row and no event names the person (ISO 8601); null while some do.
@@ -98,6 +139,7 @@ export function getEmptyErasureProgress(): SecurityUserErasureProgress {
     toldAt: null,
     checkedAt: null,
     check: null,
+    tell: null,
     namedEvents: 0,
     cleanSince: null,
     unnamedFindings: 0,
@@ -157,6 +199,32 @@ function readCheckPass(value: unknown): SecurityUserErasureCheckPass | null {
   return { startedAt, readFrom: readTime(record["readFrom"]) };
 }
 
+function readTellPass(value: unknown): SecurityUserErasureTellPass | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const record: Record<string, unknown> = value as Record<string, unknown>;
+  const startedAt: string | null = readTime(record["startedAt"]);
+  const step: SecurityUserErasureTellStep | undefined = Object.values(
+    SecurityUserErasureTellStep,
+  ).find((known: SecurityUserErasureTellStep): boolean => {
+    return known === record["step"];
+  });
+
+  if (!startedAt || !step) {
+    return null;
+  }
+
+  return {
+    startedAt,
+    step,
+    readFrom: readTime(record["readFrom"]),
+    namedEvents: readCount(record["namedEvents"]),
+    stamps: readCount(record["stamps"]),
+  };
+}
+
 function readPass(value: unknown): SecurityUserErasureFindingsPass | null {
   if (!value || typeof value !== "object") {
     return null;
@@ -198,6 +266,7 @@ export function readErasureProgress(
     toldAt: readTime(record["toldAt"]),
     checkedAt: readTime(record["checkedAt"]),
     check: readCheckPass(record["check"]),
+    tell: readTellPass(record["tell"]),
     namedEvents: readCount(record["namedEvents"]),
     cleanSince: readTime(record["cleanSince"]),
     unnamedFindings: readCount(record["unnamedFindings"]),

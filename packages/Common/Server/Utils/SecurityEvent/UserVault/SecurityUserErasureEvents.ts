@@ -151,7 +151,8 @@ export function canPlanStretchFrom(
 }
 
 /*
- * The next stretch of a project's events a check reads (#12590): from
+ * The next stretch of a project's events a check (#12590) or a tell
+ * (#12609) reads: from
  * `fromMs`, as many of the hours `byHour` read as hold at most `maxEvents`
  * events between them - one at least, whatever it holds - up to the next
  * hour with an event. Once it takes the last hour of a read that found
@@ -253,11 +254,15 @@ export default class SecurityUserErasureEvents {
     );
   }
 
-  // The users the vault named in a project's events of a role, from its tokens.
+  /*
+   * The users the vault named in a project's events of a role, from its
+   * tokens: in every event, or in a stretch of them (a tell's, #12609).
+   */
   public static toNamedPairsStatement(data: {
     projectId: ObjectID;
     role: ScrubbedUserRole;
     tokens: Array<string>;
+    stretch?: SecurityEventsStretch | undefined;
   }): Statement {
     const statement: Statement = SQL`SELECT `;
     statement.append(getEventUserColumn(data.role));
@@ -269,8 +274,10 @@ export default class SecurityUserErasureEvents {
       SQL` WHERE projectId = ${{
         type: TableColumnType.ObjectID,
         value: data.projectId,
-      }} AND `,
+      }}`,
     );
+    appendEventsStretch(statement, data.stretch);
+    statement.append(" AND ");
     this.holdsToken({ statement, role: data.role, tokens: data.tokens });
     statement.append(
       ` GROUP BY named, hashed ORDER BY named, hashed LIMIT ${MAX_NAMED_PAIRS_PER_ROLE}`,
@@ -282,11 +289,15 @@ export default class SecurityUserErasureEvents {
   /*
    * Who the vault named in a project's events, from its tokens, and what
    * the rule left in each one's place: what an erasure takes the person out
-   * of Postgres by, where the events' users were copied.
+   * of Postgres by, where the events' users were copied. In every event, or
+   * in a stretch of them (a tell's, #12609).
    */
   public static async findNamedPairs(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
+    stretch?: SecurityEventsStretch | undefined;
+    // How the reads are sent: on the migration pool with no time limit, unless the caller says (a tell's, #12609).
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<Array<SecurityUserErasurePair>> {
     const tokens: Array<string> = erasableTokens(data.tokens);
     const pairs: Map<string, SecurityUserErasurePair> = new Map();
@@ -297,8 +308,13 @@ export default class SecurityUserErasureEvents {
 
     for (const role of SCRUBBED_USER_ROLES) {
       const result: Results = await SecurityEventService.executeQuery(
-        this.toNamedPairsStatement({ projectId: data.projectId, role, tokens }),
-        MigrationExecuteOptions,
+        this.toNamedPairsStatement({
+          projectId: data.projectId,
+          role,
+          tokens,
+          stretch: data.stretch,
+        }),
+        data.executeOptions || MigrationExecuteOptions,
       );
       const response: ResponseJSON<JSONObject> =
         await result.json<JSONObject>();
@@ -354,12 +370,12 @@ export default class SecurityUserErasureEvents {
   public static async countNamedEvents(data: {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
-    // Every event when none is given, as when an erasure is told.
+    // Every event when none is given.
     stretch?: SecurityEventsStretch | undefined;
     /*
-     * How the read is sent: on the migration pool with no time limit, as
-     * when an erasure is told, unless the caller says (a check's time
-     * limit, #12246).
+     * How the read is sent: on the migration pool with no time limit,
+     * unless the caller says (a check's or a tell's time limit, #12246,
+     * #12609).
      */
     executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<number> {
@@ -387,8 +403,9 @@ export default class SecurityUserErasureEvents {
 
   /*
    * How many of a project's events happened in each hour, from `fromMs` on,
-   * the first `limit` hours with any (#12590): what a check plans its
-   * stretches by. Reads when the events happened, and nothing else of them.
+   * the first `limit` hours with any (#12590): what a check and a tell
+   * (#12609) plan their stretches by. Reads when the events happened, and
+   * nothing else of them.
    */
   public static toEventsByHourStatement(data: {
     projectId: ObjectID;
@@ -421,7 +438,7 @@ export default class SecurityUserErasureEvents {
   public static async countEventsByHour(data: {
     projectId: ObjectID;
     fromMs: number | null;
-    // How the read is sent: a check's time limit (#12246).
+    // How the read is sent: a check's or a tell's time limit (#12246, #12609).
     executeOptions?: ClickhouseExecuteOptions | undefined;
     limit?: number | undefined;
   }): Promise<SecurityEventsByHour> {
