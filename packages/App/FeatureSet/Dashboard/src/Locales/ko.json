@@ -71306,5 +71306,15 @@
   "Hide comments": "댓글 숨기기",
   "Show comments": "댓글 보기",
   "Bold (text formatting)": "굵게",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다.",
+  "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.": "{type, message, stackTrace, serviceName, environment, occurrenceCount, url}의 배열로, 예외마다 하나씩입니다.",
+  "How many exceptions the monitor counted in its window.": "모니터가 기간 동안 센 예외 수입니다.",
+  "How many times the exception happened in the window.": "기간 동안 예외가 발생한 횟수입니다.",
+  "The environment of the exception's latest occurrence, when it reported one.": "예외가 가장 최근에 발생한 환경입니다(보고된 경우).",
+  "The exception's message, up to 1,000 characters.": "예외 메시지로, 최대 1,000자입니다.",
+  "The exception's stack trace, its first and last lines when it is long. Best in a description.": "예외의 스택 추적으로, 길면 처음과 마지막 줄입니다. 설명에 쓰기 가장 좋습니다.",
+  "The exception's type.": "예외의 유형입니다.",
+  "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.": "인시던트나 경고가 다루는 예외로, 최대 5개이며 발생 횟수가 많은 순입니다. 기준이 새 예외나 재발한 예외를 확인하면 그 예외, 그렇지 않으면 모니터가 센 예외입니다. 첫 번째 예외에는 `{{exceptions[0].message}}`, 모든 예외에는 `{{#each exceptions}}` 루프를 사용하세요.",
+  "The link to the exception's page in OneUptime.": "OneUptime의 예외 페이지 링크입니다.",
+  "The service that reported the exception.": "예외를 보고한 서비스입니다."
 }

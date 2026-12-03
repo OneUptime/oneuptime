@@ -71306,5 +71306,15 @@
   "Hide comments": "コメントを非表示",
   "Show comments": "コメントを表示",
   "Bold (text formatting)": "太字",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。",
+  "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.": "{type, message, stackTrace, serviceName, environment, occurrenceCount, url} の配列。例外ごとに 1 つ。",
+  "How many exceptions the monitor counted in its window.": "モニターが時間枠内で数えた例外の数。",
+  "How many times the exception happened in the window.": "時間枠内で例外が発生した回数。",
+  "The environment of the exception's latest occurrence, when it reported one.": "例外の直近の発生の環境（報告されている場合）。",
+  "The exception's message, up to 1,000 characters.": "例外のメッセージ（最大 1,000 文字）。",
+  "The exception's stack trace, its first and last lines when it is long. Best in a description.": "例外のスタックトレース。長い場合は最初と最後の行。説明での使用に最適です。",
+  "The exception's type.": "例外の種類。",
+  "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.": "インシデントまたはアラートの対象となる例外。最大 5 件で、発生回数の多い順です。条件が新しい例外や再発した例外を確認する場合はそれらの例外、それ以外の場合はモニターが数えた例外です。最初の例外には `{{exceptions[0].message}}`、すべての例外には `{{#each exceptions}}` ループを使用してください。",
+  "The link to the exception's page in OneUptime.": "OneUptime の例外ページへのリンク。",
+  "The service that reported the exception.": "例外を報告したサービス。"
 }

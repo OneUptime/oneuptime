@@ -71306,5 +71306,15 @@
   "Hide comments": "Скрыть комментарии",
   "Show comments": "Показать комментарии",
   "Bold (text formatting)": "Полужирный",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "От этой проверки сохранена только сводка: проверки хранятся полностью лишь ограниченное время."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "От этой проверки сохранена только сводка: проверки хранятся полностью лишь ограниченное время.",
+  "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.": "Массив {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, по одному на исключение.",
+  "How many exceptions the monitor counted in its window.": "Сколько исключений монитор насчитал в своём окне.",
+  "How many times the exception happened in the window.": "Сколько раз исключение возникло в окне.",
+  "The environment of the exception's latest occurrence, when it reported one.": "Окружение последнего возникновения исключения, если оно было указано.",
+  "The exception's message, up to 1,000 characters.": "Сообщение исключения, до 1000 символов.",
+  "The exception's stack trace, its first and last lines when it is long. Best in a description.": "Трассировка стека исключения, при большой длине — её первые и последние строки. Лучше всего подходит для описания.",
+  "The exception's type.": "Тип исключения.",
+  "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.": "Исключения, к которым относится инцидент или оповещение, не более 5, сначала самые частые: новые или повторно возникшие, если критерий их проверяет, иначе те, что насчитал монитор. Используйте `{{exceptions[0].message}}` для первого или цикл `{{#each exceptions}}` для каждого.",
+  "The link to the exception's page in OneUptime.": "Ссылка на страницу исключения в OneUptime.",
+  "The service that reported the exception.": "Сервис, сообщивший об исключении."
 }

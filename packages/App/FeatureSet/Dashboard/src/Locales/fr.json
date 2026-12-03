@@ -71306,5 +71306,15 @@
   "Hide comments": "Masquer les commentaires",
   "Show comments": "Afficher les commentaires",
   "Bold (text formatting)": "Gras",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Seul le résumé de cette vérification est conservé, car les vérifications ne sont conservées en entier que pendant une durée limitée."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Seul le résumé de cette vérification est conservé, car les vérifications ne sont conservées en entier que pendant une durée limitée.",
+  "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.": "Tableau de {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, un par exception.",
+  "How many exceptions the monitor counted in its window.": "Le nombre d'exceptions que le moniteur a comptées dans sa fenêtre.",
+  "How many times the exception happened in the window.": "Le nombre de fois où l'exception s'est produite dans la fenêtre.",
+  "The environment of the exception's latest occurrence, when it reported one.": "L'environnement de la dernière occurrence de l'exception, si elle en a indiqué un.",
+  "The exception's message, up to 1,000 characters.": "Le message de l'exception, jusqu'à 1 000 caractères.",
+  "The exception's stack trace, its first and last lines when it is long. Best in a description.": "La stack trace de l'exception, ses premières et dernières lignes si elle est longue. À placer de préférence dans une description.",
+  "The exception's type.": "Le type de l'exception.",
+  "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.": "Les exceptions dont parle l'incident ou l'alerte, 5 au plus, les plus fréquentes d'abord : les nouvelles ou celles en régression quand son critère les vérifie, sinon celles que le moniteur a comptées. Utilisez `{{exceptions[0].message}}` pour la première, ou une boucle `{{#each exceptions}}` pour chacune.",
+  "The link to the exception's page in OneUptime.": "Le lien vers la page de l'exception dans OneUptime.",
+  "The service that reported the exception.": "Le service qui a signalé l'exception."
 }

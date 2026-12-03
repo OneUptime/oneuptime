@@ -71306,5 +71306,15 @@
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
   "Bold (text formatting)": "Fet",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid.",
+  "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.": "Array med {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, ett per unntak.",
+  "How many exceptions the monitor counted in its window.": "Hvor mange unntak monitoren talte i vinduet sitt.",
+  "How many times the exception happened in the window.": "Hvor mange ganger unntaket oppstod i vinduet.",
+  "The environment of the exception's latest occurrence, when it reported one.": "Miljøet til unntakets siste forekomst, når den oppga et.",
+  "The exception's message, up to 1,000 characters.": "Meldingen til unntaket, opptil 1 000 tegn.",
+  "The exception's stack trace, its first and last lines when it is long. Best in a description.": "Stack trace for unntaket, de første og siste linjene når den er lang. Best i en beskrivelse.",
+  "The exception's type.": "Unntakets type.",
+  "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.": "Unntakene hendelsen eller varselet gjelder, maks 5, de med flest forekomster først: de nye eller de med regresjon når kriteriet sjekker for dem, ellers dem monitoren talte. Bruk `{{exceptions[0].message}}` for det første eller en `{{#each exceptions}}`-løkke for hvert av dem.",
+  "The link to the exception's page in OneUptime.": "Lenken til unntakets side i OneUptime.",
+  "The service that reported the exception.": "Tjenesten som rapporterte unntaket."
 }

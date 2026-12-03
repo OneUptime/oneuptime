@@ -71306,5 +71306,15 @@
   "Hide comments": "Ocultar comentarios",
   "Show comments": "Mostrar comentarios",
   "Bold (text formatting)": "Negrita",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Solo se guarda el resumen de esta comprobación, porque las comprobaciones se guardan completas solo durante un tiempo limitado."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Solo se guarda el resumen de esta comprobación, porque las comprobaciones se guardan completas solo durante un tiempo limitado.",
+  "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.": "Array de {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, uno por excepción.",
+  "How many exceptions the monitor counted in its window.": "Cuántas excepciones contó el monitor en su ventana.",
+  "How many times the exception happened in the window.": "Cuántas veces ocurrió la excepción en la ventana.",
+  "The environment of the exception's latest occurrence, when it reported one.": "El entorno de la última ocurrencia de la excepción, cuando indicó uno.",
+  "The exception's message, up to 1,000 characters.": "El mensaje de la excepción, hasta 1000 caracteres.",
+  "The exception's stack trace, its first and last lines when it is long. Best in a description.": "El stack trace de la excepción, sus primeras y últimas líneas cuando es largo. Mejor en una descripción.",
+  "The exception's type.": "El tipo de la excepción.",
+  "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.": "Las excepciones de las que trata el incidente o la alerta, como máximo 5, primero las de más ocurrencias: las nuevas o con regresión cuando su criterio las comprueba; si no, las que contó el monitor. Usa `{{exceptions[0].message}}` para la primera o un bucle `{{#each exceptions}}` para cada una.",
+  "The link to the exception's page in OneUptime.": "El enlace a la página de la excepción en OneUptime.",
+  "The service that reported the exception.": "El servicio que informó la excepción."
 }

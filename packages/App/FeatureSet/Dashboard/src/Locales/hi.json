@@ -71306,5 +71306,15 @@
   "Hide comments": "टिप्पणियाँ छिपाएँ",
   "Show comments": "टिप्पणियाँ दिखाएँ",
   "Bold (text formatting)": "बोल्ड",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।",
+  "Array of {type, message, stackTrace, serviceName, environment, occurrenceCount, url}, one per exception.": "{type, message, stackTrace, serviceName, environment, occurrenceCount, url} की ऐरे, हर अपवाद के लिए एक।",
+  "How many exceptions the monitor counted in its window.": "मॉनिटर ने अपनी अवधि में कितने अपवाद गिने।",
+  "How many times the exception happened in the window.": "अवधि में अपवाद कितनी बार हुआ।",
+  "The environment of the exception's latest occurrence, when it reported one.": "अपवाद के सबसे हाल के ऑकरेंस का एनवायरनमेंट, अगर उसने कोई बताया हो।",
+  "The exception's message, up to 1,000 characters.": "अपवाद का संदेश, अधिकतम 1,000 वर्ण।",
+  "The exception's stack trace, its first and last lines when it is long. Best in a description.": "अपवाद का स्टैक ट्रेस, लंबा होने पर उसकी पहली और आखिरी पंक्तियाँ। विवरण में सबसे उपयुक्त।",
+  "The exception's type.": "अपवाद का प्रकार।",
+  "The exceptions the incident or alert is about, at most 5, the most occurrences first: the new or regressed ones when its criteria checks for those, otherwise the ones the monitor counted. Use `{{exceptions[0].message}}` for the first, or a `{{#each exceptions}}` loop for every one.": "वे अपवाद जिनके बारे में घटना या अलर्ट है, अधिकतम 5, सबसे ज़्यादा ऑकरेंस वाले पहले: नए या दोबारा हुए अपवाद, जब उसका मानदंड उनकी जाँच करता है, वरना वे जिन्हें मॉनिटर ने गिना। पहले के लिए `{{exceptions[0].message}}` या हर एक के लिए `{{#each exceptions}}` लूप का उपयोग करें।",
+  "The link to the exception's page in OneUptime.": "OneUptime में अपवाद के पेज का लिंक।",
+  "The service that reported the exception.": "वह सेवा जिसने अपवाद रिपोर्ट किया।"
 }
