@@ -117,7 +117,10 @@ import {
   METER_TELEMETRY_USAGE_DEADLINE_IN_MINUTES,
   METER_TELEMETRY_USAGE_JOB_NAME,
 } from "../../../../FeatureSet/Workers/Jobs/TelemetryUsage/MeterTelemetryUsage";
-import { DELETE_OLD_TELEMETRY_USAGE_JOB_NAME } from "../../../../FeatureSet/Workers/Jobs/TelemetryUsage/DeleteOldTelemetryUsage";
+import {
+  DELETE_OLD_TELEMETRY_USAGE_JOB_NAME,
+  DELETE_OLD_TELEMETRY_USAGE_TIME_LIMIT_MS,
+} from "../../../../FeatureSet/Workers/Jobs/TelemetryUsage/DeleteOldTelemetryUsage";
 
 const METER_JOB: string = "TelemetryUsage:MeterTelemetryUsage";
 const DELETE_JOB: string = "TelemetryUsage:DeleteOldTelemetryUsage";
@@ -219,12 +222,14 @@ describe("the jobs register themselves", () => {
     expect(EVERY_DAY).toBe("0 8 * * *");
   });
 
-  test("the cleanup, under its permanent name, daily, not on startup", () => {
+  test("the cleanup, under its permanent name, daily, not on startup, with a time limit of its own (#12154)", () => {
     expect(DELETE_OLD_TELEMETRY_USAGE_JOB_NAME).toBe(DELETE_JOB);
     expect(mockCapturedOptions[DELETE_JOB]).toEqual({
       schedule: EVERY_DAY,
       runOnStartup: false,
+      timeoutInMS: DELETE_OLD_TELEMETRY_USAGE_TIME_LIMIT_MS,
     });
+    expect(DELETE_OLD_TELEMETRY_USAGE_TIME_LIMIT_MS).toBe(30 * MINUTE_MS);
   });
 
   test("both are imported by the worker Index - an unimported job never registers", () => {
@@ -392,5 +397,13 @@ describe("the cleanup", () => {
     await run(DELETE_JOB);
 
     expect(deleteMock).toHaveBeenCalledTimes(1);
+  });
+
+  test("hands the deletes the run's deadline, so none starts once it has passed (#12154)", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+
+    await run(DELETE_JOB, deadline);
+
+    expect(deleteMock).toHaveBeenCalledWith(deadline);
   });
 });

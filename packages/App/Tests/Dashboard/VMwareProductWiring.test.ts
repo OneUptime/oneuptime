@@ -320,8 +320,9 @@ describe("every route is actually mounted", () => {
         element: "<VMwareRoutes {...commonPageProps} />",
       },
     ]);
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/VMwareRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/VMwareRoutes",()=>{returnimport("./Routes/VMwareRoutes");});})',
     );
   });
 });

@@ -1459,7 +1459,7 @@ describe("the runs page", () => {
 
   it("keeps runs on a self-hosted server as long as it keeps run logs, and never deletes a run in flight (#12202)", () => {
     expect(WORKFLOW_LOG_SERVICE).toContain(
-      "this.hardDeleteItemsOlderThanServerLogRetention(\n      LogRetentionKind.RunLogs,",
+      "public override get serverLogRetention(): ServerLogRetentionOfTable {\n    return {\n      kind: LogRetentionKind.RunLogs,",
     );
     expect(RUN_LOG_RETENTION.defaultInDays).toBe(90);
 
@@ -1468,7 +1468,7 @@ describe("the runs page", () => {
       "export const WORKFLOW_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<WorkflowStatus> = [\n  WorkflowStatus.Scheduled,\n  WorkflowStatus.Running,\n  WorkflowStatus.Waiting,\n];",
     );
     expect(WORKFLOW_LOG_SERVICE).toContain(
-      "QueryHelper.notInOrNull([\n          ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,\n        ])",
+      "public override getRowsPurgedByAge(): Query<Model> {\n    return {\n      workflowStatus: QueryHelper.notInOrNull([\n        ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,\n      ]),",
     );
 
     const kept: string = section(RUNS, "## How long are runs kept?");

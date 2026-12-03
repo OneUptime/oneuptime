@@ -1,6 +1,6 @@
 ### KEDA Ops
 
-The chart can autoscale its queue-driven tiers with [KEDA](https://keda.sh) instead of a plain `HorizontalPodAutoscaler`, scaling on queue backlog and shed rate rather than on CPU. See "Autoscaling & availability" in [configuration.md](../Public/oneuptime/docs/configuration.md) for the per-tier knobs. This page covers the two flags that decide where KEDA comes from, and the first-install step a cluster with no KEDA needs. Commands below assume the release is named `oneuptime` and installed in the `default` namespace.
+The chart can autoscale its queue-driven tiers with [KEDA](https://keda.sh) instead of a plain `HorizontalPodAutoscaler`, scaling on queue backlog and shed rate rather than on CPU. See "Autoscaling & availability" in [configuration.md](../Public/oneuptime/docs/configuration.md) for the per-tier knobs. This page covers the two flags that decide where KEDA comes from, and how the first install on a cluster with no KEDA works. Commands below assume the release is named `oneuptime` and installed in the `default` namespace.
 
 ### The two flags
 
@@ -15,40 +15,37 @@ Three combinations matter:
 
 - **`keda.enabled: true`** — the chart installs the operator and drives it. Leave `keda.install` unset.
 - **`keda.enabled: true`, `keda.install: false`** — your platform team already runs KEDA; the chart renders only the custom resources. See [Using an externally managed KEDA](#using-an-externally-managed-keda).
-- **`keda.enabled: false`, `keda.install: true`** — the one-time bootstrap pass below.
+- **`keda.enabled: false`, `keda.install: true`** — the operator alone, with no custom resources: the old bootstrap pass, still accepted (see below).
 
 Per-tier `<service>.keda.enabled` flags are what actually opt a tier into KEDA. Setting one while `keda.enabled` is false is a hard render error, not a silent no-op — except during the bootstrap pass, where rendering nothing is the point.
 
 > **Bundled-operator caveats.** KEDA is cluster-scoped: the subchart installs 6 CRDs, 9 ClusterRoles, a validating webhook and an aggregated APIService that takes over `external.metrics.k8s.io` for the whole cluster, so a wedged metrics-apiserver degrades unrelated workloads. Do **not** enable the bundled operator in more than one OneUptime release in the same cluster, and do not enable it at all on a cluster that already runs KEDA — set `keda.install: false` there instead. Because the CRDs are installed by the chart, `helm uninstall` can remove them and cascade-delete every `ScaledObject` in the cluster.
 
-#### First install with the bundled operator (CRDs must exist first)
+#### First install with the bundled operator: one pass
 
-The KEDA CRDs ship as **templates** in the bundled subchart, not in a `crds/` directory. Only a `crds/` directory is applied ahead of the rest of the release; templates are part of the ordinary manifest, which Helm resolves against the API server **before** applying anything. So on a cluster that does not yet have KEDA, the very first `helm install`/`helm upgrade` with `keda.enabled: true` and any `<service>.keda.enabled: true` aborts with:
-
-```
-Error: ... resource mapping not found for name: "oneuptime-worker-scaledobject" ...
-no matches for kind "ScaledObject" in version "keda.sh/v1alpha1"
-ensure CRDs are installed first
-```
-
-Nothing is applied (not even the CRDs), so re-running Helm alone does **not** help. `--disable-openapi-validation` does not fix it either (the failure is a resource-mapping check, not schema validation). Neither does `helm template`, which cannot reproduce the failure at all — it never contacts an API server, so it renders this manifest perfectly cleanly. Use `helm install --dry-run` against the real cluster if you want to see it before you hit it.
-
-Run one bootstrap pass that installs the operator and its CRDs and renders no custom resources. They are cluster-scoped, so this is a one-time step per cluster:
+Turn it on and install once:
 
 ```bash
-# 1) Operator and CRDs only. Your normal values file, with the two flags flipped.
 helm upgrade --install oneuptime oneuptime/oneuptime \
   --namespace default -f values.yaml \
-  --set keda.install=true --set keda.enabled=false
-
-# 2) Now the normal install/upgrade succeeds, and every one after it.
-helm upgrade --install oneuptime oneuptime/oneuptime \
-  --namespace default -f values.yaml
+  --set keda.enabled=true
 ```
 
-Step 1 brings the tiers up without KEDA, so they sit at their fixed `replicaCount` — or on a plain `HorizontalPodAutoscaler` if you have set `autoscaling.enabled: true`, which ships `false`. Step 2 hands them to KEDA. On a first install nothing is serving yet, so that interval costs nothing; on an existing release, read [Turning KEDA back off](#turning-keda-back-off) before you run step 1, because it is the same transition. Keep `keda.install` out of your values file afterwards — with it unset, `keda.enabled: true` keeps the operator installed on its own.
+That one install brings KEDA and puts every tier you opted in under it.
 
-If you would rather not run the chart twice, install the CRDs yourself before the first Helm run and leave the chart to adopt them:
+How, since it used to take two: the KEDA CRDs ship as **templates** in the bundled subchart, not in a `crds/` directory, and Helm maps every object of a release against the API server **before** it applies any. So on a cluster with no KEDA yet, the chart's own `ScaledObject`s cannot be mapped in the install that brings their CRDs, and that install used to abort with `no matches for kind "ScaledObject" in version "keda.sh/v1alpha1"`. Now, in exactly that install, the chart renders them into a **post-install hook** instead of the release: a Job that applies them as soon as the new KEDA serves them, which Helm waits for and then deletes (`templates/keda-scaledobjects.yaml`). They carry Helm's ownership label and annotations, so the next `helm upgrade` takes them into the release like any other object.
+
+What decides it, all three at once:
+
+- the bundled operator is part of this release (`keda.install` unset or `true`, with `keda.enabled: true`);
+- the API server does not serve `keda.sh/v1alpha1` yet;
+- Helm renders against the cluster (it can read `kube-system`). Under `helm template` — Argo CD, Flux's templating, a pipe into kubectl — nothing changes: the `ScaledObject`s stay in the manifest, and those tools apply the CRDs first themselves.
+
+The Job needs only KEDA's CRDs, which are served seconds after the install creates them; KEDA's own pods need not be up, because its admission webhook is `failurePolicy: Ignore`. What can take a while is the Job's image (`images.kubectl`, `bitnami/kubectl` by default): on a new node kubelet pulls it after every other image of the install. Helm waits for the Job for as long as `--timeout` allows, five minutes by default. On a slow network give the first install more time, for example `--timeout 15m`, especially with `--atomic`, which uninstalls everything on a timeout. Without `--atomic`, a first install that times out is fixed by running the same `helm upgrade --install` again: the CRDs are in place by then, so the `ScaledObject`s go straight into the release, with no hook.
+
+**The two-pass bootstrap still works,** for anyone who scripted it: one pass with `--set keda.install=true --set keda.enabled=false` installs only the operator and its CRDs, and the next normal install renders everything. Step 1 brings the tiers up without KEDA, so they sit at their fixed `replicaCount` — or on a plain `HorizontalPodAutoscaler` if you have set `autoscaling.enabled: true`. On an existing release, read [Turning KEDA back off](#turning-keda-back-off) before you run it, because it is the same transition. Keep `keda.install` out of your values file afterwards.
+
+To install the CRDs yourself ahead of the chart and leave it to adopt them:
 
 ```bash
 helm template oneuptime oneuptime/oneuptime --set keda.install=true \

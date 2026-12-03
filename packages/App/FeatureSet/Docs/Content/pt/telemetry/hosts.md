@@ -149,6 +149,8 @@ Cada alteração salva é uma nova versão, e os hosts aos quais ela se aplica a
 
 Um host executa a primeira configuração da lista que se aplica a ele: arraste as linhas em **Configurações do coletor** para mudar a ordem. Coloque primeiro as configurações mais específicas, como uma para servidores web com `env:production`, e as amplas, como uma para todos os hosts Linux, depois delas. Cada linha diz quantos hosts executam a configuração e em quantos ela falhou. O cartão **Padrões do OneUptime** abaixo da lista mostra o que um host executa quando nenhuma configuração se aplica, e quantos hosts o executam. Para mudar isso em um sistema, selecione **Ver configuração** no padrão dele e depois **Criar uma configuração a partir dele**.
 
+O padrão do OneUptime para Windows lê do log de eventos Security apenas os eventos que [Eventos de segurança](/docs/telemetry/security-events) lê: logins, processos iniciados, alterações em contas, grupos, serviços, tarefas agendadas e na política de auditoria, e o log limpo. Os logons de rede e de serviço, os logoffs e os tickets do Kerberos, a maior parte do log de um controlador de domínio ou de um servidor de arquivos, ficam no host. Para enviar o log inteiro, crie uma configuração a partir do padrão do Windows e, no receiver `windows_event_log/security` dela, coloque `channel: Security` no lugar da `query`: o receiver aceita um ou outro, não os dois.
+
 ### Versões e restauração
 
 A aba **Versões** de uma configuração guarda cada alteração salva, a mais recente primeiro, com quem salvou e quando. Selecione **Ver** para ler uma versão e **Restaurar** para enviá-la de novo aos hosts: ela é salva como uma nova versão que diz qual restaurou, então a lista sempre mostra o que cada host recebeu.

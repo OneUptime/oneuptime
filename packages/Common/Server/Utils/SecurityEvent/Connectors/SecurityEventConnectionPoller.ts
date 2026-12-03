@@ -8,11 +8,13 @@ import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedS
 import { SecurityConnectorCheck } from "../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import {
   SECURITY_CONNECTION_ID_ATTRIBUTE,
+  SecurityEventConnectionLateSweepResult,
   SecurityEventConnectionRunOptions,
   SecurityEventConnectionRunResult,
 } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectionDiagnostics";
 import {
   SecurityEventConnectorDefinition,
+  SecurityEventConnectorLateSweep,
   areSecurityEventConnectorAlertsPushed,
   getSecurityEventConnectorDefinition,
 } from "../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
@@ -44,6 +46,7 @@ import {
   ConnectorFetchOptions,
   ConnectorFetchPurpose,
   ConnectorFetchResult,
+  ConnectorFetchWindow,
   SecurityConnectorSettings,
   SecurityEventConnector,
   readConnectorChecks,
@@ -127,6 +130,9 @@ export const MAX_RANGE_MS: number = 7 * 24 * 60 * 60 * 1000;
 export const POLL_REQUEST_TIMEOUT_IN_MS: number = 60 * 1000;
 export const SECURITY_EVENT_SOURCE_LOCK_NAMESPACE: string =
   "SecurityEventConnectionSource";
+// The check a poll's late sweep reports under (sweepLateRecords).
+export const LATE_SWEEP_CHECK_KEY: string = "late-sweep";
+export const LATE_SWEEP_CHECK_NAME: string = "Read late records";
 
 const MINUTE_IN_MS: number = 60 * 1000;
 /*
@@ -169,6 +175,11 @@ export interface PollWindow {
    */
   requestedChunkMinutes?: number | undefined;
   overlapFloor?: Date | undefined;
+  /*
+   * The stretch before the window this poll reads again for records its
+   * provider made readable late (getLateSweepWindow), when it sweeps.
+   */
+  lateSweep?: ConnectorFetchWindow | undefined;
 }
 
 export class RecordedConnectionPollFailure extends Error {}
@@ -465,6 +476,17 @@ export default class SecurityEventConnectionPoller {
         );
       }
 
+      const lateSweep: ConnectorFetchWindow | undefined =
+        this.getLateSweepWindow({
+          provider: connection.provider,
+          hasUsableCursor,
+          progressFrom,
+          windowStart: startTime,
+          windowEnd: endTime,
+          reachesNow: endTime.getTime() === now.getTime(),
+          isClampedToFloor: overlapFloor !== undefined,
+        });
+
       return {
         startTime,
         endTime,
@@ -473,6 +495,7 @@ export default class SecurityEventConnectionPoller {
         overlapInMinutes,
         progressFrom,
         overlapFloor,
+        ...(lateSweep ? { lateSweep } : {}),
         requestedChunkMinutes: chunkLimitInMinutes,
         chunkMinutes: Math.max(
           MIN_CHUNK_MINUTES,
@@ -537,6 +560,64 @@ export default class SecurityEventConnectionPoller {
     }
 
     return DEFAULT_CURSOR_OVERLAP_IN_MINUTES;
+  }
+
+  /*
+   * The stretch a scheduled poll reads again for records its provider made
+   * readable later than the overlap (the catalog's lateSweep, #12365), or
+   * undefined when this poll does not sweep. A poll sweeps when the ground
+   * it adds - from the saved cursor to its end - takes in a boundary of UTC
+   * time every lateSweep.everyMinutes: polls follow each other, so one does
+   * for each boundary whatever the poll interval (one that held its cursor
+   * can sweep again, and the dedupe drops what it finds twice). It reads
+   * from lateSweep.lookBackMinutes before the cursor up to where the window
+   * starts. Never on a first poll, which looks back a day; nor on one
+   * catching up, which reads the past; nor on one clamped to a forced
+   * advance's floor, which would read the minute it moved past again.
+   */
+  public static getLateSweepWindow(data: {
+    provider: string | undefined;
+    hasUsableCursor: boolean;
+    progressFrom: Date;
+    windowStart: Date;
+    windowEnd: Date;
+    reachesNow: boolean;
+    isClampedToFloor: boolean;
+  }): ConnectorFetchWindow | undefined {
+    const sweep: SecurityEventConnectorLateSweep | undefined =
+      getSecurityEventConnectorDefinition(data.provider)?.lateSweep;
+
+    if (
+      !sweep ||
+      !this.isPositiveWholeNumber(sweep.everyMinutes) ||
+      !this.isPositiveWholeNumber(sweep.lookBackMinutes) ||
+      !data.hasUsableCursor ||
+      !data.reachesNow ||
+      data.isClampedToFloor
+    ) {
+      return undefined;
+    }
+
+    const everyMs: number = sweep.everyMinutes * MINUTE_IN_MS;
+    const progressFromMs: number = data.progressFrom.getTime();
+    const endMs: number = data.windowEnd.getTime();
+    const boundaryMs: number = Math.floor(endMs / everyMs) * everyMs;
+    const startMs: number =
+      progressFromMs - sweep.lookBackMinutes * MINUTE_IN_MS;
+
+    if (
+      boundaryMs < progressFromMs ||
+      boundaryMs >= endMs ||
+      startMs >= data.windowStart.getTime()
+    ) {
+      return undefined;
+    }
+
+    return { startTime: new Date(startMs), endTime: data.windowStart };
+  }
+
+  private static isPositiveWholeNumber(value: unknown): boolean {
+    return typeof value === "number" && Number.isInteger(value) && value > 0;
   }
 
   /*
@@ -687,6 +768,7 @@ export default class SecurityEventConnectionPoller {
               DEFAULT_POLL_INTERVAL_IN_MINUTES,
           ),
         };
+        const fetchStartedMs: number = Date.now();
         const fetched: ConnectorFetchResult = await connector.fetchEvents(
           settings,
           { startTime: window.startTime, endTime: window.endTime },
@@ -778,6 +860,28 @@ export default class SecurityEventConnectionPoller {
             status: "pass",
             durationMs: Date.now() - phaseStartedMs,
             message: `${result.ingestedCount} imported; ${result.duplicateCount} already imported.`,
+          });
+        }
+
+        if (options.type === "poll" && window.lateSweep) {
+          await this.sweepLateRecords({
+            connection,
+            definition,
+            connector,
+            settings,
+            sweep: window.lateSweep,
+            fetchOptions,
+            left: {
+              maxRequests: budget.maxRequests - fetched.requestCount,
+              maxEvents: budget.maxEvents - fetched.fetchedCount,
+              ...(budget.maxDurationMs !== undefined
+                ? {
+                    maxDurationMs:
+                      budget.maxDurationMs - (Date.now() - fetchStartedMs),
+                  }
+                : {}),
+            },
+            result,
           });
         }
       }
@@ -1079,6 +1183,137 @@ export default class SecurityEventConnectionPoller {
     return result.windowEnd;
   }
 
+  /*
+   * The late sweep (getLateSweepWindow, #12365): the stretch before the
+   * window read again, within what the window's read left of the fetch's
+   * budget, and what it finds imported once - the dedupe drops what was
+   * imported before. An addition: it never throws and never holds or moves
+   * the cursor. What stops it - a bound, a failure, no budget left - is a
+   * warning under its own check; the next sweep reads again what of the
+   * stretch its own look back still reaches. Its records and requests count
+   * in the run's own counts too.
+   */
+  private static async sweepLateRecords(data: {
+    connection: SecurityEventConnection;
+    definition: SecurityEventConnectorDefinition;
+    connector: SecurityEventConnector;
+    settings: SecurityConnectorSettings;
+    sweep: ConnectorFetchWindow;
+    fetchOptions: ConnectorFetchOptions;
+    left: ResolvedFetchBudget;
+    result: SecurityEventConnectionRunResult;
+  }): Promise<void> {
+    const { definition, result, sweep } = data;
+    const startedMs: number = Date.now();
+    const from: string = sweep.startTime.toISOString();
+    const to: string = sweep.endTime.toISOString();
+    const records: string = `${definition.importedRecordName}s`;
+    const swept: SecurityEventConnectionLateSweepResult = {
+      windowStart: from,
+      windowEnd: to,
+      fetchedCount: 0,
+      ingestedCount: 0,
+      duplicateCount: 0,
+      requestCount: 0,
+      complete: false,
+    };
+    const addCheck: (
+      status: SecurityConnectorCheck["status"],
+      message: string,
+    ) => void = (
+      status: SecurityConnectorCheck["status"],
+      message: string,
+    ): void => {
+      result.checks.push({
+        key: LATE_SWEEP_CHECK_KEY,
+        name: LATE_SWEEP_CHECK_NAME,
+        status,
+        durationMs: Date.now() - startedMs,
+        message,
+      });
+    };
+
+    result.lateSweep = swept;
+
+    if (
+      data.left.maxRequests < 1 ||
+      data.left.maxEvents < 1 ||
+      (data.left.maxDurationMs !== undefined && data.left.maxDurationMs <= 0)
+    ) {
+      const message: string = `The window took this poll's whole budget, so the ${records} from ${from} to ${to} were not read again for ones made readable late.`;
+
+      result.warnings.push(message);
+      addCheck("warn", message);
+      return;
+    }
+
+    const ingestedBefore: number = result.ingestedCount;
+    const duplicatesBefore: number = result.duplicateCount;
+    let hasRead: boolean = false;
+
+    try {
+      const fetched: ConnectorFetchResult = await data.connector.fetchEvents(
+        data.settings,
+        sweep,
+        {
+          ...data.fetchOptions,
+          maxRequests: Math.floor(data.left.maxRequests),
+          maxEvents: Math.floor(data.left.maxEvents),
+          ...(data.left.maxDurationMs !== undefined
+            ? { maxDurationMs: data.left.maxDurationMs }
+            : {}),
+          sampleLimit: 0,
+          purpose: "lateSweep",
+        },
+      );
+
+      hasRead = true;
+      swept.fetchedCount = fetched.fetchedCount;
+      swept.requestCount = fetched.requestCount;
+      swept.complete = fetched.complete && fetched.failedCount === 0;
+      result.fetchedCount += fetched.fetchedCount;
+      result.requestCount += fetched.requestCount;
+
+      await this.ingest(data.connection, definition, fetched.events, result, {
+        opensCases: true,
+      });
+
+      swept.ingestedCount = result.ingestedCount - ingestedBefore;
+      swept.duplicateCount = result.duplicateCount - duplicatesBefore;
+
+      for (const warning of fetched.warnings) {
+        result.warnings.push(`Late sweep: ${warning}`);
+      }
+
+      addCheck(
+        swept.complete ? "pass" : "warn",
+        `Read the ${records} from ${from} to ${to} again, for ones ${definition.title} made readable late: ${fetched.fetchedCount} read, ${swept.ingestedCount} imported, ${swept.duplicateCount} imported before.${fetched.failedCount ? ` ${fetched.failedCount} could not be normalized.` : ""}${fetched.complete ? "" : " The sweep stopped before reading all of it; the warnings say why."}`,
+      );
+    } catch (error) {
+      const message: string = redactLogString(
+        ConnectorErrorMessage.toMessage(error, { truncate: false }),
+      );
+      // What a connector read before it failed (readConnectorFetchSummary).
+      const summary: ConnectorFetchFailureSummary | undefined =
+        readConnectorFetchSummary(error);
+
+      if (summary && !hasRead) {
+        swept.fetchedCount = summary.fetchedCount;
+        swept.requestCount = summary.requestCount;
+        result.fetchedCount += summary.fetchedCount;
+        result.requestCount += summary.requestCount;
+      }
+
+      swept.ingestedCount = result.ingestedCount - ingestedBefore;
+      swept.duplicateCount = result.duplicateCount - duplicatesBefore;
+      swept.error = message;
+      result.warnings.push(
+        `The ${records} from ${from} to ${to} were not read again for ones made readable late: ${message} The window itself was read and imported.`,
+      );
+      addCheck("warn", message);
+    }
+  }
+
   private static async ingest(
     connection: SecurityEventConnection,
     definition: SecurityEventConnectorDefinition,
@@ -1224,7 +1459,8 @@ export default class SecurityEventConnectionPoller {
       rows,
     });
 
-    result.ingestedCount = rows.length;
+    // A poll imports twice when it also sweeps (sweepLateRecords): counted together.
+    result.ingestedCount += rows.length;
 
     if (options?.opensCases) {
       await SecurityConnectionCases.recordImportedAlerts({
@@ -1242,9 +1478,16 @@ export default class SecurityEventConnectionPoller {
         ).toISOString();
       })
       .sort();
+    const first: string = times[0]!;
+    const last: string = times[times.length - 1]!;
 
-    result.eventTimeStart = times[0];
-    result.eventTimeEnd = times[times.length - 1];
+    if (!result.eventTimeStart || first < result.eventTimeStart) {
+      result.eventTimeStart = first;
+    }
+
+    if (!result.eventTimeEnd || last > result.eventTimeEnd) {
+      result.eventTimeEnd = last;
+    }
   }
 }
 

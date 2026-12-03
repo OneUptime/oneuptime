@@ -20,6 +20,10 @@ import {
   HostCollectorComponentKind,
   getAllowedComponentType,
 } from "Common/Server/Utils/HostCollector/HostCollectorComponentCatalog";
+import {
+  WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS,
+  getHostCollectorDefaultConfig,
+} from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
 import { HOST_COLLECTOR_SILENT_AFTER_MS } from "../../../FeatureSet/Dashboard/src/Components/HostCollector/HostCollectorStatus";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -391,5 +395,42 @@ describe("the names on the page are the Dashboard's", () => {
     for (const part of menuPath.split(" → ")) {
       expect(DASHBOARD_EN[part]).toBeDefined();
     }
+  });
+});
+
+/*
+ * Of the Security log, OneUptime's default for Windows sends only what
+ * Security Events reads (#12454). The page says so, and how to send the
+ * whole log: a config from the Windows default, its Security receiver
+ * reading the channel in place of the query, by the default's own names.
+ */
+describe("what the page says of the Windows default's Security log", () => {
+  test("names the default's own receiver, and what to put in place of its query", () => {
+    const lines: Array<string> = section("Change what hosts collect")
+      .split("\n")
+      .filter((line: string): boolean => {
+        return line.startsWith(
+          "OneUptime's default for Windows reads from the Security event log only the events",
+        );
+      });
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("`windows_event_log/security`");
+    expect(lines[0]).toContain(
+      "put `channel: Security` in place of the `query`",
+    );
+    expect(lines[0]).toContain("(/docs/telemetry/security-events)");
+    // The default's receiver by that name reads the query, and no channel.
+    expect(
+      getHostCollectorDefaultConfig(HostCollectorOsType.Windows),
+    ).toContain(
+      `  windows_event_log/security:\n${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}\n`,
+    );
+    expect(WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS).toContain(
+      "\n    query: |\n",
+    );
+    expect(WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS).not.toMatch(
+      /^ {4}channel:/m,
+    );
   });
 });

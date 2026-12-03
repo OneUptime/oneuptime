@@ -2,7 +2,9 @@ import AlertLabelRule from "../../../../Models/DatabaseModels/AlertLabelRule";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import WhatsAppLog from "../../../../Models/DatabaseModels/WhatsAppLog";
 import WorkflowLog from "../../../../Models/DatabaseModels/WorkflowLog";
-import DatabaseService from "../../../../Server/Services/DatabaseService";
+import DatabaseService, {
+  ServerLogRetentionOfTable,
+} from "../../../../Server/Services/DatabaseService";
 import Services from "../../../../Server/Services/Index";
 import OnCallDutyPolicyExecutionLogService, {
   ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
@@ -137,6 +139,29 @@ function windowed(
   options: Omit<Parameters<typeof fakeService>[0], "column" | "days"> = {},
 ): FakeService {
   return fakeService({ column: "createdAt", days: 3, ...options });
+}
+
+/*
+ * A log table's service: it says which kind of log the table holds by
+ * overriding DatabaseService.serverLogRetention, as each log service does
+ * (#12202).
+ */
+function holdingLogs(
+  service: FakeService,
+  kind: LogRetentionKind,
+): FakeService {
+  const declared: ServerLogRetentionOfTable = {
+    kind: kind,
+    columnName: "createdAt",
+  };
+
+  Object.defineProperty(service, "serverLogRetention", {
+    get: (): ServerLogRetentionOfTable => {
+      return declared;
+    },
+  });
+
+  return service;
 }
 
 function requestOf(
@@ -692,8 +717,8 @@ describe("a run", () => {
 
 /*
  * A SELF-HOSTED SERVER'S OWN LENGTHS FOR ITS LOGS (issue #12202): a log table
- * that says which kind it holds (hardDeleteItemsOlderThanServerLogRetention)
- * and has no window of its own is purged by the length the job hands the run
+ * that says which kind it holds (its service's serverLogRetention) and has no
+ * window of its own is purged by the length the job hands the run
  * for its kind; a window of its own - OneUptime Cloud's - wins; no length, or
  * 0, keeps every log; a table of no kind is never purged by a length.
  */
@@ -706,12 +731,13 @@ describe("a self-hosted server's lengths for its logs", () => {
     kind: LogRetentionKind,
     options: Parameters<typeof fakeService>[0] = {},
   ): FakeService => {
-    const service: FakeService = fakeService({
-      model: WhatsAppLog as unknown as { new (): BaseModel },
-      ...options,
-    });
-    service.hardDeleteItemsOlderThanServerLogRetention(kind, "createdAt");
-    return service;
+    return holdingLogs(
+      fakeService({
+        model: WhatsAppLog as unknown as { new (): BaseModel },
+        ...options,
+      }),
+      kind,
+    );
   };
 
   test("a log table with no window keeps its rows until the run has a length for its kind", () => {
@@ -933,23 +959,27 @@ describe("a self-hosted server's lengths for its logs", () => {
 
 /*
  * ROWS STILL IN FLIGHT STAY, HOWEVER OLD (issue #12202): a table that says
- * which rows the purge by age may take (onlyPurgeByAgeRowsWhere) has every
+ * which rows the purge by age may take (getRowsPurgedByAge) has every
  * batch narrowed to them, on every installation - a workflow run waiting on
  * a Sleep, an on-call run still paging.
  */
 describe("rows still in flight", () => {
-  class RunsInFlight extends DatabaseService<BaseModel> {
-    public constructor(getQuery: () => Record<string, unknown>) {
-      super(WorkflowLog as unknown as { new (): BaseModel });
-      this.hardDeleteItemsOlderThanInDays("createdAt", 30);
-      this.onlyPurgeByAgeRowsWhere(getQuery as () => Query<BaseModel>);
-    }
-  }
-
   const inFlight: (getQuery: () => Record<string, unknown>) => FakeService = (
     getQuery: () => Record<string, unknown>,
   ): FakeService => {
-    const service: FakeService = new RunsInFlight(getQuery) as FakeService;
+    // As WorkflowLogService says it: by overriding getRowsPurgedByAge.
+    class RunsInFlight extends DatabaseService<BaseModel> {
+      public constructor() {
+        super(WorkflowLog as unknown as { new (): BaseModel });
+        this.hardDeleteItemsOlderThanInDays("createdAt", 30);
+      }
+
+      public override getRowsPurgedByAge(): Query<BaseModel> {
+        return getQuery() as Query<BaseModel>;
+      }
+    }
+
+    const service: FakeService = new RunsInFlight() as FakeService;
     service.hardDeleteBy = jest.fn<HardDeleteBy>(async (): Promise<number> => {
       return 3;
     });

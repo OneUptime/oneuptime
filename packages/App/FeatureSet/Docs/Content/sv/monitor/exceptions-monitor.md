@@ -170,7 +170,7 @@ Utöver hur många undantag som inträffade kan en undantagsmonitor larma om det
 | --- | --- |
 | **Nya undantag** | Matchande undantag som ses för första gången och varken är lösta eller arkiverade. |
 | **Undantag med regression** | Matchande undantag som du har löst, som kom tillbaka och fortfarande är öppna. |
-| **Ökning av undantag (i %)** | Hur långt antalet matchande undantag ligger över det vanliga: dagen före fönstret, per fönster av samma längd, minst ett. Tio undantag efter en lugn dag ger 900 %. |
+| **Ökning av undantag (i %)** | Hur långt antalet matchande undantag ligger över det vanliga: dagen före fönstret, per fönster av samma längd, minst ett. Tio undantag efter en lugn dag ger 900 %. Ett undantag som når OneUptime mer än tio minuter efter att det hände, till exempel en krasch som en app skickar nästa gång den öppnas, räknas in i det vanliga inom en timme. |
 
 Nya och återkomna undantag filtreras på tjänst, undantagstyp, miljö och meddelande, och även på infrastrukturentitet: ett undantag räknas när en av dess förekomster i fönstret kom från en av de valda entiteterna.
 

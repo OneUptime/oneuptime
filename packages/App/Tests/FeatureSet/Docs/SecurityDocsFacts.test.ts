@@ -1181,10 +1181,27 @@ describe("the Security Events page", () => {
     const event: NormalizedSecurityEvent = GenericNormalizer.normalize({
       message: "m",
     });
+    /*
+     * What only the duplicate check reads, before an event is stored, is no
+     * field the event holds (NormalizedSecurityEvent): where a copy stored
+     * before can be (#12238) - anywhere, for a record with no time of its
+     * own, as here - and the ids it may be stored under. Neither is ever
+     * stored (SecurityEventRow names each column it writes), so nobody sees
+     * or queries them, and the page does not name them.
+     */
+    const readBeforeStoring: ReadonlyArray<string> = [
+      "storedTimeRange",
+      "eventUidAliases",
+    ];
 
+    expect(event.storedTimeRange).toBeNull();
     // The time and the attributes are named in words, not as fields.
     expect([...named, "time", "attributes"].sort()).toEqual(
-      Object.keys(event).sort(),
+      Object.keys(event)
+        .filter((key: string): boolean => {
+          return !readBeforeStoring.includes(key);
+        })
+        .sort(),
     );
     expect(rowNamed(rows, "Severity")[1]).toBe(
       `\`severityName\`, one of ${Object.values(OcsfSeverity).slice(0, -1).join(", ")} or ${OcsfSeverity.Other}, and \`severityId\``,

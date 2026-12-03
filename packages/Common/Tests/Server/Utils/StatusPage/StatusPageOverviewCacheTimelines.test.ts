@@ -195,27 +195,30 @@ describe("a status page's overview, with its timeline rows", () => {
       () => Promise<{ json: JSONObject; cutIn: string }>
     > = historyBuilder();
 
-    const [berlin, berlinAgain, shanghai]: Array<JSONObject> =
-      await Promise.all([
-        inZone({
-          overview,
-          timezone: "Europe/Berlin",
-          buildHistory,
-          readRows,
-        }),
-        inZone({
-          overview,
-          timezone: "Europe/Berlin",
-          buildHistory,
-          readRows,
-        }),
-        inZone({
-          overview,
-          timezone: "Asia/Shanghai",
-          buildHistory,
-          readRows,
-        }),
-      ]);
+    const [berlin, berlinAgain, shanghai]: [
+      JSONObject,
+      JSONObject,
+      JSONObject,
+    ] = await Promise.all([
+      inZone({
+        overview,
+        timezone: "Europe/Berlin",
+        buildHistory,
+        readRows,
+      }),
+      inZone({
+        overview,
+        timezone: "Europe/Berlin",
+        buildHistory,
+        readRows,
+      }),
+      inZone({
+        overview,
+        timezone: "Asia/Shanghai",
+        buildHistory,
+        readRows,
+      }),
+    ]);
 
     expect(readRows).toHaveBeenCalledTimes(1);
     expect(berlinAgain).toBe(berlin);

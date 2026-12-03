@@ -604,6 +604,170 @@ ${WINDOWS_SECURITY_TOOL_CHANNELS.map(
   },
 ).join("\n\n")}`;
 
+/*
+ * WHAT THE DEFAULT READS OF THE SECURITY LOG (#12454): the events Security
+ * Events reads (WindowsEventLogParser), and no others. On a domain
+ * controller, a file server or a Remote Desktop host the Security log is
+ * tens to hundreds of events a second, most of them ones nothing in
+ * OneUptime reads: network and service logons (4624's logon types 3 and 5),
+ * logoffs (4634, 4647), special privileges (4672), Kerberos tickets (4768,
+ * 4769), object access (4656, 4658, 4663, 5145) and the Windows Filtering
+ * Platform's connections (5156, 5158). The collector rendered each one on
+ * the host, and OneUptime stored it as a log.
+ *
+ * The event ids are the parser's, written out here rather than imported:
+ * this module is also the Dashboard's, and the parser would bring the date
+ * and query libraries it reads events with into every page that shows a
+ * default. The tests hold the two equal, so an event the parser learns to
+ * read fails them until the query asks for it too.
+ *
+ * Windows refuses an expression past a certain complexity
+ * (ERROR_EVT_FILTER_TOO_COMPLEX), so the ids are asked for a few to a
+ * Select, as Event Viewer writes them. A query Windows refused would stop
+ * the receiver, and the supervisor would go back to the host's last config
+ * that worked.
+ *
+ * The receiver takes a channel or a query, never both: a Collector Config
+ * that wants the whole Security log puts `channel: Security` in place of
+ * the query.
+ */
+const SECURITY_AUDITING_PROVIDER: string =
+  "Microsoft-Windows-Security-Auditing";
+
+// A successful sign-in, asked for with the logon types it was made with.
+const SIGN_IN_SUCCESS_EVENT_ID: number = 4624;
+
+/*
+ * Of the successful sign-ins, the logon types Security Events keeps, the
+ * ones a person made: interactive, network cleartext, new credentials,
+ * remote interactive (Remote Desktop) and the cached ones. Network (3),
+ * batch (4), service (5) and unlock (7) logons stay on the host.
+ */
+export const WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES: ReadonlyArray<number> = [
+  2, 8, 9, 10, 11, 12, 13,
+];
+
+// Of the Security log, the other events Security Events reads, by the provider that writes them.
+export const WINDOWS_SECURITY_LOG_EVENT_IDS: ReadonlyArray<{
+  provider: string;
+  eventIds: ReadonlyArray<number>;
+}> = [
+  {
+    provider: SECURITY_AUDITING_PROVIDER,
+    eventIds: [
+      4625, // A sign-in failed.
+      4648, // A sign-in with explicit credentials.
+      4688, // A process started.
+      4697, // A service installed.
+      4698, // A scheduled task created,
+      4699, // deleted,
+      4700, // enabled,
+      4701, // disabled,
+      4702, // or changed.
+      4719, // The audit policy changed.
+      4720, // An account created,
+      4722, // enabled,
+      4723, // its password changed,
+      4724, // or reset,
+      4725, // disabled,
+      4726, // or deleted.
+      4728, // A member added to a global security group,
+      4729, // or removed from one.
+      4732, // A member added to a local security group,
+      4733, // or removed from one.
+      4740, // An account locked out.
+      4756, // A member added to a universal security group,
+      4757, // or removed from one.
+      4767, // An account unlocked.
+      4771, // A Kerberos pre-authentication failed.
+      4781, // An account renamed.
+    ],
+  },
+  /*
+   * The Security log cleared. The parser's other cleared log, 104 (the
+   * System log), is written to the System log, which the default reads
+   * whole.
+   */
+  { provider: "Microsoft-Windows-Eventlog", eventIds: [1102] },
+];
+
+// The most event ids one Select asks for, and the most logon types: 9 or 10 comparisons each.
+const EVENT_IDS_PER_SELECT: number = 8;
+const LOGON_TYPES_PER_SELECT: number = 4;
+
+// Some values, a few at a time, each few as one alternative of a Select.
+function fewAtATime(
+  values: ReadonlyArray<number>,
+  size: number,
+  alternative: (value: number) => string,
+): Array<string> {
+  const groups: Array<string> = [];
+
+  for (let start: number = 0; start < values.length; start += size) {
+    groups.push(
+      values
+        .slice(start, start + size)
+        .map(alternative)
+        .join(" or "),
+    );
+  }
+
+  return groups;
+}
+
+function getSecurityLogSelects(): Array<string> {
+  const selects: Array<string> = fewAtATime(
+    WINDOWS_SECURITY_LOG_SIGN_IN_LOGON_TYPES,
+    LOGON_TYPES_PER_SELECT,
+    (logonType: number): string => {
+      return `Data[@Name='LogonType']='${logonType}'`;
+    },
+  ).map((someLogonTypes: string): string => {
+    return `*[System[Provider[@Name='${SECURITY_AUDITING_PROVIDER}'] and EventID=${SIGN_IN_SUCCESS_EVENT_ID}] and EventData[${someLogonTypes}]]`;
+  });
+
+  for (const { provider, eventIds } of WINDOWS_SECURITY_LOG_EVENT_IDS) {
+    for (const someIds of fewAtATime(
+      eventIds,
+      EVENT_IDS_PER_SELECT,
+      (eventId: number): string => {
+        return `EventID=${eventId}`;
+      },
+    )) {
+      selects.push(`*[System[Provider[@Name='${provider}'] and (${someIds})]]`);
+    }
+  }
+
+  return selects;
+}
+
+// The Security log's query, as the windows_event_log receiver takes it (a structured XML query).
+export const WINDOWS_SECURITY_LOG_QUERY: string = [
+  "<QueryList>",
+  '  <Query Id="0" Path="Security">',
+  ...getSecurityLogSelects().map((select: string): string => {
+    return `    <Select Path="Security">${select}</Select>`;
+  }),
+  "  </Query>",
+  "</QueryList>",
+].join("\n");
+
+/*
+ * The Security log's receiver as every Windows config OneUptime writes or
+ * hands out carries it, below its own `windows_event_log/security:` line
+ * (or `windowseventlog/security:`, the manual guide's name for it).
+ */
+export const WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS: string = `    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+${WINDOWS_SECURITY_LOG_QUERY.split("\n")
+  .map((line: string): string => {
+    return `      ${line}`;
+  })
+  .join("\n")}
+    start_at: end`;
+
 const WINDOWS_DEFAULT_CONFIG: string = `# OneUptime's default config for Windows hosts.
 receivers:
 ${HOST_METRICS_RECEIVER}
@@ -617,8 +781,7 @@ ${HOST_METRICS_RECEIVER}
     start_at: end
 
   windows_event_log/security:
-    channel: Security
-    start_at: end
+${WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS}
 
 ${WINDOWS_SECURITY_TOOL_RECEIVERS}
 

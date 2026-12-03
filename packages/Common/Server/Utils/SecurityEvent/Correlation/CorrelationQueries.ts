@@ -10,6 +10,7 @@ import {
   SigmaCorrelationStep,
 } from "../../../../Types/SecurityEvent/SigmaCorrelation";
 import SecurityEventService, {
+  DETECTION_GROUP_SET_SETTINGS,
   DetectionArrivalRead,
   detectionArrivedBefore,
   detectionArrivedBy,
@@ -407,7 +408,9 @@ function isArrivalCandidate(arrival: DetectionArrivalRead): Statement {
 /*
  * " AND (g0, g1) IN (...)": only the groups the events judged name, read
  * where they happened - so a read aggregates the groups it can fire, and
- * the bloom indexes of the typed columns can skip the rest.
+ * the bloom indexes of the typed columns can skip the rest. An IN of the
+ * table itself, which a sharded install reads as a GLOBAL IN
+ * (DETECTION_GROUP_SET_SETTINGS, in settings()).
  */
 function appendArrivalGroups(data: {
   statement: Statement;
@@ -529,6 +532,12 @@ export default class CorrelationQueries {
     return getQuerySettings({
       maxExecutionTimeInSeconds: CORRELATION_READ_TIME_LIMIT_IN_SECONDS,
       timeoutOverflowMode: "throw",
+      /*
+       * The IN of the table itself a read keeps to its groups with - the
+       * groups a real-time write names, a First seen rule's run's - read
+       * once and handed to every shard of a sharded install (#12528).
+       */
+      additionalSettings: DETECTION_GROUP_SET_SETTINGS,
     });
   }
 

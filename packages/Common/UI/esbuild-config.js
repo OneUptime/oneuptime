@@ -9,6 +9,11 @@ const fs = require("fs");
 const crypto = require("crypto");
 const dotenv = require("dotenv");
 const { createMermaidSourcePlugin } = require("./esbuild-mermaid");
+const {
+  planLocaleAreas,
+  getLocaleShardFiles,
+  describeLocaleAreaPlan,
+} = require("./esbuild-locale-areas");
 const { createSingleCopyPlugin } = require("./esbuild-single-copy");
 const {
   buildTailwindStylesheet,
@@ -683,6 +688,22 @@ async function build(config, serviceName, options) {
   }
 
   try {
+    /*
+     * A production build ships a language in parts, by the areas its code
+     * loads lazily, where its locales plugin asks (the Dashboard's): read
+     * from a first build of the same bundle, which writes nothing
+     * (esbuild-locale-areas.js). A development build ships it whole.
+     */
+    const plan = config.minify ? await planLocaleAreas(esbuild, config) : null;
+
+    if (plan) {
+      console.log(
+        `🌐 ${serviceName} languages: ${describeLocaleAreaPlan(plan)}`,
+      );
+      // Which files the shards went to: the metafile names them.
+      config.metafile = true;
+    }
+
     const result = await esbuild.build(config);
 
     copyTailwindAsset(config.outdir);
@@ -707,6 +728,16 @@ async function build(config, serviceName, options) {
       const precompressed = await precompressBuild({
         outdir: config.outdir,
         alsoFiles: tailwindAssetPaths(config.outdir),
+        /*
+         * A language's shards, compressed as it was whole (#12408): the
+         * core a page waits for as hard as brotli can.
+         */
+        largeFileParts: plan
+          ? getLocaleShardFiles(
+              result.metafile,
+              config.absWorkingDir || process.cwd(),
+            )
+          : [],
       });
       console.log(`🗜️  ${serviceName} ${precompressed.describe()}`);
     }

@@ -46,6 +46,7 @@ import {
   TracesDataIngestMetredPlan,
 } from "../../../Server/Types/Billing/MeteredPlan/AllMeteredPlans";
 import logger from "../../../Server/Utils/Logger";
+import JobDeadline from "../../../Server/Utils/JobDeadline";
 import TelemetryUsageBilling from "../../../Models/DatabaseModels/TelemetryUsageBilling";
 import GlobalConfig from "../../../Models/DatabaseModels/GlobalConfig";
 import Project from "../../../Models/DatabaseModels/Project";
@@ -1320,6 +1321,61 @@ describe("how long usage rows are kept", () => {
 
     expect(spies.hardDeleteBy).toHaveBeenCalledTimes(3);
     expect(result.deleted).toBe(LIMIT_MAX + 12);
+  });
+
+  test("starts no batch once the run's deadline has passed: the rest is the next run's (#12154)", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    spies.hardDeleteBy
+      .mockImplementationOnce((async () => {
+        deadline.end();
+        return LIMIT_MAX;
+      }) as never)
+      .mockResolvedValue(LIMIT_MAX as never);
+
+    const result: { deleted: number; cutoff: Date; retentionInDays: number } =
+      await TelemetryUsageBillingService.deleteUsageOlderThanRetention(
+        deadline,
+      );
+
+    // The batch in flight is finished; none after it.
+    expect(spies.hardDeleteBy).toHaveBeenCalledTimes(1);
+    expect(result.deleted).toBe(LIMIT_MAX);
+  });
+
+  test("a shorter retention's three deletes all stop at the deadline (#12154)", async () => {
+    spies.globalConfig.mockResolvedValue(
+      Object.assign(new GlobalConfig(), {
+        telemetryUsageRetentionInDays: 60,
+      }) as never,
+    );
+    const deadline: JobDeadline = new JobDeadline();
+    spies.hardDeleteBy
+      .mockImplementationOnce((async () => {
+        deadline.end();
+        return 7;
+      }) as never)
+      .mockResolvedValue(LIMIT_MAX as never);
+
+    const result: { deleted: number; cutoff: Date; retentionInDays: number } =
+      await TelemetryUsageBillingService.deleteUsageOlderThanRetention(
+        deadline,
+      );
+
+    expect(spies.hardDeleteBy).toHaveBeenCalledTimes(1);
+    expect(result.deleted).toBe(7);
+  });
+
+  test("a deadline that has already passed deletes nothing", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    deadline.end();
+
+    const result: { deleted: number; cutoff: Date; retentionInDays: number } =
+      await TelemetryUsageBillingService.deleteUsageOlderThanRetention(
+        deadline,
+      );
+
+    expect(spies.hardDeleteBy).not.toHaveBeenCalled();
+    expect(result.deleted).toBe(0);
   });
 
   // The cleanup deletes from the store, a batch at a time, as Postgres would.

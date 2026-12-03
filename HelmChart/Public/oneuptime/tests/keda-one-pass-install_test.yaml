@@ -1,0 +1,278 @@
+# Turning KEDA on used to take two installs on a cluster that had no KEDA yet.
+# The bundled subchart ships its CRDs as templates, and Helm maps every object
+# of a release before it applies any, so the first install aborted with
+# `no matches for kind "ScaledObject"` and HelmChart/Docs/Keda.md asked for a
+# bootstrap pass. Now that one install renders the ScaledObjects into a
+# post-install hook Job that applies them once KEDA serves them; the next
+# upgrade takes them into the release (they carry Helm's ownership metadata).
+#
+# Only on that install: the bundled operator is part of the release, the API
+# server does not serve keda.sh/v1alpha1, and the chart is rendered against a
+# real cluster (kubernetesProvider below stands in for one: lookup finds
+# kube-system). Everywhere else nothing changes.
+suite: KEDA in one install, even on a cluster without KEDA
+templates:
+  - templates/keda-scaledobjects.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: on a real cluster without KEDA, applies the ScaledObjects from a hook Job instead of the release
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    asserts:
+      # No ScaledObject in the release itself: it could not be mapped.
+      - containsDocument:
+          kind: ScaledObject
+          any: true
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+        not: true
+      - containsDocument:
+          kind: Job
+          any: true
+          apiVersion: batch/v1
+          name: ou-keda-apply
+      - containsDocument:
+          kind: ConfigMap
+          any: true
+          apiVersion: v1
+          name: ou-keda-apply
+
+  - it: makes the Job a post-install and post-upgrade hook that Helm waits for and then deletes
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: post-install,post-upgrade
+      - equal:
+          path: metadata.annotations["helm.sh/hook-delete-policy"]
+          value: before-hook-creation,hook-succeeded
+      - equal:
+          path: spec.template.spec.serviceAccountName
+          value: ou-keda-apply
+      - equal:
+          path: spec.template.spec.restartPolicy
+          value: Never
+      # helm's --timeout is the clock; on a new node the Job's image is
+      # pulled after every other image of the install, so its own deadline
+      # must not cut in first (it did, at 280 seconds, on a cluster test).
+      - equal:
+          path: spec.activeDeadlineSeconds
+          value: 1800
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: "kubectl apply -f /keda/keda\\.yaml"
+
+  - it: hands the Job the very ScaledObjects the release would have rendered, with Helm's ownership on them
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["keda.yaml"]
+          pattern: "kind: ScaledObject\\n"
+      - matchRegex:
+          path: data["keda.yaml"]
+          pattern: "name: ou-worker-scaledobject"
+      - matchRegex:
+          path: data["keda.yaml"]
+          pattern: "kind: TriggerAuthentication\\n"
+      # What lets the next upgrade take them into the release.
+      - matchRegex:
+          path: data["keda.yaml"]
+          pattern: "app\\.kubernetes\\.io/managed-by: Helm"
+      - matchRegex:
+          path: data["keda.yaml"]
+          pattern: "meta\\.helm\\.sh/release-name: ou"
+      - matchRegex:
+          path: data["keda.yaml"]
+          pattern: "meta\\.helm\\.sh/release-namespace: oneuptime"
+
+  - it: lets the Job apply KEDA objects in its own namespace and nothing else
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: metadata.namespace
+          value: oneuptime
+      - equal:
+          path: rules
+          value:
+            - apiGroups: ["keda.sh"]
+              resources: ["scaledobjects", "triggerauthentications"]
+              verbs: ["get", "list", "create", "update", "patch"]
+
+  - it: renders the ScaledObjects in the release once the cluster serves KEDA - the upgrade after the first install
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    capabilities:
+      apiVersions:
+        - keda.sh/v1alpha1
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    asserts:
+      - containsDocument:
+          kind: ScaledObject
+          any: true
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+      - containsDocument:
+          kind: Job
+          any: true
+          apiVersion: batch/v1
+          name: ou-keda-apply
+        not: true
+
+  - it: renders them in the release under helm template, where lookup cannot reach a cluster
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+    asserts:
+      - containsDocument:
+          kind: ScaledObject
+          any: true
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+      - containsDocument:
+          kind: Job
+          any: true
+          apiVersion: batch/v1
+          name: ou-keda-apply
+        not: true
+
+  - it: renders them in the release when a KEDA of the platform team's own is used (keda.install false)
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      keda.enabled: true
+      keda.install: false
+      worker.enabled: true
+      worker.keda.enabled: true
+    asserts:
+      - containsDocument:
+          kind: ScaledObject
+          any: true
+          apiVersion: keda.sh/v1alpha1
+          name: ou-worker-scaledobject
+      - containsDocument:
+          kind: Job
+          any: true
+          apiVersion: batch/v1
+          name: ou-keda-apply
+        not: true
+
+  - it: renders nothing at all when no tier is scaled by KEDA
+    kubernetesProvider:
+      scheme:
+        "v1/Namespace":
+          gvr:
+            version: "v1"
+            resource: "namespaces"
+          namespaced: false
+      objects:
+        - kind: Namespace
+          apiVersion: v1
+          metadata:
+            name: kube-system
+    set:
+      keda.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: still refuses a tier's KEDA flag without the global one, and no longer asks for a bootstrap pass
+    set:
+      worker.enabled: true
+      worker.keda.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "keda\\.enabled=true is all it takes: the chart installs KEDA and applies these ScaledObjects in the same install"

@@ -84,6 +84,7 @@ import CloudBudgetSpendReader, {
   CloudBudgetScopeRead,
 } from "../CloudCost/CloudBudgetSpendReader";
 import logger from "../Logger";
+import JobRotation, { JobRotationResult, JobRun } from "../JobRotation";
 import { OwnerNotificationDelivery } from "../Notification/OwnerNotificationDeliveries";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 
@@ -1016,9 +1017,16 @@ export default class CloudBudgetEvaluator {
   /*
    * Every enabled budget of every project: the hourly worker. The people a
    * stopped run left untold of a threshold are told first.
+   *
+   * A budget at a time, from the one after the budget the job's last run
+   * started last, until the run's deadline passes (JobRotation): the next
+   * run starts with the budgets this one did not reach (#12154). How many
+   * budgets were started.
    */
   @CaptureSpan()
-  public static async evaluateAll(): Promise<number> {
+  public static async evaluateAll(
+    jobRun?: JobRun | undefined,
+  ): Promise<number> {
     const run: EvaluationRun = {
       projectNames: new Map(),
       projectBases: new Map(),
@@ -1041,11 +1049,21 @@ export default class CloudBudgetEvaluator {
       props: { isRoot: true },
     });
 
-    for (const budget of budgets) {
-      await CloudBudgetEvaluator.evaluate(budget, run);
-    }
+    // evaluate never throws: one budget's trouble is its own.
+    const rotation: JobRotationResult = await JobRotation.forEach({
+      jobName: jobRun?.jobName || "CloudBudgetEvaluator",
+      keepPlace: Boolean(jobRun),
+      deadline: jobRun?.deadline,
+      items: budgets,
+      getKey: (budget: CloudBudget): string | undefined => {
+        return budget.id?.toString();
+      },
+      work: async (budget: CloudBudget): Promise<void> => {
+        await CloudBudgetEvaluator.evaluate(budget, run);
+      },
+    });
 
-    return budgets.length;
+    return rotation.started;
   }
 
   /*

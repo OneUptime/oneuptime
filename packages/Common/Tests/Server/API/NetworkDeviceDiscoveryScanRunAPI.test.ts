@@ -41,6 +41,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import { ON_HIGHEST_PLAN } from "../TestingUtils/RequestPlan";
 
 /*
@@ -186,7 +187,8 @@ function runRoute(): RegisteredRoute {
 async function pressRunAgain(
   scanId: string = SCAN_ID.toString(),
 ): Promise<{ thrown: unknown; payload: unknown }> {
-  const next: jest.Mock = jest.fn();
+  const next: Mock<(error?: unknown) => void> =
+    jest.fn<(error?: unknown) => void>();
   const sender: jest.Mock =
     Response.sendJsonObjectResponse as unknown as jest.Mock;
   sender.mockClear();
@@ -332,7 +334,7 @@ describe("the route", () => {
   });
 
   test("its probe hears of the run within seconds: the discovery hint says there is work (#12300)", async () => {
-    const markSpy: jest.SpiedFunction<
+    const markSpy: SpyInstance<
       typeof ProbePendingWorkHints.markPendingWithoutWaiting
     > = jest
       .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")

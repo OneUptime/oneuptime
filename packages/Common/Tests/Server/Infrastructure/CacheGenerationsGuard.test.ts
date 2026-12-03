@@ -55,6 +55,8 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Utils/Monitor/MonitorMaintenanceSuppression.ts",
   // Cached GlobalConfig notification provider credentials (SMTP, SendGrid, SES, Mailgun, Postmark, Resend, Twilio, Meta WhatsApp, Telegram) (#12031).
   "Server/Utils/Notification/NotificationGlobalConfigCacheGeneration.ts",
+  // The lengths of the address ranges each threat intel feed holds, by project, for the feed's checks (#12239).
+  "Server/Services/ThreatIntelIndicatorService.ts",
 ];
 
 /*

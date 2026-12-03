@@ -49,6 +49,7 @@ import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDu
 import Model from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import { LogRetentionKind } from "../../Types/Retention/LogRetention";
+import { ServerLogRetentionOfTable } from "./DatabaseService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import IncidentFeedService from "./IncidentFeedService";
 import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
@@ -177,21 +178,23 @@ export class Service extends ProjectReferencesService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
 
-    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
-    this.hardDeleteItemsOlderThanServerLogRetention(
-      LogRetentionKind.RunLogs,
-      "createdAt",
-    );
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
+  }
 
-    // A run still paging stays, however old (ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES).
-    this.onlyPurgeByAgeRowsWhere((): Query<Model> => {
-      return {
-        status: QueryHelper.notInOrNull([
-          ...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
-        ]),
-      };
-    });
+  // A run still paging stays, however old (ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES).
+  public override getRowsPurgedByAge(): Query<Model> {
+    return {
+      status: QueryHelper.notInOrNull([
+        ...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
+      ]),
+    };
   }
 
   /*

@@ -21,6 +21,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 const mockRedisState: {
   connected: boolean;
@@ -325,9 +326,8 @@ describe("ProbePendingWorkHints", () => {
   });
 
   test("marked without waiting: only work that names a probe, and a failed write is no failure", async () => {
-    const markSpy: jest.SpiedFunction<
-      typeof ProbePendingWorkHints.markPending
-    > = jest.spyOn(ProbePendingWorkHints, "markPending");
+    const markSpy: SpyInstance<typeof ProbePendingWorkHints.markPending> =
+      jest.spyOn(ProbePendingWorkHints, "markPending");
 
     ProbePendingWorkHints.markPendingWithoutWaiting(
       undefined,
