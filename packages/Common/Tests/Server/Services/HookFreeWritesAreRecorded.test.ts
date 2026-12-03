@@ -646,7 +646,6 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Utils/CloudConnection/CloudConnectionResourceSync.ts":
     {
       "CloudConnectionResourceSync.archive CloudResource": Why.Reported,
-      "CloudConnectionResourceSync.sync CloudResource": Why.Reported,
     },
   "packages/Common/Server/Utils/CustomField/CustomFieldOptionEditHooks.ts": {
     "applyCustomFieldOptionEdit *": Why.FollowOn,
