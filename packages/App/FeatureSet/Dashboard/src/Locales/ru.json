@@ -71372,5 +71372,17 @@
   "Run Log Retention (Days)": "Run Log Retention (Days)",
   "Spec Changed At": "Spec Changed At",
   "Spec Fingerprint": "Spec Fingerprint",
-  "Status Fingerprint": "Status Fingerprint"
+  "Status Fingerprint": "Status Fingerprint",
+  "Logs appear here once this resource's AWS account streams its log group.": "Журналы появятся здесь, как только аккаунт AWS этого ресурса начнёт передавать его группу журналов.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Журналы появятся здесь, как только подписка Azure этого ресурса начнёт передавать его журналы ресурсов.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Журналы появятся здесь, как только проект Google Cloud этого ресурса начнёт передавать его журналы.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Для журналов в AWS нужен ещё один шаг: стек CloudFormation в каждом регионе, который отправляет журналы CloudWatch в OneUptime через Amazon Data Firehose. AWS выставляет счёт за то, что доставляет Firehose.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Для журналов в Azure нужен ещё один шаг: концентраторы событий, в которые Azure Monitor отправляет журналы ресурсов, а OneUptime их читает. Azure выставляет счёт за концентраторы событий.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Для журналов в Google Cloud нужен ещё один шаг: приёмник журналов, который отправляет журналы в тему Pub/Sub, а та передаёт их в OneUptime. Google выставляет счёт за Pub/Sub по доставленным журналам.",
+  "None in the last 7 days": "Нет за последние 7 дней",
+  "None since {{time}}": "Нет с {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Отправляйте их с помощью OpenTelemetry SDK или передавайте из Azure собственные журналы приложения App Service.",
+  "The connection could not be read.": "Не удалось прочитать подключение.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "Первое чтение начнётся в течение минуты; ресурсы появятся в разделе «Все ресурсы» по мере их обнаружения.",
+  "The last log came {{time}}.": "Последний журнал пришёл {{time}}."
 }

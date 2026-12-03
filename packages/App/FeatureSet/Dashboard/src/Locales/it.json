@@ -71372,5 +71372,17 @@
   "Run Log Retention (Days)": "Run Log Retention (Days)",
   "Spec Changed At": "Spec Changed At",
   "Spec Fingerprint": "Spec Fingerprint",
-  "Status Fingerprint": "Status Fingerprint"
+  "Status Fingerprint": "Status Fingerprint",
+  "Logs appear here once this resource's AWS account streams its log group.": "I log compaiono qui quando l'account AWS di questa risorsa trasmette il suo gruppo di log.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "I log compaiono qui quando la sottoscrizione Azure di questa risorsa trasmette i suoi log delle risorse.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "I log compaiono qui quando il progetto Google Cloud di questa risorsa trasmette i suoi log.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "I log richiedono un passaggio in più in AWS: uno stack CloudFormation in ogni regione che invia i log di CloudWatch a OneUptime tramite Amazon Data Firehose. AWS addebita ciò che Firehose consegna.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "I log richiedono un passaggio in più in Azure: hub eventi a cui Azure Monitor invia i log delle risorse, che OneUptime legge. Azure addebita gli hub eventi.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "I log richiedono un passaggio in più in Google Cloud: un sink di log che invia i log a un argomento Pub/Sub, che li invia a OneUptime. Google addebita Pub/Sub per i log che consegna.",
+  "None in the last 7 days": "Nessuno negli ultimi 7 giorni",
+  "None since {{time}}": "Nessuno dal {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Inviali con un SDK OpenTelemetry, oppure trasmetti da Azure i log propri dell'app di App Service.",
+  "The connection could not be read.": "Impossibile leggere la connessione.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "La prima lettura parte entro un minuto; le risorse compaiono in Tutte le risorse man mano che le trova.",
+  "The last log came {{time}}.": "L'ultimo log è arrivato {{time}}."
 }

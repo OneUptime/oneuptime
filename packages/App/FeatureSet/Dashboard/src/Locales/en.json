@@ -71372,5 +71372,17 @@
   "Run Log Retention (Days)": "Run Log Retention (Days)",
   "Spec Changed At": "Spec Changed At",
   "Spec Fingerprint": "Spec Fingerprint",
-  "Status Fingerprint": "Status Fingerprint"
+  "Status Fingerprint": "Status Fingerprint",
+  "Logs appear here once this resource's AWS account streams its log group.": "Logs appear here once this resource's AWS account streams its log group.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Logs appear here once this resource's Azure subscription streams its resource logs.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Logs appear here once this resource's Google Cloud project streams its logs.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.",
+  "None in the last 7 days": "None in the last 7 days",
+  "None since {{time}}": "None since {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.",
+  "The connection could not be read.": "The connection could not be read.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "The first read starts within a minute; resources appear under All Resources as it finds them.",
+  "The last log came {{time}}.": "The last log came {{time}}."
 }

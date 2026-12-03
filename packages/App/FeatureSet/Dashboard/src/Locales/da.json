@@ -71372,5 +71372,17 @@
   "Run Log Retention (Days)": "Run Log Retention (Days)",
   "Spec Changed At": "Spec Changed At",
   "Spec Fingerprint": "Spec Fingerprint",
-  "Status Fingerprint": "Status Fingerprint"
+  "Status Fingerprint": "Status Fingerprint",
+  "Logs appear here once this resource's AWS account streams its log group.": "Logge vises her, når denne ressources AWS-konto streamer dens loggruppe.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Logge vises her, når denne ressources Azure-abonnement streamer dens ressourcelogge.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Logge vises her, når denne ressources Google Cloud-projekt streamer dens logge.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Logge kræver ét trin mere i AWS: en CloudFormation-stak i hver region, der sender CloudWatch-logge til OneUptime gennem Amazon Data Firehose. AWS fakturerer det, Firehose leverer.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Logge kræver ét trin mere i Azure: hændelseshubs, som Azure Monitor sender ressourcelogge til, så OneUptime kan læse dem. Azure fakturerer hændelseshubbene.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Logge kræver ét trin mere i Google Cloud: en log-sink, der sender logge til et Pub/Sub-emne, som pusher dem til OneUptime. Google fakturerer Pub/Sub for de logge, det leverer.",
+  "None in the last 7 days": "Ingen i de seneste 7 dage",
+  "None since {{time}}": "Ingen siden {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Send dem med et OpenTelemetry-SDK, eller stream App Service-appens egne logge fra Azure.",
+  "The connection could not be read.": "Forbindelsen kunne ikke læses.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "Den første læsning starter inden for et minut; ressourcer vises under Alle ressourcer, efterhånden som den finder dem.",
+  "The last log came {{time}}.": "Den seneste log kom {{time}}."
 }

@@ -71372,5 +71372,17 @@
   "Run Log Retention (Days)": "Run Log Retention (Days)",
   "Spec Changed At": "Spec Changed At",
   "Spec Fingerprint": "Spec Fingerprint",
-  "Status Fingerprint": "Status Fingerprint"
+  "Status Fingerprint": "Status Fingerprint",
+  "Logs appear here once this resource's AWS account streams its log group.": "此资源的 AWS 账户流式传输其日志组后，日志会显示在这里。",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "此资源的 Azure 订阅流式传输其资源日志后，日志会显示在这里。",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "此资源的 Google Cloud 项目流式传输其日志后，日志会显示在这里。",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "在 AWS 中，日志还需要多走一步：每个区域中的一个 CloudFormation 堆栈通过 Amazon Data Firehose 将 CloudWatch Logs 发送到 OneUptime。AWS 按 Firehose 投递的数据量计费。",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "在 Azure 中，日志还需要多走一步：Azure Monitor 将资源日志发送到事件中心，由 OneUptime 读取。Azure 会对事件中心收费。",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "在 Google Cloud 中，日志还需要多走一步：日志接收器将日志发送到 Pub/Sub 主题，再由主题推送到 OneUptime。Google 会按投递的日志收取 Pub/Sub 费用。",
+  "None in the last 7 days": "最近 7 天没有",
+  "None since {{time}}": "自 {{time}} 起没有",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "使用 OpenTelemetry SDK 发送它们，或从 Azure 对 App Service 应用自身的日志进行流式传输。",
+  "The connection could not be read.": "无法读取该连接。",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "首次读取会在一分钟内开始；找到的资源会陆续显示在“所有资源”中。",
+  "The last log came {{time}}.": "最近一条日志于 {{time}} 到达。"
 }

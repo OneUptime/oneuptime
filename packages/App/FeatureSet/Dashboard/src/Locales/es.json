@@ -71372,5 +71372,17 @@
   "Run Log Retention (Days)": "Run Log Retention (Days)",
   "Spec Changed At": "Spec Changed At",
   "Spec Fingerprint": "Spec Fingerprint",
-  "Status Fingerprint": "Status Fingerprint"
+  "Status Fingerprint": "Status Fingerprint",
+  "Logs appear here once this resource's AWS account streams its log group.": "Los registros aparecen aquí cuando la cuenta de AWS de este recurso transmite su grupo de registros.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Los registros aparecen aquí cuando la suscripción de Azure de este recurso transmite sus registros de recursos.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Los registros aparecen aquí cuando el proyecto de Google Cloud de este recurso transmite sus registros.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Los registros requieren un paso más en AWS: una pila de CloudFormation en cada región que envía los registros de CloudWatch a OneUptime a través de Amazon Data Firehose. AWS factura lo que entrega Firehose.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Los registros requieren un paso más en Azure: centros de eventos a los que Azure Monitor envía los registros de recursos, para que OneUptime los lea. Azure cobra los centros de eventos.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Los registros requieren un paso más en Google Cloud: un receptor de registros que envía los registros a un tema de Pub/Sub, que los envía a OneUptime. Google cobra Pub/Sub por los registros que entrega.",
+  "None in the last 7 days": "Ninguno en los últimos 7 días",
+  "None since {{time}}": "Ninguno desde {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Envíalos con un SDK de OpenTelemetry, o transmite desde Azure los registros propios de la aplicación de App Service.",
+  "The connection could not be read.": "No se pudo leer la conexión.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "La primera lectura empieza en menos de un minuto; los recursos aparecen en Todos los recursos a medida que los encuentra.",
+  "The last log came {{time}}.": "El último registro llegó {{time}}."
 }

@@ -71372,5 +71372,17 @@
   "Run Log Retention (Days)": "Run Log Retention (Days)",
   "Spec Changed At": "Spec Changed At",
   "Spec Fingerprint": "Spec Fingerprint",
-  "Status Fingerprint": "Status Fingerprint"
+  "Status Fingerprint": "Status Fingerprint",
+  "Logs appear here once this resource's AWS account streams its log group.": "Logboeken verschijnen hier zodra het AWS-account van deze resource de loggroep streamt.",
+  "Logs appear here once this resource's Azure subscription streams its resource logs.": "Logboeken verschijnen hier zodra het Azure-abonnement van deze resource de resourcelogboeken streamt.",
+  "Logs appear here once this resource's Google Cloud project streams its logs.": "Logboeken verschijnen hier zodra het Google Cloud-project van deze resource de logboeken streamt.",
+  "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.": "Logboeken vragen in AWS één stap meer: een CloudFormation-stack in elke regio die CloudWatch Logs via Amazon Data Firehose naar OneUptime stuurt. AWS rekent af wat Firehose levert.",
+  "Logs take one more step in Azure: event hubs that Azure Monitor sends resource logs to, for OneUptime to read. Azure bills the event hubs.": "Logboeken vragen in Azure één stap meer: Event Hubs waar Azure Monitor de resourcelogboeken naartoe stuurt, zodat OneUptime ze leest. Azure brengt de Event Hubs in rekening.",
+  "Logs take one more step in Google Cloud: a log sink that sends logs to a Pub/Sub topic, which pushes them to OneUptime. Google bills Pub/Sub for the logs it delivers.": "Logboeken vragen in Google Cloud één stap meer: een logsink die logboeken naar een Pub/Sub-topic stuurt, dat ze naar OneUptime pusht. Google brengt Pub/Sub in rekening voor de geleverde logboeken.",
+  "None in the last 7 days": "Geen in de afgelopen 7 dagen",
+  "None since {{time}}": "Geen sinds {{time}}",
+  "Send them with an OpenTelemetry SDK, or stream the App Service app's own logs from Azure.": "Verstuur ze met een OpenTelemetry-SDK, of stream de eigen logboeken van de App Service-app vanuit Azure.",
+  "The connection could not be read.": "De koppeling kon niet worden gelezen.",
+  "The first read starts within a minute; resources appear under All Resources as it finds them.": "De eerste leesactie start binnen een minuut; resources verschijnen onder Alle resources zodra ze worden gevonden.",
+  "The last log came {{time}}.": "Het laatste logboek kwam {{time}}."
 }
