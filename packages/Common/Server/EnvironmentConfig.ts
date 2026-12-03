@@ -659,6 +659,26 @@ export const PostgresConnectionAcquireTimeoutMs: number = parseIntEnvVar(
 );
 
 /*
+ * How long (ms) a queue job waits for a Postgres connection while the queue
+ * jobs of its process hold every one they may (Postgres/QueueJobConnections),
+ * before it fails (#12158). Longer than a request waits for one: nobody is
+ * waiting on a job, and its process runs far more jobs at once than it has
+ * connections for them (365 job slots and 28 connections, by default, where
+ * it serves requests too). Held to a request's 5 seconds, a slow database
+ * failed jobs that were only waiting their turn: in a burst of 1,000 jobs
+ * on those defaults, 17% failed while queries took half a second and 59%
+ * while they took a second. With this wait none did, and the database had
+ * no more to do - the jobs' share of the pool still bounds that. A job
+ * that passes its own time limit while it waits stops at its next check
+ * once it has its connection.
+ */
+export const DatabaseQueueJobConnectionTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
+  30000,
+  { min: 1 },
+);
+
+/*
  * pg-pool idle connection timeout (ms). Closes connections that have
  * been sitting unused for this long, freeing server-side slots.
  */
