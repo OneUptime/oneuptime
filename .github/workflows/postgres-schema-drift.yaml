@@ -1080,9 +1080,13 @@ jobs:
           RUN_POSTGRES_NEWEST_FIRST_PAGES_TESTS: "true"
           RUN_POSTGRES_OWNER_NOTIFICATION_READS_TESTS: "true"
           RUN_POSTGRES_SERVER_ALERTS_TESTS: "true"
+          RUN_POSTGRES_WATCHED_TABLES_TESTS: "true"
           SERVER_ALERTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SERVER_ALERTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SERVER_ALERTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          WATCHED_TABLES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          WATCHED_TABLES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          WATCHED_TABLES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Infrastructure/Postgres/AddServerAlertsPostgres.test.ts
@@ -1090,6 +1094,7 @@ jobs:
           Tests/Server/Services/IncidentSlaDuePostgres.test.ts
           Tests/Server/Utils/AffectedResources/LinkedAffectedResourcesPostgres.test.ts
           Tests/Server/Services/OwnerNotificationReadsOncePostgres.test.ts
+          Tests/Server/Types/Billing/WatchedTablesPostgres.test.ts
           --forceExit
 
       - name: Run shard 3 App Postgres suites (batch 1/2)

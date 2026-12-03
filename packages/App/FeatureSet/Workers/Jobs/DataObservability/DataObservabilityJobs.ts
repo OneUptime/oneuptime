@@ -23,9 +23,9 @@ import {
 } from "Common/Utils/CronTime";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
-import DataStoreService from "Common/Server/Services/DataStoreService";
 import logger from "Common/Server/Utils/Logger";
 import { WatchedTableMeteredPlan } from "Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans";
+import WatchedTableMeteredPlanType from "Common/Server/Types/Billing/MeteredPlan/WatchedTableMeteredPlan";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 
@@ -105,6 +105,12 @@ const DISCOVER_TABLE_USAGE_TIMEOUT_IN_MS: number = 5 * 60 * 1000;
 /*
  * The tables each project has under watch, counted for the bill, which charges
  * nothing for them until the plan has a price (WatchedTableMeteredPlan).
+ *
+ * Only the projects with a watched table, and those whose last report had
+ * some - to report, once, that they now owe nothing - found in one statement
+ * (WatchedTableMeteredPlan.getProjectIdsToCount, #12370). It used to read
+ * every row of DataStore, the stores Data Security keeps for every service's
+ * telemetry included, to visit every project with one.
  */
 RunCron(
   "DataObservability:CountWatchedTables",
@@ -113,28 +119,22 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: 30 * 60 * 1000,
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     if (!IsBillingEnabled) {
       return;
     }
 
-    const projectIds: Map<string, ObjectID> = new Map();
+    const projectIds: Array<ObjectID> =
+      await WatchedTableMeteredPlanType.getProjectIdsToCount();
 
-    /*
-     * Every project with a store, archived or not: one that stopped watching
-     * everything still has to report that it now owes nothing.
-     */
-    for (const store of await DataStoreService.findAllBy({
-      query: {},
-      select: { projectId: true },
-      props: { isRoot: true },
-    })) {
-      if (store.projectId) {
-        projectIds.set(store.projectId.toString(), store.projectId);
+    for (const projectId of projectIds) {
+      if (deadline.hasPassed()) {
+        logger.warn(
+          "Data Observability: the daily watched tables count ran out of time before every project was counted.",
+        );
+        break;
       }
-    }
 
-    for (const projectId of projectIds.values()) {
       try {
         await WatchedTableMeteredPlan.reportQuantityToBillingProvider(
           projectId,

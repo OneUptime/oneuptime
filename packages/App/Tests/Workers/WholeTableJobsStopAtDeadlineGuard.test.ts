@@ -49,8 +49,6 @@ const DUE_SUBSCRIBER_NOTIFICATIONS: string =
 const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
   "packages/App/FeatureSet/Workers/Jobs/AIAgent/UpdateConnectionStatus.ts":
     "Reads the install's AI agents - a few, not a table that grows with tenants - keyset-paged, to mark the ones that stopped calling in.",
-  "packages/App/FeatureSet/Workers/Jobs/DataObservability/DataObservabilityJobs.ts":
-    "Its one whole-table read is DataObservability:CountWatchedTables: every project with a data store, daily and on hosted billing only, with a 30-minute limit of its 24-hour period, so a run cannot meet its next.",
   "packages/App/FeatureSet/Workers/Jobs/Incident/SendNotificationToSubscribers.ts":
     DUE_SUBSCRIBER_NOTIFICATIONS,
   "packages/App/FeatureSet/Workers/Jobs/Incident/SendPostmortemNotificationToSubscribers.ts":
