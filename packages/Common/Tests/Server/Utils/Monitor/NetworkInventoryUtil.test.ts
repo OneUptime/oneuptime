@@ -1295,6 +1295,249 @@ describe("NetworkInventoryUtil.updateFromWalk — endpoint discovery", () => {
 });
 
 /*
+ * A port an LLDP or CDP neighbour sits on is an uplink, and a MAC the switch
+ * learned there is passing through it, not plugged into it
+ * (EndpointAttachmentUtil). A switch that reads its forwarding table reads
+ * its neighbours on the same poll, but each neighbour walk can fail on its
+ * own, and the poll then carries no neighbours for that protocol. Before
+ * issue #12621 such a poll read as a switch with no uplinks, and attached
+ * every MAC learned on its uplink to it. The device's stored snapshot, which
+ * that poll leaves as it was, now says where the uplinks are.
+ *
+ * The switch below has a phone on port 5, its core switch on port 24 (an
+ * LLDP neighbour) and a second core on port 23 (a CDP neighbour), and has
+ * learned one MAC on each.
+ */
+describe("NetworkInventoryUtil.updateFromWalk — uplinks when a neighbour walk failed (issue #12621)", () => {
+  const PHONE_MAC: string = "aa:bb:cc:00:00:05";
+  const MAC_ON_PORT_23: string = "aa:bb:cc:00:00:23";
+  const MAC_ON_PORT_24: string = "aa:bb:cc:00:00:24";
+
+  const LLDP_NEIGHBOR_ON_PORT_24: LldpNeighbor = {
+    localInterfaceIndex: 24,
+    remoteSysName: "core-1",
+    remotePortId: "Te1/0/1",
+  };
+
+  const CDP_NEIGHBOR_ON_PORT_23: CdpNeighbor = {
+    localInterfaceIndex: 23,
+    remoteDeviceId: "core-2",
+    remotePortId: "Te1/0/2",
+  };
+
+  // A poll of the switch that read its forwarding table, and these neighbours.
+  function switchPoll(neighbors: {
+    lldpNeighbors: Array<LldpNeighbor> | undefined;
+    cdpNeighbors: Array<CdpNeighbor> | undefined;
+  }): Partial<SnmpMonitorResponse> {
+    return {
+      interfaces: [
+        walkedInterface({ interfaceIndex: 5, name: "Gi1/0/5" }),
+        walkedInterface({ interfaceIndex: 23, name: "Gi1/0/23" }),
+        walkedInterface({ interfaceIndex: 24, name: "Gi1/0/24" }),
+      ],
+      fdbEntries: [
+        {
+          macAddress: PHONE_MAC,
+          bridgePort: 5,
+          interfaceIndex: 5,
+          status: "learned",
+        },
+        {
+          macAddress: MAC_ON_PORT_23,
+          bridgePort: 23,
+          interfaceIndex: 23,
+          status: "learned",
+        },
+        {
+          macAddress: MAC_ON_PORT_24,
+          bridgePort: 24,
+          interfaceIndex: 24,
+          status: "learned",
+        },
+      ],
+      lldpNeighbors: neighbors.lldpNeighbors,
+      cdpNeighbors: neighbors.cdpNeighbors,
+    };
+  }
+
+  // The MACs the poll attached to the switch, in the order they were written.
+  function attachedMacs(): Array<string> {
+    expect(endpointUpsertSpy).toHaveBeenCalledTimes(1);
+
+    return (
+      endpointUpsertSpy.mock.calls[0][0]["attachments"] as Array<{
+        macAddress: string;
+      }>
+    ).map((attachment: { macAddress: string }) => {
+      return attachment.macAddress;
+    });
+  }
+
+  test("a poll whose LLDP walk failed attaches no MAC learned on the uplink the last walk that read LLDP found", async () => {
+    mockServices([], { lldpNeighbors: [LLDP_NEIGHBOR_ON_PORT_24] });
+
+    await runWalk(switchPoll({ lldpNeighbors: undefined, cdpNeighbors: [] }));
+
+    expect(attachedMacs()).toEqual([PHONE_MAC, MAC_ON_PORT_23]);
+  });
+
+  test("the stored neighbours come with the device the poll already reads: no read of their own", async () => {
+    mockServices([], { lldpNeighbors: [LLDP_NEIGHBOR_ON_PORT_24] });
+
+    await runWalk(switchPoll({ lldpNeighbors: undefined, cdpNeighbors: [] }));
+
+    expect(deviceFindSpy).toHaveBeenCalledTimes(1);
+    expect(deviceFindSpy.mock.calls[0][0]["select"]).toMatchObject({
+      lldpNeighbors: true,
+      cdpNeighbors: true,
+    });
+  });
+
+  test("a poll whose CDP walk failed attaches no MAC learned on the uplink the stored CDP neighbours sit on", async () => {
+    mockServices([], { cdpNeighbors: [CDP_NEIGHBOR_ON_PORT_23] });
+
+    await runWalk(switchPoll({ lldpNeighbors: [], cdpNeighbors: undefined }));
+
+    expect(attachedMacs()).toEqual([PHONE_MAC, MAC_ON_PORT_24]);
+  });
+
+  test("a poll whose LLDP and CDP walks both failed attaches only what is learned off both stored uplinks, and writes no snapshot", async () => {
+    mockServices([], {
+      lldpNeighbors: [LLDP_NEIGHBOR_ON_PORT_24],
+      cdpNeighbors: [CDP_NEIGHBOR_ON_PORT_23],
+    });
+
+    await runWalk(
+      switchPoll({ lldpNeighbors: undefined, cdpNeighbors: undefined }),
+    );
+
+    expect(attachedMacs()).toEqual([PHONE_MAC]);
+    // The stored snapshot only stands in for the uplinks; it is not written back.
+    expect(deviceUpdateSpy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Each protocol falls back on its own: a CDP table read this poll is what
+   * the switch's CDP neighbours are now, even when LLDP's read failed.
+   */
+  test("a poll's own empty CDP table stands beside the stored LLDP neighbours of a failed LLDP walk", async () => {
+    mockServices([], {
+      lldpNeighbors: [LLDP_NEIGHBOR_ON_PORT_24],
+      cdpNeighbors: [CDP_NEIGHBOR_ON_PORT_23],
+    });
+
+    await runWalk(switchPoll({ lldpNeighbors: undefined, cdpNeighbors: [] }));
+
+    expect(attachedMacs()).toEqual([PHONE_MAC, MAC_ON_PORT_23]);
+  });
+
+  test("a poll's own neighbours outrank the stored ones: an uplink moved to another port is followed", async () => {
+    mockServices([], { lldpNeighbors: [LLDP_NEIGHBOR_ON_PORT_24] });
+
+    await runWalk(
+      switchPoll({
+        lldpNeighbors: [
+          { ...LLDP_NEIGHBOR_ON_PORT_24, localInterfaceIndex: 23 },
+        ],
+        cdpNeighbors: [],
+      }),
+    );
+
+    expect(attachedMacs()).toEqual([PHONE_MAC, MAC_ON_PORT_24]);
+  });
+
+  test("a poll that read empty neighbour tables treats the switch as having no uplinks, whatever was stored", async () => {
+    mockServices([], {
+      lldpNeighbors: [LLDP_NEIGHBOR_ON_PORT_24],
+      cdpNeighbors: [CDP_NEIGHBOR_ON_PORT_23],
+    });
+
+    await runWalk(switchPoll({ lldpNeighbors: [], cdpNeighbors: [] }));
+
+    expect(attachedMacs()).toEqual([PHONE_MAC, MAC_ON_PORT_23, MAC_ON_PORT_24]);
+  });
+
+  /*
+   * A device whose neighbours were never read holds NULL in both columns:
+   * there is nothing to tell an uplink by, and the poll attaches what it
+   * learned, as it did before.
+   */
+  test("with no neighbours stored either, a poll whose neighbour walks failed has no uplinks to go by", async () => {
+    mockServices([], {
+      lldpNeighbors: null as unknown as Array<LldpNeighbor>,
+      cdpNeighbors: null as unknown as Array<CdpNeighbor>,
+    });
+
+    await runWalk(
+      switchPoll({ lldpNeighbors: undefined, cdpNeighbors: undefined }),
+    );
+
+    expect(attachedMacs()).toEqual([PHONE_MAC, MAC_ON_PORT_23, MAC_ON_PORT_24]);
+  });
+});
+
+/*
+ * The neighbours a forwarding table is read against
+ * (NetworkInventoryUtil.neighborsForUplinks): the poll's own when it read
+ * them, else the device's stored snapshot.
+ */
+describe("NetworkInventoryUtil.neighborsForUplinks", () => {
+  const STORED: Array<LldpNeighbor> = [
+    { localInterfaceIndex: 24, remoteSysName: "core-1" },
+  ];
+
+  test("the poll's own neighbours, when it read them", () => {
+    const polled: Array<LldpNeighbor> = [
+      { localInterfaceIndex: 23, remoteSysName: "core-1" },
+    ];
+
+    expect(
+      NetworkInventoryUtil.neighborsForUplinks({ polled, stored: STORED }),
+    ).toBe(polled);
+  });
+
+  test("an empty table read this poll stands: no neighbours", () => {
+    expect(
+      NetworkInventoryUtil.neighborsForUplinks({ polled: [], stored: STORED }),
+    ).toEqual([]);
+  });
+
+  test("the stored snapshot, when the poll has none", () => {
+    expect(
+      NetworkInventoryUtil.neighborsForUplinks({
+        polled: undefined,
+        stored: STORED,
+      }),
+    ).toBe(STORED);
+  });
+
+  test("nothing, when neither has any", () => {
+    expect(
+      NetworkInventoryUtil.neighborsForUplinks({
+        polled: undefined,
+        stored: undefined,
+      }),
+    ).toBeUndefined();
+    expect(
+      NetworkInventoryUtil.neighborsForUplinks({
+        polled: undefined,
+        stored: null,
+      }),
+    ).toBeUndefined();
+  });
+
+  test("a stored value that is not a list is no snapshot", () => {
+    expect(
+      NetworkInventoryUtil.neighborsForUplinks({
+        polled: undefined,
+        stored: { localInterfaceIndex: 24 } as unknown as Array<LldpNeighbor>,
+      }),
+    ).toBeUndefined();
+  });
+});
+
+/*
  * A walked router's ARP table binds the address a managed device is
  * registered at to the MAC the switches learned - the one fact a ping-only
  * register or handset never reports about itself. After the endpoint
