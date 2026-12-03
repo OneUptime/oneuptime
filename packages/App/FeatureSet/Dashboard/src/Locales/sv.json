@@ -71389,5 +71389,8 @@
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Vad joursamtal säger om incidenten eller larmet efter knappinstruktionen, i stället för titeln.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} är inget som ett samtal kan säga. Välj en variabel under Mallvariabler, eller ta bort den.",
-  "Compressed Recording": "Komprimerad inspelning"
+  "Compressed Recording": "Komprimerad inspelning",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigare modell från den här leverantören för OneUptime AI:s korta anrop, som att klassificera en undersökning eller ge en konversation en titel. Lämna tomt för att använda modellnamnet.",
+  "Fast Model Name": "Namn på snabb modell",
+  "Same as the Model Name": "Samma som modellnamnet"
 }

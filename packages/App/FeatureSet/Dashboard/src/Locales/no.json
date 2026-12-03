@@ -71389,5 +71389,8 @@
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Hva vaktanrop sier om hendelsen eller varselet etter beskjeden om tastene, i stedet for tittelen.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noe et anrop kan si. Velg en variabel under Malvariabler, eller fjern den.",
-  "Compressed Recording": "Komprimert opptak"
+  "Compressed Recording": "Komprimert opptak",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigere modell fra denne leverandøren for OneUptime AIs korte kall, som å klassifisere en undersøkelse eller gi en samtale en tittel. La feltet stå tomt for å bruke modellnavnet.",
+  "Fast Model Name": "Navn på rask modell",
+  "Same as the Model Name": "Samme som modellnavnet"
 }

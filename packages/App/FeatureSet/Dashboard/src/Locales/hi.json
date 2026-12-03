@@ -71389,5 +71389,8 @@
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "ऑन-कॉल कॉल कुंजियों के निर्देश के बाद, शीर्षक की जगह, घटना या अलर्ट के बारे में क्या कहती हैं।",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} पर {{severity}}। {{title}}।",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ऐसा कुछ नहीं है जो कॉल बोल सके। टेम्पलेट वेरिएबल में से कोई वेरिएबल चुनें, या इसे हटा दें।",
-  "Compressed Recording": "संपीड़ित रिकॉर्डिंग"
+  "Compressed Recording": "संपीड़ित रिकॉर्डिंग",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "OneUptime AI की छोटी कॉल के लिए इस प्रदाता का एक छोटा, सस्ता मॉडल, जैसे किसी जाँच को वर्गीकृत करना या किसी बातचीत को शीर्षक देना। मॉडल नाम इस्तेमाल करने के लिए खाली छोड़ें।",
+  "Fast Model Name": "तेज़ मॉडल नाम",
+  "Same as the Model Name": "मॉडल नाम जैसा ही"
 }

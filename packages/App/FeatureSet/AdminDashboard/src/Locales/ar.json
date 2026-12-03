@@ -5003,5 +5003,7 @@
   "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "تحتفظ الحوادث والتنبيهات وتغييرات حالة المراقبات بالفحص الذي تسبب فيها: كاملًا خلال المدة أدناه، ثم ملخصًا.",
   "Edit Check Retention": "تعديل مدة الاحتفاظ بالفحوص",
   "Full Checks": "الفحوص الكاملة",
-  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "المدة التي يُحفظ فيها الفحص كاملًا. بعدها يبقى رمز الحالة وزمن الاستجابة والمعايير المطابقة، دون نص الاستجابة."
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "المدة التي يُحفظ فيها الفحص كاملًا. بعدها يبقى رمز الحالة وزمن الاستجابة والمعايير المطابقة، دون نص الاستجابة.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "نموذج أصغر وأرخص من هذا المزوّد لاستدعاءات OneUptime AI القصيرة، مثل تصنيف تحقيق أو وضع عنوان لمحادثة. اتركه فارغًا لاستخدام اسم النموذج.",
+  "Fast Model Name": "اسم النموذج السريع"
 }

@@ -1282,6 +1282,7 @@ import { AddProjectPaymentProviderActiveMonitorsCount1809188620000 } from "./180
 import { AddTelemetryUsageBillingVisitIndexes1809188630000 } from "./1809188630000-AddTelemetryUsageBillingVisitIndexes";
 import { AddProjectCallMessageTemplate1809188640000 } from "./1809188640000-AddProjectCallMessageTemplate";
 import { CompressInvestigationRecordings1809188650000 } from "./1809188650000-CompressInvestigationRecordings";
+import { AddLlmProviderFastModelName1809188660000 } from "./1809188660000-AddLlmProviderFastModelName";
 
 export default [
   InitialMigration,
@@ -2568,4 +2569,5 @@ export default [
   AddTelemetryUsageBillingVisitIndexes1809188630000,
   AddProjectCallMessageTemplate1809188640000,
   CompressInvestigationRecordings1809188650000,
+  AddLlmProviderFastModelName1809188660000,
 ];

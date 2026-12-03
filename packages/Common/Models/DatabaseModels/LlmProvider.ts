@@ -328,6 +328,49 @@ export default class LlmProvider extends BaseModel {
   })
   public modelName?: string = undefined;
 
+  /*
+   * A smaller model of the same provider for OneUptime AI's short, bounded
+   * calls (#12383): what asks for it sets AILogRequest.useFastModel - the
+   * confidence classification and the grade after an investigation, a
+   * postmortem template pick, an Ask AI title, Data Security's group
+   * names, owner proposals and field suggestions. Everything else - the
+   * investigations, Ask AI's answers, drafts, code - keeps the Model Name,
+   * and so do those calls while this is empty. Read and written by whoever
+   * reads and writes the Model Name.
+   */
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.CreateProjectLlm,
+    ],
+    read: PROVIDER_READERS,
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.EditProjectLlm,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ShortText,
+    title: "Fast Model Name",
+    description:
+      "A smaller, cheaper model of the same provider for short calls, such as classifying an investigation or titling a conversation (e.g., gpt-5.1-mini, claude-haiku-5-5). Optional: left empty, those calls use the Model Name.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.ShortText,
+    length: ColumnLength.ShortText,
+  })
+  public fastModelName?: string = undefined;
+
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,

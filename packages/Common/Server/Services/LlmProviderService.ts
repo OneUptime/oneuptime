@@ -125,6 +125,7 @@ export class Service extends DatabaseService<Model> {
         apiKey: true,
         baseUrl: true,
         modelName: true,
+        fastModelName: true,
         requestTimeoutInSeconds: true,
         additionalParams: true,
         isGlobalLlm: true,
@@ -154,6 +155,7 @@ export class Service extends DatabaseService<Model> {
         apiKey: true,
         baseUrl: true,
         modelName: true,
+        fastModelName: true,
         requestTimeoutInSeconds: true,
         additionalParams: true,
         isGlobalLlm: true,
@@ -206,6 +208,7 @@ export class Service extends DatabaseService<Model> {
       apiKey: boolean;
       baseUrl: boolean;
       modelName: boolean;
+      fastModelName: boolean;
       requestTimeoutInSeconds: boolean;
       additionalParams: boolean;
       isGlobalLlm: boolean;
@@ -217,6 +220,7 @@ export class Service extends DatabaseService<Model> {
       apiKey: true,
       baseUrl: true,
       modelName: true,
+      fastModelName: true,
       requestTimeoutInSeconds: true,
       additionalParams: true,
       isGlobalLlm: true,
@@ -289,6 +293,7 @@ export class Service extends DatabaseService<Model> {
         apiKey: true,
         baseUrl: true,
         modelName: true,
+        fastModelName: true,
         requestTimeoutInSeconds: true,
         additionalParams: true,
         isGlobalLlm: true,
@@ -391,6 +396,7 @@ export class Service extends DatabaseService<Model> {
           apiKey: true,
           baseUrl: true,
           modelName: true,
+          fastModelName: true,
           requestTimeoutInSeconds: true,
           additionalParams: true,
           isGlobalLlm: true,

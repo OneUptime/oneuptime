@@ -110,7 +110,7 @@ describe("the form's steps and fields", () => {
     ]);
   });
 
-  test("a project's provider: the provider, how to reach it, its name, then its description, default switch, parameters and response timeout folded", () => {
+  test("a project's provider: the provider, how to reach it, its name, then its description, default switch, parameters, response timeout and fast model folded", () => {
     const fields: Array<ProviderField> = getProjectLlmProviderFormFields();
 
     expect(fields.map(columnOf)).toEqual([
@@ -123,6 +123,7 @@ describe("the form's steps and fields", () => {
       "isDefault",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
     ]);
     expect(
       fields
@@ -135,6 +136,7 @@ describe("the form's steps and fields", () => {
       "isDefault",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
     ]);
     // One fold, and a new provider is the default.
     expect(
@@ -163,6 +165,7 @@ describe("the form's steps and fields", () => {
       "description",
       "additionalParams",
       "requestTimeoutInSeconds",
+      "fastModelName",
     ]);
 
     const billed: Array<ProviderField> = getGlobalLlmProviderFormFields({

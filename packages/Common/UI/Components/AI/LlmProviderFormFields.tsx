@@ -425,11 +425,35 @@ function getLlmProviderResponseTimeoutField(
   };
 }
 
+/*
+ * A smaller model of the same provider for OneUptime AI's short, bounded
+ * calls (#12383), under More fields: left empty, they use the Model Name.
+ * No model is named here: which is smaller depends on the provider, and the
+ * description says what the field is for.
+ */
+function getLlmProviderFastModelNameField(
+  advancedSection: FormFieldCollapsibleSection<LlmProvider>,
+): Field<LlmProvider> {
+  return {
+    field: {
+      fastModelName: true,
+    },
+    title: "Fast Model Name",
+    description: LlmProviderFormCopy.fastModelNameDescription,
+    stepId: "connection",
+    fieldType: FormFieldSchemaType.Text,
+    required: false,
+    disableSpellCheck: true,
+    collapsibleSection: advancedSection,
+    dataTestId: "llm-provider-fast-model-name",
+  };
+}
+
 /**
  * A project's LLM provider (Project Settings > AI > LLM Providers, and a
  * provider's own page): the provider, how to reach it and its name, then
  * under More fields its description, whether it is the project's default,
- * its extra parameters and how long it is given to answer.
+ * its extra parameters, how long it is given to answer and its fast model.
  */
 export const getProjectLlmProviderFormFields: () => Array<
   Field<LlmProvider>
@@ -458,6 +482,7 @@ export const getProjectLlmProviderFormFields: () => Array<
     },
     getLlmProviderAdditionalParamsField(advancedSection),
     getLlmProviderResponseTimeoutField(advancedSection),
+    getLlmProviderFastModelNameField(advancedSection),
   ];
 };
 
@@ -480,6 +505,7 @@ export const getGlobalLlmProviderFormFields: (options: {
     getLlmProviderDescriptionField(advancedSection),
     getLlmProviderAdditionalParamsField(advancedSection),
     getLlmProviderResponseTimeoutField(advancedSection),
+    getLlmProviderFastModelNameField(advancedSection),
     ...(options.includeCost
       ? [
           {

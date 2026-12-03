@@ -71389,5 +71389,8 @@
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "ما تقوله مكالمات المناوبة عن الحادثة أو التنبيه بعد إرشادات المفاتيح، بدلًا من عنوانها.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} في {{resourcesAffected}}. {{title}}.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ليس شيئًا يمكن للمكالمة قوله. اختر متغيرًا من «متغيرات القالب»، أو احذفه.",
-  "Compressed Recording": "التسجيل المضغوط"
+  "Compressed Recording": "التسجيل المضغوط",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "نموذج أصغر وأرخص من هذا المزوّد لاستدعاءات OneUptime AI القصيرة، مثل تصنيف تحقيق أو وضع عنوان لمحادثة. اتركه فارغًا لاستخدام اسم النموذج.",
+  "Fast Model Name": "اسم النموذج السريع",
+  "Same as the Model Name": "مثل اسم النموذج"
 }

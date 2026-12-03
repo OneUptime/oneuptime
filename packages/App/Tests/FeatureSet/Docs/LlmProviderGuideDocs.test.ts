@@ -296,6 +296,8 @@ describe("every LLM provider guide documents the GLOBAL_LLM_PROVIDER_* variables
     expect(englishVariables).toEqual([
       "GLOBAL_LLM_PROVIDER_API_KEY",
       "GLOBAL_LLM_PROVIDER_BASE_URL",
+      // A smaller model for the short calls (#12383).
+      "GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME",
       "GLOBAL_LLM_PROVIDER_MODEL_NAME",
       "GLOBAL_LLM_PROVIDER_NAME",
       "GLOBAL_LLM_PROVIDER_TYPE",
@@ -444,15 +446,17 @@ describe("every LLM provider guide says what is under More fields", () => {
     "isDefault",
     "additionalParams",
     "requestTimeoutInSeconds",
+    "fastModelName",
   ];
 
-  test("the form folds Description, Set as Default, Additional Parameters and Response Timeout under More fields", () => {
+  test("the form folds Description, Set as Default, Additional Parameters, Response Timeout and Fast Model Name under More fields", () => {
     expect(formFieldTitle("description")).toBe("Description");
     expect(formFieldTitle("isDefault")).toBe("Set as Default");
     expect(formFieldTitle("additionalParams")).toBe("Additional Parameters");
     expect(formFieldTitle("requestTimeoutInSeconds")).toBe(
       "Response Timeout (Seconds)",
     );
+    expect(formFieldTitle("fastModelName")).toBe("Fast Model Name");
 
     for (const field of FOLDED) {
       expect(formField(field)).toContain("collapsibleSection: advancedSection");

@@ -71389,5 +71389,8 @@
   "What on-call calls say about the incident or alert after the keys, in place of its title.": "Was Bereitschaftsanrufe nach der Tastenansage über den Vorfall oder die Warnung sagen, anstelle des Titels.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} bei {{resourcesAffected}}. {{title}}.",
   "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} kann ein Anruf nicht sagen. Wählen Sie eine Variable unter Vorlagenvariablen, oder entfernen Sie sie.",
-  "Compressed Recording": "Komprimierte Aufzeichnung"
+  "Compressed Recording": "Komprimierte Aufzeichnung",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "Ein kleineres, günstigeres Modell dieses Anbieters für die kurzen Aufrufe von OneUptime AI, etwa um eine Untersuchung einzustufen oder einer Unterhaltung einen Titel zu geben. Leer lassen, um den Modellnamen zu verwenden.",
+  "Fast Model Name": "Name des schnellen Modells",
+  "Same as the Model Name": "Wie der Modellname"
 }
