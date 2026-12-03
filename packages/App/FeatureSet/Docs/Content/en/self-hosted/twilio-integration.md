@@ -295,6 +295,8 @@ A number verified for SMS is also verified for calls, with no second code. Verif
 
 The SMS with the code is in the language the person reads OneUptime in, as the call is, with the code at its end as plain digits. It fits in one SMS in every language: one written in Latin letters goes out in the GSM-7 alphabet, so a few accents, such as Spanish's ó, are left off, and one in another script, such as Russian or Japanese, in Unicode.
 
+A master admin can let a page reach an SMS or call number that a **Project Owner** or **Project Admin** added for a teammate, before its owner verifies it: turn on **Allow paging admin-added phone numbers before verification** in the **Admin-Added Phone Verification** card under **More settings** in **Admin Dashboard > Settings > Call and SMS**. No code is then sent when such a number is added, and it can go on a step of the person's How to Reach Me without waiting, marked unverified until they verify it: see [Rules for a teammate](/docs/notifications/on-call-rules#rules-for-a-teammate). The switch starts off, and while it is off a page reaches a number only once its owner has verified it. OneUptime Cloud does not offer it.
+
 ## Next steps
 
 :::cards

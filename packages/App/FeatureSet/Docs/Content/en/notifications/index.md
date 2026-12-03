@@ -51,7 +51,7 @@ Open **User Settings**, on the right of the bar under the top bar. Its side menu
 
 **Get Started** and **Alerts & Notifications** are open; the other sections start folded, and a section opens by itself when you are on one of its pages. **Workspace** shows only when the project has connected Slack, Microsoft Teams or Mattermost.
 
-Project Owners and Project Admins can look at your setup too: under **Users**, they open your row and its **On-Call** section, with **Readiness**, **Notification Methods** and **How to Reach Me**. They can add a method for you there, but the code goes to the method itself, so only you can verify it.
+Project Owners and Project Admins can look at your setup too: under **Users**, they open your row and its **On-Call** section, with **Readiness**, **Notification Methods** and **How to Reach Me**. They can add a method for you there, but the code goes to the method itself, so only you can verify it. On a self-hosted server whose admin allows it, no code is sent to an SMS or call number they add, and it can page you before you verify it, marked **Unverified** in How to Reach Me: see [Rules for a teammate](/docs/notifications/on-call-rules#rules-for-a-teammate).
 
 ## What you start with
 

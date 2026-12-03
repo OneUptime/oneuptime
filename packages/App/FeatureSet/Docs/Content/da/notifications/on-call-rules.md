@@ -56,12 +56,12 @@ Opkaldet, der bekræfter dit telefonnummer, er også på dit sprog: det siger si
 
 ## Én rækkefølge til alt
 
-**Brugerindstillinger → Sådan når man mig** åbner med din rækkefølge: nummererede trin, som hvert kald prøver efter tur, for hændelser, advarsler og episoder af enhver alvorlighed. Hvert trin er et tidspunkt, for eksempel med det samme eller efter 5 minutter, med de bekræftede metoder, der sendes samtidig da. Et senere trin sendes kun, hvis ingen har bekræftet kaldet inden da.
+**Brugerindstillinger → Sådan når man mig** åbner med din rækkefølge: nummererede trin, som hvert kald prøver efter tur, for hændelser, advarsler og episoder af enhver alvorlighed. Hvert trin er et tidspunkt, for eksempel med det samme eller efter 5 minutter, med de metoder, der sendes samtidig da. Et senere trin sendes kun, hvis ingen har bekræftet kaldet inden da.
 
 :::steps
 ### Tilføj en måde at nå dig på
 
-Klik på **Tilføj** ved et trin for at sende en af dine bekræftede metoder på trinnets tidspunkt, eller på **Tilføj trin** for at starte et nyt trin efter det sidste. Et nummer eller en adresse, der stadig venter på sin kode, står under **Ikke bekræftet endnu**, med **Bekræft**. Uden at forlade siden sender **Tilføj din telefon** under trinnene en kode til dit nummer, og når det er bekræftet, tilkalder nummeret dig via sms og telefonopkald; **Brug denne browser** og **Hent appen** tilføjer push på samme måde.
+Klik på **Tilføj** ved et trin for at sende en af dine bekræftede metoder på trinnets tidspunkt, eller på **Tilføj trin** for at starte et nyt trin efter det sidste. Et nummer eller en adresse, der stadig venter på sin kode, står under **Ikke bekræftet endnu**, med **Bekræft**. Et nummer til sms eller opkald, som en administrator har tilføjet for dig, kan komme på et trin, før du bekræfter det, markeret **Ikke bekræftet**, hvis din server tillader det: se [En kollegas regler](#en-kollegas-regler). Uden at forlade siden sender **Tilføj din telefon** under trinnene en kode til dit nummer, og når det er bekræftet, tilkalder nummeret dig via sms og telefonopkald; **Brug denne browser** og **Hent appen** tilføjer push på samme måde.
 
 ### Vælg, hvornår den bruges
 
@@ -117,9 +117,9 @@ Med en standardrækkefølge får en metode, du bekræfter, en regel ved hvert af
 
 For at give den til medlemmer, der allerede har regler, bruger en administrator **Anvend standardrækkefølge** på siden Parathed: se [Anvend standardrækkefølgen](/docs/on-call/readiness#anvend-standardrækkefølgen). Hver af dem får én e-mail.
 
-For selv at følge den skal du klikke på **Start fra projektets standardrækkefølge** ved siden af **Anderledes for nogle alvorligheder**. Dine trin bliver standardens, med dine egne bekræftede metoder: en måde, du ikke har bekræftet, udelades og nævnes, og du beholder dine egne trin i stedet. Intet ændres, før du klikker på **Gem ændringer**.
+For selv at følge den skal du klikke på **Start fra projektets standardrækkefølge** ved siden af **Anderledes for nogle alvorligheder**. Dine trin bliver standardens, med dine egne bekræftede metoder eller et nummer markeret **Ikke bekræftet**, hvis din server tillader det: en måde, der endnu ikke kan nå dig, udelades og nævnes, og du beholder dine egne trin i stedet. Intet ændres, før du klikker på **Gem ændringer**.
 
-**Telefon for folk på vagt**, ved siden af, beder alle på vagt om at have et bekræftet nummer til sms, telefonopkald eller WhatsApp. Så længe du ikke har et, siger denne side det over **Tilføj din telefon**, og Parathed og Opsætningens tilstand nævner dig. Ingen bliver låst ude.
+**Telefon for folk på vagt**, ved siden af, beder alle på vagt om at have et bekræftet nummer til sms, telefonopkald eller WhatsApp, eller et nummer til sms eller opkald, der er markeret **Ikke bekræftet**, hvis din server tillader det. Så længe du ikke har et, siger denne side det over **Tilføj din telefon**, og Parathed og Opsætningens tilstand nævner dig. Ingen bliver låst ude.
 
 ## Tilføj en regel
 
@@ -130,7 +130,7 @@ Gå til **Brugerindstillinger → Sådan når man mig**, åbn fanen for den slag
 
 ### Vælg metoden
 
-Klik på **Tilføj notifikationsregel**. Vælg under **Notifikationsmetode** en af dine bekræftede metoder; en metode, du ikke har bekræftet, bliver ikke tilbudt.
+Klik på **Tilføj notifikationsregel**. Vælg under **Notifikationsmetode** en af dine bekræftede metoder; en metode, du ikke har bekræftet, bliver ikke tilbudt, undtagen et nummer til sms eller opkald, som en administrator har tilføjet, hvis din server tillader det: under dets navn står der **Tilføjet af administrator · Aktiv (Ikke bekræftet)**.
 
 ### Vælg, hvordan en push lyder
 
@@ -177,6 +177,8 @@ En Projektejer, eller en person med **Manage Billing**, kan sætte projektets `d
 ## En kollegas regler
 
 Projektejere og Projektadministratorer kan se og ændre den samme side for alle i projektet: Under **Brugere** åbner de personen og derefter **Sådan når man mig** i sektionen **Vagt**. **Parathed**, lige ved siden af, viser, om hver alvorlighed når personen. Når en anden tilføjer, ændrer eller sletter dine regler, får du en e-mail om det, og hver ændring står i projektets revisionslog.
+
+De kan også tilføje et nummer til sms eller opkald for en person under **Notifikationsmetoder** lige ved siden af. Kun ejeren kan bekræfte det, men administratoren af en selvhostet server kan lade et kald nå det før da: se [Bekræft teammedlemmers telefonnumre](/docs/self-hosted/twilio-integration#5-bekræft-teammedlemmers-telefonnumre). Nummeret kan så komme på et trin uden at vente, markeret **Ikke bekræftet**, hvor det vælges og i dets trin, og når ejeren bekræfter det, forsvinder markeringen, og de trin, der nævner det, forbliver, som de er. Med den indstilling slået fra, som den altid er på OneUptime Cloud, når et kald først et nummer, når det er bekræftet, og et trin, der stadig nævner et ubekræftet nummer, er også markeret **Ikke bekræftet**, med årsagen til, at det ikke sendes.
 
 ## Fejlfinding
 

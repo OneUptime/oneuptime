@@ -56,12 +56,12 @@ The call that verifies your phone number is in your language too: it says its co
 
 ## One ladder for everything
 
-**User Settings → How to Reach Me** opens on your ladder: numbered steps that every page tries in turn, for incidents, alerts and episodes of every severity. Each step is a time, such as at once or after 5 minutes, and the verified methods that go out together then. A later step goes out only if nobody has acknowledged the page by then.
+**User Settings → How to Reach Me** opens on your ladder: numbered steps that every page tries in turn, for incidents, alerts and episodes of every severity. Each step is a time, such as at once or after 5 minutes, and the methods that go out together then. A later step goes out only if nobody has acknowledged the page by then.
 
 :::steps
 ### Add a way to reach you
 
-Click **Add** on a step to send one of your verified methods at that step's time, or **Add Step** to start a new step after the last one. A number or an address still waiting for its code is listed under **Not verified yet**, with **Verify**. Without leaving the page, **Add your phone** under the steps texts your number a code, and once it is verified the number pages you by SMS and by phone call; **Use this browser** and **Get the app** add push the same way.
+Click **Add** on a step to send one of your verified methods at that step's time, or **Add Step** to start a new step after the last one. A number or an address still waiting for its code is listed under **Not verified yet**, with **Verify**. An SMS or call number an admin added for you can go on a step before you verify it, marked **Unverified**, where your server allows it: see [Rules for a teammate](#rules-for-a-teammate). Without leaving the page, **Add your phone** under the steps texts your number a code, and once it is verified the number pages you by SMS and by phone call; **Use this browser** and **Get the app** add push the same way.
 
 ### Choose when it is used
 
@@ -117,9 +117,9 @@ With a default ladder, a method you verify gets a rule at each step of its chann
 
 To give it to members who already have rules, an admin uses **Apply Default Ladder** on the Readiness page: see [Apply the default ladder](/docs/on-call/readiness#apply-the-default-ladder). Each of them gets one email.
 
-To follow it yourself, click **Start From the Project's Default**, beside **Different for Some Severities**. Your steps become the default's, with your own verified methods: a way you have not verified is left out and named, and you keep your own steps in its place. Nothing changes until you click **Save Changes**.
+To follow it yourself, click **Start From the Project's Default**, beside **Different for Some Severities**. Your steps become the default's, with your own verified methods, or a number marked **Unverified** where your server allows it: a way that cannot reach you yet is left out and named, and you keep your own steps in its place. Nothing changes until you click **Save Changes**.
 
-**Phone for People on Call**, beside it, asks everyone on call to have a verified SMS, phone call or WhatsApp number. While you have none, this page says so above **Add your phone**, and Readiness and Setup Health name you. Nobody is locked out.
+**Phone for People on Call**, beside it, asks everyone on call to have a verified SMS, phone call or WhatsApp number, or an SMS or call number marked **Unverified** where your server allows it. While you have none, this page says so above **Add your phone**, and Readiness and Setup Health name you. Nobody is locked out.
 
 ## Add a rule
 
@@ -130,7 +130,7 @@ Go to **User Settings → How to Reach Me**, open the tab for the kind of page, 
 
 ### Pick the method
 
-Click **Add Notification Rule**. In **Notification Method**, pick one of your verified methods; a method you have not verified is not offered.
+Click **Add Notification Rule**. In **Notification Method**, pick one of your verified methods; a method you have not verified is not offered, except an SMS or call number an admin added where your server allows it, which reads **Added by admin · Active (Unverified)** under its name.
 
 ### Choose how a push sounds
 
@@ -177,6 +177,8 @@ A Project Owner, or someone with **Manage Billing**, can set the project's `disa
 ## Rules for a teammate
 
 Project Owners and Project Admins can see and change the same page for anyone in the project: under **Users**, open the person, then **How to Reach Me** in the **On-Call** section. **Readiness**, beside it, shows whether every severity reaches them. When someone else adds, changes or deletes your rules, you get an email about it, and each change is in the project's audit log.
+
+They can also add an SMS or call number for someone, under **Notification Methods** beside it. Only its owner can verify it, but a self-hosted server's admin can let a page reach it before that: see [Verify team members' phone numbers](/docs/self-hosted/twilio-integration#5-verify-team-members-phone-numbers). The number can then go on a step without waiting, marked **Unverified** where it is picked and in its step, and once its owner verifies it, the mark goes and the steps that name it stay as they are. With that setting off, as it always is on OneUptime Cloud, a page reaches a number only once it is verified, and a step that still names an unverified one is marked **Unverified** too, with why it is not sent.
 
 ## Troubleshooting
 

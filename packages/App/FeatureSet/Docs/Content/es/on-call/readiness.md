@@ -35,6 +35,8 @@ Un hueco es una gravedad sin regla, en la pestaña de incidentes, episodios de i
 
 Cuando el proyecto pide un método telefónico a todas las personas de guardia, en **Teléfono para las personas de guardia**, un respondedor sin un número verificado de SMS, llamada telefónica o WhatsApp también se marca como **Sin método telefónico**, sea cual sea su estado, y Salud de la configuración lo nombra. Nadie queda bloqueado: un aviso le sigue llegando por los métodos que tiene.
 
+Donde un servidor autoalojado envía avisos a un número de SMS o de llamadas que añadió un administrador antes de que se verifique, Preparación cuenta ese número como un método verificado, y lo mismo hace **Aplicar secuencia predeterminada**: consulta [Verifica los números de teléfono de los miembros del equipo](/docs/self-hosted/twilio-integration#5-verifica-los-números-de-teléfono-de-los-miembros-del-equipo).
+
 ## La página Preparación
 
 Abre **Guardia → Preparación**. La tarjeta **Preparación de las guardias** enumera a cada persona a la que puede llegar una política de guardia del proyecto, primero las que necesitan algo. Cualquier persona del proyecto puede abrirla.
