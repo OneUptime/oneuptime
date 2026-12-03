@@ -48,6 +48,8 @@ You did not press a key, so this incident is not acknowledged. Good bye.
 
 電話會說出你的專案名稱。不屬於某個專案的電話（例如驗證碼電話）會說出 OneUptime，或你自行託管的安裝所使用的名稱。超過大約 100 個字元的標題會在一個完整的單字之後截斷，完整標題保留在 OneUptime 中。像 `INC-42` 這樣的編號中的字母會逐一讀出，這樣語音就不會把它們讀成一個單字。
 
+專案擁有者或專案管理員可以在 **專案設定 → 通知 → 通知管道** 的 **更多設定** 中摺疊的 **通話訊息** 裡，設定電話代替標題所說的內容。訊息可以說出事件或警示的 `{{title}}`、`{{severity}}`、`{{resourcesAffected}}`、`{{state}}`、`{{number}}` 和 `{{description}}`：例如設定為 `{{severity}} on {{resourcesAffected}}. {{title}}.` 時，上面的電話會在按鍵說明之後，以及與按鍵說明一起再一次，說出 "Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe."。電話的其餘部分，從來自誰到按鍵說明和道別語，仍由 OneUptime 說出，使用電話的語言；訊息會照你寫的樣子說出。提到事件或警示所沒有的內容（例如描述）的句子會被略過；如果沒有剩下可說的內容，電話會說出標題。電話最多說出訊息的 150 個字元和單一值的 100 個字元，在一個完整的單字之後截斷，並且不讀網址。在你輸入時，卡片會顯示範例事件的電話。在 API 中，訊息是專案的 `callMessageTemplate`。
+
 當撥出電話的 Twilio 帳戶使用 OneUptime 的某個語音時，電話會以你使用 OneUptime 的語言進行：它所說的一切，包括對你按鍵的回應，都由你的語言的語音說出；如果帳戶的語音是女聲，就用女聲，如果是男聲，就用男聲。按鍵維持不變：按 1 確認，按 2 升級。透過保留預設語音的帳戶撥出的電話使用英語，打給以波斯語使用 OneUptime 的人的電話也使用英語，因為沒有語音會說波斯語：請參閱 [通話使用的語音](/docs/self-hosted/twilio-integration#通話使用的語音)。
 
 驗證你電話號碼的電話也使用你的語言：它會將驗證碼逐位唸出，數字之間有停頓，共唸三遍。傳送驗證碼的簡訊也使用你的語言，驗證碼以一般數字放在結尾，無論哪種語言都只佔一則簡訊。透過你的安裝自有的 [簡訊與電話閘道](/docs/self-hosted/sms-and-call-gateway) 撥出的電話，會以你的語言取得其內容，並由閘道選擇語音。

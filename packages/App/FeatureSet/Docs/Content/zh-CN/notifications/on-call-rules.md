@@ -48,6 +48,8 @@ You did not press a key, so this incident is not acknowledged. Good bye.
 
 电话会说出你的项目名称。不属于某个项目的电话（例如验证码电话）会说出 OneUptime，或你的自托管安装所使用的名称。超过大约 100 个字符的标题会在一个完整的单词之后截断，完整标题保留在 OneUptime 中。像 `INC-42` 这样的编号中的字母会逐个读出，这样语音就不会把它们读成一个单词。
 
+项目所有者或项目管理员可以在 **项目设置 → 通知 → 通知渠道** 的 **更多设置** 中折叠的 **通话消息** 里，设置电话代替标题所说的内容。消息可以说出事件或警报的 `{{title}}`、`{{severity}}`、`{{resourcesAffected}}`、`{{state}}`、`{{number}}` 和 `{{description}}`：例如设置为 `{{severity}} on {{resourcesAffected}}. {{title}}.` 时，上面的电话会在按键说明之后，以及与按键说明一起再一次，说出 "Critical Incident on Checkout API, payments-db. Checkout API is down for customers in Europe."。电话的其余部分，从来自谁到按键说明和告别语，仍由 OneUptime 说出，使用电话的语言；消息会按你写的样子说出。提到事件或警报所没有的内容（例如描述）的句子会被跳过；如果没有剩下可说的内容，电话会说出标题。电话最多说出消息的 150 个字符和单个值的 100 个字符，在一个完整的单词之后截断，并且不读网址。在你输入时，卡片会显示示例事件的电话。在 API 中，消息是项目的 `callMessageTemplate`。
+
 当拨出电话的 Twilio 账户使用 OneUptime 的某个语音时，电话会以你使用 OneUptime 的语言进行：它所说的一切，包括对你按键的回应，都由你的语言的语音说出；如果账户的语音是女声，就用女声，如果是男声，就用男声。按键保持不变：按 1 确认，按 2 升级。通过保留默认语音的账户拨出的电话使用英语，打给以波斯语使用 OneUptime 的人的电话也使用英语，因为没有语音会说波斯语：参见 [通话使用的语音](/docs/self-hosted/twilio-integration#通话使用的语音)。
 
 验证你电话号码的电话也使用你的语言：它会把验证码逐位读出，数字之间有停顿，共读三遍。发送验证码的短信也使用你的语言，验证码以普通数字放在末尾，无论哪种语言都只占一条短信。通过你的安装自有的 [短信和电话网关](/docs/self-hosted/sms-and-call-gateway) 拨出的电话，会以你的语言获得其内容，并由网关选择语音。
