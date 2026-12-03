@@ -6,6 +6,9 @@ import {
 import {
   describeAzureCostFailure,
   getAzureSavingKind,
+  hasAzureCostsInUsd,
+  isAzureCostUsdRefused,
+  mergeAzureCostRecords,
   readAzureAdvisor,
   readAzureAdvisorRecommendation,
   readAzureCosts,
@@ -23,7 +26,7 @@ import {
   CloudSavingKind,
 } from "../../../../Types/Cloud/CloudCost";
 import { CloudConnectionFailureKind } from "../../../../Types/CloudConnection/CloudConnectionTest";
-import { JSONObject } from "../../../../Types/JSON";
+import { JSONObject, JSONValue } from "../../../../Types/JSON";
 import {
   FakeProviderApi,
   FakeResponse,
@@ -180,7 +183,11 @@ describe("a subscription's daily costs from Cost Management", () => {
       },
       dataset: {
         granularity: "Daily",
-        aggregation: { totalCost: { name: "Cost", function: "Sum" } },
+        // Each cost in the billing currency, and as Microsoft converted it to US dollars.
+        aggregation: {
+          totalCost: { name: "Cost", function: "Sum" },
+          totalCostUSD: { name: "CostUSD", function: "Sum" },
+        },
         grouping: [
           { type: "Dimension", name: "ResourceId" },
           { type: "Dimension", name: "ServiceName" },
@@ -265,6 +272,451 @@ describe("a subscription's daily costs from Cost Management", () => {
     expect(readAzureUsageDate("2026-11-02")).toBe("");
     expect(readAzureUsageDate(2026.5)).toBe("");
     expect(readAzureUsageDate(null)).toBe("");
+  });
+});
+
+// Cost Management's columns with each cost's US dollars beside it (CostUSD).
+const COLUMNS_IN_USD: Array<JSONObject> = [
+  { name: "Cost", type: "Number" },
+  { name: "CostUSD", type: "Number" },
+  { name: "UsageDate", type: "Number" },
+  { name: "ResourceId", type: "String" },
+  { name: "ServiceName", type: "String" },
+  { name: "Currency", type: "String" },
+];
+
+// Cost Management answering each query as respond says, from what it asks.
+function costManagementOf(
+  respond: (body: JSONObject, url: URL) => FakeResponse,
+): FakeProviderApi {
+  return createFakeProviderApi([
+    tokenRoute(),
+    {
+      host: "management.azure.com",
+      path: `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.CostManagement/query`,
+      method: "POST",
+      respond: (request: DataSourceHttpRequest, url: URL): FakeResponse => {
+        return respond(bodyOf(request), url);
+      },
+    },
+  ]);
+}
+
+function readWeekOf(
+  api: FakeProviderApi,
+): Promise<{ records: Array<CloudCostRecord>; complete: boolean }> {
+  return readAzureCosts({
+    costs: readerOf(api),
+    subscriptionId: SUBSCRIPTION,
+    start: new Date("2026-11-13T00:00:00.000Z"),
+    end: new Date("2026-11-21T00:00:00.000Z"),
+    regionsByResource: new Map([[VM.toLowerCase(), "westeurope"]]),
+  });
+}
+
+// What each query asked for, in order.
+function aggregationsOf(api: FakeProviderApi): Array<JSONObject> {
+  return api.requests
+    .filter((request: DataSourceHttpRequest): boolean => {
+      return request.url.includes("Microsoft.CostManagement/query");
+    })
+    .map((request: DataSourceHttpRequest): JSONObject => {
+      return (bodyOf(request)["dataset"] as JSONObject)[
+        "aggregation"
+      ] as JSONObject;
+    });
+}
+
+// One of the subscription's costs, billed in euros unless said.
+function euros(overrides: Partial<CloudCostRecord>): CloudCostRecord {
+  return {
+    accountId: SUBSCRIPTION,
+    day: "2026-11-19",
+    service: "Virtual Machines",
+    region: "westeurope",
+    resourceId: VM.toLowerCase(),
+    currency: "EUR",
+    amount: 10,
+    ...overrides,
+  };
+}
+
+const ASKED_IN_USD: JSONObject = {
+  totalCost: { name: "Cost", function: "Sum" },
+  totalCostUSD: { name: "CostUSD", function: "Sum" },
+};
+
+describe("a subscription billed in another currency, in US dollars as Microsoft converted it (#12585)", () => {
+  test("each cost keeps the dollars Cost Management gives beside it; a cost billed in dollars is its own", async () => {
+    const api: FakeProviderApi = costManagementOf((): FakeResponse => {
+      return json({
+        properties: {
+          columns: COLUMNS_IN_USD,
+          rows: [
+            [41.25, 44.8, 20261118, VM, "Virtual Machines", "EUR"],
+            // A refund: dollars back too.
+            [-2, -2.17, 20261119, VM, "Virtual Machines", "EUR"],
+            [1.5, 1.63, 20261119, "", "Bandwidth", "EUR"],
+            // Billed in dollars: its own figure in them, said once.
+            [3, 3, 20261119, "", "Support", "USD"],
+          ],
+        },
+      });
+    });
+
+    const read: { records: Array<CloudCostRecord>; complete: boolean } =
+      await readWeekOf(api);
+
+    expect(read.complete).toBe(true);
+    expect(read.records).toEqual([
+      euros({ day: "2026-11-18", amount: 41.25, amountInUsd: 44.8 }),
+      euros({ amount: -2, amountInUsd: -2.17 }),
+      euros({
+        service: "Bandwidth",
+        region: "",
+        resourceId: "",
+        amount: 1.5,
+        amountInUsd: 1.63,
+      }),
+      euros({
+        service: "Support",
+        region: "",
+        resourceId: "",
+        currency: "USD",
+        amount: 3,
+      }),
+    ]);
+    // Both in one query: no query more than before.
+    expect(aggregationsOf(api)).toEqual([ASKED_IN_USD]);
+  });
+
+  test("an answer that names them PreTaxCost and PreTaxCostUSD is read the same", async () => {
+    const api: FakeProviderApi = costManagementOf((): FakeResponse => {
+      return json({
+        properties: {
+          columns: [
+            { name: "PreTaxCost", type: "Number" },
+            { name: "UsageDate", type: "Number" },
+            { name: "ResourceId", type: "String" },
+            { name: "ServiceName", type: "String" },
+            { name: "PreTaxCostUSD", type: "Number" },
+            { name: "Currency", type: "String" },
+          ],
+          rows: [[41.25, 20261118, VM, "Virtual Machines", 44.8, "EUR"]],
+        },
+      });
+    });
+
+    expect((await readWeekOf(api)).records).toEqual([
+      euros({ day: "2026-11-18", amount: 41.25, amountInUsd: 44.8 }),
+    ]);
+  });
+
+  test("dollars that are not a conversion - the billed figures over again, nothing, one missing - are not kept, the costs are", async () => {
+    const answers: Array<Array<JSONValue>> = [
+      // What an agreement that keeps no dollars may answer: its own figures again.
+      [
+        [41.25, 41.25, 20261118, VM, "Virtual Machines", "EUR"],
+        [1.5, 1.5, 20261119, "", "Bandwidth", "EUR"],
+      ],
+      // Or nothing for each.
+      [
+        [41.25, 0, 20261118, VM, "Virtual Machines", "EUR"],
+        [1.5, 0, 20261119, "", "Bandwidth", "EUR"],
+      ],
+      // One cost without them: the read's dollars are not whole.
+      [
+        [41.25, 44.8, 20261118, VM, "Virtual Machines", "EUR"],
+        [1.5, null, 20261119, "", "Bandwidth", "EUR"],
+      ],
+      // One of the other sign.
+      [
+        [41.25, 44.8, 20261118, VM, "Virtual Machines", "EUR"],
+        [1.5, -1.63, 20261119, "", "Bandwidth", "EUR"],
+      ],
+    ];
+
+    for (const rows of answers) {
+      const api: FakeProviderApi = costManagementOf((): FakeResponse => {
+        return json({
+          properties: { columns: COLUMNS_IN_USD, rows },
+        });
+      });
+
+      const read: { records: Array<CloudCostRecord>; complete: boolean } =
+        await readWeekOf(api);
+
+      expect(read.records).toEqual([
+        euros({ day: "2026-11-18", amount: 41.25 }),
+        euros({
+          service: "Bandwidth",
+          region: "",
+          resourceId: "",
+          amount: 1.5,
+        }),
+      ]);
+    }
+  });
+
+  test("a page that answers without the dollars' column: the read keeps none, on any page", async () => {
+    const api: FakeProviderApi = costManagementOf(
+      (_body: JSONObject, url: URL): FakeResponse => {
+        if (url.searchParams.get("$skiptoken") === "page-2") {
+          return json({
+            properties: {
+              columns: COLUMNS,
+              rows: [[1.5, 20261119, "", "Bandwidth", "EUR"]],
+            },
+          });
+        }
+
+        return json({
+          properties: {
+            columns: COLUMNS_IN_USD,
+            rows: [[41.25, 44.8, 20261118, VM, "Virtual Machines", "EUR"]],
+            nextLink: `https://management.azure.com/subscriptions/${SUBSCRIPTION}/providers/Microsoft.CostManagement/query?api-version=2023-11-01&$skiptoken=page-2`,
+          },
+        });
+      },
+    );
+
+    const read: { records: Array<CloudCostRecord>; complete: boolean } =
+      await readWeekOf(api);
+
+    expect(read.complete).toBe(true);
+    expect(read.records).toEqual([
+      euros({ day: "2026-11-18", amount: 41.25 }),
+      euros({ service: "Bandwidth", region: "", resourceId: "", amount: 1.5 }),
+    ]);
+  });
+
+  test("a query refused for asking for CostUSD is asked again from its first page without it, its costs read in their own currency", async () => {
+    const api: FakeProviderApi = costManagementOf(
+      (body: JSONObject): FakeResponse => {
+        const aggregation: JSONObject = (body["dataset"] as JSONObject)[
+          "aggregation"
+        ] as JSONObject;
+
+        if (aggregation["totalCostUSD"]) {
+          return json(
+            {
+              error: {
+                code: "BadRequest",
+                message:
+                  "Invalid query definition: The aggregation column 'CostUSD' is not valid for this scope.",
+              },
+            },
+            400,
+          );
+        }
+
+        return json({
+          properties: {
+            columns: COLUMNS,
+            rows: [[41.25, 20261118, VM, "Virtual Machines", "EUR"]],
+          },
+        });
+      },
+    );
+
+    const read: { records: Array<CloudCostRecord>; complete: boolean } =
+      await readWeekOf(api);
+
+    expect(read).toEqual({
+      records: [euros({ day: "2026-11-18", amount: 41.25 })],
+      complete: true,
+    });
+    expect(aggregationsOf(api)).toEqual([
+      ASKED_IN_USD,
+      { totalCost: { name: "Cost", function: "Sum" } },
+    ]);
+  });
+
+  test("any other refusal is the read's failure, not asked again", async () => {
+    const api: FakeProviderApi = costManagementOf((): FakeResponse => {
+      return json(
+        {
+          error: {
+            code: "BadRequest",
+            message: "Invalid query definition: the time period is invalid.",
+          },
+        },
+        400,
+      );
+    });
+
+    await expect(readWeekOf(api)).rejects.toBeInstanceOf(LlmProviderError);
+    expect(aggregationsOf(api)).toEqual([ASKED_IN_USD]);
+  });
+
+  test("a refusal for CostUSD is a 400 that names it", () => {
+    const refusal: (statusCode: number, body: string) => LlmProviderError = (
+      statusCode: number,
+      body: string,
+    ): LlmProviderError => {
+      return new LlmProviderError({
+        message: `Azure Cost Management query failed with HTTP ${statusCode}: ${body}`,
+        kind: LlmProviderError.kindFromStatus(statusCode),
+        statusCode,
+        responseBody: body,
+      });
+    };
+
+    expect(
+      isAzureCostUsdRefused(
+        refusal(400, '{"error":{"message":"Invalid column CostUSD"}}'),
+      ),
+    ).toBe(true);
+    expect(
+      isAzureCostUsdRefused(
+        refusal(400, '{"error":{"message":"Invalid time period"}}'),
+      ),
+    ).toBe(false);
+    // Throttled or not allowed: never a reason to ask without it.
+    expect(isAzureCostUsdRefused(refusal(429, "CostUSD"))).toBe(false);
+    expect(isAzureCostUsdRefused(refusal(403, "CostUSD"))).toBe(false);
+    expect(isAzureCostUsdRefused(new Error("CostUSD"))).toBe(false);
+  });
+
+  test("a read's dollars are a conversion: every cost's, of its sign, not its billed figures over again", () => {
+    expect(
+      hasAzureCostsInUsd([
+        euros({ amount: 10, amountInUsd: 10.86 }),
+        euros({ amount: -1, amountInUsd: -1.09 }),
+      ]),
+    ).toBe(true);
+    // A fraction of a cent may convert to nothing; a figure of nothing has nothing to convert.
+    expect(
+      hasAzureCostsInUsd([
+        euros({ amount: 10, amountInUsd: 10.86 }),
+        euros({ amount: 0.004, amountInUsd: 0 }),
+        euros({ amount: 0 }),
+      ]),
+    ).toBe(true);
+    // Some the same in both is a rate's rounding, when others are converted.
+    expect(
+      hasAzureCostsInUsd([
+        euros({ amount: 10, amountInUsd: 10.86 }),
+        euros({ amount: 0.01, amountInUsd: 0.01 }),
+      ]),
+    ).toBe(true);
+    expect(
+      hasAzureCostsInUsd([
+        euros({ amount: 10, amountInUsd: 10 }),
+        euros({ amount: 2, amountInUsd: 2 }),
+      ]),
+    ).toBe(false);
+    expect(
+      hasAzureCostsInUsd([
+        euros({ amount: 10, amountInUsd: 10.86 }),
+        euros({ amount: 2 }),
+      ]),
+    ).toBe(false);
+    expect(
+      hasAzureCostsInUsd([
+        euros({ amount: 10, amountInUsd: 10.86 }),
+        euros({ amount: 2, amountInUsd: 0 }),
+      ]),
+    ).toBe(false);
+    expect(
+      hasAzureCostsInUsd([
+        euros({ amount: 10, amountInUsd: 10.86 }),
+        euros({ amount: 2, amountInUsd: -2.17 }),
+      ]),
+    ).toBe(false);
+    // Billed in dollars, or nothing read: nothing to convert.
+    expect(hasAzureCostsInUsd([euros({ currency: "USD", amount: 3 })])).toBe(
+      true,
+    );
+    expect(hasAzureCostsInUsd([])).toBe(true);
+  });
+
+  test("a subscription's records on each basis keep each query's dollars: actual billed, amortized amortized and net", () => {
+    expect(
+      mergeAzureCostRecords({
+        amortized: [
+          euros({ amount: 7.5, amountInUsd: 8.15 }),
+          euros({ resourceId: "vm-2", amount: 3, amountInUsd: 3.26 }),
+        ],
+        actual: [
+          euros({ amount: 12, amountInUsd: 13.03 }),
+          euros({
+            resourceId: "reservation",
+            amount: 2920,
+            amountInUsd: 3171.12,
+          }),
+        ],
+      }),
+    ).toEqual([
+      {
+        ...euros({ amount: 12 }),
+        amortizedAmount: 7.5,
+        netAmount: 7.5,
+        amountInUsd: 13.03,
+        amortizedAmountInUsd: 8.15,
+        netAmountInUsd: 8.15,
+      },
+      {
+        ...euros({ resourceId: "reservation", amount: 2920 }),
+        amortizedAmount: 0,
+        netAmount: 0,
+        amountInUsd: 3171.12,
+        amortizedAmountInUsd: 0,
+        netAmountInUsd: 0,
+      },
+      {
+        ...euros({ resourceId: "vm-2", amount: 0 }),
+        amortizedAmount: 3,
+        netAmount: 3,
+        amountInUsd: 0,
+        amortizedAmountInUsd: 3.26,
+        netAmountInUsd: 3.26,
+      },
+    ]);
+  });
+
+  test("a query read without dollars leaves its bases without them; a cost billed in dollars carries none", () => {
+    // Actual cost read without them: billed has no dollars, amortized and net keep theirs.
+    expect(
+      mergeAzureCostRecords({
+        amortized: [euros({ amount: 7.5, amountInUsd: 8.15 })],
+        actual: [euros({ amount: 12 })],
+      }),
+    ).toEqual([
+      {
+        ...euros({ amount: 12 }),
+        amortizedAmount: 7.5,
+        netAmount: 7.5,
+        amortizedAmountInUsd: 8.15,
+        netAmountInUsd: 8.15,
+      },
+    ]);
+    // Between its daily reads of actual cost, billed is not read: nor its dollars.
+    expect(
+      mergeAzureCostRecords({
+        amortized: [euros({ amount: 7.5, amountInUsd: 8.15 })],
+      }),
+    ).toEqual([
+      {
+        ...euros({ amount: 0 }),
+        amortizedAmount: 7.5,
+        netAmount: 7.5,
+        amortizedAmountInUsd: 8.15,
+        netAmountInUsd: 8.15,
+      },
+    ]);
+    expect(
+      mergeAzureCostRecords({
+        amortized: [euros({ currency: "USD", amount: 7.5 })],
+        actual: [euros({ currency: "USD", amount: 12 })],
+      }),
+    ).toEqual([
+      {
+        ...euros({ currency: "USD", amount: 12 }),
+        amortizedAmount: 7.5,
+        netAmount: 7.5,
+      },
+    ]);
   });
 });
 
