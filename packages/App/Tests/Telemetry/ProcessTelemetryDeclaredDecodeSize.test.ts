@@ -19,6 +19,7 @@ import TelemetryQueueService, {
 import OtelPayloadDecoder, {
   MAX_DECOMPRESSED_OTLP_BODY_BYTES,
   OtelPayloadEncoding,
+  OtelPayloadFormat,
   TelemetryBodyLargerThanDeclaredError,
 } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecoder";
 import { decompressOtelPayload } from "../../FeatureSet/Telemetry/Utils/OtelPayloadDecompression";
@@ -35,6 +36,8 @@ import {
   test,
 } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
+import path from "path";
+import protobuf from "protobufjs";
 import zlib from "zlib";
 
 /*
@@ -803,5 +806,110 @@ describe("a body queued and decoded for real (#12284)", () => {
     ]);
     expect(processLogsMock).toHaveBeenCalledTimes(1);
     expect(getTelemetryDecodeByteBudget().inFlightBytes).toBe(0);
+  });
+});
+
+// Loaded exactly as OtelPayloadDecoder loads its schemas.
+const ExportLogsServiceRequestType: protobuf.Type = protobuf
+  .loadSync(
+    path.resolve(
+      __dirname,
+      "..",
+      "..",
+      "FeatureSet",
+      "Telemetry",
+      "ProtoFiles",
+      "OTel",
+      "v1",
+      "logs_service.proto",
+    ),
+  )
+  .lookupType("opentelemetry.proto.collector.logs.v1.ExportLogsServiceRequest");
+
+describe("a body the queue zstd-coded before it stored it (#12285)", () => {
+  test("an export sent uncompressed is inflated once, to the length it was sent at, and ingested whole", async () => {
+    const handler: WorkerHandler = capturedHandler();
+    const budget: TelemetryDecodeByteBudget = new TelemetryDecodeByteBudget(
+      256 * MIB,
+    );
+    setTelemetryDecodeByteBudgetForTesting(budget);
+
+    const body: JSONObject = otlpLogs(1.5 * MIB);
+    const sent: Buffer = Buffer.from(JSON.stringify(body), "utf8");
+
+    const job: unknown = await enqueueLogs(otlpHttpRequest({ body: sent }));
+
+    // Stored coded, declaring the length it was sent at.
+    expect(jobDataOf(job).bodyEncoding).toBe("zstd");
+    expect(jobDataOf(job).decodeSizeHint).toBe(sent.length);
+    expect(mockStoredBodies.get(jobDataOf(job).bodyKey!)!.length).toBeLessThan(
+      sent.length / 4,
+    );
+
+    processLogsMock.mockImplementation(async (req: unknown) => {
+      expect((req as TelemetryRequest).body).toEqual(body);
+    });
+
+    await handler(job);
+
+    expect(processLogsMock).toHaveBeenCalledTimes(1);
+    // Once, capped at exactly its length: never read a second time.
+    expect(inflates()).toEqual([
+      { maxDecodedBytes: sent.length, outcome: "inflated" },
+    ]);
+    expect(inflateLog[0]!.heldBytes).toBe(sent.length);
+    expect(budget.inFlightBytes).toBe(0);
+  });
+
+  test("an OTLP/gRPC export is inflated once, under three times its length, and ingested as it was before", async () => {
+    const handler: WorkerHandler = capturedHandler();
+    const budget: TelemetryDecodeByteBudget = new TelemetryDecodeByteBudget(
+      256 * MIB,
+    );
+    setTelemetryDecodeByteBudgetForTesting(budget);
+
+    // The message's bytes, as grpc-js hands them over: protobuf, no coding.
+    const sent: Buffer = Buffer.from(
+      ExportLogsServiceRequestType.encode(
+        ExportLogsServiceRequestType.fromObject(otlpLogs(MIB)),
+      ).finish(),
+    );
+    expect(sent.length).toBeGreaterThan(256 * 1024);
+
+    // What the worker decoded the same bytes to, stored as they came.
+    mockStoredBodies.set("telemetry:body:grpc-as-it-came", Buffer.from(sent));
+    const before: JSONObject = await OtelPayloadDecoder.decodeFromQueue({
+      productType: ProductType.Logs,
+      format: OtelPayloadFormat.Protobuf,
+      encoding: "none",
+      bodyKey: "telemetry:body:grpc-as-it-came",
+    });
+    inflateLog = [];
+
+    const job: unknown = await enqueueLogs(
+      otlpHttpRequest({
+        body: sent,
+        contentType: "application/x-protobuf",
+      }),
+    );
+
+    expect(jobDataOf(job).bodyEncoding).toBe("zstd");
+    expect(jobDataOf(job).bodyFormat).toBe(OtelPayloadFormat.Protobuf);
+    expect(jobDataOf(job).decodeSizeHint).toBe(sent.length);
+
+    let ingested: string = "";
+    processLogsMock.mockImplementation(async (req: unknown) => {
+      ingested = JSON.stringify((req as TelemetryRequest).body);
+    });
+
+    await handler(job);
+
+    expect(processLogsMock).toHaveBeenCalledTimes(1);
+    expect(ingested).toBe(JSON.stringify(before));
+    expect(inflates()).toEqual([
+      { maxDecodedBytes: sent.length, outcome: "inflated" },
+    ]);
+    expect(inflateLog[0]!.heldBytes).toBe(sent.length * 3);
+    expect(budget.inFlightBytes).toBe(0);
   });
 });
