@@ -1306,12 +1306,23 @@ export default class QuietChannelsWorld {
         return onCall ? { userId: onCall, coveredUserId: null } : null;
       }) as never);
 
+    // Everybody's overrides, read at once (#12333).
     jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
       .mockImplementation((async (data: {
-        userId: ObjectID;
-      }): Promise<AwayOverride | null> => {
-        return this.away[data.userId.toString()] || null;
+        userIds: Array<ObjectID>;
+      }): Promise<Map<string, AwayOverride>> => {
+        const away: Map<string, AwayOverride> = new Map<string, AwayOverride>();
+
+        for (const userId of data.userIds) {
+          const theirs: AwayOverride | undefined = this.away[userId.toString()];
+
+          if (theirs) {
+            away.set(userId.toString().toLowerCase(), theirs);
+          }
+        }
+
+        return away;
       }) as never);
 
     // A page going out: the person's notification rules, as for a rule's page.

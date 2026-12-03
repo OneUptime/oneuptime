@@ -290,8 +290,8 @@ describe("an on-call level's emails name what the record affects", () => {
       .spyOn(OnCallDutyPolicyEscalationRuleScheduleService, "findBy")
       .mockResolvedValue([] as never);
     jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
-      .mockResolvedValue(null);
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
+      .mockResolvedValue(new Map() as never);
     jest.spyOn(ProjectMembership, "getMemberUserIds").mockResolvedValue(
       new Set<string>(
         PEOPLE.map((userId: ObjectID): string => {

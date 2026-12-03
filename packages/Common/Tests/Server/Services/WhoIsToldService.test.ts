@@ -4659,6 +4659,9 @@ describe("WhoIsToldService", () => {
         .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
         .mockResolvedValue(null as never);
       jest
+        .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
+        .mockResolvedValue(new Map() as never);
+      jest
         .spyOn(ProjectMembership, "getMemberUserIds")
         .mockResolvedValue(new Set<string>([ANA]) as never);
       jest
