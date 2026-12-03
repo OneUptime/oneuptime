@@ -22,6 +22,40 @@ export async function advance(ms: number): Promise<void> {
   await flush();
 }
 
+/*
+ * The pages' auto-refresh (useAutoRefresh) spreads each tick by up to 10%
+ * either way, so tabs opened together do not ask in step. Pinned at the
+ * middle, every tick comes exactly on its interval, as these suites expect.
+ */
+export function tickOnTheInterval(): void {
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
+}
+
+/*
+ * Hides or shows the tab, as the browser says it (document.visibilityState),
+ * with the visibilitychange event the auto-refresh listens for: it stops
+ * while the tab is hidden and catches up once when it is shown again.
+ */
+export async function setTabVisibility(
+  state: "visible" | "hidden",
+): Promise<void> {
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: (): DocumentVisibilityState => {
+      return state;
+    },
+  });
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await flush();
+}
+
+// Gives the tab back its own visibility, for the next test.
+export function resetTabVisibility(): void {
+  delete (document as unknown as { visibilityState?: unknown }).visibilityState;
+}
+
 export interface ParkedCall<Call> {
   call: Call;
   release: () => void;

@@ -124,11 +124,8 @@ import YAxis, {
   YAxisPrecision,
 } from "Common/UI/Components/Charts/Types/YAxis/YAxis";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
-import {
-  AutoRefreshInterval,
-  getAutoRefreshIntervalInMs,
-} from "Common/Types/Dashboard/DashboardViewConfig";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
+import useAutoRefresh from "../../../Components/TelemetryResource/useAutoRefresh";
 import {
   RESOURCE_HERO_CONTROLS_CLASS_NAME,
   RESOURCE_HERO_CONTROLS_TEST_ID,
@@ -558,21 +555,6 @@ const KubernetesClusterOverview: FunctionComponent<
    * Last Seen and Agent Version along with the rest of the page.
    */
   const [detailsRefresher, setDetailsRefresher] = useState<boolean>(false);
-  const [autoRefreshInterval, setAutoRefreshInterval] =
-    useState<AutoRefreshInterval>(() => {
-      if (typeof window === "undefined") {
-        return AutoRefreshInterval.THIRTY_SECONDS;
-      }
-      const stored: string | null =
-        window.localStorage?.getItem(REFRESH_STORAGE_KEY) ?? null;
-      if (
-        stored &&
-        (Object.values(AutoRefreshInterval) as Array<string>).includes(stored)
-      ) {
-        return stored as AutoRefreshInterval;
-      }
-      return AutoRefreshInterval.THIRTY_SECONDS;
-    });
 
   const loadOpenShiftHealth: (
     clusterIdentifier: string,
@@ -1378,53 +1360,43 @@ const KubernetesClusterOverview: FunctionComponent<
      */
   }, [timeRange]);
 
-  useEffect(() => {
-    const ms: number | null = getAutoRefreshIntervalInMs(autoRefreshInterval);
-    if (ms === null) {
-      return undefined;
+  /*
+   * One round of every section, not just the golden charts — health,
+   * counts, top consumers, and warnings would otherwise freeze at their
+   * page-load values while the control claims to refresh. Each section
+   * still paints as soon as its own read lands; the round settles once the
+   * last one has, so an auto-refresh tick that comes while a round is still
+   * running waits for it instead of starting a second one on top.
+   */
+  const refreshAll: () => Promise<void> = async (): Promise<void> => {
+    const clusterIdentifier: string | undefined = cluster?.clusterIdentifier;
+    if (!clusterIdentifier) {
+      return;
     }
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      if (cluster?.clusterIdentifier) {
-        /*
-         * Refresh every section, not just the golden charts — health,
-         * counts, top consumers, and warnings would otherwise freeze at
-         * their page-load values while the control claims to refresh.
-         */
-        void loadGoldenMetricsRef.current(cluster.clusterIdentifier);
-        void loadSummary(modelId, cluster.clusterIdentifier);
-        void loadAttention(modelId);
-        void loadTopPods(cluster.clusterIdentifier);
-        void loadWarnings(cluster.clusterIdentifier);
-        setDetailsRefresher((prev: boolean) => {
-          return !prev;
-        });
-      }
-    }, ms);
-    return () => {
-      clearInterval(timer);
-    };
-  }, [autoRefreshInterval, cluster?.clusterIdentifier]);
-
-  const onAutoRefreshIntervalChange: (interval: AutoRefreshInterval) => void = (
-    interval: AutoRefreshInterval,
-  ): void => {
-    setAutoRefreshInterval(interval);
-    if (typeof window !== "undefined") {
-      window.localStorage?.setItem(REFRESH_STORAGE_KEY, interval);
-    }
+    const round: Promise<Array<void>> = Promise.all([
+      loadGoldenMetricsRef.current(clusterIdentifier),
+      loadSummary(modelId, clusterIdentifier),
+      loadAttention(modelId),
+      loadTopPods(clusterIdentifier),
+      loadWarnings(clusterIdentifier),
+    ]);
+    setDetailsRefresher((prev: boolean) => {
+      return !prev;
+    });
+    await round;
   };
 
+  /*
+   * Pauses while the tab is hidden and catches up with one round when it is
+   * shown again; the reader's interval is kept under REFRESH_STORAGE_KEY.
+   */
+  const { autoRefreshInterval, setAutoRefreshInterval } = useAutoRefresh({
+    storageKey: REFRESH_STORAGE_KEY,
+    onRefresh: refreshAll,
+  });
+
   const onManualRefresh: () => void = (): void => {
-    if (cluster?.clusterIdentifier) {
-      void loadGoldenMetricsRef.current(cluster.clusterIdentifier);
-      void loadSummary(modelId, cluster.clusterIdentifier);
-      void loadAttention(modelId);
-      void loadTopPods(cluster.clusterIdentifier);
-      void loadWarnings(cluster.clusterIdentifier);
-      setDetailsRefresher((prev: boolean) => {
-        return !prev;
-      });
-    }
+    void refreshAll();
   };
 
   /*
@@ -1710,7 +1682,7 @@ const KubernetesClusterOverview: FunctionComponent<
     return (
       <AutoRefreshControl
         autoRefreshInterval={autoRefreshInterval}
-        onAutoRefreshIntervalChange={onAutoRefreshIntervalChange}
+        onAutoRefreshIntervalChange={setAutoRefreshInterval}
         onManualRefresh={onManualRefresh}
         isRefreshing={isRefreshing}
         lastRefreshedAt={lastRefreshedAt}
