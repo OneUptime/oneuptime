@@ -1,6 +1,6 @@
 import RunCron from "App/FeatureSet/Workers/Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
-import { EVERY_FIVE_MINUTE, EVERY_HOUR } from "Common/Utils/CronTime";
+import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
   IsBillingEnabled,
   IsDevelopment,
@@ -13,12 +13,14 @@ import MarketplaceUsageReporter from "../MarketplaceUsageReporter";
  * seats, active monitors and telemetry - to the marketplace that bills it
  * (MarketplaceUsageReporter). A minute past every hour, so the hour it
  * reports has ended. Google Cloud asks for usage within an hour of it
- * happening; AWS and Microsoft take it for 24 hours.
+ * happening; AWS and Microsoft take it for 24 hours. The minute is written
+ * out: EVERY_HOUR leaves it to the workers, which could put it at any minute
+ * of the hour, and Marketplace:VercelBilling bills the hour at a quarter past.
  */
 RunCron(
   "Marketplace:ReportUsage",
   {
-    schedule: IsDevelopment ? EVERY_FIVE_MINUTE : EVERY_HOUR,
+    schedule: IsDevelopment ? EVERY_FIVE_MINUTE : "1 * * * *",
     runOnStartup: false,
     timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(50),
   },

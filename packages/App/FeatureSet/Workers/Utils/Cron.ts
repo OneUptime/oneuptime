@@ -94,6 +94,11 @@ const WHOLE_NUMBER_REGEX: RegExp = /^\d+$/;
  *
  * Explicit minute lists (e.g. "2,7,12,...,57") are used instead of "2/5" so
  * every cron-parser version interprets the staggered pattern identically.
+ *
+ * Minute 0 leaves the minute to this (EVERY_HOUR is "0 * * * *", #12150); a
+ * schedule at any other minute names that minute on purpose ("15 * * * *":
+ * after a job at :01) and keeps it. Tests/Workers/CronStaggerGuard.test.ts
+ * checks that every job's schedule is moved, but those listed with why.
  */
 export function staggerCronSchedule(jobName: string, schedule: string): string {
   const trimmed: string = schedule.trim();
