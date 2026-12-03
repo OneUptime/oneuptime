@@ -304,7 +304,6 @@ export default class DockerHostOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

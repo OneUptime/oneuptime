@@ -86,7 +86,6 @@ export default class MonitorTemplateChange extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

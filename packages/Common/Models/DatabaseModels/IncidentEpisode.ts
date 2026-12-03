@@ -166,7 +166,6 @@ export default class IncidentEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

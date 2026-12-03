@@ -309,7 +309,6 @@ export default class ScheduledMaintenanceOwnerTeam extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -315,7 +315,6 @@ export default class MonitorOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

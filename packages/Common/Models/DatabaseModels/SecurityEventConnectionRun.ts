@@ -96,7 +96,6 @@ export default class SecurityEventConnectionRun extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: [], read: readPermissions, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Project ID",

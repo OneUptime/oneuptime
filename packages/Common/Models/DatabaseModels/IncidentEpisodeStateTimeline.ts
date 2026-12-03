@@ -225,7 +225,6 @@ export default class IncidentEpisodeStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

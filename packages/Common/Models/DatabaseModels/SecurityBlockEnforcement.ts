@@ -115,7 +115,6 @@ export default class SecurityBlockEnforcement extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

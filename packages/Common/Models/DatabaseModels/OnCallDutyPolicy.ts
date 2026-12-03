@@ -170,7 +170,6 @@ export default class OnCallDutyPolicy extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -328,7 +327,6 @@ export default class OnCallDutyPolicy extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,

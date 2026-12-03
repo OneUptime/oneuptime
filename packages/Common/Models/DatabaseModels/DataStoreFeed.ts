@@ -231,7 +231,6 @@ export default class DataStoreFeed extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -99,7 +99,6 @@ export default class DataAssetUsage extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -139,7 +138,6 @@ export default class DataAssetUsage extends BaseModel {
   public dataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

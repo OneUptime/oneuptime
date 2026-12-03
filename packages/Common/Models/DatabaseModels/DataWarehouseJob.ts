@@ -193,7 +193,6 @@ export default class DataWarehouseJob extends BaseModel {
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

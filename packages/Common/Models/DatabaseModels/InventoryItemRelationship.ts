@@ -78,12 +78,15 @@ const UPDATE_PERMS: Array<Permission> = [
     "Directed relationships between telemetry entities (runs-on, member-of, hosted-on, part-of, instance-of), inferred from resource co-occurrence.",
 })
 @Entity({ name: "InventoryItemRelationship" })
-// Natural key + upsert conflict target for the throttled ingest reconciler.
+/*
+ * Natural key + upsert conflict target for the throttled ingest reconciler,
+ * and "what is X related to": it leads with ("projectId", "fromEntityKey"),
+ * whose own index went (#12209).
+ */
 @Index(["projectId", "fromEntityKey", "toEntityKey", "relationshipType"], {
   unique: true,
 })
-// "what is X related to" / "what relates to X".
-@Index(["projectId", "fromEntityKey"])
+// "what relates to X".
 @Index(["projectId", "toEntityKey"])
 export default class InventoryItemRelationship extends DatabaseBaseModel {
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
@@ -110,7 +113,6 @@ export default class InventoryItemRelationship extends DatabaseBaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

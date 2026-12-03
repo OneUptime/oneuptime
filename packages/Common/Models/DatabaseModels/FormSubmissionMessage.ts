@@ -192,7 +192,6 @@ export default class FormSubmissionMessage extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

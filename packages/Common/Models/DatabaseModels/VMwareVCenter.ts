@@ -257,7 +257,6 @@ export default class VMwareVCenter extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -203,7 +203,6 @@ export default class ScheduledMaintenance extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -306,7 +305,6 @@ export default class ScheduledMaintenance extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
@@ -2174,7 +2172,6 @@ export default class ScheduledMaintenance extends BaseModel {
     description: "When will the next notification to subscribers be sent out?",
     serverOwned: ServerOwned.Always,
   })
-  @Index()
   @Column({
     type: ColumnType.Date,
     nullable: true,

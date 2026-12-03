@@ -30,8 +30,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @EnableMCP()
 @CanAccessIfCanReadOn("monitor")
 @TenantColumn("projectId")
-@Index(["monitorId", "projectId", "startsAt"]) // Composite index for efficient timeline queries
-@Index(["monitorId", "startsAt"]) // Alternative index for monitor-specific timeline queries
+/*
+ * A monitor's timeline, by its range and newest first: uptime, SLOs, the
+ * monitor's latest row, and the delete of a monitor. A monitor is in one
+ * project, so this serves the reads that also name the project, and
+ * ("monitorId") and ("monitorId", "projectId", "startsAt") went (#12209).
+ */
+@Index(["monitorId", "startsAt"])
 /*
  * Open status timeline rows (endsAt IS NULL): boot/daily reconciler and live
  * monitor status lookups read only the single open row per monitor instead of
@@ -240,7 +245,6 @@ export default class MonitorStatusTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

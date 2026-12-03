@@ -167,7 +167,6 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

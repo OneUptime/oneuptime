@@ -187,7 +187,6 @@ export default class DataDashboard extends BaseModel {
   public dataBiConnection?: DataBiConnection = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

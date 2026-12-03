@@ -12,7 +12,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import Email from "../../Types/Email";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
-import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
+import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
 
 @CrudApiEndpoint(new Route("/email-verification-token"))
 @Entity({
@@ -89,7 +89,6 @@ export default class EmailVerificationToken extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     secret: true,
     required: true,

@@ -86,7 +86,6 @@ export default class EnterpriseLicense extends BaseModel {
     description: "Enterprise license key.",
     unique: true,
   })
-  @Index({ unique: true })
   @Column({
     nullable: false,
     type: ColumnType.ShortText,

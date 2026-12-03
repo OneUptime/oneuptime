@@ -565,10 +565,10 @@ describe("MeasurementBackfillPage.read", () => {
  * The statement names its columns itself, outside TypeORM's metadata, so
  * these hold the names to the three models it reads: a column renamed in a
  * model fails here, not in production. And it relies on an index to read
- * one project's records: Incident's and Alert's (projectId, createdAt),
- * which also starts a page at the cursor, and ScheduledMaintenance's
- * projectId (a project has few events). An index dropped fails here, not as
- * a slow walk.
+ * one project's records: each table's (projectId, createdAt), which also
+ * starts a page at the cursor. (ScheduledMaintenance's projectId alone went
+ * in #12209: (projectId, createdAt) leads with it.) An index dropped fails
+ * here, not as a slow walk.
  */
 describe("the tables the page reads", () => {
   interface RecordTable {
@@ -587,7 +587,7 @@ describe("the tables the page reads", () => {
     {
       model: ScheduledMaintenance,
       tableName: "ScheduledMaintenance",
-      index: ["projectId"],
+      index: ["projectId", "createdAt"],
     },
   ];
 

@@ -100,7 +100,6 @@ export default class DataAlert extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

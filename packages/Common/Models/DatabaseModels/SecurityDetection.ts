@@ -132,7 +132,6 @@ export default class SecurityDetection extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -170,7 +169,6 @@ export default class SecurityDetection extends BaseModel {
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

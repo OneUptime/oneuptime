@@ -249,7 +249,6 @@ export default class ServiceLevelObjective extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -332,7 +331,6 @@ export default class ServiceLevelObjective extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [

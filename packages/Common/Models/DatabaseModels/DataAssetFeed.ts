@@ -163,7 +163,6 @@ export default class DataAssetFeed extends BaseModel {
   public dataAsset?: DataAsset = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

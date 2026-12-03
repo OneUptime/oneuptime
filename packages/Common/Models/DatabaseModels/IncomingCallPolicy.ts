@@ -281,7 +281,6 @@ export default class IncomingCallPolicy extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,

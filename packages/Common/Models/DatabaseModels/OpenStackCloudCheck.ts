@@ -296,7 +296,6 @@ export default class OpenStackCloudCheck extends BaseModel {
     read: READERS,
     update: EDITORS,
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

@@ -375,7 +375,6 @@ export default class IncidentTemplate extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [

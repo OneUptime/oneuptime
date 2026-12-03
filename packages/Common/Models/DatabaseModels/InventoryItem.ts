@@ -126,10 +126,13 @@ const UPDATE_PERMS: Array<Permission> = [
     "Catalog of everything OneUptime knows about your estate (service, host, k8s.pod, container, network device, ...), discovered from telemetry resource attributes, mirrored from inventory tables, or registered by hand.",
 })
 @Entity({ name: "InventoryItem" })
-// Natural key + upsert conflict target for the throttled ingest reconciler.
+/*
+ * Natural key + upsert conflict target for the throttled ingest reconciler,
+ * and list-by-type (entity explorer): it leads with ("projectId",
+ * "entityType"), whose own index went (#12209).
+ */
 @Index(["projectId", "entityType", "entityKey"], { unique: true })
-// List-by-type (entity explorer) and reverse lookup from a typed resource row.
-@Index(["projectId", "entityType"])
+// Reverse lookup from a typed resource row.
 @Index(["projectId", "resourceType", "resourceId"])
 /*
  * Every list view filters on `isArchived`, so it belongs in the same index as
@@ -189,7 +192,6 @@ export default class InventoryItem extends DatabaseBaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl({ create: CREATE_PERMS, read: READ_PERMS, update: [] })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
