@@ -1,5 +1,6 @@
 import OnlineCheck from "../../OnlineCheck";
 import MonitorRetry from "../MonitorRetry";
+import MonitorCheckBudget from "../MonitorCheckBudget";
 import Hostname from "Common/Types/API/Hostname";
 import URL from "Common/Types/API/URL";
 import BadDataException from "Common/Types/Exception/BadDataException";
@@ -45,6 +46,13 @@ export type PingProbeConfig = Omit<ping.PingConfig, "timeout"> & {
  * into a measurement: packet loss %, jitter, and min/avg/max RTT.
  */
 export const PING_PACKET_COUNT: number = 5;
+
+/*
+ * The time between a check's echo requests: ping's own default, a second.
+ * Its packets take (PING_PACKET_COUNT - 1) of these on top of the wait for
+ * the last reply, which is what a check's time budget keeps for them.
+ */
+export const PING_PACKET_SPACING_IN_MS: number = 1000;
 
 /*
  * Echo requests per device-reachability check (checkReachability below).
@@ -431,6 +439,40 @@ export default class PingMonitor {
     }
 
     return { resolvedHost: hostAddress, resolvedAddress: numericHost };
+  }
+
+  /*
+   * The wait for each reply of an attempt: its timeout, or less when its
+   * check's time budget has less left (MonitorCheckBudget, #12298). An
+   * attempt at a host that does not answer sends its packets a spacing
+   * apart and waits for the last reply - on Windows, waits for each reply
+   * in turn - so the budget keeps time for the packets, and the wait is
+   * rounded down to whole seconds once the budget has cut it. Uncut, the
+   * timeout rounded up, as it always was.
+   */
+  public static getReplyWaitInSeconds(data: {
+    timeoutInMs: number;
+    platform: NodeJS.Platform;
+    nowMs?: number | undefined;
+  }): number {
+    const replyWaitInMs: number =
+      data.platform === "win32"
+        ? Math.floor(
+            MonitorCheckBudget.capAttemptTimeoutInMs(
+              data.timeoutInMs * PING_PACKET_COUNT,
+              { nowMs: data.nowMs },
+            ) / PING_PACKET_COUNT,
+          )
+        : MonitorCheckBudget.capAttemptTimeoutInMs(data.timeoutInMs, {
+            reserveMs: (PING_PACKET_COUNT - 1) * PING_PACKET_SPACING_IN_MS,
+            nowMs: data.nowMs,
+          });
+
+    if (replyWaitInMs >= data.timeoutInMs) {
+      return Math.ceil(data.timeoutInMs / 1000);
+    }
+
+    return Math.max(1, Math.floor(replyWaitInMs / 1000));
   }
 
   /*
@@ -849,9 +891,10 @@ export default class PingMonitor {
       const config: PingProbeConfig = this.getPingConfig({
         isIPv6Target: target.isIPv6Target,
         packetCount: PING_PACKET_COUNT, // maps to -c on Linux/macOS and -n on Windows
-        timeoutInSeconds: Math.ceil(
-          (pingOptions?.timeout?.toNumber() || 5000) / 1000,
-        ),
+        timeoutInSeconds: PingMonitor.getReplyWaitInSeconds({
+          timeoutInMs: pingOptions?.timeout?.toNumber() || 5000,
+          platform: process.platform,
+        }),
         platform: process.platform,
         /*
          * No deadline: the monitor path has never set one, and the IPv4 argv

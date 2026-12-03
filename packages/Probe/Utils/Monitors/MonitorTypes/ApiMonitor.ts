@@ -1,6 +1,7 @@
 import OnlineCheck from "../../OnlineCheck";
 import MonitorLogUrl from "../MonitorLogUrl";
 import MonitorRetry from "../MonitorRetry";
+import MonitorCheckBudget from "../MonitorCheckBudget";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -364,8 +365,14 @@ export default class ApiMonitor {
 
     const ownsExecutionContext: boolean = !options.executionContext;
     if (!options.executionContext) {
+      /*
+       * The attempt's timeout, or what is left of its check's time budget
+       * when that is less (MonitorCheckBudget, #12298).
+       */
       options.executionContext = new HttpMonitorExecutionContext(
-        options.timeout?.toNumber() || 5000,
+        MonitorCheckBudget.capAttemptTimeoutInMs(
+          options.timeout?.toNumber() || 5000,
+        ),
       );
     }
     const executionContext: HttpMonitorExecutionContext =

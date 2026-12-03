@@ -150,7 +150,7 @@ Das Client-Zertifikat wird nur vorgelegt, solange die Anfrage beim Ursprung der 
 
 #### Wiederholungen und Zeitlimits
 
-**Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Die Sonde wartet zwischen den Versuchen eine Sekunde, und jeder Versuch bekommt das volle **Anfrage-Zeitlimit (Sekunden)**.
+**Wiederholungen bei Fehlschlag** zählt die Wiederholungen _nach_ dem ersten Versuch, also führt `0` die Prüfung einmal aus und `2` bis zu dreimal. Bleibt das Feld leer, gilt der Standard der Sonde: 3, sofern `PROBE_MONITOR_RETRY_LIMIT` der Sonde nichts anderes sagt. Die Sonde wartet zwischen den Versuchen eine Sekunde. Eine Prüfung muss in 90 % des Überwachungsintervalls passen: Jeder Versuch bekommt das volle **Anfrage-Zeitlimit (Sekunden)** oder die verbleibende Zeit, wenn sie kürzer ist, und ein fehlgeschlagener Versuch wird nur wiederholt, wenn noch Zeit für einen ebenso langen bleibt. Ein Monitor, der jede Minute geprüft wird, bekommt mit dem Standardwert von 60 Sekunden einen einzigen Versuch von 54 Sekunden, wenn nichts antwortet.
 
 Diese Fehler werden wiederholt: Verbindungsfehler, Zeitüberschreitungen, Antworten `4xx` und `5xx` sowie Antworten, die langsamer als 10 Sekunden sind. Diese nicht, weil ein neuer Versuch nichts an ihnen ändert: eine ungültige oder gesperrte URL, mehr als 10 Weiterleitungen und eine Antwort größer als 512 KiB.
 

@@ -7,6 +7,7 @@ import {
   PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE,
 } from "../../Config";
 import MonitorUtil from "../../Utils/Monitors/Monitor";
+import MonitorCheckBudget from "../../Utils/Monitors/MonitorCheckBudget";
 import MonitorCheckSlots, {
   MonitorCheckLane,
   SplitMonitorCheckSlots,
@@ -98,6 +99,21 @@ interface FetchedMonitors {
  * (MonitorProbeService.claimMonitorProbesForProbing), so asking again never
  * hands a monitor out twice for one interval, from this worker, another
  * worker, another replica of the probe, or this probe after a restart.
+ *
+ * ONE CHECK OF A MONITOR AT A TIME (#12298). The server moves a claimed
+ * monitor to its next check time whether or not its check has ended, so a
+ * check that ran past its interval - a dead target, tried with a minute's
+ * timeout and three retries, took about four minutes - was handed out again
+ * while it ran, and four or five checks of one dead target held four or
+ * five slots, and could report out of order. Now a check ends within its
+ * interval (MonitorCheckBudget: each attempt, retry and traceroute fits in
+ * 90% of it), and a monitor handed out while a check of it is still running
+ * waits for that check: its slot goes back at once, and it starts in the
+ * running check's slot when that check ends. Only the newest hand-out
+ * waits - one handed out before it is superseded - so a monitor holds one
+ * slot, has one check running, and is checked after every check of it
+ * that ran past its interval, not an interval later. Both are counted
+ * (probe.monitor.check.overlap.count) and said.
  */
 
 // The most monitor checks this probe runs at once.
@@ -167,6 +183,28 @@ const syntheticCheckSlots: MonitorCheckSlots = splitMonitorCheckSlots.synthetic;
 // The checks running now: what a test waits for.
 const checksInProgress: Set<Promise<void>> = new Set<Promise<void>>();
 
+/*
+ * The check of each monitor running now - or waiting for a synthetic slot -
+ * by the monitor's id (#12298), and the newest hand-out of each that waits
+ * for that check to end: a monitor is never checked twice at once.
+ */
+const checksRunningByMonitorId: Map<string, Promise<void>> = new Map<
+  string,
+  Promise<void>
+>();
+const checksWaitingByMonitorId: Map<string, Monitor> = new Map<
+  string,
+  Monitor
+>();
+
+/*
+ * Monitors handed out while a check of them was still running, and those
+ * of them superseded by a newer hand-out while they waited (#12298).
+ */
+let checksDeferredForRunningCheck: number = 0;
+let checksSupersededWhileWaiting: number = 0;
+let lastDeferredForRunningCheckWarnAt: number | null = null;
+
 let lastWaitWarningAt: number | null = null;
 let lastSyntheticBackpressureWarnAt: number | null = null;
 // Synthetic checks skipped, and asks not made, for want of room (#12027).
@@ -224,6 +262,11 @@ export function resetProbeWorkerRunState(): void {
   workerRunsInProgress.clear();
   splitMonitorCheckSlots.reset();
   checksInProgress.clear();
+  checksRunningByMonitorId.clear();
+  checksWaitingByMonitorId.clear();
+  checksDeferredForRunningCheck = 0;
+  checksSupersededWhileWaiting = 0;
+  lastDeferredForRunningCheckWarnAt = null;
   lastWaitWarningAt = null;
   lastSyntheticBackpressureWarnAt = null;
   syntheticRejectedCount = 0;
@@ -271,6 +314,32 @@ export function getWorkersFetching(): number {
   return workerRunsInProgress.size;
 }
 
+// Exported for tests: the monitors a check of which is running now (#12298).
+export function getMonitorsBeingChecked(): Array<string> {
+  return Array.from(checksRunningByMonitorId.keys());
+}
+
+// Exported for tests: the monitors handed out again that wait for their running check (#12298).
+export function getMonitorsWaitingForTheirCheck(): Array<string> {
+  return Array.from(checksWaitingByMonitorId.keys());
+}
+
+/*
+ * Exported for observability & tests: monitors handed out while a check of
+ * them was still running, which waited for it to end (#12298).
+ */
+export function getChecksDeferredForRunningCheck(): number {
+  return checksDeferredForRunningCheck;
+}
+
+/*
+ * Exported for observability & tests: hand-outs that waited for their
+ * monitor's running check and were superseded by a newer one (#12298).
+ */
+export function getChecksSupersededWhileWaiting(): number {
+  return checksSupersededWhileWaiting;
+}
+
 // Exported for tests: resolves once every check started so far has settled.
 export async function whenMonitorChecksSettle(): Promise<void> {
   while (checksInProgress.size > 0) {
@@ -315,8 +384,24 @@ export async function probeMonitorWithDeadline(
     },
   );
 
+  /*
+   * Within its time budget: 90% of its interval, at most this deadline
+   * (MonitorCheckBudget, #12298). Every attempt, retry and traceroute of
+   * the check fits in it; the deadline stays, for a check that never
+   * settles.
+   */
+  const budgetInMs: number | null = MonitorCheckBudget.getBudgetInMs({
+    monitoringInterval: monitor.monitoringInterval,
+    maxInMs: deadlineInMs,
+  });
+
   try {
-    return await Promise.race([MonitorUtil.probeMonitor(monitor), deadline]);
+    return await Promise.race([
+      MonitorCheckBudget.run(budgetInMs, () => {
+        return MonitorUtil.probeMonitor(monitor);
+      }),
+      deadline,
+    ]);
   } finally {
     /*
      * Always clear it: an un-cleared timer holds the event loop open after
@@ -750,6 +835,22 @@ export class FetchListAndProbe {
     let heldSyntheticRoom: number = Math.max(0, syntheticRoom);
 
     for (const monitor of monitors) {
+      const monitorId: string | null = monitor.id
+        ? monitor.id.toString()
+        : null;
+
+      /*
+       * A check of this monitor is still running (#12298): this one waits
+       * for it, and starts in its slot when it ends (endCheck). Its own slot
+       * goes back now - and a synthetic one's place in the lane with the
+       * rest of the batch's, below.
+       */
+      if (monitorId && checksRunningByMonitorId.has(monitorId)) {
+        monitorCheckSlots.release(1);
+        FetchListAndProbe.deferUntilRunningCheckEnds(monitorId, monitor);
+        continue;
+      }
+
       const lane: MonitorCheckLane = SplitMonitorCheckSlots.laneForMonitorType(
         monitor.monitorType,
       );
@@ -781,25 +882,40 @@ export class FetchListAndProbe {
         continue;
       }
 
-      /*
-       * Every check carries its own deadline (probeMonitorWithDeadline).
-       * Without one, a single monitor implementation that never settles
-       * holds its slot forever.
-       */
-      const check: Promise<void> = this.probeAndLogMonitor(monitor)
-        .catch((err: unknown) => {
-          logger.error(err);
-        })
-        .finally(() => {
-          monitorCheckSlots.release(1);
-          checksInProgress.delete(check);
-        });
-
-      checksInProgress.add(check);
+      this.startLightweightCheck(monitor);
     }
 
     // The room held for synthetic monitors the server did not hand out.
     splitMonitorCheckSlots.releaseSyntheticRoom(heldSyntheticRoom);
+  }
+
+  /*
+   * A lightweight check that has its slot: it runs, and gives the slot to
+   * the next check of its monitor, or back (endCheck). Every check carries
+   * its own deadline (probeMonitorWithDeadline): without one, a single
+   * monitor implementation that never settles holds its slot forever.
+   */
+  private startLightweightCheck(monitor: Monitor): void {
+    const monitorId: string | null = FetchListAndProbe.idOf(monitor);
+
+    const check: Promise<void> = this.probeAndLogMonitor(monitor)
+      .catch((err: unknown) => {
+        logger.error(err);
+      })
+      .finally(() => {
+        checksInProgress.delete(check);
+        this.endCheck({
+          monitorId: monitorId,
+          check: check,
+          lane: MonitorCheckLane.Lightweight,
+        });
+      });
+
+    checksInProgress.add(check);
+
+    if (monitorId) {
+      checksRunningByMonitorId.set(monitorId, check);
+    }
   }
 
   /*
@@ -842,11 +958,146 @@ export class FetchListAndProbe {
         logger.error(err);
       })
       .finally(() => {
-        splitMonitorCheckSlots.releaseSyntheticRoom(1);
         checksInProgress.delete(syntheticCheck);
+        this.endCheck({
+          monitorId: FetchListAndProbe.idOf(monitor),
+          check: syntheticCheck,
+          lane: MonitorCheckLane.Synthetic,
+        });
       });
 
     checksInProgress.add(syntheticCheck);
+
+    const monitorId: string | null = FetchListAndProbe.idOf(monitor);
+
+    if (monitorId) {
+      checksRunningByMonitorId.set(monitorId, syntheticCheck);
+    }
+  }
+
+  /*
+   * A check has ended (#12298). The newest hand-out of its monitor that
+   * waited for it starts now, in its slot - a synthetic one in its place in
+   * the synthetic lane; otherwise the slot, or the place, goes back.
+   */
+  private endCheck(data: {
+    monitorId: string | null;
+    check: Promise<void>;
+    lane: MonitorCheckLane;
+  }): void {
+    let next: Monitor | undefined = undefined;
+
+    if (
+      data.monitorId &&
+      checksRunningByMonitorId.get(data.monitorId) === data.check
+    ) {
+      checksRunningByMonitorId.delete(data.monitorId);
+      next = checksWaitingByMonitorId.get(data.monitorId);
+      checksWaitingByMonitorId.delete(data.monitorId);
+    }
+
+    const nextLane: MonitorCheckLane | null = next
+      ? SplitMonitorCheckSlots.laneForMonitorType(next.monitorType)
+      : null;
+
+    if (nextLane !== data.lane) {
+      // The slot, or the place, goes back: no check of its lane follows.
+      if (data.lane === MonitorCheckLane.Synthetic) {
+        splitMonitorCheckSlots.releaseSyntheticRoom(1);
+      } else {
+        monitorCheckSlots.release(1);
+      }
+
+      // A monitor whose type changed in between takes one in its own lane.
+      if (nextLane === MonitorCheckLane.Synthetic) {
+        splitMonitorCheckSlots.takeSyntheticRoom(1);
+      } else if (nextLane === MonitorCheckLane.Lightweight) {
+        monitorCheckSlots.take(1);
+      }
+    }
+
+    if (!next) {
+      return;
+    }
+
+    if (nextLane === MonitorCheckLane.Synthetic) {
+      ensureSyntheticSlotGaugesRegistered();
+      this.startSyntheticCheck(next);
+      return;
+    }
+
+    this.startLightweightCheck(next);
+  }
+
+  private static idOf(monitor: Monitor): string | null {
+    return monitor.id ? monitor.id.toString() : null;
+  }
+
+  /*
+   * A monitor handed out while a check of it is still running: it waits for
+   * that check to end, in place of any hand-out of it that waited before -
+   * the newest carries the monitor as it is now. Counted, and said at warn
+   * at most every MONITOR_WAIT_WARNING_EVERY_MS: a check that runs past its
+   * interval puts its monitor's next check late.
+   */
+  private static deferUntilRunningCheckEnds(
+    monitorId: string,
+    monitor: Monitor,
+  ): void {
+    const isSuperseding: boolean = checksWaitingByMonitorId.has(monitorId);
+
+    checksWaitingByMonitorId.set(monitorId, monitor);
+    checksDeferredForRunningCheck++;
+
+    if (isSuperseding) {
+      checksSupersededWhileWaiting++;
+    }
+
+    FetchListAndProbe.countOverlap(monitor, "deferred");
+
+    if (isSuperseding) {
+      FetchListAndProbe.countOverlap(monitor, "superseded");
+    }
+
+    const now: number = Date.now();
+
+    if (
+      lastDeferredForRunningCheckWarnAt !== null &&
+      now - lastDeferredForRunningCheckWarnAt < MONITOR_WAIT_WARNING_EVERY_MS
+    ) {
+      logger.debug(
+        `Monitor ${monitorId} (${monitor.monitorType}) was handed out while its last check is still running: it is checked once that check ends.`,
+      );
+      return;
+    }
+
+    lastDeferredForRunningCheckWarnAt = now;
+
+    logger.warn(
+      `Monitor ${monitorId} (${monitor.monitorType}) was handed out while its last check is still running: it is checked once that check ends, not twice at once (${checksDeferredForRunningCheck} such hand-outs on this probe so far, ${checksSupersededWhileWaiting} of them superseded by a newer one while they waited). A check that runs past its monitor's interval puts the monitor's next check late: lower the step's timeout or retries, or lengthen the interval.`,
+    );
+  }
+
+  private static countOverlap(
+    monitor: Monitor,
+    outcome: "deferred" | "superseded",
+  ): void {
+    if (
+      typeof Telemetry.isMetricsEnabled !== "function" ||
+      !Telemetry.isMetricsEnabled() ||
+      typeof AppMetrics.getProbeCheckOverlapCounter !== "function"
+    ) {
+      return;
+    }
+
+    try {
+      AppMetrics.getProbeCheckOverlapCounter().add(1, {
+        "monitor.type": monitor.monitorType?.toString() || "unknown",
+        outcome: outcome,
+      });
+    } catch {
+      // Ignore metrics errors.
+    }
   }
 
   /*

@@ -137,7 +137,7 @@ Le certificat client n'est présenté que tant que la requête reste sur l'origi
 
 #### Nouvelles tentatives et délais
 
-**Tentatives en cas d'échec** compte les nouvelles tentatives _après_ la première, donc `0` exécute la vérification une fois et `2` jusqu'à trois fois. Laissé vide, il utilise la valeur par défaut de la sonde : 3, sauf si `PROBE_MONITOR_RETRY_LIMIT` de la sonde indique autre chose. La sonde attend une seconde entre les tentatives, et chaque tentative dispose de tout le **Délai d'expiration de la requête (secondes)**.
+**Tentatives en cas d'échec** compte les nouvelles tentatives _après_ la première, donc `0` exécute la vérification une fois et `2` jusqu'à trois fois. Laissé vide, il utilise la valeur par défaut de la sonde : 3, sauf si `PROBE_MONITOR_RETRY_LIMIT` de la sonde indique autre chose. La sonde attend une seconde entre les tentatives. Une vérification doit tenir dans 90 % de l'intervalle de surveillance : chaque tentative dispose de tout le **Délai d'expiration de la requête (secondes)**, ou du temps restant s'il est plus court, et une tentative échouée n'est relancée que s'il reste le temps d'en faire une aussi longue. Un moniteur vérifié chaque minute, avec la valeur par défaut de 60 secondes, a droit à une seule tentative de 54 secondes quand rien ne répond.
 
 Ces échecs sont retentés : erreurs de connexion, expirations, réponses `4xx` et `5xx`, et réponses plus lentes que 10 secondes. Ceux-ci ne le sont pas, parce que réessayer n'y change rien : une URL invalide ou bloquée, plus de 10 redirections et une réponse de plus de 512 Kio.
 

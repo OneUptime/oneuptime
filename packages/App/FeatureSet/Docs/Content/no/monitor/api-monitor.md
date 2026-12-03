@@ -150,7 +150,7 @@ Klientsertifikatet presenteres bare så lenge forespørselen blir på URL-ens op
 
 #### Nye forsøk og tidsavbrudd
 
-**Nye forsøk ved feil** teller nye forsøk _etter_ det første forsøket, så `0` kjører sjekken én gang og `2` opptil tre ganger. Står feltet tomt, brukes sondens standard: 3, med mindre sondens `PROBE_MONITOR_RETRY_LIMIT` sier noe annet. Sonden venter ett sekund mellom forsøkene, og hvert forsøk får hele **Tidsavbrudd for forespørsel (sekunder)**.
+**Nye forsøk ved feil** teller nye forsøk _etter_ det første forsøket, så `0` kjører sjekken én gang og `2` opptil tre ganger. Står feltet tomt, brukes sondens standard: 3, med mindre sondens `PROBE_MONITOR_RETRY_LIMIT` sier noe annet. Sonden venter ett sekund mellom forsøkene. En sjekk må passe inn i 90 % av overvåkingsintervallet: hvert forsøk får hele **Tidsavbrudd for forespørsel (sekunder)**, eller tiden som er igjen når den er kortere, og et mislykket forsøk prøves bare på nytt når det er tid igjen til et like langt. En monitor som sjekkes hvert minutt, får med standardverdien på 60 sekunder ett forsøk på 54 sekunder når ingenting svarer.
 
 Disse feilene prøves på nytt: tilkoblingsfeil, tidsavbrudd, svar `4xx` og `5xx`, og svar som er tregere enn 10 sekunder. Disse gjør ikke det, fordi et nytt forsøk ikke kan endre dem: en ugyldig eller blokkert URL, mer enn 10 omdirigeringer og et svar større enn 512 KiB.
 

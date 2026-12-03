@@ -157,6 +157,7 @@ export default class AppMetrics {
   // -- Probe monitor checks ---------------------------------------------
 
   private static probeCheckCounter: TelemetryCounter | null = null;
+  private static probeCheckOverlapCounter: TelemetryCounter | null = null;
   private static probeCheckDuration: TelemetryHistogram | null = null;
   private static probeNetworkDevicePollCounter: TelemetryCounter | null = null;
   private static probeNetworkDevicePollDuration: TelemetryHistogram | null =
@@ -177,6 +178,25 @@ export default class AppMetrics {
     }
 
     return this.probeCheckCounter;
+  }
+
+  /*
+   * Monitors handed out to the probe while a check of them was still
+   * running (#12298), by monitor type and outcome: "deferred" - it waited
+   * for that check to end - and "superseded" - a newer hand-out of it came
+   * while it waited, and ran in its place.
+   */
+  public static getProbeCheckOverlapCounter(): TelemetryCounter {
+    if (!this.probeCheckOverlapCounter) {
+      this.probeCheckOverlapCounter = Telemetry.getCounter({
+        name: "probe.monitor.check.overlap.count",
+        description:
+          "Number of monitors handed out to the probe while a check of them was still running, partitioned by monitor type and outcome (deferred, superseded).",
+        unit: "1",
+      });
+    }
+
+    return this.probeCheckOverlapCounter;
   }
 
   public static getProbeCheckDuration(): TelemetryHistogram {

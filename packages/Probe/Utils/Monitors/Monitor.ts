@@ -7,6 +7,7 @@ import ProbeUtil from "../Probe";
 import ProbeAPIRequest from "../ProbeAPIRequest";
 import ProbeCapabilityCheck from "../ProbeCapabilityCheck";
 import ProbeResponseBatcher from "./ProbeResponseBatcher";
+import MonitorCheckBudget from "./MonitorCheckBudget";
 import ApiMonitor, { APIResponse } from "./MonitorTypes/ApiMonitor";
 import CustomCodeMonitor from "./MonitorTypes/CustomCodeMonitor";
 import NetworkPathMonitor from "./MonitorTypes/NetworkPathMonitor";
@@ -88,6 +89,18 @@ import ObjectID from "Common/Types/ObjectID";
 import MonitorTest from "Common/Models/DatabaseModels/MonitorTest";
 
 export const TRACEROUTE_SATURATED_WARNING_EVERY_MS: number = 60 * 1000;
+
+/*
+ * The monitor types whose failed check is followed by a traceroute of the
+ * path to its destination: their steps keep time for it in their check's
+ * budget (MonitorCheckBudget, #12298).
+ */
+export const PATH_TRACED_MONITOR_TYPES: ReadonlyArray<MonitorType> = [
+  MonitorType.Ping,
+  MonitorType.IP,
+  MonitorType.Port,
+  MonitorType.NTP,
+];
 
 /*
  * How a step's result is sent again when the post fails: a 503 from
@@ -499,11 +512,25 @@ export default class MonitorUtil {
       return;
     }
 
-    for (const monitorStep of monitor.monitorSteps.data
-      ?.monitorStepsInstanceArray || []) {
+    const monitorSteps: Array<MonitorStep> =
+      monitor.monitorSteps.data?.monitorStepsInstanceArray || [];
+
+    for (const monitorStep of monitorSteps) {
       if (!monitorStep) {
         continue;
       }
+
+      /*
+       * The step's time in its check's budget (#12298): what is left of it,
+       * and at least the step's share, some kept for the traceroute a
+       * failed network check is followed by.
+       */
+      MonitorCheckBudget.startStep({
+        stepCount: monitorSteps.length,
+        keepTimeForPathTrace: PATH_TRACED_MONITOR_TYPES.includes(
+          monitor.monitorType!,
+        ),
+      });
 
       /*
        * A throw from any monitor-type handler used to escape all the way to
@@ -1021,20 +1048,42 @@ export default class MonitorUtil {
      * with a bad clock is reachable, so there is no path to blame.
      */
     if (
-      (monitorType === MonitorType.Ping ||
-        monitorType === MonitorType.IP ||
-        monitorType === MonitorType.Port ||
-        monitorType === MonitorType.NTP) &&
+      PATH_TRACED_MONITOR_TYPES.includes(monitorType) &&
       result.isOnline === false &&
       monitorStep.data?.monitorDestination
     ) {
+      /*
+       * Its usual 20 seconds, or what is left of the step's time in its
+       * check's budget (#12298): null when too little is left to start one.
+       */
+      const pathTraceTimeoutInMs: number | null =
+        MonitorCheckBudget.getPathTraceTimeoutInMs();
+
       /*
        * Bound concurrent traceroute child processes (#12027): during an
        * egress outage hundreds of checks fail simultaneously, and forking a
        * 20-second traceroute for each would exhaust PIDs/FDs/CPU. When the
        * semaphore is saturated, skip traceroute immediately with a clear note.
        */
-      if (
+      if (pathTraceTimeoutInMs === null) {
+        logger.debug(
+          `Skipped network path traceroute for monitor ${monitorId.toString()}: its check has used its time.`,
+        );
+
+        result.networkPathTrace = {
+          timestamp: new Date(),
+          traceRoute: {
+            hops: [],
+            destinationAddress: monitorStep.data.monitorDestination.toString(),
+            destinationHostName: undefined,
+            isComplete: false,
+            totalHops: 0,
+            failedHop: undefined,
+            failureMessage:
+              "Network path trace skipped: the check used the time it has within the monitor's interval. Lower the step's timeout or retries to leave time for it.",
+          },
+        };
+      } else if (
         MonitorUtil.activeTraceroutes >= MonitorUtil.maxConcurrentTraceroutes
       ) {
         MonitorUtil.skippedTraceroutes++;
@@ -1085,7 +1134,7 @@ export default class MonitorUtil {
           result.networkPathTrace = await NetworkPathMonitor.trace(
             monitorStep.data.monitorDestination,
             {
-              timeout: 20000,
+              timeout: pathTraceTimeoutInMs,
               maxHops: 20,
             },
           );

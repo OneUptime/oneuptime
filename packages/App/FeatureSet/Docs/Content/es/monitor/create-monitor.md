@@ -91,7 +91,7 @@ Conserve las **Sondas** seleccionadas o elija otras. Un monitor sin sondas nunca
 
 ### Elegir cada cuánto comprobar
 
-Elija un **Intervalo de monitoreo**, de **Cada minuto** a **Cada semana**. A los monitores Monitor sintético, Código JavaScript personalizado y Certificado SSL se les ofrecen intervalos de 5 minutos o más.
+Elija un **Intervalo de monitoreo**, de **Cada minuto** a **Cada semana**. A los monitores Monitor sintético, Código JavaScript personalizado y Certificado SSL se les ofrecen intervalos de 5 minutos o más. Una sonda da a cada comprobación el 90 % del intervalo: un intento fallido solo se reintenta cuando queda tiempo para otro igual de largo, y un intento de una comprobación de Sitio web, API, Ping, IP, Puerto o Certificado SSL recibe solo el tiempo que queda cuando su tiempo de espera es mayor. Una sonda nunca comprueba un monitor dos veces a la vez: cuando una comprobación se alarga más allá del intervalo, la siguiente empieza en cuanto termina.
 
 ### Crear el monitor
 

@@ -91,7 +91,7 @@ Behalten Sie die ausgewählten **Sonden** oder wählen Sie andere. Ein Monitor o
 
 ### Wählen, wie oft geprüft wird
 
-Wählen Sie ein **Überwachungsintervall**, von **Jede Minute** bis **Jede Woche**. Monitoren vom Typ Synthetischer Monitor, Benutzerdefinierter JavaScript-Code und SSL-Zertifikat werden Intervalle von 5 Minuten oder länger angeboten.
+Wählen Sie ein **Überwachungsintervall**, von **Jede Minute** bis **Jede Woche**. Monitoren vom Typ Synthetischer Monitor, Benutzerdefinierter JavaScript-Code und SSL-Zertifikat werden Intervalle von 5 Minuten oder länger angeboten. Eine Sonde gibt jeder Prüfung 90 % des Intervalls: Ein fehlgeschlagener Versuch wird nur wiederholt, wenn noch Zeit für einen ebenso langen bleibt, und ein Versuch einer Prüfung vom Typ Website, API, Ping, IP, Port oder SSL-Zertifikat bekommt nur die verbleibende Zeit, wenn sein Zeitlimit länger ist. Eine Sonde prüft einen Monitor nie zweimal gleichzeitig: Läuft eine Prüfung über das Intervall hinaus, beginnt die nächste, sobald sie endet.
 
 ### Den Monitor erstellen
 
