@@ -15,9 +15,35 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 import logger from "Common/Server/Utils/Logger";
 import net from "net";
 import http from "http";
+import https from "https";
 import fs from "fs";
 import { exec } from "child_process";
 import { promisify } from "util";
+
+function pcmToWav(
+  pcm: Buffer,
+  sampleRate: number,
+  channels: number,
+  bitDepth: number,
+): Buffer {
+  const byteRate: number = (sampleRate * channels * bitDepth) / 8;
+  const blockAlign: number = (channels * bitDepth) / 8;
+  const header: Buffer = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + pcm.length, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(channels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitDepth, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(pcm.length, 40);
+  return Buffer.concat([header, pcm]);
+}
 
 export default class FreeSwitchCallProvider implements ICallProvider {
   private config: FreeSwitchConfig;
@@ -128,6 +154,76 @@ export default class FreeSwitchCallProvider implements ICallProvider {
     return true;
   }
 
+  private async generateElevenLabsAudio(
+    message: string,
+    audioPath: string,
+  ): Promise<boolean> {
+    const apiKey: string = process.env["ELEVENLABS_API_KEY"] || "";
+    const voiceId: string =
+      process.env["ELEVENLABS_VOICE_ID"] || "21m00Tcm4TlvDq8ikWAM";
+
+    if (!apiKey) {
+      return false;
+    }
+
+    return new Promise<boolean>((resolve) => {
+      const body: string = JSON.stringify({
+        text: message,
+        model_id: "eleven_multilingual_v2",
+        output_format: "pcm_22050",
+      });
+
+      const req: http.ClientRequest = https.request(
+        {
+          hostname: "api.elevenlabs.io",
+          path: `/v1/text-to-speech/${voiceId}`,
+          method: "POST",
+          headers: {
+            "xi-api-key": apiKey,
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(body),
+          },
+          timeout: 20000,
+        },
+        (res: http.IncomingMessage) => {
+          if (res.statusCode !== 200) {
+            logger.debug(`ElevenLabs TTS HTTP ${res.statusCode}`, {
+              service: "notification",
+            });
+            res.resume();
+            resolve(false);
+            return;
+          }
+
+          const chunks: Uint8Array[] = [];
+          res.on("data", (chunk: Uint8Array) => chunks.push(chunk));
+          res.on("end", () => {
+            try {
+              const pcm: Buffer = Buffer.concat(chunks);
+              // Wrap raw PCM (22050 Hz, 16-bit, mono) in a WAV header
+              const wav: Buffer = pcmToWav(pcm, 22050, 1, 16);
+              fs.writeFileSync(audioPath, new Uint8Array(wav));
+              logger.debug(`ElevenLabs TTS audio saved to ${audioPath}`, {
+                service: "notification",
+              });
+              resolve(true);
+            } catch {
+              resolve(false);
+            }
+          });
+        },
+      );
+
+      req.on("error", () => resolve(false));
+      req.on("timeout", () => {
+        req.destroy();
+        resolve(false);
+      });
+      req.write(body);
+      req.end();
+    });
+  }
+
   private async generateTtsAudio(message: string): Promise<string | null> {
     const piperHost: string = this.config.piperHost || "oneuptime-piper-tts";
     const piperPort: number = this.config.piperPort || 5002;
@@ -140,7 +236,16 @@ export default class FreeSwitchCallProvider implements ICallProvider {
       // ignore
     }
 
-    // Try Piper TTS first
+    // Try ElevenLabs TTS first (external API, no local resources)
+    if (await this.generateElevenLabsAudio(message, audioPath)) {
+      return audioPath;
+    }
+
+    logger.debug("ElevenLabs TTS unavailable, trying Piper", {
+      service: "notification",
+    });
+
+    // Try Piper TTS
     try {
       const audio: Buffer = await new Promise<Buffer>((resolve, reject) => {
         const postData: string = JSON.stringify({ text: message });
