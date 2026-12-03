@@ -3181,7 +3181,12 @@ app:
   # resources.limits.memory: three quarters of it, 256 MB to 8096 MB, and
   # 8096 MB without a limit. A --max-old-space-size in the service's
   # NODE_OPTIONS (extraEnv) wins: see docs/configuration.md, "Example: the
-  # Node.js heap".
+  # Node.js heap". This one, worker, ingest and telemetryWriter also size
+  # libuv's threadpool (gzip request bodies, sign-ins, file reads, DNS
+  # lookups) to resources.limits.cpu: twice its CPUs, 4 to 64 threads, and
+  # twice the node's CPUs without a limit. A UV_THREADPOOL_SIZE in the
+  # service's extraEnv wins: see docs/configuration.md, "Example: libuv's
+  # threadpool".
   resources:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:

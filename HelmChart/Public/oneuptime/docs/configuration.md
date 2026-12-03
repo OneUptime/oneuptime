@@ -611,6 +611,39 @@ Node.js trusts the system's certificate store), and a `NODE_OPTIONS` you set
 replaces it: keep it in your value for them, as in
 `--use-openssl-ca --max-old-space-size=2048`.
 
+### Example: libuv's threadpool
+
+Node.js does part of a server's work on libuv's threadpool, off its event loop:
+it inflates gzip and deflate request bodies (telemetry ingest), derives the
+scrypt key of every password sign-in, reads files and looks up DNS names. The
+services the App image runs (app, worker, ingest and telemetry-writer) size
+that pool when they start: twice the CPUs the container may use, at least 4 and
+at most 64 threads. The CPUs it may use are those of its CPU limit
+(`<service>.resources.limits.cpu`), and the node's when it has no limit. Each
+pod logs the size it chose:
+
+```text
+libuv threadpool: 16 threads for the 8 CPUs this process may use (UV_THREADPOOL_SIZE overrides it).
+```
+
+However big the pool, a pod derives at most four sign-ins' keys at once, and
+at most half the pool, so a burst of sign-ins leaves threads for everything
+else.
+
+To choose the size yourself, set `UV_THREADPOOL_SIZE` in the service's
+`extraEnv`:
+
+```yaml
+app:
+  extraEnv:
+    - name: UV_THREADPOOL_SIZE
+      value: "32"
+```
+
+A value that is not a number of threads (`0`, `abc`) is replaced with the
+size for the CPUs, and the pod's log says so. The probe and Runner images keep
+Node.js's 4 threads.
+
 ## Migration Job annotations
 
 The Job that runs the database migrations takes annotations of its own, for the
