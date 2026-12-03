@@ -312,6 +312,42 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         }
     }
 
+    # Inter, split by script and named for its content (#12399): the same
+    # files for every page of the product, on every host, which the App
+    # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
+    # at the ingress like the frontends' own fonts above, but keyed by the
+    # address alone: they are the same bytes on every host, so OneUptime's
+    # own and every status page's domain share one copy.
+    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header X-Content-Type-Options "nosniff" always;
+
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
+        if ($billing_enabled != true) {
+            proxy_pass ${BACKEND_APP_TARGET};
+        }
+    }
+
     # OTLP/HTTP sent under a Host the primary ingress (the last server block)
     # does not name: the ingress's IP, an in-cluster Service name, a second DNS
     # name, or any name at all while HOST is left at its "localhost" default.
@@ -884,6 +920,36 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
         # at the top of this file), as long as the App's Cache-Control says.
         proxy_cache static_asset_cache;
         proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header X-Content-Type-Options "nosniff" always;
+
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
+    # Inter, split by script and named for its content (#12399): the same
+    # files for every page of the product, on every host, which the App
+    # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
+    # at the ingress like the frontends' own fonts above, but keyed by the
+    # address alone: they are the same bytes on every host, so OneUptime's
+    # own and every status page's domain share one copy.
+    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         add_header X-Cache-Status $upstream_cache_status always;
@@ -2178,6 +2244,39 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # at the top of this file), as long as the App's Cache-Control says.
         proxy_cache static_asset_cache;
         proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "DENY" always;
+        add_header X-XSS-Protection "1; mode=block" always;
+
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
+    # Inter, split by script and named for its content (#12399): the same
+    # files for every page of the product, on every host, which the App
+    # serves at /oneuptime-assets (Common/Server/Utils/VendorAssets.ts). Kept
+    # at the ingress like the frontends' own fonts above, but keyed by the
+    # address alone: they are the same bytes on every host, so OneUptime's
+    # own and every status page's domain share one copy.
+    location ~ "^/oneuptime-assets/fonts/inter/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$" {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$uri";
         proxy_cache_lock on;
         proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
         add_header X-Cache-Status $upstream_cache_status always;

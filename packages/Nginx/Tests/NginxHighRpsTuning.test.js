@@ -69,10 +69,14 @@ function runDetectWorkerProcesses(envOverrides = {}) {
   assert.ok(start !== -1 && end !== -1, "detect_worker_processes() missing");
 
   const fnSource = source.slice(start, end + 3);
-  const result = spawnSync("bash", ["-c", `${fnSource}\ndetect_worker_processes`], {
-    encoding: "utf8",
-    env: { PATH: process.env.PATH, ...envOverrides },
-  });
+  const result = spawnSync(
+    "bash",
+    ["-c", `${fnSource}\ndetect_worker_processes`],
+    {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, ...envOverrides },
+    },
+  );
 
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim();
@@ -244,31 +248,38 @@ test("all three server blocks expand gzip_types with SVG, WASM, and manifest JSO
   }
 });
 
-test("versioned static assets (tailwind & woff2 fonts) match immutable caching across all three server blocks", () => {
+// A subset of Inter, as every page names it (#12399).
+const INTER_SUBSET_SAMPLE =
+  "/oneuptime-assets/fonts/inter/inter-latin.ef869de818.woff2";
+
+test("versioned static assets (tailwind, woff2 fonts, Inter's subsets) match immutable caching across all three server blocks", () => {
   for (const [block, samplePaths] of [
     [
       httpCustomDomainBlock,
       [
         "/assets/js/tailwind-3.4.5.js",
-        "/assets/fonts/InterVariable.woff2",
+        "/assets/fonts/VazirmatnArabicVariable.woff2",
         "/status-page/assets/js/tailwind-3.4.5.js",
         "/public-dashboard/dist/chunk-ABCDEFGH.js",
+        INTER_SUBSET_SAMPLE,
       ],
     ],
     [
       httpsCustomDomainBlock,
       [
         "/assets/js/tailwind-3.4.5.js",
-        "/assets/fonts/InterVariable.woff2",
+        "/assets/fonts/VazirmatnArabicVariable.woff2",
         "/status-page/dist/chunk-ABCDEFGH.js",
+        INTER_SUBSET_SAMPLE,
       ],
     ],
     [
       primaryServerBlock,
       [
         "/dashboard/assets/js/tailwind-3.4.5.js",
-        "/status-page/assets/fonts/InterVariable.woff2",
+        "/status-page/assets/fonts/VazirmatnArabicVariable.woff2",
         "/public-dashboard/assets/js/tailwind-3.4.5.js",
+        INTER_SUBSET_SAMPLE,
       ],
     ],
   ]) {
@@ -349,7 +360,7 @@ test(
   },
 );
 
-test("packages/Nginx/Dockerfile.tpl and IronBank/Ingress/Dockerfile both use exec-form CMD [\"./run.sh\"]", () => {
+test('packages/Nginx/Dockerfile.tpl and IronBank/Ingress/Dockerfile both use exec-form CMD ["./run.sh"]', () => {
   const releaseDockerfile = stripComments(
     fs.readFileSync(DOCKERFILE_PATH, "utf8"),
   );
