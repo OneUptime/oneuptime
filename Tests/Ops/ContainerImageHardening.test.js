@@ -472,6 +472,27 @@ describe("tini is started from where the image's package manager installs it", (
   });
 });
 
+describe("Probe", () => {
+  const lines = stagesOf("packages/Probe/Dockerfile.tpl", "production").flatMap(
+    (stage) => {
+      return stage.instructions;
+    },
+  );
+
+  test("the Debian package step upgrades zlib1g explicitly", () => {
+    // node:26-bookworm-slim still ships bookworm's original zlib1g; Debian's
+    // security repository carries the fix for CVE-2026-85091. Naming the
+    // package keeps a rebuild from shipping the base image's vulnerable one.
+    expect(
+      lines.some((line) => {
+        return /\bapt-get install\b[^&|;]*--only-upgrade[^&|;]*\bzlib1g\b/.test(
+          line,
+        );
+      }),
+    ).toBe(true);
+  });
+});
+
 describe("Runner", () => {
   const stages = stagesOf("packages/Runner/Dockerfile.tpl", "production");
   const lines = stages.flatMap((stage) => {
