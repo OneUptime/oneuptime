@@ -640,12 +640,12 @@
     },
     "cost": {
       "type": "object",
-      "description": "Kubernetes cost monitoring, on by default: the chart bundles OpenCost plus a minimal dedicated Prometheus, and the cost agent ships what they work out. Set cost.engine.url to use an existing OpenCost/Kubecost instead (nothing is bundled then).",
+      "description": "Kubernetes cost monitoring, off by default (cost.enabled): the chart bundles OpenCost plus a minimal dedicated Prometheus, and the cost agent ships what they work out. Set cost.engine.url to use an existing OpenCost/Kubecost instead (nothing is bundled then).",
       "properties": {
         "enabled": {
           "type": ["boolean", "string"],
           "enum": [true, false, "auto", "true", "false"],
-          "description": "auto (the default): on, except on the gke-autopilot and eks-fargate presets. true: on, whatever the preset. false: off."
+          "description": "false (the default): off, unless profile is full, which turns it on as auto does. auto: on, except on the gke-autopilot and eks-fargate presets. true: on, whatever the preset."
         },
         "engine": {
           "type": "object",
@@ -842,7 +842,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Enable the OpenTelemetry eBPF Instrumentation DaemonSet. Default: true. The gke-autopilot and eks-fargate presets leave it out whatever this says: they refuse privileged pods."
+          "description": "Enable the OpenTelemetry eBPF Instrumentation DaemonSet. Default: false (profile full turns it on too). The gke-autopilot and eks-fargate presets leave it out whatever this says: they refuse privileged pods."
         },
         "image": {
           "type": "object",
