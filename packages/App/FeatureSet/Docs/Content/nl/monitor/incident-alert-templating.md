@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **De titel is platte tekst.** Waar hij ook wordt getoond, hij leest precies zoals het template hem opleverde.
+- **De titel is platte tekst.** Waar hij ook wordt getoond, hij leest precies zoals het template hem opleverde. Een titel van meer dan 500 tekens wordt afgekapt tot 500 en eindigt op `...`.
 - **De beschrijving en de herstelnotities zijn Markdown.** De Markdown die je schrijft wordt weergegeven, en elke waarde die het gemonitorde systeem stuurde wordt als tekst geplaatst, zodat niets erin een link, een afbeelding of een vermelding kan toevoegen. Zie [Waarden in beschrijvingen en herstelnotities](#waarden-in-beschrijvingen-en-herstelnotities).
 - **Een gegroepeerde monitor vult elk incident in voor zijn eigen reeks.** Een monitor die per host, pod of apparaat één incident opent, vult elk template met de waarden van die reeks, en voegt de naam van de reeks aan de titel toe als je template die nog niet noemt.
 
@@ -465,9 +465,29 @@ Metrics-, Kubernetes-, Docker-, Host-, Podman-, Docker Swarm-, Proxmox-, OpenSta
 
 Gegroepeerd hebben ze ook de waarde van elk attribuut in **Groeperen op**, en `seriesLabels`: zie [Waarden van een gegroepeerde monitor](#waarden-van-een-gegroepeerde-monitor). De templates van de IoT-apparaat-monitor groeperen per apparaat, dus een monitor die met een ervan is gemaakt, heeft ook `{{device.id}}`.
 
+### Uitzonderingen-monitoren
+
+Een incident of waarschuwing van een [uitzonderingen-monitor](/docs/monitor/exceptions-monitor) kan de uitzonderingen noemen waar het om gaat. `exceptions` somt er hoogstens 5 op, die met de meeste voorvallen in het venster van de monitor eerst. Wanneer het criterium dat het incident of de waarschuwing opende op nieuwe of opnieuw opgetreden uitzonderingen controleert, worden die opgesomd; anders de uitzonderingen die de monitor telde. Lees er één op positie, zoals in `{{exceptions[0].message}}`, of ze allemaal met `{{#each exceptions}}`.
+
+| Variabele | Wat ze bevat | Type |
+| --- | --- | --- |
+| `exceptionCount` | Hoeveel uitzonderingen de monitor in zijn venster telde. | `number` |
+| `exceptions` | De uitzonderingen waar het incident of de waarschuwing over gaat, hoogstens 5, die met de meeste voorvallen eerst. | `Array<Object>` |
+| `exceptions[].type` | Het type van de uitzondering, zoals `TypeError`. | `string` |
+| `exceptions[].message` | Het bericht van de uitzondering, tot 1.000 tekens. | `string` |
+| `exceptions[].stackTrace` | De stack trace van de uitzondering, tot 2.000 tekens: de eerste en laatste regels wanneer hij langer is. | `string` |
+| `exceptions[].serviceName` | De service die de uitzondering meldde. | `string` |
+| `exceptions[].environment` | De omgeving van haar laatste voorval in het venster, zoals `production`, wanneer er een werd gemeld. | `string` |
+| `exceptions[].occurrenceCount` | Hoe vaak de uitzondering in het venster optrad. | `number` |
+| `exceptions[].url` | De link naar de pagina van de uitzondering in OneUptime. | `string` |
+
+In een titel wordt elk ervan afgekapt tot één regel van hoogstens 150 tekens, behalve `url`. Beschrijvingen en herstelnotities krijgen de volledige waarde: zet een stack trace daar in een codeblok, met een regel van drie backticks boven `{{exceptions[0].stackTrace}}` en een eronder, zodat de regels blijven zoals ze zijn.
+
+De uitzonderingen worden gelezen wanneer het incident of de waarschuwing wordt aangemaakt, en alleen wanneer de titel, de beschrijving of de herstelnotities `exceptions` gebruiken. Berichten en stack traces zijn zoals ze zijn opgeslagen, na je [scrub-regels](/docs/telemetry/drop-filters-and-scrub-rules). Wanneer er geen uitzondering is om op te sommen, schrijft een lus over `exceptions` niets, en blijft een placeholder zoals `{{exceptions[0].message}}` staan zoals hij geschreven is.
+
 ### Andere monitortypen
 
-Logs-, Traces-, Exceptions-, Beveiligingsgebeurtenissen-, AI / LLM- en SQL-query-monitoren hebben geen eigen variabelen. Gebruik de [variabelen van elke monitor](#variabelen-van-elke-monitor), en op een gegroepeerde Logs-monitor de [groepswaarden](#waarden-van-een-gegroepeerde-monitor).
+Logs-, Traces-, Beveiligingsgebeurtenissen-, AI / LLM- en SQL-query-monitoren hebben geen eigen variabelen. Gebruik de [variabelen van elke monitor](#variabelen-van-elke-monitor), en op een gegroepeerde Logs-monitor de [groepswaarden](#waarden-van-een-gegroepeerde-monitor).
 
 ## Voorbeelden
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### Uitzonderingen in een service
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

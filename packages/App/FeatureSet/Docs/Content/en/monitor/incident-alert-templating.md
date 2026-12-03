@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **The title is plain text.** Wherever it is shown, it reads exactly as the template rendered it.
+- **The title is plain text.** Wherever it is shown, it reads exactly as the template rendered it. A title longer than 500 characters is cut to 500, ending in `...`.
 - **The description and remediation notes are Markdown.** The Markdown you write renders, and every value the monitored system sent is placed as text, so nothing in it can add a link, an image or a mention. See [Values in descriptions and remediation notes](#values-in-descriptions-and-remediation-notes).
 - **A grouped monitor fills in each incident for its own series.** A monitor that opens one incident per host, pod or device fills in each template with that series' values, and adds the series' name to the title when your template does not already say it.
 
@@ -465,9 +465,29 @@ Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, OpenStack, VMw
 
 Grouped, they also have the value of each **Group by** attribute, and `seriesLabels`: see [Values from a grouped monitor](#values-from-a-grouped-monitor). The IoT Device monitor templates group by device, so a monitor made from one also has `{{device.id}}`.
 
+### Exceptions Monitors
+
+An incident or alert of an [Exceptions monitor](/docs/monitor/exceptions-monitor) can name the exceptions it is about. `exceptions` lists at most 5 of them, the ones with the most occurrences in the monitor's window first. When the criteria that opened it checks for new or regressed exceptions, those are listed; otherwise, the exceptions the monitor counted. Read one by its position, as in `{{exceptions[0].message}}`, or every one with `{{#each exceptions}}`.
+
+| Variable | What it holds | Type |
+| --- | --- | --- |
+| `exceptionCount` | How many exceptions the monitor counted in its window. | `number` |
+| `exceptions` | The exceptions the incident or alert is about, at most 5, the most occurrences first. | `Array<Object>` |
+| `exceptions[].type` | The exception's type, such as `TypeError`. | `string` |
+| `exceptions[].message` | The exception's message, up to 1,000 characters. | `string` |
+| `exceptions[].stackTrace` | The exception's stack trace, up to 2,000 characters: its first and last lines when it is longer. | `string` |
+| `exceptions[].serviceName` | The service that reported the exception. | `string` |
+| `exceptions[].environment` | The environment of its latest occurrence in the window, such as `production`, when one was reported. | `string` |
+| `exceptions[].occurrenceCount` | How many times the exception occurred in the window. | `number` |
+| `exceptions[].url` | The link to the exception's page in OneUptime. | `string` |
+
+In a title, each of these is cut to one line of at most 150 characters, except `url`. Descriptions and remediation notes get the full value: put a stack trace there in a code block, with a line of three backticks above `{{exceptions[0].stackTrace}}` and one below it, so its lines stay as they are.
+
+The exceptions are read when the incident or alert is created, and only when its title, description or remediation notes use `exceptions`. Messages and stack traces are as stored, after your [scrub rules](/docs/telemetry/drop-filters-and-scrub-rules). When there is no exception to list, a loop over `exceptions` writes nothing, and a placeholder such as `{{exceptions[0].message}}` stays as written.
+
 ### Other Monitor Types
 
-Logs, Traces, Exceptions, Security Events, AI / LLM and SQL Query monitors have no variables of their own. Use the [variables every monitor has](#variables-every-monitor-has), and on a grouped Logs monitor the [group values](#values-from-a-grouped-monitor).
+Logs, Traces, Security Events, AI / LLM and SQL Query monitors have no variables of their own. Use the [variables every monitor has](#variables-every-monitor-has), and on a grouped Logs monitor the [group values](#values-from-a-grouped-monitor).
 
 ## Examples
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### Exceptions in a service
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 

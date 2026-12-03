@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **タイトルはプレーンテキストです。** どこに表示されても、テンプレートが描画したとおりに読めます。
+- **タイトルはプレーンテキストです。** どこに表示されても、テンプレートが描画したとおりに読めます。500 文字を超えるタイトルは 500 文字に切り詰められ、末尾が `...` になります。
 - **説明と修復メモは Markdown です。** あなたが書いた Markdown は描画され、監視対象のシステムが送ってきた値はすべてテキストとして入るため、その中の何もリンク、画像、メンションを追加できません。[説明と修復メモに入る値](#説明と修復メモに入る値) を参照してください。
 - **グループ化されたモニターは、各インシデントを自分のシリーズについて埋めます。** ホスト、Pod、デバイスごとに 1 つのインシデントを開くモニターは、各テンプレートをそのシリーズの値で埋め、テンプレートにシリーズの名前がまだ書かれていなければ、タイトルにシリーズの名前を加えます。
 
@@ -465,9 +465,29 @@ Metrics、Kubernetes、Docker、Host、Podman、Docker Swarm、Proxmox、OpenSta
 
 グループ化されている場合は、各 **グループ化** 属性の値と `seriesLabels` もあります。[グループ化されたモニターの値](#グループ化されたモニターの値) を参照してください。IoT デバイス モニターのテンプレートはデバイスごとにグループ化するため、テンプレートから作成したモニターには `{{device.id}}` もあります。
 
+### 例外モニター
+
+[例外モニター](/docs/monitor/exceptions-monitor) のインシデントやアラートでは、それが扱う例外の名前を出せます。`exceptions` には最大 5 件が入り、モニターの時間枠での発生回数が多いものから並びます。インシデントやアラートを開いた条件が新しい例外や再発した例外をチェックする場合はそれらが入り、それ以外の場合はモニターが数えた例外が入ります。`{{exceptions[0].message}}` のように位置で 1 件を読み出すか、`{{#each exceptions}}` ですべてを読み出します。
+
+| 変数 | 内容 | 型 |
+| --- | --- | --- |
+| `exceptionCount` | モニターが時間枠内に数えた例外の数。 | `number` |
+| `exceptions` | インシデントやアラートが扱う例外。最大 5 件で、発生回数が多いものから並びます。 | `Array<Object>` |
+| `exceptions[].type` | 例外の種類 (`TypeError` など)。 | `string` |
+| `exceptions[].message` | 例外のメッセージ。最大 1,000 文字。 | `string` |
+| `exceptions[].stackTrace` | 例外のスタックトレース。最大 2,000 文字で、それより長い場合は最初と最後の行。 | `string` |
+| `exceptions[].serviceName` | 例外を報告したサービス。 | `string` |
+| `exceptions[].environment` | 時間枠内での最新の発生の環境 (`production` など)。報告された場合のみ。 | `string` |
+| `exceptions[].occurrenceCount` | 時間枠内で例外が発生した回数。 | `number` |
+| `exceptions[].url` | OneUptime の例外ページへのリンク。 | `string` |
+
+タイトルでは、`url` を除き、これらはそれぞれ最大 150 文字の 1 行に切り詰められます。説明と修復メモには完全な値が入ります。スタックトレースはそこでコードブロックに入れ、`{{exceptions[0].stackTrace}}` の上にバッククォート 3 つの行を、下にも同じ行を置くと、その行がそのまま保たれます。
+
+例外は、インシデントやアラートが作成されるときに、そのタイトル、説明、修復メモのいずれかが `exceptions` を使っている場合にだけ読み取られます。メッセージとスタックトレースは、[スクラブルール](/docs/telemetry/drop-filters-and-scrub-rules) が適用された後の、保存されたままの内容です。一覧にする例外がない場合、`exceptions` に対するループは何も書き出さず、`{{exceptions[0].message}}` のようなプレースホルダーは書いたまま残ります。
+
 ### その他のモニターの種類
 
-Logs、Traces、Exceptions、セキュリティイベント、AI / LLM、SQL クエリ の各モニターには、固有の変数はありません。[すべてのモニターにある変数](#すべてのモニターにある変数) を使い、グループ化された Logs モニターでは [グループの値](#グループ化されたモニターの値) を使ってください。
+Logs、Traces、セキュリティイベント、AI / LLM、SQL クエリ の各モニターには、固有の変数はありません。[すべてのモニターにある変数](#すべてのモニターにある変数) を使い、グループ化された Logs モニターでは [グループの値](#グループ化されたモニターの値) を使ってください。
 
 ## 例
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### サービスの例外
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 
