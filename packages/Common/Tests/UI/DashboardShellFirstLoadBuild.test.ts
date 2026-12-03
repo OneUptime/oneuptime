@@ -33,6 +33,13 @@ const COMPONENTS: string = "Dashboard/src/Components";
  * LazyAskAiPanel): a file of its own, fetched once the page has settled, or
  * at once by a way in used before then.
  *
+ * Every page fetches the panel's file, so it brings only what the panel
+ * draws: the guided-setup links read the setups' ids (GuidedSetupIds), not
+ * the setups, whose rules and words came with them - and with the service
+ * setup's, those alert templates. They were 1.9 MB of the file's 2.7 MB
+ * before compression; as a browser is sent it, the file and what it brings
+ * went from 553,442 bytes to 209,754.
+ *
  * The palette's helpers stay in every page's first load: the keyboard
  * shortcuts and Quick Create, which every page draws, import them. They read
  * what an entry of the page index is from PageSearchTypes, not from the
@@ -112,9 +119,33 @@ const LOADED_WHEN_FETCHED: ReadonlyArray<LeftOut> = [
     name: "the palette Common draws",
     path: "UI/Components/CommandPalette/CommandPalette.tsx",
   },
+];
+
+// What the guided setups are, which Ask AI's panel has no use for.
+const NOT_BROUGHT_BY_THE_PANEL: ReadonlyArray<LeftOut> = [
   {
-    name: "the catalog of every kind of monitor's alert templates, read by Ask AI's guided-setup links",
+    name: "the website setup's rules and words",
+    path: `${COMPONENTS}/GuidedSetup/WebsiteDown/WebsiteDownSetup.ts`,
+  },
+  {
+    name: "the on-call setup's rules and words",
+    path: `${COMPONENTS}/GuidedSetup/OnCall/OnCallSetup.ts`,
+  },
+  {
+    name: "the status page setup's rules and words",
+    path: `${COMPONENTS}/GuidedSetup/StatusPage/StatusPageSetup.ts`,
+  },
+  {
+    name: "the service setup's rules and words",
+    path: `${COMPONENTS}/GuidedSetup/Telemetry/TelemetrySetup.ts`,
+  },
+  {
+    name: "the catalog of every kind of monitor's alert templates the service setup reads",
     path: "Types/Monitor/Recommendation/MonitorRecommendationCatalog.ts",
+  },
+  {
+    name: "any kind of monitor's alert templates",
+    path: "AlertTemplates.ts",
   },
 ];
 
@@ -153,4 +184,26 @@ describe("what the command palette and Ask AI put in every page's first load", (
       expect(inputsUnder(built!.loadedLater, leftOut.path)).toHaveLength(1);
     },
   );
+});
+
+describe("what Ask AI's panel brings when every page fetches it", () => {
+  // So the cases below do not pass on a build without the links.
+  test("is the guided-setup links its cards draw, with the setups' ids", () => {
+    for (const place of [
+      `${COMPONENTS}/GuidedSetup/AskAiGuidedSetupLinks.ts`,
+      `${COMPONENTS}/GuidedSetup/GuidedSetupIds.ts`,
+    ]) {
+      expect(inputsUnder(built!.firstLoad, place)).toEqual([]);
+      expect(inputsUnder(built!.loadedLater, place)).toHaveLength(1);
+    }
+  });
+
+  test.each(
+    NOT_BROUGHT_BY_THE_PANEL.map((leftOut: LeftOut): [string, LeftOut] => {
+      return [leftOut.name, leftOut];
+    }),
+  )("leaves out %s", (_name: string, leftOut: LeftOut) => {
+    expect(inputsUnder(built!.firstLoad, leftOut.path)).toEqual([]);
+    expect(inputsUnder(built!.loadedLater, leftOut.path)).toEqual([]);
+  });
 });

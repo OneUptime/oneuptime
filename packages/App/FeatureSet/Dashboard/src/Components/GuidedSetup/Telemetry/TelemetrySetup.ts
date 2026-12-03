@@ -36,7 +36,7 @@ import {
  * TelemetrySetupApi.ts reads and writes the records.
  */
 
-export const TELEMETRY_SETUP: string = "telemetry";
+export { TELEMETRY_SETUP } from "../GuidedSetupIds";
 
 export enum TelemetrySetupStep {
   Send = "send",

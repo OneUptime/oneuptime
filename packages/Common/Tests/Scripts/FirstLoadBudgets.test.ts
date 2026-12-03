@@ -831,7 +831,7 @@ describe("a frontend's languages", () => {
         frontend: "Dashboard",
         locales: "src/Locales",
         fallbackLanguage: "en",
-        ceiling: 806 * 1024,
+        ceiling: 800 * 1024,
       },
     ]);
 
@@ -846,6 +846,20 @@ describe("a frontend's languages", () => {
     expect(source).toMatch(
       /\/\/ 2026-12-03: counted as a browser is sent it \(#12520\): 588,174 \(Simplified Chinese\) to 808,436 bytes \(Persian\)/,
     );
+
+    /*
+     * Lowered as the guided setups' words left the core (#12412): to about
+     * 2% above the heaviest it measured, in whole KiB.
+     */
+    const lowered: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-03: ([\d,]+) \(Simplified Chinese\) to ([\d,]+) bytes \(Persian\), the guided setups' words loading with their pages[^\n]*\(#12412\)[^\n]*The ceiling lowered to about 2% above the heaviest\.\n\s*ceiling: (\d+) \* KIB,/,
+    );
+
+    expect(lowered).not.toBeNull();
+    expect(Number(lowered![3])).toBe(
+      Math.ceil((Number(lowered![2]!.replace(/,/g, "")) * 1.02) / 1024),
+    );
+    expect(Number(lowered![3]) * 1024).toBe(Budgets.LANGUAGE_CORES[0]!.ceiling);
   });
 });
 
