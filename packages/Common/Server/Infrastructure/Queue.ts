@@ -141,6 +141,27 @@ export default class Queue {
     this.reconnectGuards[queueName] = isStillWanted;
   }
 
+  /*
+   * A queue whose schedules belong to persisted state, not to the process
+   * that registered them, puts them back itself when Valkey comes back: the
+   * Workflow queue's owner reads them from the Workflow rows, in one process
+   * (WorkflowScheduleReconciler). Its handler runs on every reconnect in
+   * place of the registry below, which no process keeps for such a queue:
+   * with every process replaying what it registered, a Valkey restart re-added
+   * every schedule once per process.
+   */
+  private static reconnectHandlers: Dictionary<() => Promise<void>> = {};
+
+  public static setReconnectHandler(
+    queueName: QueueName,
+    handler: () => Promise<void>,
+  ): void {
+    this.reconnectHandlers[queueName] = handler;
+
+    // Whatever this process registered before is put back by the handler too.
+    delete this.repeatableJobs[queueName];
+  }
+
   // A removed repeatable must also leave the reconnect registry.
   private static forgetRepeatable(queueName: QueueName, jobName: string): void {
     const jobs: Dictionary<{ jobName: string }> | undefined =
@@ -438,6 +459,23 @@ export default class Queue {
     for (const queueName of queueNames) {
       const queue: BullQueue | undefined = this.queueDict[queueName];
       if (!queue) {
+        continue;
+      }
+
+      const reconnectHandler: (() => Promise<void>) | undefined =
+        Queue.reconnectHandlers[queueName];
+
+      if (reconnectHandler) {
+        // Its owner puts its schedules back (setReconnectHandler).
+        try {
+          await reconnectHandler();
+        } catch (err: unknown) {
+          logger.error(
+            `Could not put the schedules of queue ${queueName} back after Valkey reconnected`,
+          );
+          logger.error(err);
+        }
+
         continue;
       }
 
@@ -1064,8 +1102,11 @@ export default class Queue {
       await queue.removeRepeatableByKey(options?.repeatableKey);
     }
 
-    // Store repeatable jobs for re-adding on reconnect
-    if (options && options.scheduleAt) {
+    /*
+     * Store repeatable jobs for re-adding on reconnect, unless the queue's
+     * owner puts its schedules back itself (setReconnectHandler).
+     */
+    if (options && options.scheduleAt && !this.reconnectHandlers[queueName]) {
       if (!this.repeatableJobs[queueName]) {
         this.repeatableJobs[queueName] = {};
       }
@@ -1098,6 +1139,65 @@ export default class Queue {
 
     try {
       const jobAdded: Job = await queue.add(jobName, jobData, optionsObject);
+      this.recordQueueEnqueueMetric(queueName, "enqueued");
+      return jobAdded;
+    } catch (err) {
+      this.recordQueueEnqueueMetric(queueName, "error");
+      throw err;
+    }
+  }
+
+  /*
+   * Puts one schedule in place without reading the queue's whole repeat set
+   * first, as addJob does for every schedule it adds: for an owner that read
+   * the set once for all of its schedules (WorkflowScheduleReconciler) and so
+   * knows which entries this one replaces. Each of `replaceKeys` - repeat
+   * keys as getRepeatableJobs gives them - is removed first, with its pending
+   * next run; then the schedule is added, keyed by its name, id and pattern,
+   * as addJob keys it.
+   *
+   * Kept in no registry for reconnects: only a queue whose owner puts its
+   * schedules back itself (setReconnectHandler) uses this.
+   */
+  @CaptureSpan()
+  public static async putSchedule(
+    queueName: QueueName,
+    schedule: {
+      jobId: string;
+      jobName: string;
+      data: JSONObject;
+      scheduleAt: string;
+      replaceKeys?: Array<string> | undefined;
+    },
+  ): Promise<Job> {
+    const sanitizedJobId: string = this.sanitizeJobId(
+      schedule.jobId.toString(),
+    );
+
+    const optionsObject: JobsOptions = this.buildJobOptions(
+      queueName,
+      sanitizedJobId,
+    );
+
+    optionsObject.repeat = {
+      pattern: schedule.scheduleAt,
+      // As addJob: one schedule per id, whichever process adds it.
+      jobId: sanitizedJobId,
+    };
+
+    const queue: BullQueue = this.getQueue(queueName);
+
+    for (const key of new Set<string>(schedule.replaceKeys || [])) {
+      // Raw, never sanitized: see removeJob.
+      await queue.removeRepeatableByKey(key);
+    }
+
+    try {
+      const jobAdded: Job = await queue.add(
+        schedule.jobName,
+        schedule.data,
+        optionsObject,
+      );
       this.recordQueueEnqueueMetric(queueName, "enqueued");
       return jobAdded;
     } catch (err) {
