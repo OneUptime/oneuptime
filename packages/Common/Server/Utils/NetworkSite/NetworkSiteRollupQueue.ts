@@ -31,13 +31,19 @@ import logger, { LogAttributes } from "../Logger";
  *   - one job at a time per project, so two of its rollups of a site never
  *     race.
  *
- * Durable: a status change marks its sites before its bridge returns. The
- * sites a job takes stay in Valkey until it has rolled them up, so a worker
- * that stops part way leaves them for the job BullMQ runs again, and a job
- * out of time puts the rest back for the next.
+ * Every other change to what a site rolls up marks it the same way
+ * (NetworkSiteService.requestRollupsForSitesAndAncestors, #12526): a device
+ * added, moved or stamped again from its monitor, a site moved or deleted,
+ * a rollup policy edited, a maintenance window starting or ending, and the
+ * stale-rollup sweep's sites. So only the project's job rolls its sites up.
  *
- * Without Valkey or the queue, the sites are rolled up where the status
- * changed, as before. None is left out for want of a queue.
+ * Durable: a change marks its sites before it returns. The sites a job
+ * takes stay in Valkey until it has rolled them up, so a worker that stops
+ * part way leaves them for the job BullMQ runs again, and a job out of time
+ * puts the rest back for the next.
+ *
+ * Without Valkey or the queue, the sites are rolled up where they changed,
+ * as before. None is left out for want of a queue.
  */
 
 export const NETWORK_SITE_ROLLUP_JOB: string =

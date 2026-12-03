@@ -444,7 +444,7 @@ describe("NetworkDeviceService.onUpdateSuccess - dnsName writes", () => {
   // A site write still wins the branch; dnsName does not re-run the rules.
   it("does not re-run the rules when dnsName rides along with a site change", async () => {
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
     const applyRulesSpy: jest.SpyInstance = jest.spyOn(
       NetworkDeviceService,

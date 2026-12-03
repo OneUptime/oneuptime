@@ -6,6 +6,7 @@ import MonitorStatusService from "../../../Server/Services/MonitorStatusService"
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import NetworkSiteService, {
   getNothingReportsRootCause,
+  SiteOfProject,
 } from "../../../Server/Services/NetworkSiteService";
 import NetworkSiteStatusTimelineService from "../../../Server/Services/NetworkSiteStatusTimelineService";
 import NetworkSiteOwnerUserService from "../../../Server/Services/NetworkSiteOwnerUserService";
@@ -344,8 +345,9 @@ interface Spies {
   monitorsRead: SpyInstance<typeof MonitorService.findBy>;
   devicesRead: SpyInstance<typeof NetworkDeviceService.findBy>;
   statusRead: SpyInstance<typeof MonitorStatusService.findOneBy>;
+  // Every change has its sites rolled up through this (#12526).
   siteRollups: SpyInstance<
-    typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
+    typeof NetworkSiteService.requestRollupsForSitesAndAncestors
   >;
   // How a monitor's status change rolls its sites up without Valkey (#12355).
   sitesRolledUp: SpyInstance<
@@ -541,8 +543,8 @@ function stubTheWorld(): Spies {
     }) as never);
 
   const siteRollups: SpyInstance<
-    typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
-  > = jest.spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors");
+    typeof NetworkSiteService.requestRollupsForSitesAndAncestors
+  > = jest.spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors");
   const sitesRolledUp: SpyInstance<
     typeof NetworkSiteService.recomputeRollupsForSitesAndAncestors
   > = jest.spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors");
@@ -1026,7 +1028,11 @@ describe("NetworkDeviceService.refreshStampedMonitorStatus and a monitor that is
       .data as Dictionary<unknown>;
     expect(write).toEqual({ currentMonitorStatusId: null, isReachable: null });
     expect(spies.siteRollups).toHaveBeenCalledTimes(1);
-    expect(spies.siteRollups.mock.calls[0]![0].toString()).toBe(SITE_ID);
+    expect(
+      spies.siteRollups.mock.calls[0]![0].map((site: SiteOfProject): string => {
+        return site.siteId.toString();
+      }),
+    ).toEqual([SITE_ID]);
   });
 
   it("writes nothing for a device that already has no status from it", async () => {
