@@ -246,6 +246,10 @@ RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
     FeatureSet/AdminDashboard/public/dist \
     FeatureSet/StatusPage/public/dist \
     FeatureSet/PublicDashboard/public/dist
+# The session recorder's scripts, which customers' sites load: its build is
+# its own and writes no encodings, so they are compressed here, once (#12519).
+RUN node /usr/src/Common/UI/esbuild-precompress.js --write \
+    FeatureSet/BrowserRecorder/public/dist
 # The docs' and the API reference's Tailwind stylesheets, so their pages link
 # one file instead of generating their CSS in the browser (Utils/DocsTailwind.ts).
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which

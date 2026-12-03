@@ -1728,14 +1728,17 @@ describe("immutable content-hashed recorder artifact delivery", () => {
     expect(body["recorderArtifactHash"]).toBe("AbCdEf0123456789");
   });
 
-  test("serves /session-replay/latest/recorder.:hash.js with 1-year immutable caching when hash matches and 404 no-store when mismatched", () => {
+  test("serves /session-replay/latest/recorder.:hash.js with 1-year immutable caching when hash matches and 404 no-store when mismatched", async () => {
     const handlers: Array<unknown> =
       registeredGetHandlers["/session-replay/latest/recorder.:hash.js"] || [];
-    const handler: (req: ExpressRequest, res: ExpressResponse) => void =
-      handlers[handlers.length - 1] as (
-        req: ExpressRequest,
-        res: ExpressResponse,
-      ) => void;
+    // It sends the artifact after looking for the encodings beside it (#12519).
+    const handler: (
+      req: ExpressRequest,
+      res: ExpressResponse,
+    ) => void | Promise<void> = handlers[handlers.length - 1] as (
+      req: ExpressRequest,
+      res: ExpressResponse,
+    ) => void | Promise<void>;
 
     expect(typeof handler).toBe("function");
 
@@ -1756,7 +1759,7 @@ describe("immutable content-hashed recorder artifact delivery", () => {
       status: jest.fn().mockReturnThis(),
       end: jest.fn(),
     };
-    handler(
+    await handler(
       { params: { hash: "AbCdEf0123456789" } } as unknown as ExpressRequest,
       resMatch as unknown as ExpressResponse,
     );
@@ -1784,7 +1787,7 @@ describe("immutable content-hashed recorder artifact delivery", () => {
       },
       status: statusMiss,
     };
-    handler(
+    await handler(
       { params: { hash: "stalehash00000000" } } as unknown as ExpressRequest,
       resMiss as unknown as ExpressResponse,
     );

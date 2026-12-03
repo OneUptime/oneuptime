@@ -30,6 +30,7 @@ import SessionReplayUsage from "Common/Server/Utils/SessionReplay/SessionReplayU
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import RumApplicationService from "Common/Server/Services/RumApplicationService";
 import logger from "Common/Server/Utils/Logger";
+import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
 import StatusCode from "Common/Types/API/StatusCode";
 import ObjectID from "Common/Types/ObjectID";
 import OriginAllowList from "Common/Utils/Telemetry/OriginAllowList";
@@ -1554,40 +1555,74 @@ router.get(
  */
 
 type ArtifactSender = (
+  req: ExpressRequest,
   res: ExpressResponse,
   filePath: string,
   cacheControl: string,
-) => void;
+) => Promise<void>;
 
-const sendArtifact: ArtifactSender = (
+/*
+ * The image writes each artifact's brotli and gzip beside it
+ * (Common/UI/esbuild-precompress.js --write), and a browser that takes one is
+ * sent it, where the ingress gzipped the same bytes for every page view on a
+ * customer's site that loaded them (#12519). Its integrity hash is of the
+ * script itself, which is what a browser checks once it has decoded it.
+ */
+const sendArtifact: ArtifactSender = async (
+  req: ExpressRequest,
   res: ExpressResponse,
   filePath: string,
   cacheControl: string,
-): void => {
-  res.setHeader("Content-Type", ARTIFACT_CONTENT_TYPE);
-  res.setHeader("Cache-Control", cacheControl);
+): Promise<void> => {
+  const setArtifactHeaders: (response: ExpressResponse) => void = (
+    response: ExpressResponse,
+  ): void => {
+    response.setHeader("Content-Type", ARTIFACT_CONTENT_TYPE);
+    response.setHeader("Cache-Control", cacheControl);
 
-  /*
-   * Any origin may load it, and it is served without credentials. The
-   * explicit header matters for a customer who adds crossorigin="anonymous"
-   * to get useful error reporting, or an SRI integrity attribute - both
-   * require CORS to be granted or the browser refuses the script outright.
-   */
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("X-Content-Type-Options", "nosniff");
+    /*
+     * Any origin may load it, and it is served without credentials. The
+     * explicit header matters for a customer who adds crossorigin="anonymous"
+     * to get useful error reporting, or an SRI integrity attribute - both
+     * require CORS to be granted or the browser refuses the script outright.
+     */
+    response.setHeader("Access-Control-Allow-Origin", "*");
+    response.setHeader("X-Content-Type-Options", "nosniff");
+  };
 
-  res.sendFile(filePath, (err: Error | undefined): void => {
-    if (!err) {
-      return;
-    }
+  const sendAsItIs: () => void = (): void => {
+    setArtifactHeaders(res);
 
+    res.sendFile(filePath, (err: Error | undefined): void => {
+      if (!err) {
+        return;
+      }
+
+      logger.error("Error sending the session replay artifact:");
+      logger.error(err);
+
+      if (!res.headersSent) {
+        res.status(500).end();
+      }
+    });
+  };
+
+  try {
+    await PrecompressedFiles.sendFile({
+      req,
+      res,
+      filePath,
+      setHeaders: setArtifactHeaders,
+      sendAsItIs,
+    });
+  } catch (error) {
     logger.error("Error sending the session replay artifact:");
-    logger.error(err);
+    logger.error(error);
 
     if (!res.headersSent) {
       res.status(500).end();
     }
-  });
+  }
 };
 
 /*
@@ -1599,7 +1634,7 @@ const sendArtifact: ArtifactSender = (
  */
 router.get(
   "/session-replay/v1/recorder.js",
-  (_req: ExpressRequest, res: ExpressResponse): void => {
+  async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     const filePath: string | null = getArtifactFilePath("loader.js");
 
     if (!filePath) {
@@ -1611,7 +1646,7 @@ router.get(
       return;
     }
 
-    sendArtifact(res, filePath, LOADER_CACHE_CONTROL);
+    await sendArtifact(req, res, filePath, LOADER_CACHE_CONTROL);
   },
 );
 
@@ -1623,7 +1658,7 @@ router.get(
  */
 router.get(
   "/session-replay/latest/recorder.:hash.js",
-  (req: ExpressRequest, res: ExpressResponse): void => {
+  async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     const hash: string =
       typeof req.params?.["hash"] === "string" ? req.params["hash"] : "";
 
@@ -1638,7 +1673,7 @@ router.get(
       return;
     }
 
-    sendArtifact(res, filePath, IMMUTABLE_RECORDER_CACHE_CONTROL);
+    await sendArtifact(req, res, filePath, IMMUTABLE_RECORDER_CACHE_CONTROL);
   },
 );
 
@@ -1649,7 +1684,7 @@ router.get(
  */
 router.get(
   "/session-replay/latest/recorder.js",
-  (_req: ExpressRequest, res: ExpressResponse): void => {
+  async (req: ExpressRequest, res: ExpressResponse): Promise<void> => {
     /* A missing build must not become a cached negative for this stable URL. */
     res.setHeader("Cache-Control", RECORDER_CACHE_CONTROL);
 
@@ -1660,7 +1695,7 @@ router.get(
       return;
     }
 
-    sendArtifact(res, filePath, RECORDER_CACHE_CONTROL);
+    await sendArtifact(req, res, filePath, RECORDER_CACHE_CONTROL);
   },
 );
 

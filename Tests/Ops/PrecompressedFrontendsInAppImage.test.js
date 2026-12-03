@@ -210,6 +210,25 @@ describe("the files the App image copies rather than builds", () => {
     ]);
   });
 
+  test("the session recorder's scripts are compressed right after the frontends' build is checked", () => {
+    const lines = instructionsOf("community-build");
+    const built = lines.indexOf("RUN npm run build-frontends:prod");
+
+    expect(built).toBeGreaterThan(-1);
+    expect(lines[built + 1].startsWith(CHECK)).toBe(true);
+    expect(lines[built + 2].startsWith(WRITE)).toBe(true);
+    expect(writtenFolders(lines[built + 2])).toEqual([
+      "FeatureSet/BrowserRecorder/public/dist",
+    ]);
+    // Where the App finds the artifacts it sends.
+    expect(read("packages/App/FeatureSet/BrowserRecorder/Manifest.ts")).toMatch(
+      /DIST_DIRECTORY: string = nodePath\.(?:join|resolve)\([\s\S]*?"public",\s*"dist",?\s*\)/,
+    );
+    expect(
+      read("packages/App/FeatureSet/Telemetry/API/SessionReplayIngest.ts"),
+    ).toContain("await PrecompressedFiles.sendFile(");
+  });
+
   test("each folder it compresses is one the App serves its files from", () => {
     const vendorAssets = read("packages/Common/Server/Utils/VendorAssets.ts");
     const docsTailwind = read("packages/App/Utils/DocsTailwind.ts");
