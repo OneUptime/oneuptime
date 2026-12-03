@@ -115,7 +115,7 @@ Sans modèle, un épisode porte le nom du moniteur de sa première alerte, ou le
 | `{{monitorName}}`      | Le nom du moniteur de la première alerte.                                                       |
 | `{{alertCount}}`       | Le nombre d'alertes que contient l'épisode, réécrit à mesure que des alertes le rejoignent ou le quittent. |
 
-Une variable pour laquelle la première alerte n'a pas de valeur, ou qui ne figure pas dans cette liste, est omise. Quand la première alerte est privée, `{{alertTitle}}` et `{{alertDescription}}` affichent « Private alert », parce que l'épisode n'est pas privé.
+Une variable pour laquelle la première alerte n'a pas de valeur, ou qui ne figure pas dans cette liste, est omise. Quand la première alerte est privée, `{{alertTitle}}` et `{{alertDescription}}` affichent « Private alert », parce que l'épisode n'est pas privé. Une description est conservée entière, quelle que soit sa longueur, et un titre de plus de 500 caractères est raccourci pour tenir et se termine par « … ». Si une règle correspond à une alerte mais ne peut pas lui ouvrir d'épisode, le fil d'activité de l'alerte affiche **Épisode non ouvert** avec la raison, et vous pouvez ajouter l'alerte à un épisode depuis la liste des alertes.
 
 ## Comment se comporte un épisode
 

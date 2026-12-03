@@ -15,7 +15,10 @@ import AlertState from "../../Models/DatabaseModels/AlertState";
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
-import { clearPlaceholders } from "../Utils/Rules/GroupingRuleEpisodeTemplate";
+import {
+  clearPlaceholders,
+  fitEpisodeTitle,
+} from "../Utils/Rules/GroupingRuleEpisodeTemplate";
 import NumberPrefixUtil from "../../Utils/Project/NumberPrefix";
 import logger, { LogAttributes } from "../Utils/Logger";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -1712,14 +1715,18 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * Update title with dynamic variables if template exists - named as the
-     * grouping engine names an episode whose title template comes out empty
+     * grouping engine names an episode whose title template comes out empty,
+     * and held to the length a title holds, as the engine holds it
+     * (fitEpisodeTitle): the template was filled in with the first
+     * record's values, which can come to more.
      */
     if (episode?.titleTemplate) {
-      updateData.title =
+      updateData.title = fitEpisodeTitle(
         this.renderTemplateWithDynamicValues(
           episode.titleTemplate,
           alertCount,
-        ) || "Untitled Episode";
+        ) || "Untitled Episode",
+      );
     }
 
     // Update description with dynamic variables if template exists
