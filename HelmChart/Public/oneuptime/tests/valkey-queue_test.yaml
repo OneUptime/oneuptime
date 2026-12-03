@@ -268,7 +268,7 @@ tests:
     template: templates/app.yaml
     asserts:
       - failedTemplate:
-          errorPattern: "valkey\\.queue\\.enabled and externalValkey\\.queue are both set"
+          errorMessage: "valkey.queue.enabled and externalValkey.queue are both set. Choose one queue Valkey: the chart's own (valkey.queue.enabled) or yours (externalValkey.queue)."
 
   - it: refuses its own queue Valkey beside an external cache that needs TLS
     set:
@@ -280,7 +280,7 @@ tests:
     template: templates/app.yaml
     asserts:
       - failedTemplate:
-          errorPattern: "valkey\\.queue\\.enabled runs a queue Valkey without TLS, but externalValkey\\.tls is on"
+          errorMessage: "valkey.queue.enabled runs a queue Valkey without TLS, but externalValkey.tls is on, and the app uses the cache's TLS settings for the queue connection too, so it could not connect. Use a queue Valkey of your own with TLS instead (externalValkey.queue)."
 
   - it: runs its own queue Valkey beside an external cache without TLS
     set:
