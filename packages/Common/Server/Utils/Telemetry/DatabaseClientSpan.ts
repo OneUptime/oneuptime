@@ -110,16 +110,19 @@ export interface DatabaseErrorDescription {
 
 /*
  * Whether a datastore call made now gets a span: spans are exported, and the
- * call is part of a trace.
+ * call is part of a trace that is kept (TraceSampling). In one that is not,
+ * its span would record nothing, and summarizing its statement would be
+ * work for no one.
  */
 export function isTracingDatabaseCalls(): boolean {
   if (!Telemetry.isSpanExportEnabled()) {
     return false;
   }
 
-  return (
-    OpenTelemetryAPI.trace.getSpan(OpenTelemetryAPI.context.active()) !==
-    undefined
+  return Boolean(
+    OpenTelemetryAPI.trace
+      .getSpan(OpenTelemetryAPI.context.active())
+      ?.isRecording(),
   );
 }
 

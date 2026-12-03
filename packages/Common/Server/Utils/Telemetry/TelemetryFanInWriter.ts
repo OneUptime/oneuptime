@@ -1917,8 +1917,9 @@ export class TelemetryFanInWriter {
 
 /*
  * A traced submission's span, from submit() until its ack: a child of the
- * submitter's active span. None outside a trace, or when spans are not
- * exported.
+ * submitter's active span. None outside a trace, inside one that is not
+ * kept (TraceSampling), or when spans are not exported - and a batch of
+ * submissions none of which is traced gets no span either.
  */
 function startSubmissionSpan(
   tableName: string,
@@ -1928,7 +1929,7 @@ function startSubmissionSpan(
 ): Span | undefined {
   if (
     !Telemetry.isSpanExportEnabled() ||
-    !OpenTelemetryAPI.trace.getActiveSpan()
+    !OpenTelemetryAPI.trace.getActiveSpan()?.isRecording()
   ) {
     return undefined;
   }

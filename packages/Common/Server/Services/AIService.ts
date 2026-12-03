@@ -1431,7 +1431,12 @@ export class Service extends BaseService {
     };
   }
 
-  @CaptureSpan()
+  /*
+   * Recorded whatever OneUptime's trace sampling keeps (TraceSampling): this
+   * call's span is OneUptime AI's call in its own AI / LLM observability,
+   * and the AI usage figures and cost budgets add those spans up.
+   */
+  @CaptureSpan({ alwaysRecord: true })
   public async executeWithLogging(
     request: AILogRequest,
   ): Promise<AILogResponse> {
