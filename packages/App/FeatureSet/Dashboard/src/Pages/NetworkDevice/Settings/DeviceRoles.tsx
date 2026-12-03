@@ -7,7 +7,24 @@ import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill from "Common/UI/Components/Pill/Pill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import NetworkDeviceRole from "Common/Models/DatabaseModels/NetworkDeviceRole";
-import { TOPOLOGY_SHAPE_OPTIONS } from "../../../Components/NetworkDevice/TopologyShapeOptions";
+import {
+  TOPOLOGY_SHAPE_LABELS,
+  TOPOLOGY_SHAPE_OPTIONS,
+} from "../../../Components/NetworkDevice/TopologyShapeOptions";
+import RoleIconPicker, {
+  shapeOfFormValue,
+} from "../../../Components/NetworkDevice/RoleIconPicker";
+import { RoleNodePreview } from "../../../Components/NetworkDevice/RoleIcon";
+import { ROLE_ICON_LABELS } from "../../../Components/NetworkDevice/RoleIconOptions";
+import {
+  NetworkDeviceRoleIcon,
+  parseNetworkDeviceRoleIcon,
+} from "Common/Types/NetworkDevice/NetworkDeviceRoleIcon";
+import { NetworkTopologyNodeShape } from "Common/Types/Monitor/SnmpMonitor/NetworkTopology";
+import FormValues from "Common/UI/Components/Forms/Types/FormValues";
+import { CustomElementProps } from "Common/UI/Components/Forms/Types/Field";
+import useTranslator from "Common/UI/Utils/UseTranslator";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import React, { Fragment, FunctionComponent, ReactElement } from "react";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
@@ -27,9 +44,10 @@ A device nothing walks, such as a ping-only device or one whose health comes fro
 
 A role's **Key** is made from its name when it is created and never changes. SNMP matches devices to it, so renaming \`Wireless AP\` to \`Access Point\` keeps every access point already found pointing at it. The eleven roles OneUptime starts with keep the keys SNMP gives, which is why a new name does not change them.
 
-## Shape, Core Layer and SNMP Walkable
+## Shape, Icon, Core Layer and SNMP Walkable
 
 - **Topology Shape** is how devices of the role are drawn on the network map, as engineers draw them by hand: a circle for a router, a rounded square for a switch, a diamond for a firewall, a triangle for an access point.
+- **Icon** is drawn inside the shape, so roles that share one still look different: a kiosk, a UPS and a printer can all be rectangles, and each keeps its own icon. Pick one of the icons OneUptime draws, or none to draw the shape alone. A new role starts on the icon its name suggests. The map shows icons once you zoom in far enough to read the names; the legend, the PDF export and a device's details show them too.
 - **Is Core Layer** marks the roles at the top of the network, the ones everything else reaches the world through. The tiered and radial layouts put them above everything else, and the parent-child layout starts its trees from them. Router, Firewall and Load balancer are core to begin with. A switch is not: it hangs off a router.
 - **Is SNMP Walkable** says whether a device of the role is worth polling over SNMP. A handset, a camera or a desk printer only answers a ping, so adding one from the map gives it a monitor instead of an SNMP poll that would never answer.
 
@@ -49,6 +67,8 @@ Deleting a role does not delete its devices: they go back to having their role w
 const NetworkDeviceRolesPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
+
   return (
     <Fragment>
       <ModelTable<NetworkDeviceRole>
@@ -72,7 +92,7 @@ const NetworkDeviceRolesPage: FunctionComponent<
         helpContent={{
           title: "How Device Roles Work",
           description:
-            "Configure your roles, pick their shapes, and mark which ones sit at the core of the network.",
+            "Configure your roles, pick their shapes and icons, and mark which ones sit at the core of the network.",
           markdown: networkDeviceRoleDocumentation,
         }}
         noItemsMessage="No device roles yet. Add one to start describing what your devices do."
@@ -85,7 +105,11 @@ const NetworkDeviceRolesPage: FunctionComponent<
         enableDragAndDrop={true}
         dragDropIndexField="order"
         searchableFields={["name", "description", "key"]}
-        selectMoreFields={{ isCoreLayer: true, isSnmpWalkable: true }}
+        selectMoreFields={{
+          isCoreLayer: true,
+          isSnmpWalkable: true,
+          topologyIcon: true,
+        }}
         filters={[
           { field: { name: true }, title: "Name", type: FieldType.Text },
           { field: { key: true }, title: "Key", type: FieldType.Text },
@@ -116,11 +140,48 @@ const NetworkDeviceRolesPage: FunctionComponent<
             type: FieldType.Text,
             hideOnMobile: true,
           },
+          /*
+           * The role as the map draws it: its shape with its icon inside
+           * (#12555), in the key's grey - a list of roles says nothing about
+           * whether anything is up. It replaced the shape's key, which read
+           * "rounded-square".
+           */
           {
             field: { topologyShape: true },
-            title: "Shape",
-            type: FieldType.Text,
+            title: "On the Map",
+            type: FieldType.Element,
             hideOnMobile: true,
+            getElement: (item: NetworkDeviceRole): ReactElement => {
+              const shape: NetworkTopologyNodeShape = shapeOfFormValue(
+                item.topologyShape,
+              );
+              const icon: NetworkDeviceRoleIcon | undefined =
+                parseNetworkDeviceRoleIcon(item.topologyIcon);
+              // What the picture shows, for a screen reader: the shape, then the icon.
+              const shapeName: string =
+                translator.translateText(TOPOLOGY_SHAPE_LABELS[shape]) ||
+                TOPOLOGY_SHAPE_LABELS[shape];
+              const label: string = icon
+                ? translator.translateTemplate(
+                    "{{shape}} with the {{icon}} icon",
+                    {
+                      shape: shapeName,
+                      icon:
+                        translator.translateText(ROLE_ICON_LABELS[icon]) ||
+                        ROLE_ICON_LABELS[icon],
+                    },
+                  )
+                : shapeName;
+              return (
+                <RoleNodePreview
+                  shape={shape}
+                  icon={icon}
+                  size={28}
+                  className="text-gray-500"
+                  label={label}
+                />
+              );
+            },
           },
           {
             field: { isCoreLayer: true },
@@ -186,6 +247,34 @@ const NetworkDeviceRolesPage: FunctionComponent<
             placeholder: "Select a shape",
             description:
               "How devices of this role are drawn on the map. Empty draws a plain circle.",
+          },
+          {
+            field: { topologyIcon: true },
+            title: "Icon",
+            stepId: "topology",
+            fieldType: FormFieldSchemaType.CustomComponent,
+            required: false,
+            description:
+              "Drawn inside the shape, so roles that share one, such as a kiosk and a printer, still look different.",
+            getCustomElement: (
+              values: FormValues<NetworkDeviceRole>,
+              props: CustomElementProps,
+            ): ReactElement => {
+              return (
+                <RoleIconPicker
+                  value={values.topologyIcon as string | null | undefined}
+                  onChange={(value: string) => {
+                    props.onChange?.(value);
+                  }}
+                  roleName={values.name as string | undefined}
+                  shape={values.topologyShape}
+                  // A role being created starts on the icon its name suggests.
+                  suggestsFromName={!(values as { _id?: unknown })._id}
+                  ariaLabelledby={props.ariaLabelledby}
+                  ariaDescribedby={props.ariaDescribedby}
+                />
+              );
+            },
           },
           {
             field: { isCoreLayer: true },
