@@ -117,3 +117,35 @@ jest.mock(
     return client;
   },
 );
+
+/*
+ * THE HOST SERVICE MONITORS ROUTE IS ANSWERED IN EVERY SUITE (#12433).
+ *
+ * A host's Windows service page and its systemd unit page ask the server
+ * which monitors watch the service (POST /monitor/host-service-monitors).
+ * They read the project's Host and Metrics monitors through ModelAPI
+ * before, which every suite that draws one stands in for, so the request
+ * would fail each of them here.
+ *
+ * So the Dashboard's client answers every suite as the server would, from
+ * the monitors the suite's ModelAPI stands in for
+ * (Tests/App/Dashboard/HostServiceMonitorsAnswer), and sends nothing. The
+ * client's own suite tests the real request with jest.unmock. The module is
+ * loaded only by a suite that draws a service's page.
+ */
+jest.mock(
+  "../../App/FeatureSet/Dashboard/src/Components/Host/HostServiceMonitorsApi",
+  () => {
+    const client: { default: { findMonitors: unknown } } = jest.requireActual(
+      "../../App/FeatureSet/Dashboard/src/Components/Host/HostServiceMonitorsApi",
+    ) as { default: { findMonitors: unknown } };
+    const standIn: { answerHostServiceMonitorsFromModelApi: unknown } =
+      jest.requireActual("./App/Dashboard/HostServiceMonitorsAnswer") as {
+        answerHostServiceMonitorsFromModelApi: unknown;
+      };
+
+    client.default.findMonitors = standIn.answerHostServiceMonitorsFromModelApi;
+
+    return client;
+  },
+);

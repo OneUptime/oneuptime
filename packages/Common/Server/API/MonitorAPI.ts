@@ -40,6 +40,15 @@ import {
   KubernetesWarningEventsMonitorsRequest,
   readKubernetesWarningEventsMonitorsRequest,
 } from "../../Types/Monitor/KubernetesWarningEventsMonitors";
+import HostServiceMonitorsQuery from "../Utils/Monitor/HostServiceMonitorsQuery";
+import {
+  HOST_SERVICE_MONITORS_PATH,
+  HostServiceMonitorMatchJSON,
+  HostServiceMonitorSubject,
+  HostServiceMonitorsAnswerJSON,
+  readHostServiceMonitorsRequest,
+} from "../../Types/Monitor/HostServiceMonitors";
+import { HostServiceMonitorMatch } from "../../Utils/Monitor/HostServiceMonitorMatch";
 import MonitorProbe from "../../Models/DatabaseModels/MonitorProbe";
 import {
   MONITOR_LIST_TELEMETRY_PATH,
@@ -237,6 +246,88 @@ export default class MonitorAPI extends BaseAPI<Monitor, MonitorServiceType> {
                 monitor: KubernetesWarningEventsMonitor,
               ): KubernetesWarningEventsMonitorJSON => {
                 return { _id: monitor.id.toString(), name: monitor.name };
+              },
+            ),
+          };
+
+          // A monitor made, changed or deleted a moment later changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/host-service-monitors
+     *
+     * The monitors that watch a service on a host, by name (#12433): the
+     * service and its host in, each monitor that watches it out - what its
+     * page links and shows the status of, without its steps - with whether
+     * it names the service and what the page cannot check
+     * (HostServiceMonitorsQuery). A Windows service's or a systemd unit's
+     * page read every Host and Metrics monitor of the project, with all of
+     * its steps, to find them.
+     *
+     * For a member of the project who may read its monitors; only the
+     * monitors they may read are weighed, as their list was.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${HOST_SERVICE_MONITORS_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: Monitor,
+            props,
+            errorMessage:
+              "You do not have permission to read this project's monitors.",
+          });
+
+          const subject: HostServiceMonitorSubject =
+            readHostServiceMonitorsRequest(req.body);
+
+          const matches: Array<HostServiceMonitorMatch> =
+            await HostServiceMonitorsQuery.findMonitors({
+              projectId,
+              props,
+              subject,
+            });
+
+          const answer: HostServiceMonitorsAnswerJSON = {
+            matches: matches.map(
+              (match: HostServiceMonitorMatch): HostServiceMonitorMatchJSON => {
+                const monitor: JSONObject = BaseModel.toJSON(
+                  match.monitor,
+                  Monitor,
+                );
+
+                // The steps were read to match; the page needs none of them.
+                delete monitor["monitorSteps"];
+
+                return {
+                  monitor: monitor,
+                  isForThisService: match.isForThisService,
+                  ...(match.doubt
+                    ? {
+                        doubt: {
+                          uncertainLabels: match.doubt.uncertainLabels,
+                        },
+                      }
+                    : {}),
+                };
               },
             ),
           };

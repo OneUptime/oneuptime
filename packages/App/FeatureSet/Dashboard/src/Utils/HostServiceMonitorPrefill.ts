@@ -10,6 +10,11 @@ import {
   FilterType,
 } from "Common/Types/Monitor/CriteriaFilter";
 import { buildHostMonitorConfig } from "Common/Types/Monitor/HostAlertTemplates";
+import {
+  HOST_SERVICE_STATES,
+  HostServiceKind,
+  HostServiceStateDefinition,
+} from "Common/Types/Monitor/HostServiceMonitors";
 import MonitorCriteria from "Common/Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "Common/Types/Monitor/MonitorCriteriaInstance";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -24,15 +29,6 @@ import {
   translationKey,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
-import {
-  SERVICE_NAME_ATTR,
-  WINDOWS_SERVICE_METRIC_NAME,
-} from "../Pages/Host/Utils/WindowsServices";
-import {
-  SYSTEMD_UNIT_ACTIVE_STATE_ATTR,
-  SYSTEMD_UNIT_NAME_ATTR,
-  SYSTEMD_UNIT_STATE_METRIC_NAME,
-} from "../Pages/Host/Utils/SystemdUnits";
 import { MonitorSeedIds } from "./MonitorSeedIds";
 import PageMap from "./PageMap";
 import { RouteUtil } from "./RouteMap";
@@ -100,10 +96,13 @@ import { RouteUtil } from "./RouteMap";
  * without mounting the page.
  */
 
-export enum HostServiceKind {
-  WindowsService = "WindowsService",
-  SystemdUnit = "SystemdUnit",
-}
+/*
+ * The kinds of service, and what each one's state is (the metric, the
+ * attribute that names the service, the running value): shared with the
+ * server, which matches a service's monitors by them (#12433).
+ */
+export { HOST_SERVICE_STATES, HostServiceKind };
+export type { HostServiceStateDefinition };
 
 // The query parameters the link carries.
 export const HOST_SERVICE_MONITOR_QUERY_PARAMS: {
@@ -122,43 +121,6 @@ export const MAX_HOST_SERVICE_NAME_LENGTH: number = 256;
 // How far back each check looks: OneUptime's sustained window for "down".
 export const HOST_SERVICE_MONITOR_ROLLING_TIME: RollingTime =
   RollingTime.Past5Minutes;
-
-/*
- * What a service's state is on each kind of host: the metric, the attribute
- * that names the service (as ingest stores it), what the query narrows the
- * metric to besides, and the value that says it is running. Any other value
- * says it is not (Not Equal To it).
- */
-export interface HostServiceStateDefinition {
-  metricName: string;
-  nameAttribute: string;
-  stateAttributes: Record<string, string>;
-  runningValue: number;
-  // The query's variable, which the criteria compare.
-  metricAlias: string;
-}
-
-export const HOST_SERVICE_STATES: Record<
-  HostServiceKind,
-  HostServiceStateDefinition
-> = {
-  [HostServiceKind.WindowsService]: {
-    metricName: WINDOWS_SERVICE_METRIC_NAME,
-    nameAttribute: SERVICE_NAME_ATTR,
-    stateAttributes: {},
-    // SERVICE_RUNNING; every other state is below it (1-3) or above it (5-7).
-    runningValue: 4,
-    metricAlias: "service_status",
-  },
-  [HostServiceKind.SystemdUnit]: {
-    metricName: SYSTEMD_UNIT_STATE_METRIC_NAME,
-    nameAttribute: SYSTEMD_UNIT_NAME_ATTR,
-    stateAttributes: { [SYSTEMD_UNIT_ACTIVE_STATE_ATTR]: "active" },
-    // 1 while the unit is active, 0 in every other state.
-    runningValue: 1,
-    metricAlias: "unit_active",
-  },
-};
 
 // The monitor's name, for either kind.
 export const HOST_SERVICE_MONITOR_NAME: string = translationKey(
