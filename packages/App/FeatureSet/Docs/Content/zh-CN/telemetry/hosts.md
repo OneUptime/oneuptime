@@ -218,6 +218,7 @@ Restart-Service oneuptime-collector
 | `--version VERSION` | `-Version VERSION` | 要安装的收集器发布版本，默认为 0.165.0。 |
 | `--download-url URL` | `-DownloadUrl URL` | 从与 GitHub 目录结构相同的镜像下载发布版本。 |
 | `--proxy URL` | `-Proxy URL` | 让下载和收集器的所有流量都通过 HTTP 代理。 |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | 收集器最多可使用的内存，单位为 MiB：默认 1024，至少 512，设为 0 则不限制。在 Linux 上，收集器超出它时会被重启。 |
 | `--replace-existing` | `-ReplaceExisting` | 停止并禁用手动安装的收集器。 |
 | `--uninstall` | `-Uninstall` | 删除收集器以及命令安装的所有内容。 |
 

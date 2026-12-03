@@ -14,6 +14,7 @@ import {
   isHostCollectorLabelKey,
   isHostCollectorLabelValue,
 } from "Common/Utils/HostCollector/HostCollectorInstallCommand";
+import { HOST_COLLECTOR_MEMORY_LIMIT_MIB } from "Common/Utils/HostCollector/HostCollectorDefaultConfig";
 import {
   HOST_COLLECTOR_OPAMP_SETTINGS_FILE,
   HOST_FEATURE_JOURNALD_ATTRIBUTE,
@@ -49,6 +50,20 @@ const INSTALL_PS1: string = path.join(SCRIPTS_DIR, "install.ps1");
 
 const SH: string = fs.readFileSync(INSTALL_SH, "utf8");
 const PS1: string = fs.readFileSync(INSTALL_PS1, "utf8");
+
+/*
+ * js-yaml from Common/node_modules, as StorageArrayDocs.test.ts loads it:
+ * Common declares js-yaml 4, App declares no YAML parser.
+ */
+interface JsYamlModule {
+  load: (text: string) => unknown;
+}
+
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
+const jsYaml: JsYamlModule = require(
+  path.join(__dirname, "../../../../Common/node_modules/js-yaml"),
+);
+/* eslint-enable @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires */
 
 // A folder whose `id` says this is not root, put first on PATH.
 let notRootBin: string;
@@ -323,6 +338,7 @@ describe("the options they take", () => {
     "--version",
     "--download-url",
     "--proxy",
+    "--memory-limit",
     "--replace-existing",
     "--uninstall",
   ];
@@ -335,6 +351,7 @@ describe("the options they take", () => {
     "$Version",
     "$DownloadUrl",
     "$Proxy",
+    "$MemoryLimit",
     "$ReplaceExisting",
     "$Uninstall",
   ];
@@ -502,6 +519,38 @@ describe("install.sh checks what it is given before anything needs root", () => 
         "socks5://proxy:1080",
       ],
       "--proxy must be an http:// or https:// address",
+    ],
+    [
+      [
+        "--url",
+        "https://oneuptime.example.com",
+        "--key",
+        "k",
+        "--memory-limit",
+        "256",
+      ],
+      "--memory-limit must be a number of MiB, 512 or more (such as 2048), or 0 for no limit.",
+    ],
+    [
+      [
+        "--url",
+        "https://oneuptime.example.com",
+        "--key",
+        "k",
+        "--memory-limit",
+        "2G",
+      ],
+      "--memory-limit must be a number of MiB",
+    ],
+    [
+      [
+        "--url",
+        "https://oneuptime.example.com",
+        "--key",
+        "k",
+        "--memory-limit",
+      ],
+      "--memory-limit needs a value, in MiB, such as 2048.",
     ],
     [["--bogus"], "Unknown option: --bogus"],
     [["--url"], "--url needs a value."],
@@ -854,5 +903,313 @@ describe("what install.sh tells people when OneUptime turns the supervisor away"
     expect(branch).toContain(
       'Stop-WithError "OneUptime was not found at $Url$OpAmpPath (HTTP 404)."',
     );
+  });
+});
+
+/*
+ * HOW MUCH MEMORY THE COLLECTOR MAY USE (#12446). The service had no
+ * ceiling: a collector that ran away - an outage of OneUptime with a config
+ * that holds what it cannot send, or a config that needs more than the
+ * host can spare - took memory from everything else on the host, up to the
+ * kernel's OOM killer picking a process to end. --memory-limit (1024 MiB
+ * by default) is now the ceiling systemd holds the service to on Linux,
+ * and every collector's Go runtime works to stay under four fifths of it
+ * (GOMEMLIMIT) on every system.
+ *
+ * What install.sh writes is rendered from the script itself: its helpers,
+ * then main()'s own lines that build the collector's environment and write
+ * the files, with the paths given.
+ */
+describe("how much memory the collector may use", () => {
+  // The lines of install.sh from the first `from` to the next `to` after it.
+  function scriptSection(from: string, to: string): string {
+    const start: number = SH.indexOf(from);
+    const end: number = SH.indexOf(to, start + from.length);
+
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+
+    return SH.substring(start, end);
+  }
+
+  function runScript(lines: Array<string>): string {
+    const helpers: string = SH.substring(0, SH.indexOf("\nmain() {"));
+    const result: SpawnSyncReturns<string> = spawnSync(
+      "sh",
+      ["-c", [helpers, ...lines].join("\n")],
+      { encoding: "utf8", timeout: 20000 },
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.status).toBe(0);
+    return result.stdout;
+  }
+
+  // The supervisor's config, as install.sh writes it for these options.
+  function supervisorConfig(options: {
+    memoryLimit?: string;
+    env?: Array<string>;
+  }): { text: string; config: Record<string, unknown> } {
+    const text: string = runScript([
+      `MEMORY_LIMIT_MIB=${shellQuote(options.memoryLimit || "1024")}`,
+      `ENV_VARS=${shellQuote(
+        (options.env || [])
+          .map((variable: string): string => {
+            return `${variable}\n`;
+          })
+          .join(""),
+      )}`,
+      "LABELS=''",
+      "ONEUPTIME_URL='https://oneuptime.example.com'",
+      "INGESTION_KEY='a1b2c3d4-0000-4000-8000-00000000f00d'",
+      "INSTALL_DIR=/opt/oneuptime-collector",
+      "STATE_DIR=/var/lib/oneuptime-collector",
+      "HAS_JOURNALD=true",
+      "HAS_SYSTEMD_BUS=true",
+      scriptSection(
+        "    # Labels and environment variables: each checked, one per line.",
+        "    # Everything given is checked: only now does anything need root.",
+      ),
+      scriptSection('    cat >"$CONFIG_FILE" <<EOF', "\nEOF\n").replace(
+        'cat >"$CONFIG_FILE" <<EOF',
+        "cat <<EOF",
+      ),
+      "EOF",
+    ]);
+
+    return {
+      text,
+      config: jsYaml.load(text) as Record<string, unknown>,
+    };
+  }
+
+  function collectorEnvironment(
+    config: Record<string, unknown>,
+  ): Record<string, string> {
+    return (config["agent"] as Record<string, unknown>)["env"] as Record<
+      string,
+      string
+    >;
+  }
+
+  // The systemd unit, as install.sh writes it for this --memory-limit.
+  function unitFile(memoryLimit: string, proxy: string = ""): string {
+    return runScript([
+      `MEMORY_LIMIT_MIB=${shellQuote(memoryLimit)}`,
+      `PROXY_URL=${shellQuote(proxy)}`,
+      "ONEUPTIME_URL='https://oneuptime.example.com'",
+      "INSTALL_DIR=/opt/oneuptime-collector",
+      "CONFIG_FILE=/etc/oneuptime-collector/supervisor.yaml",
+      scriptSection(
+        '        PROXY_ENVIRONMENT=""',
+        "\n        systemctl daemon-reload",
+      ).replace('cat >"$UNIT_FILE" <<EOF', "cat <<EOF"),
+    ]);
+  }
+
+  // The [Service] section's settings, one per line.
+  function serviceSettings(unit: string): Array<string> {
+    const service: string = unit.substring(
+      unit.indexOf("[Service]\n") + "[Service]\n".length,
+      unit.indexOf("\n[Install]"),
+    );
+
+    return service.split("\n").filter((line: string): boolean => {
+      return line.trim().length > 0;
+    });
+  }
+
+  const DEFAULT_LIMIT: string =
+    SH.match(/^DEFAULT_MEMORY_LIMIT_MIB="(\d+)"$/m)?.[1] || "";
+  const MIN_LIMIT: string =
+    SH.match(/^MIN_MEMORY_LIMIT_MIB="(\d+)"$/m)?.[1] || "";
+
+  test("by default it is 1024 MiB, at least 512, and 0 is no limit", () => {
+    expect(DEFAULT_LIMIT).toBe("1024");
+    expect(MIN_LIMIT).toBe("512");
+    expect(SH).toContain('MEMORY_LIMIT_MIB="$DEFAULT_MEMORY_LIMIT_MIB"');
+    expect(PS1).toContain('[string]$MemoryLimit = "1024"');
+  });
+
+  test("on Linux, systemd holds the service to it: MemoryMax in [Service]", () => {
+    expect(serviceSettings(unitFile("1024"))).toContain("MemoryMax=1024M");
+    expect(serviceSettings(unitFile("4096"))).toContain("MemoryMax=4096M");
+    // Beside the rest of the service, which stays as it was.
+    expect(serviceSettings(unitFile("1024"))).toEqual(
+      expect.arrayContaining([
+        "ExecStart=/opt/oneuptime-collector/opampsupervisor --config /etc/oneuptime-collector/supervisor.yaml",
+        "User=oneuptime-collector",
+        "Restart=always",
+        "NoNewPrivileges=yes",
+      ]),
+    );
+  });
+
+  test("--memory-limit 0 writes no ceiling at all", () => {
+    const unit: string = unitFile("0");
+
+    expect(unit).not.toContain("MemoryMax");
+    expect(unit).not.toContain("MemoryHigh");
+    expect(serviceSettings(unit)).toContain("Restart=always");
+  });
+
+  test("a proxy still reaches the service beside the ceiling", () => {
+    expect(
+      serviceSettings(unitFile("1024", "http://proxy.example.com:3128")),
+    ).toEqual(
+      expect.arrayContaining([
+        "MemoryMax=1024M",
+        "Environment=HTTPS_PROXY=http://proxy.example.com:3128 HTTP_PROXY=http://proxy.example.com:3128",
+      ]),
+    );
+  });
+
+  test("the collector's Go runtime works to stay under four fifths of it, on every system", () => {
+    expect(
+      collectorEnvironment(supervisorConfig({}).config)["GOMEMLIMIT"],
+    ).toBe("819MiB");
+    expect(
+      collectorEnvironment(supervisorConfig({ memoryLimit: "2048" }).config)[
+        "GOMEMLIMIT"
+      ],
+    ).toBe("1638MiB");
+    expect(
+      collectorEnvironment(supervisorConfig({ memoryLimit: "512" }).config)[
+        "GOMEMLIMIT"
+      ],
+    ).toBe("409MiB");
+  });
+
+  test("--memory-limit 0 leaves the Go runtime's memory to itself", () => {
+    const env: Record<string, string> = collectorEnvironment(
+      supervisorConfig({ memoryLimit: "0" }).config,
+    );
+
+    expect(env).not.toHaveProperty("GOMEMLIMIT");
+    // The URL and key every config refers to are still there.
+    expect(Object.keys(env)).toEqual(
+      expect.arrayContaining(["ONEUPTIME_URL", "ONEUPTIME_INGESTION_KEY"]),
+    );
+  });
+
+  test("a GOMEMLIMIT given with --env wins, and is written once", () => {
+    const written: { text: string; config: Record<string, unknown> } =
+      supervisorConfig({ env: ["GOMEMLIMIT=3GiB", "DB_PASSWORD=s3cret"] });
+    const env: Record<string, string> = collectorEnvironment(written.config);
+
+    expect(env["GOMEMLIMIT"]).toBe("3GiB");
+    expect(env["DB_PASSWORD"]).toBe("s3cret");
+    // js-yaml refuses a key twice: one GOMEMLIMIT line, the one given.
+    expect(written.text.split("GOMEMLIMIT:").length - 1).toBe(1);
+  });
+
+  test("the collector keeps the URL, the key and every --env it was given", () => {
+    const env: Record<string, string> = collectorEnvironment(
+      supervisorConfig({ env: ["DB_PASSWORD=s3cret", "REGION=eu west"] })
+        .config,
+    );
+
+    expect(env).toEqual({
+      GOMEMLIMIT: "819MiB",
+      ONEUPTIME_URL: "https://oneuptime.example.com",
+      ONEUPTIME_INGESTION_KEY: "a1b2c3d4-0000-4000-8000-00000000f00d",
+      DB_PASSWORD: "s3cret",
+      REGION: "eu west",
+    });
+  });
+
+  /*
+   * OneUptime's default config refuses data at its own memory limit
+   * (HostCollectorDefaultConfig): the service's ceiling, and the Go
+   * runtime's, sit above it even at the smallest --memory-limit, so the
+   * default's limiter always acts first and systemd never restarts a
+   * collector that runs it.
+   */
+  test("even the smallest limit sits above the memory limit of OneUptime's default config", () => {
+    const smallest: number = parseInt(MIN_LIMIT, 10);
+    const byDefault: number = parseInt(DEFAULT_LIMIT, 10);
+
+    expect(Math.floor((smallest * 4) / 5)).toBeGreaterThanOrEqual(
+      HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+    );
+    expect(byDefault).toBeGreaterThanOrEqual(
+      2 * HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+    );
+  });
+
+  test("a limit is 0, or 512 MiB or more, written plainly", () => {
+    const values: Array<[string, boolean]> = [
+      ["0", true],
+      ["512", true],
+      ["1024", true],
+      ["65536", true],
+      ["9999999", true],
+      ["511", false],
+      ["256", false],
+      ["", false],
+      ["00", false],
+      // A leading zero: the shell's arithmetic would read it as octal.
+      ["0512", false],
+      ["-1", false],
+      ["1e3", false],
+      ["2G", false],
+      ["1024 ", false],
+      ["10000000", false],
+    ];
+
+    const answers: Array<string> = runScript(
+      values.map(([value]: [string, boolean]): string => {
+        return `if is_memory_limit ${shellQuote(value)}; then echo yes; else echo no; fi`;
+      }),
+    )
+      .trim()
+      .split("\n");
+
+    expect(answers).toEqual(
+      values.map(([, valid]: [string, boolean]): string => {
+        return valid ? "yes" : "no";
+      }),
+    );
+  });
+
+  test("a run with a limit of its own passes every check and stops at root", () => {
+    const run: Run = runInstaller([
+      "--url",
+      "https://oneuptime.example.com",
+      "--key",
+      "a1b2c3d4-0000-4000-8000-00000000f00d",
+      "--memory-limit",
+      "2048",
+    ]);
+
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("Run this as root");
+  });
+
+  test("install.ps1 checks it the same way, and gives the collector GOMEMLIMIT unless -EnvVar does", () => {
+    expect(PS1).toContain(
+      "if ($MemoryLimit -cnotmatch '^(0|[1-9][0-9]{0,6})\\z' -or ($MemoryLimit -ne \"0\" -and [int]$MemoryLimit -lt 512)) {",
+    );
+    expect(PS1).toContain(
+      'Stop-WithError "-MemoryLimit must be a number of MiB, 512 or more (such as 2048), or 0 for no limit."',
+    );
+    expect(PS1).toContain('if ($envName -eq "GOMEMLIMIT") {');
+    expect(PS1).toContain(
+      'if ($MemoryLimit -ne "0" -and -not $goMemLimitGiven) {',
+    );
+    expect(PS1).toContain(
+      '$envLines = "    GOMEMLIMIT: $(ConvertTo-YamlString "$([math]::Floor([int]$MemoryLimit * 4 / 5))MiB")`n" + $envLines',
+    );
+
+    /*
+     * Checked before anything needs an administrator, and set before the
+     * supervisor's config is written with the environment it holds.
+     */
+    const checked: number = PS1.indexOf("-MemoryLimit must be a number");
+    const set: number = PS1.indexOf('$envLines = "    GOMEMLIMIT:');
+    expect(checked).toBeGreaterThan(0);
+    expect(checked).toBeLessThan(PS1.indexOf("\nAssert-Administrator\n"));
+    expect(set).toBeLessThan(PS1.indexOf('$config = @"'));
+    expect(PS1).toContain("$($envLines)\nstorage:");
   });
 });

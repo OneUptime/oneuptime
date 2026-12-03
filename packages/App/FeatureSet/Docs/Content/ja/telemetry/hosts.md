@@ -218,6 +218,7 @@ Linux では、コレクターは権限を持たないユーザー `oneuptime-co
 | `--version VERSION` | `-Version VERSION` | インストールするコレクターのリリース。既定は 0.165.0 です。 |
 | `--download-url URL` | `-DownloadUrl URL` | GitHub と同じフォルダー構成のミラーからリリースをダウンロードします。 |
 | `--proxy URL` | `-Proxy URL` | ダウンロードとコレクターのすべての通信を HTTP プロキシ経由にします。 |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | コレクターが使えるメモリの上限 (MiB)。既定は 1024、最小は 512 で、0 にすると無制限です。Linux では、これを超えるとコレクターが再起動されます。 |
 | `--replace-existing` | `-ReplaceExisting` | 手動でインストールしたコレクターを停止して無効にします。 |
 | `--uninstall` | `-Uninstall` | コレクターと、コマンドがインストールしたものをすべて削除します。 |
 

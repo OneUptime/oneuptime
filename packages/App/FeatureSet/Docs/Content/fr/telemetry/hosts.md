@@ -218,6 +218,7 @@ Relancez la commande pour changer l'une de ces options, ou pour passer à une ve
 | `--version VERSION` | `-Version VERSION` | La version du collecteur à installer, 0.165.0 par défaut. |
 | `--download-url URL` | `-DownloadUrl URL` | Télécharge les versions depuis un miroir qui reprend l'arborescence de GitHub. |
 | `--proxy URL` | `-Proxy URL` | Fait passer les téléchargements et tout le trafic du collecteur par un proxy HTTP. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | La mémoire maximale que le collecteur peut utiliser, en Mio : 1024 par défaut, au moins 512, ou 0 pour aucune limite. Sous Linux, le collecteur est redémarré s'il en utilise davantage. |
 | `--replace-existing` | `-ReplaceExisting` | Arrête et désactive un collecteur installé manuellement. |
 | `--uninstall` | `-Uninstall` | Retire le collecteur et tout ce que la commande a installé. |
 

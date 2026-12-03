@@ -218,6 +218,7 @@ Vuelve a ejecutar el comando para cambiar cualquiera de estas opciones, o para p
 | `--version VERSION` | `-Version VERSION` | La versión del recolector que se instala, 0.165.0 por defecto. |
 | `--download-url URL` | `-DownloadUrl URL` | Descarga las versiones desde un espejo con la misma estructura de carpetas que la de GitHub. |
 | `--proxy URL` | `-Proxy URL` | Envía las descargas y todo el tráfico del recolector a través de un proxy HTTP. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | La memoria máxima que puede usar el recolector, en MiB: 1024 por defecto, al menos 512, o 0 para no poner límite. En Linux, el recolector se reinicia si usa más. |
 | `--replace-existing` | `-ReplaceExisting` | Detiene y desactiva un recolector instalado a mano. |
 | `--uninstall` | `-Uninstall` | Quita el recolector y todo lo que instaló el comando. |
 

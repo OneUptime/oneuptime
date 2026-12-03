@@ -218,6 +218,7 @@ Kør kommandoen igen for at ændre nogen af disse eller for at skifte til en nye
 | `--version VERSION` | `-Version VERSION` | Den collector-udgivelse, der installeres, som standard 0.165.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Henter udgivelserne fra et spejl med samme mappestruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Sender overførslerne og al collectorens trafik gennem en HTTP-proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Hvor meget hukommelse collectoren højst må bruge, i MiB: 1024 som standard, mindst 512, eller 0 for ingen grænse. På Linux genstartes collectoren, hvis den bruger mere. |
 | `--replace-existing` | `-ReplaceExisting` | Stopper og deaktiverer en manuelt installeret collector. |
 | `--uninstall` | `-Uninstall` | Fjerner collectoren og alt, hvad kommandoen installerede. |
 

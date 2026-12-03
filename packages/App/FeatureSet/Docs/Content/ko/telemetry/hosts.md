@@ -218,6 +218,7 @@ Linux에서 컬렉터는 권한 없는 사용자 `oneuptime-collector`로 실행
 | `--version VERSION` | `-Version VERSION` | 설치할 컬렉터 릴리스이며, 기본값은 0.165.0입니다. |
 | `--download-url URL` | `-DownloadUrl URL` | GitHub와 같은 폴더 구조를 가진 미러에서 릴리스를 내려받습니다. |
 | `--proxy URL` | `-Proxy URL` | 다운로드와 컬렉터의 모든 트래픽을 HTTP 프록시로 보냅니다. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | 컬렉터가 사용할 수 있는 최대 메모리(MiB)입니다. 기본값은 1024, 최소 512이며, 0이면 제한이 없습니다. Linux에서는 이를 넘으면 컬렉터가 다시 시작됩니다. |
 | `--replace-existing` | `-ReplaceExisting` | 수동으로 설치한 컬렉터를 중지하고 비활성화합니다. |
 | `--uninstall` | `-Uninstall` | 컬렉터와 명령이 설치한 모든 항목을 제거합니다. |
 

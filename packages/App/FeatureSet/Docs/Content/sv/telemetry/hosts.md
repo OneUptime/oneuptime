@@ -218,6 +218,7 @@ Kör kommandot igen för att ändra något av dessa, eller för att gå över ti
 | `--version VERSION` | `-Version VERSION` | Den insamlarversion som installeras, 0.165.0 som standard. |
 | `--download-url URL` | `-DownloadUrl URL` | Hämtar versionerna från en spegel med samma mappstruktur som GitHubs. |
 | `--proxy URL` | `-Proxy URL` | Skickar nedladdningarna och all insamlarens trafik via en HTTP-proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Hur mycket minne insamlaren högst får använda, i MiB: 1024 som standard, minst 512, eller 0 för ingen gräns. På Linux startas insamlaren om om den använder mer. |
 | `--replace-existing` | `-ReplaceExisting` | Stoppar och inaktiverar en manuellt installerad insamlare. |
 | `--uninstall` | `-Uninstall` | Tar bort insamlaren och allt som kommandot installerade. |
 

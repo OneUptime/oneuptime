@@ -37,6 +37,9 @@
 #                        layout as GitHub's releases/download.
 #   --proxy URL          Send the downloads and the collector's traffic
 #                        through this HTTP(S) proxy.
+#   --memory-limit MIB   The most memory the collector may use, in MiB
+#                        (default 1024, at least 512; 0 for no limit). On
+#                        Linux, the collector is restarted past it.
 #   --replace-existing   Stop and disable a collector installed by hand
 #                        (otelcol-contrib.service) on this host.
 #   --uninstall          Remove the service and everything this installed.
@@ -55,12 +58,23 @@ MACOS_LABEL="com.oneuptime.collector"
 # URL: under /telemetry, which every OneUptime sends to its app, whatever
 # sits in front of it.
 OPAMP_PATH="/telemetry/opamp/v1"
+# The most memory the collector may use, in MiB (--memory-limit). On Linux
+# systemd holds the service to it (MemoryMax): past it, the collector is
+# restarted, rather than the host running short of memory. On every system
+# the collector's Go runtime works to stay under four fifths of it
+# (GOMEMLIMIT), so it frees memory before it gets there. Far above what
+# OneUptime's default config takes, whose memory_limiter acts at 256 MiB
+# (HostCollectorDefaultConfig): the ceiling is for a config that needs
+# more, or a collector that runs away.
+DEFAULT_MEMORY_LIMIT_MIB="1024"
+MIN_MEMORY_LIMIT_MIB="512"
 
 ONEUPTIME_URL=""
 INGESTION_KEY=""
 VERSION="$PINNED_VERSION"
 DOWNLOAD_URL="$DEFAULT_DOWNLOAD_URL"
 PROXY_URL=""
+MEMORY_LIMIT_MIB="$DEFAULT_MEMORY_LIMIT_MIB"
 REPLACE_EXISTING="false"
 UNINSTALL="false"
 # Newline-separated KEY=VALUE pairs.
@@ -138,6 +152,21 @@ is_version() {
         "" | *[!0-9.]* | .* | *.) return 1 ;;
     esac
     return 0
+}
+
+# A memory limit in MiB: 0 for none, or MIN_MEMORY_LIMIT_MIB or more. No
+# leading zero, which the shell's arithmetic would read as octal.
+is_memory_limit() {
+    case "$1" in
+        0) return 0 ;;
+        "" | 0* | *[!0-9]*) return 1 ;;
+    esac
+    [ "${#1}" -le 7 ] && [ "$1" -ge "$MIN_MEMORY_LIMIT_MIB" ]
+}
+
+# GOMEMLIMIT for a memory limit: four fifths of it, in MiB.
+go_memory_limit() {
+    printf '%sMiB' "$(($1 * 4 / 5))"
 }
 
 # A value as a double-quoted YAML string: \ and " escaped. A value never
@@ -242,6 +271,11 @@ main() {
                 PROXY_URL="$2"
                 shift 2
                 ;;
+            --memory-limit)
+                [ "$#" -ge 2 ] || fail "--memory-limit needs a value, in MiB, such as 2048."
+                MEMORY_LIMIT_MIB="$2"
+                shift 2
+                ;;
             --replace-existing)
                 REPLACE_EXISTING="true"
                 shift
@@ -344,6 +378,7 @@ main() {
     if [ -n "$PROXY_URL" ]; then
         is_url "$PROXY_URL" || fail "--proxy must be an http:// or https:// address, such as http://proxy:3128."
     fi
+    is_memory_limit "$MEMORY_LIMIT_MIB" || fail "--memory-limit must be a number of MiB, $MIN_MEMORY_LIMIT_MIB or more (such as 2048), or 0 for no limit."
 
     # Labels and environment variables: each checked, one per line.
     LABEL_LINES=""
@@ -365,6 +400,7 @@ main() {
     done
 
     ENV_LINES=""
+    GOMEMLIMIT_GIVEN="false"
     for variable in $ENV_VARS; do
         env_name="${variable%%=*}"
         env_value="${variable#*=}"
@@ -377,10 +413,17 @@ main() {
                 IFS="$OLD_IFS"
                 fail "--env $env_name is set by the installer from --url and --key."
                 ;;
+            GOMEMLIMIT)
+                # Given outright, it wins over the one --memory-limit sets.
+                GOMEMLIMIT_GIVEN="true"
+                ;;
         esac
         ENV_LINES="${ENV_LINES}    ${env_name}: $(yaml_quote "$env_value")${NL}"
     done
     IFS="$OLD_IFS"
+    if [ "$MEMORY_LIMIT_MIB" != "0" ] && [ "$GOMEMLIMIT_GIVEN" = "false" ]; then
+        ENV_LINES="    GOMEMLIMIT: $(yaml_quote "$(go_memory_limit "$MEMORY_LIMIT_MIB")")${NL}${ENV_LINES}"
+    fi
 
     # Everything given is checked: only now does anything need root.
     require_root
@@ -567,6 +610,14 @@ EOF
             PROXY_ENVIRONMENT="Environment=HTTPS_PROXY=$PROXY_URL HTTP_PROXY=$PROXY_URL"
         fi
 
+        # The service's memory ceiling: the supervisor and the collector it
+        # runs together. A systemd too old for MemoryMax= (before 231) warns
+        # and runs the service without it.
+        MEMORY_CEILING=""
+        if [ "$MEMORY_LIMIT_MIB" != "0" ]; then
+            MEMORY_CEILING="MemoryMax=${MEMORY_LIMIT_MIB}M"
+        fi
+
         cat >"$UNIT_FILE" <<EOF
 [Unit]
 Description=OneUptime collector (OpenTelemetry Collector, configured by OneUptime)
@@ -583,6 +634,7 @@ RestartSec=5
 NoNewPrivileges=yes
 ProtectSystem=full
 PrivateTmp=yes
+$MEMORY_CEILING
 $PROXY_ENVIRONMENT
 
 [Install]

@@ -218,6 +218,7 @@ Führen Sie den Befehl erneut aus, um eine davon zu ändern oder auf ein neueres
 | `--version VERSION` | `-Version VERSION` | Das zu installierende Collector-Release, standardmäßig 0.165.0. |
 | `--download-url URL` | `-DownloadUrl URL` | Lädt die Releases von einem Spiegel mit derselben Ordnerstruktur wie bei GitHub. |
 | `--proxy URL` | `-Proxy URL` | Leitet die Downloads und den gesamten Verkehr des Collectors über einen HTTP-Proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | Wie viel Arbeitsspeicher der Collector höchstens belegen darf, in MiB: standardmäßig 1024, mindestens 512, oder 0 für keine Grenze. Unter Linux wird der Collector neu gestartet, wenn er mehr belegt. |
 | `--replace-existing` | `-ReplaceExisting` | Stoppt und deaktiviert einen von Hand installierten Collector. |
 | `--uninstall` | `-Uninstall` | Entfernt den Collector und alles, was der Befehl installiert hat. |
 

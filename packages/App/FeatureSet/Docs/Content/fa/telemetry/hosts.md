@@ -218,6 +218,7 @@ Restart-Service oneuptime-collector
 | `--version VERSION` | `-Version VERSION` | انتشار کالکتوری که نصب می‌شود، به‌طور پیش‌فرض 0.165.0. |
 | `--download-url URL` | `-DownloadUrl URL` | انتشارها را از آینه‌ای با همان ساختار پوشه GitHub دانلود می‌کند. |
 | `--proxy URL` | `-Proxy URL` | دانلودها و همه ترافیک کالکتور را از یک پراکسی HTTP عبور می‌دهد. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | بیشترین حافظه‌ای که کالکتور می‌تواند به کار ببرد، به MiB: به‌طور پیش‌فرض 1024، دست‌کم 512، یا 0 برای بی‌محدودیت. در Linux اگر کالکتور بیشتر از آن به کار ببرد، دوباره راه‌اندازی می‌شود. |
 | `--replace-existing` | `-ReplaceExisting` | کالکتوری را که دستی نصب شده متوقف و غیرفعال می‌کند. |
 | `--uninstall` | `-Uninstall` | کالکتور و هر آنچه فرمان نصب کرده را حذف می‌کند. |
 

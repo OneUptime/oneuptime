@@ -218,6 +218,7 @@ Run the command again to change any of these, or to move to a newer release: it 
 | `--version VERSION` | `-Version VERSION` | The collector release to install, 0.165.0 by default. |
 | `--download-url URL` | `-DownloadUrl URL` | Downloads the releases from a mirror with the same folder layout as GitHub's. |
 | `--proxy URL` | `-Proxy URL` | Sends the downloads and all of the collector's traffic through an HTTP proxy. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | The most memory the collector may use, in MiB: 1024 by default, at least 512, or 0 for no limit. On Linux the collector is restarted if it uses more. |
 | `--replace-existing` | `-ReplaceExisting` | Stops and disables a collector installed by hand. |
 | `--uninstall` | `-Uninstall` | Removes the collector and everything the command installed. |
 

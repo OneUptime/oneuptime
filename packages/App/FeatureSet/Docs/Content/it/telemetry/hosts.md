@@ -218,6 +218,7 @@ Esegui di nuovo il comando per cambiare una di queste opzioni, o per passare a u
 | `--version VERSION` | `-Version VERSION` | La release del collector da installare, 0.165.0 per impostazione predefinita. |
 | `--download-url URL` | `-DownloadUrl URL` | Scarica le release da un mirror con la stessa struttura di cartelle di GitHub. |
 | `--proxy URL` | `-Proxy URL` | Fa passare i download e tutto il traffico del collector per un proxy HTTP. |
+| `--memory-limit MIB` | `-MemoryLimit MIB` | La memoria massima che il collector può usare, in MiB: 1024 per impostazione predefinita, almeno 512, oppure 0 per nessun limite. Su Linux il collector viene riavviato se ne usa di più. |
 | `--replace-existing` | `-ReplaceExisting` | Arresta e disattiva un collector installato a mano. |
 | `--uninstall` | `-Uninstall` | Rimuove il collector e tutto ciò che il comando ha installato. |
 
