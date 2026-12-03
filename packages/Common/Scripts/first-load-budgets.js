@@ -1,12 +1,13 @@
 /*
- * What a visitor downloads before a public page can draw, held to a budget.
+ * What a visitor downloads before a page can draw, held to a budget.
  *
  *   node packages/Common/Scripts/first-load-budgets.js
  *
- * For each public page below - the sign-in and sign-up pages, a status page
- * and a public dashboard - it builds the page's frontend as its image does
- * (npm run analyze: NODE_ENV=production, which also writes esbuild's
- * metafile), follows the frontend's entry and the page's own chunk through
+ * For each page below - the sign-in and sign-up pages, a status page, a
+ * public dashboard, and the Dashboard's and the Admin Dashboard's (#12415) -
+ * it builds the page's frontend as its image does (npm run analyze:
+ * NODE_ENV=production, which also writes esbuild's metafile), follows the
+ * frontend's entry and the page's own chunk, where it has one, through
  * every chunk they import statically (a lazily loaded chunk waits for a
  * visit), adds what the page's <head> loads before it can draw - the
  * frontend's Tailwind stylesheet (headAssets) - and counts each file as a
@@ -14,13 +15,15 @@
  * it (Common/UI/esbuild-precompress.js, #12392), which every browser takes
  * over https, and which the ceilings hold; and beside that the gzip a
  * browser takes over plain http, where browsers offer no brotli.
- * Each page's line says how much is left under its ceiling. A page over its
- * ceiling fails the run, naming the packages and folders that weigh the most
- * in it, and one with less than 1% of it left warns (WARNING_HEADROOM_SHARE).
+ * Each page's line says how much is left under its ceiling, and how much of
+ * it is the frontend's entry: the one file every page of the frontend waits
+ * for, which each build names anew (#12411), so that every visitor
+ * downloads it again after a deploy. A page over its ceiling fails the run,
+ * naming the packages and folders that weigh the most in it, and one with
+ * less than 1% of it left warns (WARNING_HEADROOM_SHARE).
  *
- * It builds every other frontend of the shared esbuild config too - the
- * Dashboard and the Admin Dashboard - and reads each build for a package it
- * bundles twice, from two installs (Common's and the frontend's own, say).
+ * It reads every frontend's build, too, for a package it bundles twice,
+ * from two installs (Common's and the frontend's own, say).
  * Common/UI/esbuild-single-copy.js gives each frontend Common's copy of a
  * package both install; a package OneUptime's own code still imports from
  * two installs fails the run, naming them and their versions (issue
@@ -51,7 +54,7 @@ const FEATURE_SETS = path.resolve(__dirname, "..", "..", "App", "FeatureSet");
 /*
  * Every frontend built from the shared esbuild config
  * (Common/UI/esbuild-config.js), each checked for a package it bundles from
- * two installs. The pages below are in three of them.
+ * two installs. Each has a page below.
  */
 const FRONTENDS = [
   "Accounts",
@@ -112,7 +115,8 @@ const TAILWIND_RUNTIME_NAMES = [
 const TAILWIND_RUNTIME_FOLDER = path.join("public", "assets", "js");
 
 /*
- * The pages, each with its frontend, the chunk its route loads and its
+ * The pages, each with its frontend, the chunk its route loads - none for a
+ * page its frontend's entry draws, which has no chunk of its own - and its
  * ceiling in the bytes a browser is sent over https (sentBytes' brotli;
  * gzip level 5 until #12520, which the dates before it measured). Each
  * ceiling was set about 2% above the page's size on the date beside it,
@@ -186,6 +190,27 @@ const PAGES = [
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the public dashboard build compiles, 25,481 bytes (24.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling has room for it: 877.5 KiB with it that day.
     // 2026-12-03: counted as a browser is sent it (#12520): 753,310 bytes (735.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 899,031, and plain http's gzip level 9 counts 886,150. The ceiling about 2% above it again: it stayed at 1,375 KiB when code-splitting the widgets (2026-11-29) took a third off the page.
     ceiling: 751 * KIB,
+  },
+  {
+    frontend: "Dashboard",
+    page: "a project's home (/dashboard/:projectId/home)",
+    // No route: src/App.tsx imports Home statically, so the entry draws it.
+    // 2026-12-03: first held to a ceiling (#12415): 2,192,183 bytes (2140.8 KiB) in 549 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 2,589,039. The ceiling about 2% above it. Every page of the Dashboard loads this before its own: a page a route loads lazily adds its route's chunks to it.
+    ceiling: 2184 * KIB,
+  },
+  {
+    frontend: "Dashboard",
+    page: "a project's monitors (/dashboard/:projectId/monitors)",
+    route: "src/Routes/MonitorsRoutes.tsx",
+    // 2026-12-03: first held to a ceiling (#12415): 4,171,252 bytes (4073.5 KiB) in 978 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 4,873,284. The ceiling about 2% above it. Its route brings every page of a monitor's with it (src/Routes/MonitorsRoutes.tsx imports them statically): 1,979,069 bytes more than a project's home.
+    ceiling: 4155 * KIB,
+  },
+  {
+    frontend: "AdminDashboard",
+    page: "any page (/admin)",
+    // No route: its entry draws every page, and loads none lazily.
+    // 2026-12-03: first held to a ceiling (#12415): 1,321,254 bytes (1290.3 KiB) in 133 files as a browser is sent them over https, the entry 324,043 of it and its <head>'s Tailwind stylesheet 17,538; plain http's gzip counts 1,568,881. The ceiling about 2% above it.
+    ceiling: 1317 * KIB,
   },
 ];
 
@@ -421,10 +446,12 @@ function headAssets(builtFiles, sentOfBuilt, sentOfRuntime) {
 }
 
 /*
- * One page's first load: its outputs, what a browser is sent for them and
- * for what its <head> loads (headAssets), and the ceiling's verdict on what
- * it is sent over https. sentOf(file) says what a browser is sent for a
- * built file, by its metafile path (sentBytes).
+ * One page's first load: its outputs - its frontend's entry and its route's
+ * chunk, or the entry alone for a page with no route (#12415), and what
+ * they import statically - what a browser is sent for them, its entry's
+ * share of it, what its <head> loads (headAssets), and the ceiling's
+ * verdict on what it is sent over https. sentOf(file) says what a browser
+ * is sent for a built file, by its metafile path (sentBytes).
  */
 function measurePage(
   metafile,
@@ -432,11 +459,17 @@ function measurePage(
   sentOf,
   head = { assets: [], inPlaceOf: null },
 ) {
-  const outputs = firstLoadOutputs(metafile, [
-    outputFor(metafile, ENTRY),
-    outputFor(metafile, page.route),
-  ]);
-  const scripts = sumSent(outputs.map(sentOf));
+  const entry = outputFor(metafile, ENTRY);
+  const outputs = firstLoadOutputs(
+    metafile,
+    page.route ? [entry, outputFor(metafile, page.route)] : [entry],
+  );
+  const sent = new Map(
+    outputs.map((file) => {
+      return [file, sentOf(file)];
+    }),
+  );
+  const scripts = sumSent(Array.from(sent.values()));
   const headSent = sumSent(
     head.assets.map((asset) => {
       return { brotli: asset.bytes, gzip: asset.gzipBytes };
@@ -449,6 +482,8 @@ function measurePage(
   return {
     ...page,
     outputs,
+    // The entry, by its file's name: Index-<HASH>.js in a production build.
+    entry: sentAsset(path.basename(entry), sent.get(entry)),
     head,
     scriptBytes: scripts.brotli,
     headBytes: headSent.brotli,
@@ -590,12 +625,26 @@ function describeHead(result) {
 }
 
 /*
+ * What a page's entry adds to its line (#12415): " (the entry,
+ * Index-0123ABCD.js, 19.0 KiB of it)" - nothing for a page measured
+ * without it.
+ */
+function describeEntry(result) {
+  if (!result.entry) {
+    return "";
+  }
+
+  return ` (the entry, ${result.entry.name}, ${kib(result.entry.bytes)} of it)`;
+}
+
+/*
  * "Accounts sign-in (/accounts/login): 638.5 KiB as brotli over https
- * (755.2 KiB as gzip over plain http) in 98 files and its <head>'s ...,
- * ceiling 652.0 KiB, 13.5 KiB under it", or what to do over it.
+ * (755.2 KiB as gzip over plain http) in 98 files (the entry, ...) and its
+ * <head>'s ..., ceiling 652.0 KiB, 13.5 KiB under it", or what to do over
+ * it.
  */
 function describe(result) {
-  const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} as brotli over https (${kib(result.gzipBytes)} as gzip over plain http) in ${result.outputs.length} files${describeHead(result)}, ceiling ${kib(result.ceiling)}`;
+  const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} as brotli over https (${kib(result.gzipBytes)} as gzip over plain http) in ${result.outputs.length} files${describeEntry(result)}${describeHead(result)}, ceiling ${kib(result.ceiling)}`;
 
   if (!result.over) {
     return `${line}, ${kib(result.headroom)} under it`;

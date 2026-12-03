@@ -19,6 +19,12 @@ import zlib from "zlib";
  * ceilings hold, and the gzip one takes over plain http, where the budget
  * counted every file at the ingress's gzip level 5, which since #12392 no
  * browser is sent for a file the build compressed.
+ *
+ * The Dashboard and the Admin Dashboard are held to budgets too (#12415):
+ * a project's home and its monitors, and any page of the Admin Dashboard.
+ * A page its frontend's entry draws has no route of its own, and is the
+ * entry and what it imports statically; each page's line says how much of
+ * it the entry is, the one file every page of its frontend waits for.
  */
 
 interface HeadAsset {
@@ -41,12 +47,15 @@ interface Head {
 interface Page {
   frontend: string;
   page: string;
-  route: string;
+  // Left out for a page its frontend's entry draws (#12415).
+  route?: string | undefined;
   ceiling: number;
 }
 
 interface Measured extends Page {
   outputs: Array<string>;
+  // The entry, by its file's name, as a browser is sent it.
+  entry: HeadAsset;
   head: Head;
   scriptBytes: number;
   headBytes: number;
@@ -429,6 +438,7 @@ describe("a page's first load", () => {
     0,
   );
   const stylesheetBytes: number = shipped(STYLESHEET).brotli;
+  const entrySent: Sent = shipped(SCRIPTS["public/dist/Index.js"]!);
 
   const pageWithCeiling: (ceiling: number) => Page = (
     ceiling: number,
@@ -463,6 +473,12 @@ describe("a page's first load", () => {
     expect(measured.scriptBytes).toBe(scriptBytes);
     expect(measured.headBytes).toBe(stylesheetBytes);
     expect(measured.bytes).toBe(scriptBytes + stylesheetBytes);
+    // Its entry among them, told apart (#12415).
+    expect(measured.entry).toEqual({
+      name: "Index.js",
+      bytes: entrySent.brotli,
+      gzipBytes: entrySent.gzip,
+    });
     // And over plain http, as gzip: told, and held to nothing.
     expect(measured.gzipBytes).toBe(scriptGzipBytes + shipped(STYLESHEET).gzip);
     expect(measured.gzipBytes).toBeGreaterThan(measured.bytes);
@@ -517,7 +533,75 @@ describe("a page's first load", () => {
     };
 
     expect(Budgets.describe(measured)).toBe(
-      `Accounts sign-in (/accounts/login): ${kib(scriptBytes + 14504)} as brotli over https (${kib(scriptGzipBytes + 18733)} as gzip over plain http) in 3 files and its <head>'s tailwind-0123456789AB.css (14.2 KiB, in place of Tailwind's runtime's 104.5 KiB), ceiling 1024.0 KiB, ${kib(1024 * 1024 - scriptBytes - 14504)} under it`,
+      `Accounts sign-in (/accounts/login): ${kib(scriptBytes + 14504)} as brotli over https (${kib(scriptGzipBytes + 18733)} as gzip over plain http) in 3 files (the entry, Index.js, ${kib(entrySent.brotli)} of it) and its <head>'s tailwind-0123456789AB.css (14.2 KiB, in place of Tailwind's runtime's 104.5 KiB), ceiling 1024.0 KiB, ${kib(1024 * 1024 - scriptBytes - 14504)} under it`,
+    );
+  });
+
+  test("is its frontend's entry and what that imports statically, for a page with no route of its own (#12415)", () => {
+    const entryOnly: Page = {
+      frontend: "Dashboard",
+      page: "a project's home (/dashboard/:projectId/home)",
+      ceiling: 1024 * 1024,
+    };
+    const measured: Measured = Budgets.measurePage(
+      METAFILE,
+      entryOnly,
+      sentOf,
+      stylesheetHead,
+    );
+    const entryAndShared: Array<string> = [
+      "public/dist/Index.js",
+      "public/dist/chunk-SHARED12.js",
+    ];
+
+    // Neither another page's chunk nor one the entry loads lazily.
+    expect(measured.outputs).toEqual(entryAndShared);
+    expect(measured.scriptBytes).toBe(
+      entryAndShared.reduce((sum: number, file: string): number => {
+        return sum + shipped(SCRIPTS[file]!).brotli;
+      }, 0),
+    );
+    expect(measured.bytes).toBe(measured.scriptBytes + stylesheetBytes);
+    expect(measured.entry.name).toBe("Index.js");
+    expect(measured.route).toBeUndefined();
+    expect(Budgets.describe(measured)).toMatch(
+      /^Dashboard a project's home \(\/dashboard\/:projectId\/home\): [\d.]+ KiB as brotli over https \([\d.]+ KiB as gzip over plain http\) in 2 files \(the entry, Index\.js, [\d.]+ KiB of it\) and its <head>'s tailwind-0123456789AB\.css /,
+    );
+  });
+
+  test("names its entry by the file the build wrote: one named for its content in a production build (#12411)", () => {
+    const hashed: unknown = {
+      outputs: {
+        "public/dist/Index-0123ABCD.js": {
+          entryPoint: "src/Index.tsx",
+          imports: [],
+          inputs: {},
+        },
+      },
+    };
+    const contents: Buffer = Buffer.from("entry();".repeat(4000));
+    const measured: Measured = Budgets.measurePage(
+      hashed,
+      {
+        frontend: "AdminDashboard",
+        page: "any page (/admin)",
+        ceiling: 1024 * 1024,
+      },
+      (): Sent => {
+        return shipped(contents);
+      },
+    );
+
+    expect(measured.outputs).toEqual(["public/dist/Index-0123ABCD.js"]);
+    expect(measured.entry).toEqual({
+      name: "Index-0123ABCD.js",
+      bytes: shipped(contents).brotli,
+      gzipBytes: shipped(contents).gzip,
+    });
+    // The whole page is its entry: all of it.
+    expect(measured.bytes).toBe(measured.entry.bytes);
+    expect(Budgets.describe(measured)).toContain(
+      ` in 1 files (the entry, Index-0123ABCD.js, ${(measured.entry.bytes / 1024).toFixed(1)} KiB of it), ceiling 1024.0 KiB, `,
     );
   });
 
@@ -766,29 +850,81 @@ describe("a frontend's languages", () => {
 });
 
 describe("the pages' ceilings", () => {
-  test("each says beside it when its <head> was first counted", () => {
-    const source: string = fs.readFileSync(
-      path.resolve(__dirname, "..", "..", "Scripts", "first-load-budgets.js"),
-      "utf8",
-    );
+  const source: string = fs.readFileSync(
+    path.resolve(__dirname, "..", "..", "Scripts", "first-load-budgets.js"),
+    "utf8",
+  );
+  // The public pages, held to a ceiling before the Dashboard's were.
+  const PUBLIC_FRONTENDS: Array<string> = [
+    "Accounts",
+    "StatusPage",
+    "PublicDashboard",
+  ];
+  const publicPages: Array<Page> = Budgets.PAGES.filter(
+    (page: Page): boolean => {
+      return PUBLIC_FRONTENDS.includes(page.frontend);
+    },
+  );
 
-    expect(Budgets.PAGES).toHaveLength(4);
+  test("are the public pages' and the Dashboard's and the Admin Dashboard's (#12415)", () => {
     expect(
-      source.match(/\/\/ 2026-12-03: its <head> counted too \(headAssets\)/g),
-    ).toHaveLength(Budgets.PAGES.length);
+      Budgets.PAGES.map((page: Page): string => {
+        return `${page.frontend}: ${page.page}`;
+      }),
+    ).toEqual([
+      "Accounts: sign-in (/accounts/login)",
+      "Accounts: sign-up (/accounts/register)",
+      "StatusPage: a status page",
+      "PublicDashboard: a public dashboard",
+      "Dashboard: a project's home (/dashboard/:projectId/home)",
+      "Dashboard: a project's monitors (/dashboard/:projectId/monitors)",
+      "AdminDashboard: any page (/admin)",
+    ]);
+    expect(publicPages).toHaveLength(4);
   });
 
-  test("each says beside it when it was first held to what a browser is sent over https (#12520)", () => {
-    const source: string = fs.readFileSync(
-      path.resolve(__dirname, "..", "..", "Scripts", "first-load-budgets.js"),
-      "utf8",
-    );
+  test("each public page's says beside it when its <head> was first counted", () => {
+    expect(
+      source.match(/\/\/ 2026-12-03: its <head> counted too \(headAssets\)/g),
+    ).toHaveLength(publicPages.length);
+  });
 
+  test("each public page's says beside it when it was first held to what a browser is sent over https (#12520)", () => {
     // Each page's; the Dashboard languages' says so too (above).
     expect(
       source.match(
         /\/\/ 2026-12-03: counted as a browser is sent it \(#12520\): [\d,]+ bytes \(/g,
       ),
-    ).toHaveLength(Budgets.PAGES.length);
+    ).toHaveLength(publicPages.length);
+  });
+
+  test("the Dashboard's and the Admin Dashboard's each say beside them when they were first held to one, and what they measured (#12415)", () => {
+    expect(
+      source.match(
+        /\/\/ 2026-12-03: first held to a ceiling \(#12415\): [\d,]+ bytes \([\d.]+ KiB\) in [\d,]+ files as a browser is sent them over https, the entry [\d,]+ of it and its <head>'s Tailwind stylesheet [\d,]+; plain http's gzip counts [\d,]+\. The ceiling about 2% above it\./g,
+      ),
+    ).toHaveLength(Budgets.PAGES.length - publicPages.length);
+  });
+
+  test("a page its entry draws has no route, and one a route draws names it", () => {
+    const routes: Record<string, string | undefined> = {};
+
+    for (const page of Budgets.PAGES) {
+      routes[`${page.frontend}: ${page.page}`] = page.route;
+    }
+
+    expect(
+      routes["Dashboard: a project's home (/dashboard/:projectId/home)"],
+    ).toBeUndefined();
+    expect(routes["AdminDashboard: any page (/admin)"]).toBeUndefined();
+    expect(
+      routes[
+        "Dashboard: a project's monitors (/dashboard/:projectId/monitors)"
+      ],
+    ).toBe("src/Routes/MonitorsRoutes.tsx");
+
+    for (const page of publicPages) {
+      expect(page.route).toMatch(/^src\/Pages\/.+\.tsx$/);
+    }
   });
 });
