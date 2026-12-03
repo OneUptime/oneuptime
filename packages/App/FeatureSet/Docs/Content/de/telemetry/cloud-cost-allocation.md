@@ -159,7 +159,7 @@ OneUptime erstellt fehlende Gruppen stündlich: eine für jeden Tag-Wert der Kos
 :::
 
 :::details Die Zahlen lassen ein Konto aus
-Die Zahlen einer Ansicht sind in der Währung, in der die meisten Ihrer Konten abgerechnet werden. Ein in einer anderen Währung abgerechnetes Konto bleibt außen vor, ebenso eine Position in einer anderen Währung.
+Die Zahlen einer Ansicht sind in der Währung, in der die meisten Ihrer Konten abgerechnet werden, oder in US-Dollar, wo ihre Clouds genug von ihnen umrechnen. Ein Konto, das darin nicht gezählt werden kann, bleibt außen vor, ebenso eine Position in einer anderen Währung.
 :::
 
 ## Nächste Schritte

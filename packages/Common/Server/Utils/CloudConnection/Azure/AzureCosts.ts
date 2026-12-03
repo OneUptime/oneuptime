@@ -6,6 +6,10 @@ import {
   getCloudCostResourceKey,
   toCloudCostDay,
 } from "../../../../Types/Cloud/CloudCost";
+import {
+  CLOUD_COST_IN_USD_CHECK_MIN,
+  isCloudCostUsd,
+} from "../../../../Types/Cloud/CloudCostBasis";
 import { CloudConnectionFailureKind } from "../../../../Types/CloudConnection/CloudConnectionTest";
 import { JSONObject } from "../../../../Types/JSON";
 import LlmProviderError from "../../LlmObservability/LlmProviderError";
@@ -25,12 +29,17 @@ import { AzureCostReader, getAzureCostQueryQpu } from "./AzureCostManagement";
  *   Microsoft.CostManagement/query?api-version=2023-11-01):
  *     { type: "AmortizedCost" | "ActualCost", timeframe: "Custom",
  *       timePeriod: { from, to }, dataset: { granularity: "Daily",
- *         aggregation: { totalCost: { name: "Cost", function: "Sum" } },
+ *         aggregation: { totalCost: { name: "Cost", function: "Sum" },
+ *           totalCostUSD: { name: "CostUSD", function: "Sum" } },
  *         grouping: [ResourceId, ServiceName] } }
- *     -> { properties: { columns: [{ name }], rows: [[cost, 20261102,
- *          resourceId, service, currency]], nextLink } }
+ *     -> { properties: { columns: [{ name }], rows: [[cost, costUSD,
+ *          20261102, resourceId, service, currency]], nextLink } }
  *   A query groups by two dimensions at most: by resource and service. A
- *   resource's Region is the one OneUptime holds for it. Needs Cost
+ *   resource's Region is the one OneUptime holds for it. Each cost comes
+ *   in the subscription's billing currency and, as Microsoft converted it,
+ *   in US dollars (CostUSD: #12585) - kept only when it is a conversion
+ *   (hasAzureCostsInUsd): a Microsoft Customer Agreement keeps one, an
+ *   Enterprise Agreement or pay-as-you-go subscription may not. Needs Cost
  *   Management Reader on the subscription. Every page is a query of its
  *   own, asked at the pace the tenant's quotas allow (AzureCostManagement).
  *   Amortized cost is read at every read and actual cost once a day
@@ -109,6 +118,22 @@ export function mergeAzureCostRecords(data: {
   actual?: Array<CloudCostRecord> | undefined;
 }): Array<CloudCostRecord> {
   const merged: Map<string, CloudCostRecord> = new Map();
+  /*
+   * Each dataset's dollars, when its read kept them (readAzureCosts keeps
+   * a read's dollars whole or not at all): a record one dataset has and
+   * the other has not is nothing in the other's dollars too. A record
+   * billed in dollars is its own figure in them, and says none.
+   */
+  const hasInUsd: (record: CloudCostRecord) => boolean = (
+    record: CloudCostRecord,
+  ): boolean => {
+    return (
+      isCloudCostUsd(record.currency) || Number.isFinite(record.amountInUsd)
+    );
+  };
+  const actualInUsd: boolean =
+    data.actual !== undefined && data.actual.every(hasInUsd);
+  const amortizedInUsd: boolean = data.amortized.every(hasInUsd);
   const keyOf: (record: CloudCostRecord) => string = (
     record: CloudCostRecord,
   ): string => {
@@ -131,6 +156,7 @@ export function mergeAzureCostRecords(data: {
       return existing;
     }
 
+    const isOther: boolean = !isCloudCostUsd(record.currency);
     const entry: CloudCostRecord = {
       accountId: record.accountId,
       day: record.day,
@@ -141,6 +167,10 @@ export function mergeAzureCostRecords(data: {
       amount: 0,
       amortizedAmount: 0,
       netAmount: 0,
+      ...(isOther && actualInUsd ? { amountInUsd: 0 } : {}),
+      ...(isOther && amortizedInUsd
+        ? { amortizedAmountInUsd: 0, netAmountInUsd: 0 }
+        : {}),
     };
 
     merged.set(key, entry);
@@ -148,16 +178,83 @@ export function mergeAzureCostRecords(data: {
   };
 
   for (const record of data.actual || []) {
-    entryOf(record).amount += record.amount;
+    const entry: CloudCostRecord = entryOf(record);
+    entry.amount += record.amount;
+
+    if (actualInUsd && !isCloudCostUsd(record.currency)) {
+      entry.amountInUsd = (entry.amountInUsd || 0) + record.amountInUsd!;
+    }
   }
 
   for (const record of data.amortized) {
     const entry: CloudCostRecord = entryOf(record);
     entry.amortizedAmount = (entry.amortizedAmount || 0) + record.amount;
     entry.netAmount = (entry.netAmount || 0) + record.amount;
+
+    if (amortizedInUsd && !isCloudCostUsd(record.currency)) {
+      entry.amortizedAmountInUsd =
+        (entry.amortizedAmountInUsd || 0) + record.amountInUsd!;
+      entry.netAmountInUsd = (entry.netAmountInUsd || 0) + record.amountInUsd!;
+    }
   }
 
   return Array.from(merged.values());
+}
+
+/*
+ * Whether a read's dollars (CostUSD) are Microsoft's conversion of its
+ * costs, so they may be kept: every cost billed in another currency has
+ * them, of the same sign and never nothing for a cent or more - and at
+ * least one is not its billed figure over again, which is what an
+ * agreement that keeps no dollars answers when it does not leave them out
+ * or give nothing (#12585). A cost billed in dollars is its own. A read
+ * with nothing billed in another currency has nothing to convert.
+ */
+export function hasAzureCostsInUsd(records: Array<CloudCostRecord>): boolean {
+  let other: boolean = false;
+  let converted: boolean = false;
+
+  for (const record of records) {
+    if (isCloudCostUsd(record.currency) || record.amount === 0) {
+      continue;
+    }
+
+    other = true;
+
+    const inUsd: number | undefined = record.amountInUsd;
+
+    if (inUsd === undefined || !Number.isFinite(inUsd)) {
+      return false;
+    }
+
+    if (Math.abs(record.amount) >= CLOUD_COST_IN_USD_CHECK_MIN) {
+      if (inUsd === 0 || Math.sign(inUsd) !== Math.sign(record.amount)) {
+        return false;
+      }
+    }
+
+    if (inUsd !== 0 && inUsd !== record.amount) {
+      converted = true;
+    }
+  }
+
+  return !other || converted;
+}
+
+/*
+ * Whether Cost Management refused a query for asking for CostUSD: a
+ * request it turns away for what it asked (400) that names it. Asked again
+ * without it, the subscription's costs are read in its own currency, as
+ * they were before dollars were kept.
+ */
+export function isAzureCostUsdRefused(error: unknown): boolean {
+  if (!(error instanceof LlmProviderError) || error.statusCode !== 400) {
+    return false;
+  }
+
+  return `${error.responseBody || ""} ${error.message || ""}`
+    .toLowerCase()
+    .includes("costusd");
 }
 
 // The period a query of the days from start to before end asks for.
@@ -191,6 +288,33 @@ export async function readAzureCosts(data: {
   // Actual cost unless told: each row's amount is the dataset's cost.
   type?: AzureCostType | undefined;
 }): Promise<{ records: Array<CloudCostRecord>; complete: boolean }> {
+  try {
+    return await queryAzureCosts({ ...data, inUsd: true });
+  } catch (error) {
+    if (!isAzureCostUsdRefused(error)) {
+      throw error;
+    }
+
+    // Asked again from its first page, in its own currency alone.
+    return await queryAzureCosts({ ...data, inUsd: false });
+  }
+}
+
+/*
+ * One query of a subscription's daily costs, each in its billing currency
+ * and - asked inUsd - in US dollars as Microsoft converted it (CostUSD),
+ * the dollars kept only when the read's are a conversion
+ * (hasAzureCostsInUsd).
+ */
+async function queryAzureCosts(data: {
+  costs: AzureCostReader;
+  subscriptionId: string;
+  start: Date;
+  end: Date;
+  regionsByResource: Map<string, string>;
+  type?: AzureCostType | undefined;
+  inUsd: boolean;
+}): Promise<{ records: Array<CloudCostRecord>; complete: boolean }> {
   const records: Array<CloudCostRecord> = [];
   const body: JSONObject = {
     type: data.type || "ActualCost",
@@ -198,13 +322,20 @@ export async function readAzureCosts(data: {
     timePeriod: getAzureCostPeriod(data),
     dataset: {
       granularity: "Daily",
-      aggregation: { totalCost: { name: "Cost", function: "Sum" } },
+      aggregation: {
+        totalCost: { name: "Cost", function: "Sum" },
+        ...(data.inUsd
+          ? { totalCostUSD: { name: "CostUSD", function: "Sum" } }
+          : {}),
+      },
       grouping: [
         { type: "Dimension", name: "ResourceId" },
         { type: "Dimension", name: "ServiceName" },
       ],
     },
   };
+  // Whether every page answered with a column of dollars.
+  let hasUsdColumn: boolean = data.inUsd;
 
   const read: { complete: boolean } = await data.costs.query({
     scope: `/subscriptions/${encodeURIComponent(data.subscriptionId)}`,
@@ -222,10 +353,17 @@ export async function readAzureCosts(data: {
         return columns.indexOf(name.toLowerCase());
       };
       const costAt: number = at("Cost") >= 0 ? at("Cost") : at("PreTaxCost");
+      const usdAt: number =
+        at("CostUSD") >= 0 ? at("CostUSD") : at("PreTaxCostUSD");
       const dayAt: number = at("UsageDate");
       const resourceAt: number = at("ResourceId");
       const serviceAt: number = at("ServiceName");
       const currencyAt: number = at("Currency");
+
+      // A page with rows and no dollars: the read has none to keep.
+      if (usdAt < 0 && readArray(properties["rows"]).length > 0) {
+        hasUsdColumn = false;
+      }
 
       for (const rawRow of readArray(properties["rows"])) {
         const row: Array<unknown> = Array.isArray(rawRow)
@@ -242,6 +380,17 @@ export async function readAzureCosts(data: {
           "azure",
           readText(row[resourceAt]),
         );
+        const currency: string =
+          readText(row[currencyAt]) || CLOUD_COST_DEFAULT_CURRENCY;
+        // A cost billed in dollars is its own figure in them: it says none.
+        const inUsd: number =
+          !isCloudCostUsd(currency) &&
+          usdAt >= 0 &&
+          row[usdAt] !== null &&
+          row[usdAt] !== undefined &&
+          row[usdAt] !== ""
+            ? Number(row[usdAt])
+            : NaN;
 
         records.push({
           accountId: data.subscriptionId,
@@ -249,12 +398,23 @@ export async function readAzureCosts(data: {
           service: readText(row[serviceAt]),
           region: data.regionsByResource.get(resourceId) || "",
           resourceId,
-          currency: readText(row[currencyAt]) || CLOUD_COST_DEFAULT_CURRENCY,
+          currency,
           amount,
+          ...(Number.isFinite(inUsd) ? { amountInUsd: inUsd } : {}),
         });
       }
     },
   });
+
+  /*
+   * The read's dollars, kept whole or not at all: never a figure in
+   * another currency said to be one in dollars.
+   */
+  if (!hasUsdColumn || !hasAzureCostsInUsd(records)) {
+    for (const record of records) {
+      delete record.amountInUsd;
+    }
+  }
 
   return { records, complete: read.complete };
 }

@@ -245,6 +245,7 @@
   "If you did not expect this, contact the team that runs {{statusPage}}.": "إذا لم تكن تتوقع ذلك، فتواصل مع الفريق الذي يدير {{statusPage}}.",
   "If you did not expect this, contact your organization's admin.": "إذا لم تكن تتوقع ذلك، فتواصل مع مسؤول مؤسستك.",
   "If you did not expect this, contact your server's admin.": "إذا لم تكن تتوقع ذلك، فتواصل مع مسؤول الخادم لديك.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "بالدولار الأمريكي، كما حوّلت سحابتها تكاليفها: {{accounts}}.",
   "Incident": "حادثة",
   "Incident - {{title}}": "حادثة - {{title}}",
   "Incident Episode": "حلقة حوادث",

@@ -159,7 +159,7 @@ OneUptime makes the missing groups on its own, up to 500. A view by owner team g
 :::
 
 :::details The figures leave an account out
-A view's figures are in the currency most of your accounts are billed in. An account billed in another is left out of them, and so is a line item in another currency.
+A view's figures are in the currency most of your accounts are billed in, or in US dollars where their clouds convert enough of them. An account that cannot be counted in it is left out of them, and so is a line item in another currency.
 :::
 
 ## Next steps

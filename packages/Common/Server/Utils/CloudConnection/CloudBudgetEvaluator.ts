@@ -42,6 +42,7 @@ import {
   CloudCostState,
   fromCloudCostDay,
   getCloudAccountCostSummaryInBasis,
+  getCloudAccountCostSummaryInCurrency,
   startOfUtcDay,
   toCloudCostDay,
   getPassedCloudBudgetThresholds,
@@ -251,9 +252,12 @@ export function formatCloudBudgetAlertDay(
 export interface CloudBudgetSpend {
   spent: number;
   projected: number;
-  // Accounts counted: read this month, in the budget's currency.
+  /*
+   * Accounts counted: read this month, in the budget's currency - billed
+   * in it, or, for a budget in US dollars, converted by their cloud.
+   */
   accountsCounted: number;
-  // Accounts read in another currency, left out.
+  // Accounts read in another currency that cannot be counted in it, left out.
   accountsInOtherCurrencies: number;
   /*
    * The services that cost the most this month in the accounts counted, the
@@ -466,7 +470,9 @@ export default class CloudBudgetEvaluator {
   /*
    * What a budget's accounts spent this month and are on course to spend,
    * in its currency: an account whose costs were not read this month, or
-   * are billed in another currency, is not counted.
+   * are billed in another currency, is not counted - unless the budget is
+   * in US dollars and the account's cloud converted its costs to them
+   * (#12585), which counts them as converted.
    */
   public static computeSpend(data: {
     currency: string;
@@ -483,17 +489,20 @@ export default class CloudBudgetEvaluator {
     };
     const services: Map<string, number> = new Map();
 
-    for (const summary of data.summaries) {
+    for (const own of data.summaries) {
       if (
-        !summary ||
-        summary.state !== CloudCostState.Reading ||
-        !summary.readAt ||
-        toCloudBudgetMonth(new Date(summary.readAt)) !== month
+        !own ||
+        own.state !== CloudCostState.Reading ||
+        !own.readAt ||
+        toCloudBudgetMonth(new Date(own.readAt)) !== month
       ) {
         continue;
       }
 
-      if (summary.currency.toUpperCase() !== data.currency.toUpperCase()) {
+      const summary: CloudAccountCostSummary | null =
+        getCloudAccountCostSummaryInCurrency(own, data.currency);
+
+      if (!summary) {
         spend.accountsInOtherCurrencies++;
         continue;
       }
@@ -649,11 +658,11 @@ export default class CloudBudgetEvaluator {
 
   /*
    * The unusual days a budget's accounts had, as it sees them: only an
-   * account it counts - read this month, billed in its currency - and only
-   * days of the last week, newest first. A spike that goes on for days is
-   * told the day it began: a service that ran high the day before too is
-   * left out of a day. A day already told is left to decide, so a day a
-   * read missed is told when the next read finds it.
+   * account it counts - read this month, in its currency (computeSpend's
+   * rule) - and only days of the last week, newest first. A spike that
+   * goes on for days is told the day it began: a service that ran high the
+   * day before too is left out of a day. A day already told is left to
+   * decide, so a day a read missed is told when the next read finds it.
    */
   public static getAnomalyDays(data: {
     currency: string;
@@ -669,15 +678,17 @@ export default class CloudBudgetEvaluator {
     const days: Array<CloudBudgetAnomalyDay> = [];
 
     for (const account of data.accounts) {
-      const summary: CloudAccountCostSummary | null = account.summary;
+      const own: CloudAccountCostSummary | null = account.summary;
+      // Its unusual days in the budget's currency: in dollars, as converted.
+      const summary: CloudAccountCostSummary | null =
+        own &&
+        own.state === CloudCostState.Reading &&
+        own.readAt &&
+        toCloudBudgetMonth(new Date(own.readAt)) === month
+          ? getCloudAccountCostSummaryInCurrency(own, data.currency)
+          : null;
 
-      if (
-        !summary ||
-        summary.state !== CloudCostState.Reading ||
-        !summary.readAt ||
-        toCloudBudgetMonth(new Date(summary.readAt)) !== month ||
-        summary.currency.toUpperCase() !== data.currency.toUpperCase()
-      ) {
+      if (!summary) {
         continue;
       }
 

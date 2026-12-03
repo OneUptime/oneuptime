@@ -257,6 +257,105 @@ describe("the currency nobody asked for", () => {
     ).toBe("EUR");
   });
 
+  test("is US dollars where the accounts' clouds convert enough of them to it (#12585)", () => {
+    const converted: (currency: string) => CloudAccount = (
+      currency: string,
+    ): CloudAccount => {
+      const account: CloudAccount = accountOf(currency, CloudCostState.Reading);
+      (account.costSummary as JSONObject)["inUsd"] = {
+        monthToDate: 1,
+        lastMonth: 0,
+        monthFullDays: 0,
+        lastMonthToDate: 0,
+        projectedMonth: 1,
+        last30Days: 1,
+        topServices: [],
+      };
+      return account;
+    };
+
+    // One in dollars, one in euros converted: dollars count both.
+    expect(
+      getCloudCostAccountsCurrency([
+        accountOf("USD", CloudCostState.Reading),
+        converted("EUR"),
+      ]),
+    ).toBe("USD");
+    // Euros, yen and pounds, all converted: dollars count all three.
+    expect(
+      getCloudCostAccountsCurrency([
+        converted("EUR"),
+        converted("JPY"),
+        converted("GBP"),
+      ]),
+    ).toBe("USD");
+    // Two in euros, one of them converted, and one in dollars: euros, as billed.
+    expect(
+      getCloudCostAccountsCurrency([
+        converted("EUR"),
+        accountOf("EUR", CloudCostState.Reading),
+        accountOf("USD", CloudCostState.Reading),
+      ]),
+    ).toBe("EUR");
+    // One account billed in euros, converted: its own euros.
+    expect(
+      CloudCostReportBuilder.getCurrency(
+        [converted("EUR")],
+        CloudCostBasis.Billed,
+      ),
+    ).toBe("EUR");
+  });
+
+  test("a report in US dollars names the accounts it counts as converted, and leaves out only those no cloud converted (#12585)", () => {
+    const named: (
+      name: string,
+      currency: string,
+      isConverted: boolean,
+    ) => CloudAccount = (
+      name: string,
+      currency: string,
+      isConverted: boolean,
+    ): CloudAccount => {
+      const account: CloudAccount = accountOf(currency, CloudCostState.Reading);
+      account.name = name;
+
+      if (isConverted) {
+        (account.costSummary as JSONObject)["inUsd"] = {
+          monthToDate: 1,
+          lastMonth: 0,
+          monthFullDays: 0,
+          lastMonthToDate: 0,
+          projectedMonth: 1,
+          last30Days: 1,
+          topServices: [],
+        };
+      }
+
+      return account;
+    };
+    const accounts: Array<CloudAccount> = [
+      named("Production AWS", "USD", false),
+      named("Azure EU", "eur", true),
+      named("AWS China", "CNY", false),
+    ];
+
+    expect(
+      CloudCostReportBuilder.getConvertedCurrencies(accounts, "USD"),
+    ).toEqual([{ name: "Azure EU", currency: "EUR" }]);
+    expect(CloudCostReportBuilder.getOtherCurrencies(accounts, "USD")).toEqual([
+      { name: "AWS China", currency: "CNY" },
+    ]);
+
+    // In euros: the dollars are never turned into euros, so the rest are left out.
+    expect(
+      CloudCostReportBuilder.getConvertedCurrencies(accounts, "EUR"),
+    ).toEqual([]);
+    expect(CloudCostReportBuilder.getOtherCurrencies(accounts, "EUR")).toEqual([
+      { name: "Production AWS", currency: "USD" },
+      { name: "AWS China", currency: "CNY" },
+    ]);
+  });
+
   test("an answer is in the caller's accounts' currency, on the project's basis, named and dated", async () => {
     jest.spyOn(CloudAccountService, "findBy").mockImplementation((async () => {
       const account: CloudAccount = accountOf("EUR", CloudCostState.Reading);

@@ -35,12 +35,11 @@ import {
   topCloudCostShares,
 } from "../../../Types/Cloud/CloudCostAllocation";
 import {
-  CLOUD_COST_DEFAULT_CURRENCY,
   CloudAccountCostSummary,
   addUtcDays,
   addUtcMonths,
   fromCloudCostDay,
-  getMostCommonCloudCurrency,
+  getCloudCostTotalsCurrency,
   readCloudAccountCostSummary,
   startOfUtcDay,
   startOfUtcMonth,
@@ -58,6 +57,7 @@ import {
 import {
   CloudCostBasis,
   isCloudCostBasis,
+  isCloudCostUsd,
 } from "../../../Types/Cloud/CloudCostBasis";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import NotFoundException from "../../../Types/Exception/NotFoundException";
@@ -187,7 +187,11 @@ export interface CloudCostAllocationRequest {
   startDate: Date;
   endDate: Date;
   interval?: CloudCostAllocationInterval | undefined;
-  // The currency read: the project's accounts' most common when absent.
+  /*
+   * The currency read: Costs' own when absent (getProjectCurrency). In US
+   * dollars, every cost's dollars - accounts billed in another currency as
+   * their clouds converted them (#12585).
+   */
   currency?: string | undefined;
   // The cost basis summed (#11007): the project's when absent.
   basis?: CloudCostBasis | undefined;
@@ -297,7 +301,12 @@ export class CloudCostAllocationClass {
       });
   }
 
-  // The currency most of the project's accounts are billed in.
+  /*
+   * The currency the project's costs are in: Costs' own rule
+   * (getCloudCostTotalsCurrency) over the accounts whose costs are read -
+   * the one they are all billed in, or US dollars where their clouds
+   * convert enough of them (#12585).
+   */
   @CaptureSpan()
   public async getProjectCurrency(projectId: ObjectID): Promise<string> {
     const accounts: Array<CloudAccount> = await CloudAccountService.findBy({
@@ -307,20 +316,12 @@ export class CloudCostAllocationClass {
       skip: 0,
       limit: 1000,
     });
-    const counts: Map<string, number> = new Map();
 
-    for (const account of accounts) {
-      const summary: CloudAccountCostSummary | null =
-        readCloudAccountCostSummary(account.costSummary);
-
-      if (summary?.currency) {
-        add(counts, summary.currency.toUpperCase(), 1);
-      }
-    }
-
-    return counts.size > 0
-      ? getMostCommonCloudCurrency(counts)
-      : CLOUD_COST_DEFAULT_CURRENCY;
+    return getCloudCostTotalsCurrency(
+      accounts.map((account: CloudAccount): CloudAccountCostSummary | null => {
+        return readCloudAccountCostSummary(account.costSummary);
+      }),
+    ).toUpperCase();
   }
 
   /*
@@ -899,9 +900,14 @@ export class CloudCostAllocationClass {
       ),
     );
 
+    /*
+     * In US dollars, every cost's dollars (#12585) - billed in them, or as
+     * its cloud converted it, nothing where it did not - so no row is left
+     * out by its currency; in any other currency, the costs billed in it.
+     */
     const query: Query<CloudCost> = {
       projectId: request.projectId,
-      currency,
+      ...(isCloudCostUsd(currency) ? {} : { currency }),
       day: new InBetween<Date>(readStart, readLastDay),
     } as Query<CloudCost>;
 
@@ -948,6 +954,7 @@ export class CloudCostAllocationClass {
       groups,
       facts,
       basis,
+      currency,
     };
     const parts: Array<PartitionedContext> =
       CloudCostAllocationClass.partition(ctx);

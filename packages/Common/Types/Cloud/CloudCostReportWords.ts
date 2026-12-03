@@ -93,6 +93,9 @@ export const REPORT_BASIS_NOTE: string = translationKey(
 export const REPORT_OTHER_CURRENCIES: string = translationKey(
   "Left out, as billed in another currency: {{accounts}}.",
 );
+export const REPORT_CONVERTED_CURRENCIES: string = translationKey(
+  "In US dollars, as their cloud converted their costs: {{accounts}}.",
+);
 export const REPORT_CSV_ATTACHED: string = translationKey(
   "The figures are attached as a CSV.",
 );
@@ -571,6 +574,19 @@ export function writeCloudCostReport(data: {
       currency,
     }),
   );
+
+  // Accounts billed in another currency, counted in US dollars (#12585).
+  if (content.convertedCurrencies && content.convertedCurrencies.length > 0) {
+    notes.push(
+      translator.translateTemplate(REPORT_CONVERTED_CURRENCIES, {
+        accounts: content.convertedCurrencies
+          .map((account: { name: string; currency: string }): string => {
+            return `${account.name} (${account.currency})`;
+          })
+          .join(", "),
+      }),
+    );
+  }
 
   if (content.otherCurrencies.length > 0) {
     notes.push(

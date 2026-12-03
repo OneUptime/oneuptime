@@ -159,7 +159,7 @@ OneUptime maakt de ontbrekende groepen elk uur: één voor elke tagwaarde van de
 :::
 
 :::details De cijfers laten een account weg
-De cijfers van een weergave staan in de valuta waarin de meeste van je accounts worden gefactureerd. Een account dat in een andere wordt gefactureerd, blijft erbuiten, net als een post in een andere valuta.
+De cijfers van een weergave staan in de valuta waarin de meeste van je accounts worden gefactureerd, of in Amerikaanse dollars waar hun clouds er genoeg van omrekenen. Een account dat daarin niet kan worden meegeteld, blijft erbuiten, net als een post in een andere valuta.
 :::
 
 ## Volgende stappen

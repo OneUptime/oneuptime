@@ -18,12 +18,14 @@ import CloudCostSetupSteps, {
   getCloudCostSetupProviders,
 } from "./CloudCostSetupSteps";
 import {
+  COSTS_CONVERTED_NOTE,
   COSTS_QUEUED_NOTE,
   LAST_MONTH,
   PROJECTED_MONTH,
   SO_FAR_THIS_MONTH,
   formatCloudMoney,
   hasCloudCosts,
+  hasConvertedCloudCosts,
 } from "./CloudCostWords";
 import { CloudAccountRow } from "./UseCloudAccounts";
 import { CloudCostBasis } from "Common/Types/Cloud/CloudCostBasis";
@@ -200,6 +202,17 @@ const CloudSpendCard: FunctionComponent<ComponentProps> = (
               testId="cloud-spend-last-month"
             />
           </dl>
+          {hasConvertedCloudCosts(costs) ? (
+            // Some account's costs are its cloud's conversion to US dollars.
+            <p
+              className="mt-3 text-xs text-gray-500"
+              data-testid="cloud-spend-converted-note"
+            >
+              {translator.translateText(COSTS_CONVERTED_NOTE)}
+            </p>
+          ) : (
+            <></>
+          )}
         </div>
         <div className="mt-6">
           <div className="mb-3 text-xs font-medium uppercase tracking-wider text-gray-500">

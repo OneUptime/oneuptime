@@ -15,13 +15,18 @@ import {
   CloudAccountCostSummary,
   CloudCostState,
   CloudCostTagKey,
+  getCloudAccountCostSummaryInCurrency,
   roundCost,
 } from "./CloudCost";
 import {
   CloudCostAllocationGroupResult,
   CloudCostAllocationResult,
 } from "./CloudCostAllocation";
-import { CloudCostBasis, getCloudCostBasisColumn } from "./CloudCostBasis";
+import {
+  CloudCostBasis,
+  getCloudCostColumn,
+  isCloudCostUsd,
+} from "./CloudCostBasis";
 import {
   CLOUD_PLATFORM_ALL_BILLED_SERVICES,
   CloudPlatformCostApp,
@@ -51,8 +56,10 @@ import { ManagedCloudPlatform } from "./CloudPlatform";
  * signed in; the server through CloudCostService and CloudCostAllocation,
  * with the props of whoever the figures are for. Every read is a plain sum:
  * the writer keeps a day's rows adding up to the cloud's latest figure
- * (CloudCostWriter), in one currency - an account billed in another is
- * left out, and said so where the figures are shown.
+ * (CloudCostWriter), in one currency - in US dollars, every cost's dollars,
+ * an account billed in another currency counting as its cloud converted it
+ * (#12585); in any other, the costs billed in it. An account the figures
+ * cannot count is left out, and said so where they are shown.
  *
  * React-free and server-safe.
  */
@@ -63,6 +70,10 @@ export interface CloudCostScope {
   cloudAccountIds?: Array<ObjectID> | undefined;
   // One resource's costs, by the key its cloud bills it under.
   resourceId?: string | undefined;
+  /*
+   * The currency the figures are in: in US dollars, every cost's dollars
+   * (getCloudCostColumn); in any other, the costs billed in it.
+   */
   currency: string;
   startDate: Date;
   endDate: Date;
@@ -274,9 +285,16 @@ export function toCloudCostPlatformLists(data: {
 function buildQuery(scope: CloudCostScope): Record<string, unknown> {
   const query: Record<string, unknown> = {
     projectId: scope.projectId,
-    currency: scope.currency,
     day: new InBetween<Date>(scope.startDate, scope.endDate),
   };
+
+  /*
+   * In US dollars no cost is left out by its currency: each adds its
+   * dollars, nothing where its cloud gave none (#12585).
+   */
+  if (!isCloudCostUsd(scope.currency)) {
+    query["currency"] = scope.currency;
+  }
 
   if (scope.cloudAccountIds && scope.cloudAccountIds.length > 0) {
     query["cloudAccountId"] =
@@ -300,8 +318,14 @@ export function buildCloudCostAggregateBy(data: {
   const aggregateBy: AggregateBy<CloudCost> = {
     query: buildQuery(data.scope) as AggregateBy<CloudCost>["query"],
     aggregationType: AggregationType.Sum,
-    // The column of the basis shown: cost, amortizedCost or netCost.
-    aggregateColumnName: getCloudCostBasisColumn(data.scope.basis),
+    /*
+     * The column of the basis shown - cost, amortizedCost or netCost - or
+     * the same in US dollars for figures in them (costInUsd and its like).
+     */
+    aggregateColumnName: getCloudCostColumn({
+      basis: data.scope.basis,
+      currency: data.scope.currency,
+    }),
     aggregationTimestampColumnName: "day",
     aggregationInterval: data.interval,
     /*
@@ -440,12 +464,14 @@ export function mergeCloudTopServices(data: {
 }): Array<CloudCostShare> {
   const totals: Map<string, number> = new Map();
 
-  for (const summary of data.summaries) {
-    if (
-      !summary ||
-      summary.state !== CloudCostState.Reading ||
-      summary.currency.toUpperCase() !== data.currency.toUpperCase()
-    ) {
+  for (const own of data.summaries) {
+    // In US dollars, an account billed in another counts as converted.
+    const summary: CloudAccountCostSummary | null =
+      own && own.state === CloudCostState.Reading
+        ? getCloudAccountCostSummaryInCurrency(own, data.currency)
+        : null;
+
+    if (!summary) {
       continue;
     }
 
@@ -480,12 +506,14 @@ export function mergeCloudCostTagKeys(data: {
 }): Array<CloudCostTagKey> {
   const totals: Map<string, number> = new Map();
 
-  for (const summary of data.summaries) {
-    if (
-      !summary ||
-      summary.state !== CloudCostState.Reading ||
-      summary.currency.toUpperCase() !== data.currency.toUpperCase()
-    ) {
+  for (const own of data.summaries) {
+    // In US dollars, an account billed in another counts as converted.
+    const summary: CloudAccountCostSummary | null =
+      own && own.state === CloudCostState.Reading
+        ? getCloudAccountCostSummaryInCurrency(own, data.currency)
+        : null;
+
+    if (!summary) {
       continue;
     }
 

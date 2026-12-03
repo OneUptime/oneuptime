@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Kostnaderna kommer från molnets egen fakturering.** AWS Cost Explorer, Azure Cost Management och Google Clouds faktureringsexport till BigQuery, i den valuta kontot faktureras i, var och en sparad fakturerad, amorterad och netto: se [Fakturerad, amorterad och netto](#fakturerad-amorterad-och-netto). Varje belopp gäller en dag, i UTC-dagar, så som molnet fakturerar dem.
+- **Kostnaderna kommer från molnets egen fakturering.** AWS Cost Explorer, Azure Cost Management och Google Clouds faktureringsexport till BigQuery, i den valuta kontot faktureras i, var och en sparad fakturerad, amorterad och netto: se [Fakturerad, amorterad och netto](#fakturerad-amorterad-och-netto). Där molnet också anger vad en kostnad blev i amerikanska dollar sparas även det: se [Konton i flera valutor](#konton-i-flera-valutor). Varje belopp gäller en dag, i UTC-dagar, så som molnet fakturerar dem.
 - **Ett moln rapporterar den sista dagen eller två sent.** Varje läsning tar den senaste veckan igen, och hela förra månaden under en månads första dagar, så en dags kostnad faller på plats medan molnet avslutar den. En anslutnings första läsning går tillbaka till början av månaden före förra månaden.
 - **Månadens prognos följer takten under den senaste veckan.** Den är vad månaden har kostat hittills, med varje dag som återstår till genomsnittet av de senaste sju hela dagarna.
 - **Besparingarna kommer från molnets egen rekommendationstjänst.** AWS Cost Optimization Hub, Azure Advisor och Google Clouds Recommender: en mindre storlek, en resurs som står oanvänd, ett åtagande som lönar sig, var och en med vad den skulle spara per månad. En rekommendation som du genomför eller avfärdar i molnets konsol försvinner vid nästa läsning.
@@ -118,6 +118,20 @@ Varje kostnad sparas på tre sätt, och **Moln → Utgifter → Kostnader**, ett
 Väljaren ovanför beloppen byter bas på sidan, och OneUptime minns ditt val för det här projektet i din webbläsare. Projektets egen bas, den sidorna öppnas med och som budgetar bevakar, finns under **Moln → Inställningar → Kostnadsinställningar**. En budget kan bevaka en egen bas: redigera den och ange **Kostnadsbas**.
 
 Kostnader som lästes innan de tre sparades visar sitt fakturerade belopp på varje bas. Varje anslutning läser sina kostnader igen en gång, så långt tillbaka som en första läsning, så att varje bas fylls i.
+
+## Konton i flera valutor
+
+OneUptime räknar aldrig om en kostnad själv. Varje kostnad sparas i den valuta molnet fakturerar den i och, där molnet anger vad den blev i amerikanska dollar, även i dem:
+
+- AWS Cost Explorer anger kostnader i amerikanska dollar, oavsett vilken valuta fakturan betalas i. Ett konto i AWS-regionerna i Kina faktureras i kinesiska yuan, utan amerikanska dollar.
+- Azure Cost Management anger amerikanska dollar bredvid faktureringsvalutan under ett Microsoft Customer Agreement. En prenumeration under ett Enterprise Agreement eller med betalning per användning kan ange bara sin faktureringsvaluta.
+- Google Clouds faktureringsexport anger varje kostnads växelkurs, som räknar tillbaka den till amerikanska dollar.
+
+Belopp över flera konton är i den valuta som räknar flest av dem. Varje konto räknas i den valuta det faktureras i, och även i amerikanska dollar när dess moln anger dem: konton som alla faktureras i euro summeras i euro, som deras fakturor, och konton i flera valutor summeras i amerikanska dollar när deras moln anger tillräckligt många av dem. En anteckning säger då att kostnader som faktureras i en annan valuta visas i amerikanska dollar, så som deras moln räknade om dem: till molnets kurser, som kan skilja sig något från fakturans. Ett kontos egen sida visar dess kostnader som fakturerade.
+
+Ett konto som inte kan räknas i beloppens valuta listas nedanför, med sin valuta. Besparingar och åtaganden summeras i den valuta som de flesta konton faktureras i, eftersom inget moln räknar om dem. En budget räknar de konton som faktureras i dess valuta, och en budget i amerikanska dollar även dem vars moln räknade om deras kostnader. En rapport svarar i samma valuta som sidorna och nämner de konton den räknar i amerikanska dollar.
+
+Kostnader som lästes innan deras amerikanska dollar sparades läses om en gång, så långt tillbaka som en första läsning, så att de amerikanska dollarna fylls i.
 
 ## Sätt att spendera mindre
 
@@ -255,7 +269,7 @@ Dess **Tidsperiod** är en månad, ett kvartal eller ett år, och dess **Belopp*
 Personerna och teamen under **Avisera** meddelas via e-post och chatt när utgifterna passerar en andel under 100 %, utan larm, så att ingen larmas för utgifter inom budgeten. **Meddela kostnadsgruppens team** meddelar också teamet som kostnadsgruppen hör till. Från 100 % skapas ett larm, de äger det, och **Jourpolicyer** larmas. En budget utan någon att meddela skapar ett larm vid varje andel.
 :::
 
-En budget kontrolleras efter varje läsning av kostnaderna och varje timme. När periodens utgifter passerar en andel meddelas personerna som ska aviseras, eller från 100 % skapas ett larm, ett för den högsta när en läsning passerar flera på en gång, och en ny period löser föregående periods larm. Ett år uppdelat per månad kontrolleras en månad i taget, mot den månadens andel. En budget räknar bara de konton som faktureras i dess valuta, på dess bas: en amorterad budget utlöses inte av ett åtagande som köpts i förväg, som en fakturerad budget räknar den dag det köptes.
+En budget kontrolleras efter varje läsning av kostnaderna och varje timme. När periodens utgifter passerar en andel meddelas personerna som ska aviseras, eller från 100 % skapas ett larm, ett för den högsta när en läsning passerar flera på en gång, och en ny period löser föregående periods larm. Ett år uppdelat per månad kontrolleras en månad i taget, mot den månadens andel. En budget räknar de konton som faktureras i dess valuta, och en budget i amerikanska dollar även dem vars moln räknade om deras kostnader, på dess bas: en amorterad budget utlöses inte av ett åtagande som köpts i förväg, som en fakturerad budget räknar den dag det köptes.
 
 En period är på väg att överskrida budgeten när det den har kostat hittills, resten av den här månaden i den senaste hela veckans takt och ett kvartals eller ett års senare månader enligt [prognosen](#prognoser) tillsammans blir mer än budgeten.
 
@@ -373,7 +387,7 @@ Kommandot sätter taggen i ett steg, från ditt molns eget skal: `aws resourcegr
 - **Kostnadsbas**: fakturerad, amorterad eller netto. Tom är det projektets, som Kostnader öppnas med. Rapporten säger alltid vilken bas den använder.
 - **Schema**: varje vecka eller varje månad, en dag och en tid i en tidszon, enligt samma regler som sammanfattningarna i Slack och Microsoft Teams. En ny veckorapport skickas nästa måndag kl. 09:00 i din tidszon, en månadsrapport den 1:a, och senare rapporter behåller den dagen och tiden hela året.
 
-E-postmeddelandet säger vad perioden kostade mot perioden innan, de budgetar den räknas mot (varje månad hittills, på budgetens egen bas), tjänsterna som ökade och minskade mest, grupperna i en kostnadsvy och det som ingen grupp tar, de ovanliga dagarna, de största väntande besparingarna och hur mycket av utgifterna åtaganden täcker. Siffrorna är bifogade som CSV. **Öppna Kostnader** öppnar **Kostnader** på exakt rapportens dagar, bas och vy, så att rapportens siffror och sidans är desamma. Konton som faktureras i en annan valuta hålls utanför siffrorna, och rapporten nämner dem.
+E-postmeddelandet säger vad perioden kostade mot perioden innan, de budgetar den räknas mot (varje månad hittills, på budgetens egen bas), tjänsterna som ökade och minskade mest, grupperna i en kostnadsvy och det som ingen grupp tar, de ovanliga dagarna, de största väntande besparingarna och hur mycket av utgifterna åtaganden täcker. Siffrorna är bifogade som CSV. **Öppna Kostnader** öppnar **Kostnader** på exakt rapportens dagar, bas och vy, så att rapportens siffror och sidans är desamma. Siffrorna är i samma valuta som sidorna: den nämner de konton den räknar i amerikanska dollar, så som deras moln räknade om dem, och dem den utelämnar.
 
 En Slack- eller Microsoft Teams-kanal får ett kort meddelande: summan och dess förändring, budgeten, de första raderna i rapportens listor och **Öppna Kostnader**.
 
@@ -473,7 +487,11 @@ Ett åtagande som förnyas av sig självt, eller vars förnyelse står i kö fö
 :::
 
 :::details Beloppen utelämnar ett konto
-Beloppen är i den valuta som de flesta av dina konton faktureras i. Ett konto som faktureras i en annan listas nedanför med sin valuta, och en budget räknar bara de konton som faktureras i dess egen.
+Beloppen är i den valuta som räknar flest av dina konton: se [Konton i flera valutor](#konton-i-flera-valutor). Ett konto som inte kan räknas i den listas nedanför med sin valuta: för belopp i amerikanska dollar ett konto som faktureras i en annan valuta och vars moln inte anger amerikanska dollar bredvid.
+:::
+
+:::details Kostnader i amerikanska dollar skiljer sig från fakturan
+De är molnets egen omräkning av varje kostnad, till dess kurser, inte fakturans växelkurs. Ett kontos egen sida visar dess kostnader som fakturerade.
 :::
 
 :::details En besparing har ingen Tillämpa

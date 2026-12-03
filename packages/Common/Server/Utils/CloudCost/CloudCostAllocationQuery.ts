@@ -2,7 +2,9 @@ import TableColumnType from "../../../Types/AnalyticsDatabase/TableColumnType";
 import {
   CloudCostBasis,
   CloudCostBasisColumn,
+  CloudCostBasisUsdColumn,
   getCloudCostBasisColumn,
+  getCloudCostColumn,
 } from "../../../Types/Cloud/CloudCostBasis";
 import {
   CloudCostRule,
@@ -41,7 +43,9 @@ import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
  * Every sum is of `spend`: the cost on the read's basis (#11007) - billed
  * (cost), amortized (amortizedCost) or net (netCost) - so a group's
  * figures, its shared costs' splits and the unallocated spend are all on
- * the one basis the page shows.
+ * the one basis the page shows. A read in US dollars sums each cost's
+ * dollars on that basis (costInUsd and its like: #12585), so an account
+ * billed in another currency whose cloud converted it counts too.
  */
 
 // A resource's key as the facts name it: the first 16 hex digits of its MD5.
@@ -121,13 +125,21 @@ export interface CloudCostAllocationSqlContext {
   facts: CloudCostQueryFacts;
   // The cost basis summed: billed when absent.
   basis?: CloudCostBasis | undefined;
+  /*
+   * The currency the read is in: in US dollars, each cost's dollars are
+   * summed (getCloudCostColumn); in any other, or when absent, its billed
+   * figure - the read's filter keeping to the costs billed in it.
+   */
+  currency?: string | undefined;
 }
 
-// The column a read sums, as `spend`: one of three, never the caller's text.
+// The column a read sums, as `spend`: one of six, never the caller's text.
 export function spendColumnOf(
-  ctx: Pick<CloudCostAllocationSqlContext, "basis">,
-): CloudCostBasisColumn {
-  return getCloudCostBasisColumn(ctx.basis);
+  ctx: Pick<CloudCostAllocationSqlContext, "basis" | "currency">,
+): CloudCostBasisColumn | CloudCostBasisUsdColumn {
+  return ctx.currency
+    ? getCloudCostColumn({ basis: ctx.basis, currency: ctx.currency })
+    : getCloudCostBasisColumn(ctx.basis);
 }
 
 function texts(values: Array<string>): Statement {

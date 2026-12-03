@@ -149,10 +149,11 @@ export function getCloudCostServerReader(
 }
 
 /*
- * The currency the figures are in when none is asked: the one most of the
- * accounts read are billed in - Costs' own rule (totalCloudCosts), over the
- * accounts the same person may read, so the API, a report and the page
- * answer in the same currency.
+ * The currency the figures are in when none is asked: Costs' own rule
+ * (totalCloudCosts, getCloudCostTotalsCurrency) - the one most of the
+ * accounts read are billed in, or US dollars where their clouds convert
+ * enough of them (#12585) - over the accounts the same person may read, so
+ * the API, a report and the page answer in the same currency.
  */
 export function getCloudCostAccountsCurrency(
   accounts: Array<CloudAccount>,

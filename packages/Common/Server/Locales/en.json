@@ -245,6 +245,7 @@
   "If you did not expect this, contact the team that runs {{statusPage}}.": "If you did not expect this, contact the team that runs {{statusPage}}.",
   "If you did not expect this, contact your organization's admin.": "If you did not expect this, contact your organization's admin.",
   "If you did not expect this, contact your server's admin.": "If you did not expect this, contact your server's admin.",
+  "In US dollars, as their cloud converted their costs: {{accounts}}.": "In US dollars, as their cloud converted their costs: {{accounts}}.",
   "Incident": "Incident",
   "Incident - {{title}}": "Incident - {{title}}",
   "Incident Episode": "Incident Episode",

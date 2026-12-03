@@ -228,7 +228,7 @@ Ce que coûtent vos clouds, à côté des services qui les dépensent, pour la p
 - **Répartir par** : services, régions, comptes ou ressources. La répartition d'une vue de coûts liste ses groupes, et ce qu'aucun groupe ne prend.
 - **Base de coût** : facturé, amorti ou net. Vide, c'est celle du projet, sur laquelle Coûts s'ouvre.
 
-Les chiffres sont dans la devise dans laquelle la plupart de vos comptes sont facturés. Le voir demande ce que demande de voir Coûts : chaque lecteur voit ce qu'il peut lire. Un tableau de bord public n'affiche que son titre. Voir [Coûts cloud et économies](/docs/telemetry/cloud-costs#rapports-et-exports) pour les rapports et exports des mêmes chiffres.
+Les chiffres sont dans la devise où Coûts les affiche : celle dans laquelle la plupart de vos comptes sont facturés, ou le dollar américain quand leurs clouds en convertissent assez. Le voir demande ce que demande de voir Coûts : chaque lecteur voit ce qu'il peut lire. Un tableau de bord public n'affiche que son titre. Voir [Coûts cloud et économies](/docs/telemetry/cloud-costs#rapports-et-exports) pour les rapports et exports des mêmes chiffres.
 
 ## Sources de données externes
 

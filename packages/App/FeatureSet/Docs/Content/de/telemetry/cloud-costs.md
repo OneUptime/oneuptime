@@ -29,7 +29,7 @@ flowchart TB
     savings --> overview
 ```
 
-- **Die Kosten kommen aus der eigenen Abrechnung Ihrer Cloud.** AWS Cost Explorer, Azure Cost Management und der Abrechnungsexport von Google Cloud nach BigQuery, in der Währung, in der das Konto abgerechnet wird, jeweils abgerechnet, amortisiert und netto gespeichert: siehe [Abgerechnet, amortisiert und netto](#abgerechnet-amortisiert-und-netto). Jeder Wert gilt für einen Tag, in UTC-Tagen, wie Ihre Cloud sie abrechnet.
+- **Die Kosten kommen aus der eigenen Abrechnung Ihrer Cloud.** AWS Cost Explorer, Azure Cost Management und der Abrechnungsexport von Google Cloud nach BigQuery, in der Währung, in der das Konto abgerechnet wird, jeweils abgerechnet, amortisiert und netto gespeichert: siehe [Abgerechnet, amortisiert und netto](#abgerechnet-amortisiert-und-netto). Wo Ihre Cloud auch angibt, was ein Kostenposten in US-Dollar ausmachte, wird das ebenfalls gespeichert: siehe [Konten in mehreren Währungen](#konten-in-mehreren-währungen). Jeder Wert gilt für einen Tag, in UTC-Tagen, wie Ihre Cloud sie abrechnet.
 - **Eine Cloud meldet die letzten ein, zwei Tage verspätet.** Jeder Lesevorgang liest die letzte Woche erneut, in den ersten Tagen eines Monats den ganzen letzten Monat, sodass sich die Kosten eines Tages festigen, während Ihre Cloud ihn abschließt. Der erste Lesevorgang einer Verbindung reicht bis zum Anfang des vorletzten Monats zurück.
 - **Die Hochrechnung des Monats folgt dem Tempo der letzten Woche.** Sie ist, was der Monat bisher gekostet hat, und jeder noch kommende Tag mit dem Durchschnitt der letzten sieben vollen Tage.
 - **Die Einsparungen kommen aus dem eigenen Empfehlungsdienst Ihrer Cloud.** AWS Cost Optimization Hub, Azure Advisor und der Recommender von Google Cloud: eine kleinere Größe, eine Ressource im Leerlauf, eine lohnende Zusage, jeweils mit dem, was sie im Monat einsparen würde. Eine Empfehlung, die Sie in der Konsole Ihrer Cloud umsetzen oder verwerfen, verschwindet beim nächsten Lesevorgang.
@@ -118,6 +118,20 @@ Jede Kostenposition wird auf drei Arten gespeichert, und **Cloud → Ausgaben �
 Der Umschalter über den Werten ändert die Basis auf der Seite, und OneUptime merkt sich Ihre Wahl für dieses Projekt in Ihrem Browser. Die eigene Basis des Projekts, mit der die Seiten öffnen und die Budgets beobachten, steht unter **Cloud → Einstellungen → Kosteneinstellungen**. Ein Budget kann eine eigene Basis beobachten: Bearbeiten Sie es und legen Sie **Kostenbasis** fest.
 
 Kosten, die gelesen wurden, bevor die drei gespeichert wurden, zeigen auf jeder Basis ihren abgerechneten Wert. Jede Verbindung liest ihre Kosten einmal erneut, so weit zurück wie ein erster Lesevorgang, damit sich jede Basis füllt.
+
+## Konten in mehreren Währungen
+
+OneUptime rechnet nie selbst einen Kostenposten um. Jeder Kostenposten wird in der Währung gespeichert, in der Ihre Cloud ihn abrechnet, und, wo Ihre Cloud angibt, was er in US-Dollar ausmachte, auch in diesen:
+
+- AWS Cost Explorer gibt Kosten in US-Dollar an, gleich in welcher Währung die Rechnung bezahlt wird. Ein Konto in den AWS-Regionen in China wird in chinesischen Yuan abgerechnet, ohne US-Dollar.
+- Azure Cost Management gibt unter einem Microsoft Customer Agreement US-Dollar neben der Abrechnungswährung an. Ein Abonnement unter einem Enterprise Agreement oder mit nutzungsbasierter Bezahlung gibt womöglich nur seine Abrechnungswährung an.
+- Der Abrechnungsexport von Google Cloud gibt den Wechselkurs jedes Kostenpostens an, der ihn in US-Dollar zurückrechnet.
+
+Werte über mehrere Konten stehen in der Währung, die die meisten von ihnen zählt. Jedes Konto zählt in der Währung, in der es abgerechnet wird, und auch in US-Dollar, wenn seine Cloud sie angibt: Konten, die alle in Euro abgerechnet werden, summieren sich in Euro, wie ihre Rechnungen, und Konten in mehreren Währungen in US-Dollar, wenn ihre Clouds genug davon angeben. Ein Hinweis sagt dann, dass in einer anderen Währung abgerechnete Kosten in US-Dollar gezeigt werden, wie ihre Cloud sie umgerechnet hat: zu den Kursen Ihrer Cloud, die etwas von denen Ihrer Rechnung abweichen können. Die eigene Seite eines Kontos zeigt seine Kosten wie abgerechnet.
+
+Ein Konto, das in der Währung der Werte nicht gezählt werden kann, ist darunter mit seiner Währung aufgeführt. Einsparungen und Zusagen summieren sich in der Währung, in der die meisten Konten abgerechnet werden, da keine Cloud sie umrechnet. Ein Budget zählt die Konten, die in seiner Währung abgerechnet werden, und ein Budget in US-Dollar auch die, deren Cloud ihre Kosten umgerechnet hat. Ein Bericht antwortet in derselben Währung wie die Seiten und nennt die Konten, die er in US-Dollar zählt.
+
+Kosten, die gelesen wurden, bevor ihre US-Dollar gespeichert wurden, werden einmal erneut gelesen, so weit zurück wie ein erster Lesevorgang, sodass sich die US-Dollar füllen.
 
 ## Wege, weniger auszugeben
 
@@ -255,7 +269,7 @@ Sein **Zeitraum** ist ein Monat, ein Quartal oder ein Jahr, und sein **Betrag** 
 Die Personen und Teams unter **Benachrichtigen** werden per E-Mail und Chat informiert, sobald die Ausgaben einen Anteil unter 100 % überschreiten, ohne Warnung, sodass für Ausgaben innerhalb des Budgets niemand alarmiert wird. **Team der Kostengruppe informieren** informiert zusätzlich das Team, zu dem die Kostengruppe gehört. Ab 100 % wird eine Warnung ausgelöst, sie sind ihre Eigentümer, und die **Bereitschaftsrichtlinien** werden alarmiert. Ein Budget ohne Personen, die es informieren kann, löst bei jedem Anteil eine Warnung aus.
 :::
 
-Ein Budget wird nach jedem Lesevorgang der Kosten und jede Stunde geprüft. Sobald die Ausgaben des Zeitraums einen Anteil überschreiten, werden die zu benachrichtigenden Personen informiert, oder ab 100 % wird eine Warnung ausgelöst, einmal für den höchsten, wenn ein Lesevorgang mehrere auf einmal überschreitet, und ein neuer Zeitraum löst die Warnungen des letzten Zeitraums auf. Ein nach Monaten aufgeteiltes Jahr wird Monat für Monat geprüft, am Anteil dieses Monats. Ein Budget zählt nur die Konten, die in seiner Währung abgerechnet werden, auf seiner Basis: Ein amortisiertes Budget wird nicht durch eine im Voraus gekaufte Zusage ausgelöst, die ein abgerechnetes Budget am Tag ihres Kaufs zählt.
+Ein Budget wird nach jedem Lesevorgang der Kosten und jede Stunde geprüft. Sobald die Ausgaben des Zeitraums einen Anteil überschreiten, werden die zu benachrichtigenden Personen informiert, oder ab 100 % wird eine Warnung ausgelöst, einmal für den höchsten, wenn ein Lesevorgang mehrere auf einmal überschreitet, und ein neuer Zeitraum löst die Warnungen des letzten Zeitraums auf. Ein nach Monaten aufgeteiltes Jahr wird Monat für Monat geprüft, am Anteil dieses Monats. Ein Budget zählt die Konten, die in seiner Währung abgerechnet werden, und ein Budget in US-Dollar auch die, deren Cloud ihre Kosten umgerechnet hat, auf seiner Basis: Ein amortisiertes Budget wird nicht durch eine im Voraus gekaufte Zusage ausgelöst, die ein abgerechnetes Budget am Tag ihres Kaufs zählt.
 
 Ein Zeitraum überschreitet das Budget voraussichtlich, wenn das, was er bisher gekostet hat, der Rest dieses Monats im Tempo der letzten vollen Woche und die späteren Monate eines Quartals oder Jahres laut [Prognose](#prognosen) zusammen mehr ergeben als das Budget.
 
@@ -373,7 +387,7 @@ Der Befehl setzt das Tag in einem Schritt, aus der eigenen Shell Ihrer Cloud: `a
 - **Kostenbasis**: abgerechnet, amortisiert oder netto. Leer ist es die des Projekts, mit der Kosten öffnet. Der Bericht sagt immer, auf welcher Basis er steht.
 - **Zeitplan**: jede Woche oder jeden Monat, an einem Tag und zu einer Uhrzeit in einer Zeitzone, nach denselben Regeln wie die Zusammenfassungen in Slack und Microsoft Teams. Ein neuer wöchentlicher Bericht geht nächsten Montag um 09:00 in Ihrer Zeitzone hinaus, ein monatlicher am 1., und spätere Berichte behalten diesen Tag und diese Uhrzeit das ganze Jahr.
 
-Die E-Mail sagt, was der Zeitraum gegenüber dem Zeitraum davor gekostet hat, die Budgets, auf die er angerechnet wird (jeder Monat bis heute, auf der eigenen Basis des Budgets), die Dienste, die am stärksten gestiegen und gesunken sind, die Gruppen einer Kostenansicht und was keine Gruppe übernimmt, die ungewöhnlichen Tage, die größten ausstehenden Einsparungen und wie viel der Ausgaben Zusagen abdecken. Ihre Zahlen sind als CSV angehängt. **Kosten öffnen** öffnet **Kosten** auf genau den Tagen, der Basis und der Ansicht des Berichts, sodass die Zahlen des Berichts und die der Seite dieselben sind. Konten, die in einer anderen Währung abgerechnet werden, fehlen in den Zahlen, und der Bericht nennt sie.
+Die E-Mail sagt, was der Zeitraum gegenüber dem Zeitraum davor gekostet hat, die Budgets, auf die er angerechnet wird (jeder Monat bis heute, auf der eigenen Basis des Budgets), die Dienste, die am stärksten gestiegen und gesunken sind, die Gruppen einer Kostenansicht und was keine Gruppe übernimmt, die ungewöhnlichen Tage, die größten ausstehenden Einsparungen und wie viel der Ausgaben Zusagen abdecken. Ihre Zahlen sind als CSV angehängt. **Kosten öffnen** öffnet **Kosten** auf genau den Tagen, der Basis und der Ansicht des Berichts, sodass die Zahlen des Berichts und die der Seite dieselben sind. Seine Zahlen stehen in derselben Währung wie die Seiten: Er nennt die Konten, die er in US-Dollar zählt, wie ihre Cloud sie umgerechnet hat, und die, die er auslässt.
 
 Ein Slack- oder Microsoft Teams-Kanal bekommt eine kurze Nachricht: die Summe und ihre Veränderung, das Budget, die ersten Zeilen der Listen des Berichts und **Kosten öffnen**.
 
@@ -473,7 +487,11 @@ Eine Zusage, die sich selbst verlängert oder deren Verlängerung zum Start bei 
 :::
 
 :::details Die Werte lassen ein Konto aus
-Die Werte stehen in der Währung, in der die meisten Ihrer Konten abgerechnet werden. Ein Konto, das in einer anderen abgerechnet wird, ist darunter mit seiner Währung aufgeführt, und ein Budget zählt nur die Konten, die in seiner eigenen abgerechnet werden.
+Die Werte stehen in der Währung, die die meisten Ihrer Konten zählt: siehe [Konten in mehreren Währungen](#konten-in-mehreren-währungen). Ein Konto, das darin nicht gezählt werden kann, ist darunter mit seiner Währung aufgeführt: bei Werten in US-Dollar ein in einer anderen Währung abgerechnetes Konto, dessen Cloud keine US-Dollar dazu angibt.
+:::
+
+:::details Kosten in US-Dollar weichen von der Rechnung ab
+Sie sind die eigene Umrechnung jedes Kostenpostens durch Ihre Cloud, zu ihren Kursen, nicht der Wechselkurs Ihrer Rechnung. Die eigene Seite eines Kontos zeigt seine Kosten wie abgerechnet.
 :::
 
 :::details Eine Einsparung hat kein Anwenden
