@@ -271,17 +271,21 @@ describe("the defaults a new member starts with", () => {
   });
 
   test("every default turns email on, and push only beside it", () => {
-    const branch: string = creator.slice(
-      creator.indexOf("if (existingNotification.toNumber() === 0) {"),
+    // What follows the check that returns for a person who has one (#12603).
+    const made: number = creator.indexOf(
+      "const item: UserNotificationSetting = new UserNotificationSetting();",
     );
+    const branch: string = creator.slice(made);
     const email: number = branch.indexOf("item.alertByEmail = true;");
     const push: number = branch.indexOf("if (options?.alertByPush) {");
 
+    expect(made).toBeGreaterThan(-1);
+    expect(creator.slice(0, made)).toContain("await this.hasSettingFor({");
     expect(email).toBeGreaterThan(-1);
     expect(push).toBeGreaterThan(email);
 
     // Email is set by the creating branch itself, under no other condition.
-    expect(branch.slice(0, email).split("if (").length - 1).toBe(1);
+    expect(branch.slice(0, email)).not.toContain("if (");
   });
 
   test("nothing else in the service creates a default switched on by push alone", () => {

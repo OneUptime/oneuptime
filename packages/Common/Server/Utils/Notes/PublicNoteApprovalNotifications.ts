@@ -15,6 +15,7 @@ import ProjectService from "../../Services/ProjectService";
 import UserNotificationSettingService, {
   UserNotificationChannels,
 } from "../../Services/UserNotificationSettingService";
+import SharedReads from "../SharedReads";
 import UserService from "../../Services/UserService";
 import Markdown, { MarkdownContentType } from "../../Types/Markdown";
 import QueryHelper from "../../Types/Database/QueryHelper";
@@ -326,77 +327,90 @@ export default class PublicNoteApprovalNotifications {
         ? this.getChatButtonValue({ facts: data.facts, chat: data.chat })
         : undefined;
 
-    for (const userIdText of userIds) {
-      try {
-        const userId: ObjectID = new ObjectID(userIdText);
-
-        if (
-          !(await this.mayBeTold({
-            userId,
-            facts: data.facts,
-            canRead: data.canRead,
-          }))
-        ) {
-          continue;
-        }
-
-        const claim: PublicNoteApprovalRequestClaim = await this.claimRequest({
-          request: data.request,
-          userId: userId,
-          isFollowUp: Boolean(data.isFollowUp),
-        });
-
-        if (!claim.notifications && !claim.chat) {
-          continue;
-        }
-
-        await UserNotificationSettingService.addPublicNoteApprovalNotificationSettings(
-          userId,
-          data.facts.projectId,
-        );
-
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: userIds,
+    }).run(async (): Promise<void> => {
+      for (const userIdText of userIds) {
         try {
-          await this.send({
-            userId,
-            facts: data.facts,
-            message: buildApprovalRequestedMessage({
+          const userId: ObjectID = new ObjectID(userIdText);
+
+          if (
+            !(await this.mayBeTold({
+              userId,
               facts: data.facts,
-              projectName,
-              sentBy,
-              stepLabel: data.stepLabel,
-              isTeam: !data.namedUserIds.includes(userIdText),
-            }),
-            workspaceMessage:
-              workspaceMessage && buttonValue
-                ? this.keptAsSent({
-                    message: workspaceMessage,
-                    value: buttonValue,
-                    userId: userId,
-                  })
-                : workspaceMessage,
-            channels: this.getChannels(claim),
-          });
-        } catch (error) {
-          // Not asked: the next ask of the step asks them.
-          if (data.request) {
-            await PublicNoteApprovalRequests.release({
-              key: data.request,
-              userId: userId,
-              claim: claim,
-            });
+              canRead: data.canRead,
+            }))
+          ) {
+            continue;
           }
 
-          throw error;
-        }
+          const claim: PublicNoteApprovalRequestClaim = await this.claimRequest(
+            {
+              request: data.request,
+              userId: userId,
+              isFollowUp: Boolean(data.isFollowUp),
+            },
+          );
 
-        asked.push(userId);
-      } catch (error) {
-        logger.error(
-          `Public note approval: could not ask user ${userIdText} to approve.`,
-        );
-        logger.error(error);
+          if (!claim.notifications && !claim.chat) {
+            continue;
+          }
+
+          await UserNotificationSettingService.addPublicNoteApprovalNotificationSettings(
+            userId,
+            data.facts.projectId,
+          );
+
+          try {
+            await this.send({
+              userId,
+              facts: data.facts,
+              message: buildApprovalRequestedMessage({
+                facts: data.facts,
+                projectName,
+                sentBy,
+                stepLabel: data.stepLabel,
+                isTeam: !data.namedUserIds.includes(userIdText),
+              }),
+              workspaceMessage:
+                workspaceMessage && buttonValue
+                  ? this.keptAsSent({
+                      message: workspaceMessage,
+                      value: buttonValue,
+                      userId: userId,
+                    })
+                  : workspaceMessage,
+              channels: this.getChannels(claim),
+            });
+          } catch (error) {
+            // Not asked: the next ask of the step asks them.
+            if (data.request) {
+              await PublicNoteApprovalRequests.release({
+                key: data.request,
+                userId: userId,
+                claim: claim,
+              });
+            }
+
+            throw error;
+          }
+
+          asked.push(userId);
+        } catch (error) {
+          logger.error(
+            `Public note approval: could not ask user ${userIdText} to approve.`,
+          );
+          logger.error(error);
+        }
       }
-    }
+    });
 
     return asked;
   }

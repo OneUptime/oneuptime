@@ -20,6 +20,7 @@ import FileService from "./FileService";
 import Dictionary from "../../Types/Dictionary";
 import OneUptimeDate from "../../Types/Date";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import SharedReads from "../Utils/SharedReads";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
 import logger, { LogAttributes } from "../Utils/Logger";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
@@ -435,102 +436,116 @@ export class Service extends ProjectReferencesService<Model> {
         ? "Connected"
         : "Disconnected";
 
-    for (const user of owners) {
-      try {
-        const vars: Dictionary<string> = {
-          title: `${aiAgent.name} is ${connectionStatus}`,
-          aiAgentName: aiAgent.name || "AI Agent",
-          aiAgentDescription: aiAgent.description || "No description provided",
-          projectName: aiAgent.project?.name || "Project",
-          aiAgentStatus: connectionStatus || "Unknown",
-          lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-            date: aiAgent.lastAlive || OneUptimeDate.getCurrentDate(),
-            timezones: user.timezone ? [user.timezone] : [],
-            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
-          }),
-          viewAIAgentsLink: (
-            await this.getLinkInDashboard(aiAgent.projectId!)
-          ).toString(),
-        };
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const user of owners) {
+        try {
+          const vars: Dictionary<string> = {
+            title: `${aiAgent.name} is ${connectionStatus}`,
+            aiAgentName: aiAgent.name || "AI Agent",
+            aiAgentDescription:
+              aiAgent.description || "No description provided",
+            projectName: aiAgent.project?.name || "Project",
+            aiAgentStatus: connectionStatus || "Unknown",
+            lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+              date: aiAgent.lastAlive || OneUptimeDate.getCurrentDate(),
+              timezones: user.timezone ? [user.timezone] : [],
+              use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
+            }),
+            viewAIAgentsLink: (
+              await this.getLinkInDashboard(aiAgent.projectId!)
+            ).toString(),
+          };
 
-        if (doesResourceHasOwners === true) {
-          vars["isOwner"] = "true";
-        }
+          if (doesResourceHasOwners === true) {
+            vars["isOwner"] = "true";
+          }
 
-        const emailMessage: EmailEnvelope = {
-          templateType: EmailTemplateType.AIAgentConnectionStatusChange,
-          vars: vars,
-          subject: `[AI Agent ${connectionStatus}] ${aiAgent.name}`,
-          isSubjectLiteral: true,
-        };
+          const emailMessage: EmailEnvelope = {
+            templateType: EmailTemplateType.AIAgentConnectionStatusChange,
+            vars: vars,
+            subject: `[AI Agent ${connectionStatus}] ${aiAgent.name}`,
+            isSubjectLiteral: true,
+          };
 
-        const sms: SMSMessage = {
-          message: buildNotificationSms(
-            `AI Agent ${aiAgent.name} is ${connectionStatus}.`,
-          ),
-        };
+          const sms: SMSMessage = {
+            message: buildNotificationSms(
+              `AI Agent ${aiAgent.name} is ${connectionStatus}.`,
+            ),
+          };
 
-        const callMessage: CallRequestMessage = {
-          data: [
-            {
-              sayMessage: `This is a message from OneUptime. AI Agent ${aiAgent.name} is ${connectionStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
-            },
-          ],
-        };
+          const callMessage: CallRequestMessage = {
+            data: [
+              {
+                sayMessage: `This is a message from OneUptime. AI Agent ${aiAgent.name} is ${connectionStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+              },
+            ],
+          };
 
-        const pushMessageParams: {
-          aiAgentName: string;
-          projectName: string;
-          connectionStatus: string;
-          clickAction?: string;
-        } = {
-          aiAgentName: aiAgent.name!,
-          projectName: aiAgent.project?.name || "Project",
-          connectionStatus: connectionStatus,
-        };
+          const pushMessageParams: {
+            aiAgentName: string;
+            projectName: string;
+            connectionStatus: string;
+            clickAction?: string;
+          } = {
+            aiAgentName: aiAgent.name!,
+            projectName: aiAgent.project?.name || "Project",
+            connectionStatus: connectionStatus,
+          };
 
-        if (vars["viewAIAgentsLink"]) {
-          pushMessageParams.clickAction = vars["viewAIAgentsLink"];
-        }
+          if (vars["viewAIAgentsLink"]) {
+            pushMessageParams.clickAction = vars["viewAIAgentsLink"];
+          }
 
-        const pushMessage: PushNotificationMessage =
-          PushNotificationUtil.createAIAgentStatusChangedNotification(
-            pushMessageParams,
-          );
+          const pushMessage: PushNotificationMessage =
+            PushNotificationUtil.createAIAgentStatusChangedNotification(
+              pushMessageParams,
+            );
 
-        const eventType: NotificationSettingEventType =
-          NotificationSettingEventType.SEND_AI_AGENT_STATUS_CHANGED_OWNER_NOTIFICATION;
+          const eventType: NotificationSettingEventType =
+            NotificationSettingEventType.SEND_AI_AGENT_STATUS_CHANGED_OWNER_NOTIFICATION;
 
-        const whatsAppMessage: WhatsAppMessagePayload =
-          createWhatsAppMessageFromTemplate({
+          const whatsAppMessage: WhatsAppMessagePayload =
+            createWhatsAppMessageFromTemplate({
+              eventType,
+              templateVariables: {
+                ai_agent_name: aiAgent.name!,
+                ai_agent_status: connectionStatus,
+                ai_agent_link: vars["viewAIAgentsLink"] || "",
+              },
+            });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: user.id!,
+            projectId: aiAgent.projectId!,
+            emailEnvelope: emailMessage,
+            smsMessage: sms,
+            callRequestMessage: callMessage,
+            pushNotificationMessage: pushMessage,
+            whatsAppMessage,
             eventType,
-            templateVariables: {
-              ai_agent_name: aiAgent.name!,
-              ai_agent_status: connectionStatus,
-              ai_agent_link: vars["viewAIAgentsLink"] || "",
-            },
           });
-
-        await UserNotificationSettingService.sendUserNotification({
-          userId: user.id!,
-          projectId: aiAgent.projectId!,
-          emailEnvelope: emailMessage,
-          smsMessage: sms,
-          callRequestMessage: callMessage,
-          pushNotificationMessage: pushMessage,
-          whatsAppMessage,
-          eventType,
-        });
-      } catch (e) {
-        logger.error(
-          "Error in sending AI agent status changed resource notification",
-          { projectId: aiAgent.projectId?.toString() } as LogAttributes,
-        );
-        logger.error(e, {
-          projectId: aiAgent.projectId?.toString(),
-        } as LogAttributes);
+        } catch (e) {
+          logger.error(
+            "Error in sending AI agent status changed resource notification",
+            { projectId: aiAgent.projectId?.toString() } as LogAttributes,
+          );
+          logger.error(e, {
+            projectId: aiAgent.projectId?.toString(),
+          } as LogAttributes);
+        }
       }
-    }
+    });
   }
 
   /*

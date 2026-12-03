@@ -20,6 +20,7 @@ import NotificationSettingEventType from "../../../Types/NotificationSetting/Not
 import ObjectID from "../../../Types/ObjectID";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import { getJestSpyOn } from "../../Spy";
+import PassesSeen, { idsAsSeen } from "../TestingUtils/PassesSeen";
 import { setTestBillingEnabled } from "../Enterprise/TestBillingFlag";
 
 /*
@@ -879,6 +880,40 @@ describe("MonitorService probe status notifications (issue #2486)", () => {
       ]);
     });
 
+    test("a project's people are told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+      const monitorOwner: User = makeUser(1);
+      const projectOwnerP: User = makeUser(2);
+      const projectOwnerQ: User = makeUser(3);
+      const owned: Monitor = makeMonitor(1);
+      const unowned: Monitor = makeMonitor(2);
+
+      attach([owned, unowned]);
+      flip([owned, unowned], true);
+      setOwners([owned], [monitorOwner]);
+      world.projectOwners.set(PROJECT_ID.toString(), [
+        projectOwnerP,
+        projectOwnerQ,
+      ]);
+      const seen: PassesSeen = new PassesSeen();
+      sendSpy.mockImplementation(
+        async (args: SendUserNotificationArgs): Promise<void> => {
+          await seen.see("send", args.userId);
+          sent.push(args);
+        },
+      );
+
+      await MonitorService.refreshProbeStatus(PROBE_ID);
+
+      const told: Array<string> = idsAsSeen([
+        monitorOwner.id!,
+        projectOwnerP.id!,
+        projectOwnerQ.id!,
+      ]);
+      expect(seen.people("send")).toEqual(told);
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(told);
+    });
+
     test("nothing is sent when the monitors have no owners and the project has none either", async () => {
       const monitors: Array<Monitor> = makeMonitors(1, 3);
 
@@ -894,6 +929,62 @@ describe("MonitorService probe status notifications (issue #2486)", () => {
   });
 
   describe("a shared probe serving several projects", () => {
+    test("each project's people are told in a pass of their own, naming only them (#12603)", async () => {
+      const alphaOwner: User = makeUser(1);
+      const betaOwner: User = makeUser(2);
+      const ownerOfBoth: User = makeUser(3);
+      const alphaMonitors: Array<Monitor> = makeMonitors(
+        1,
+        2,
+        PROJECT_ID,
+        PROJECT_NAME,
+      );
+      const betaMonitors: Array<Monitor> = makeMonitors(
+        3,
+        1,
+        OTHER_PROJECT_ID,
+        OTHER_PROJECT_NAME,
+      );
+
+      attach([...alphaMonitors, ...betaMonitors]);
+      flip([...alphaMonitors, ...betaMonitors], true);
+      world.projectOwners.set(PROJECT_ID.toString(), [alphaOwner, ownerOfBoth]);
+      world.projectOwners.set(OTHER_PROJECT_ID.toString(), [
+        betaOwner,
+        ownerOfBoth,
+      ]);
+      const seen: PassesSeen = new PassesSeen();
+      sendSpy.mockImplementation(
+        async (args: SendUserNotificationArgs): Promise<void> => {
+          await seen.see("send", args.userId);
+          sent.push(args);
+        },
+      );
+
+      await MonitorService.refreshProbeStatus(PROBE_ID);
+
+      expect(seen.calls).toHaveLength(4);
+      expect(seen.passes()).toHaveLength(2);
+      expect(seen.isEachNamedByItsPass()).toBe(true);
+      // A setting is read for its project: each project's pass reads its own.
+      expect(
+        [seen.namedBy(1), seen.namedBy(2)]
+          .map((named: Array<string>): string => {
+            return named.join(",");
+          })
+          .sort(),
+      ).toEqual(
+        [
+          idsAsSeen([alphaOwner.id!, ownerOfBoth.id!]),
+          idsAsSeen([betaOwner.id!, ownerOfBoth.id!]),
+        ]
+          .map((named: Array<string>): string => {
+            return named.join(",");
+          })
+          .sort(),
+      );
+    });
+
     test("each project gets its own message, with its own project id and name and only its own monitors", async () => {
       const alphaOwner: User = makeUser(1);
       const betaOwner: User = makeUser(2);

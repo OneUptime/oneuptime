@@ -31,6 +31,7 @@ import SnmpTrapReceiverUtil, {
 import NetworkAddressBlockUtil from "../../Utils/NetworkTraffic/NetworkAddressBlock";
 import OneUptimeDate from "../../Types/Date";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import SharedReads from "../Utils/SharedReads";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
 import logger, { LogAttributes } from "../Utils/Logger";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
@@ -1237,112 +1238,125 @@ export class Service extends ProjectReferencesService<Model> {
       ? Service.getDevicePollsBehindDetails(devicePollsBehind)
       : undefined;
 
-    for (const user of owners) {
-      try {
-        const vars: Dictionary<string> = {
-          title: `${probe.name} is ${connectionStatus}`,
-          probeName: probe.name || "Probe",
-          probeDescription: probe.description || "No description provided",
-          projectName: probe.project?.name || "Project",
-          probeStatus: connectionStatus || "Unknown",
-          // The email's Status Since: when it fell behind, or last checked in.
-          lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
-            date:
-              devicePollsBehind?.behindSince ||
-              probe.lastAlive ||
-              OneUptimeDate.getCurrentDate(),
-            timezones: user.timezone ? [user.timezone] : [],
-            use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
-          }),
-          viewProbesLink: (
-            await this.getLinkInDashboard(probe.projectId!, probe.id!)
-          ).toString(),
-        };
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const user of owners) {
+        try {
+          const vars: Dictionary<string> = {
+            title: `${probe.name} is ${connectionStatus}`,
+            probeName: probe.name || "Probe",
+            probeDescription: probe.description || "No description provided",
+            projectName: probe.project?.name || "Project",
+            probeStatus: connectionStatus || "Unknown",
+            // The email's Status Since: when it fell behind, or last checked in.
+            lastAlive: OneUptimeDate.getDateAsFormattedHTMLInMultipleTimezones({
+              date:
+                devicePollsBehind?.behindSince ||
+                probe.lastAlive ||
+                OneUptimeDate.getCurrentDate(),
+              timezones: user.timezone ? [user.timezone] : [],
+              use12HourFormat: OneUptimeDate.getPrefers12HourFormatFor(user),
+            }),
+            viewProbesLink: (
+              await this.getLinkInDashboard(probe.projectId!, probe.id!)
+            ).toString(),
+          };
 
-        if (devicePollsBehindDetails) {
-          vars["statusDetails"] = devicePollsBehindDetails;
-        }
+          if (devicePollsBehindDetails) {
+            vars["statusDetails"] = devicePollsBehindDetails;
+          }
 
-        if (doesResourceHasOwners === true) {
-          vars["isOwner"] = "true";
-        }
+          if (doesResourceHasOwners === true) {
+            vars["isOwner"] = "true";
+          }
 
-        const emailMessage: EmailEnvelope = {
-          templateType: EmailTemplateType.ProbeConnectionStatusChange,
-          vars: vars,
-          subject: `[Probe ${connectionStatus}] ${probe.name}`,
-          isSubjectLiteral: true,
-        };
+          const emailMessage: EmailEnvelope = {
+            templateType: EmailTemplateType.ProbeConnectionStatusChange,
+            vars: vars,
+            subject: `[Probe ${connectionStatus}] ${probe.name}`,
+            isSubjectLiteral: true,
+          };
 
-        const sms: SMSMessage = {
-          message: buildNotificationSms(
-            devicePollsBehind
-              ? `Probe ${probe.name} is ${connectionStatus} on its network device polls. The monitors of ${devicePollsBehind.waitingDeviceCount} of its devices keep their last status until it polls them.`
-              : `Probe ${probe.name} is ${connectionStatus}.`,
-          ),
-        };
+          const sms: SMSMessage = {
+            message: buildNotificationSms(
+              devicePollsBehind
+                ? `Probe ${probe.name} is ${connectionStatus} on its network device polls. The monitors of ${devicePollsBehind.waitingDeviceCount} of its devices keep their last status until it polls them.`
+                : `Probe ${probe.name} is ${connectionStatus}.`,
+            ),
+          };
 
-        const callMessage: CallRequestMessage = {
-          data: [
-            {
-              sayMessage: `This is a message from OneUptime. Probe ${probe.name} is ${connectionStatus}.${devicePollsBehind ? " The monitors of its network devices keep their last status until it polls them." : ""} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
-            },
-          ],
-        };
+          const callMessage: CallRequestMessage = {
+            data: [
+              {
+                sayMessage: `This is a message from OneUptime. Probe ${probe.name} is ${connectionStatus}.${devicePollsBehind ? " The monitors of its network devices keep their last status until it polls them." : ""} To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+              },
+            ],
+          };
 
-        const pushMessageParams: {
-          probeName: string;
-          projectName: string;
-          connectionStatus: string;
-          clickAction?: string;
-        } = {
-          probeName: probe.name!,
-          projectName: probe.project?.name || "Project",
-          connectionStatus: connectionStatus,
-        };
+          const pushMessageParams: {
+            probeName: string;
+            projectName: string;
+            connectionStatus: string;
+            clickAction?: string;
+          } = {
+            probeName: probe.name!,
+            projectName: probe.project?.name || "Project",
+            connectionStatus: connectionStatus,
+          };
 
-        if (vars["viewProbesLink"]) {
-          pushMessageParams.clickAction = vars["viewProbesLink"];
-        }
+          if (vars["viewProbesLink"]) {
+            pushMessageParams.clickAction = vars["viewProbesLink"];
+          }
 
-        const pushMessage: PushNotificationMessage =
-          PushNotificationUtil.createProbeStatusChangedNotification(
-            pushMessageParams,
-          );
+          const pushMessage: PushNotificationMessage =
+            PushNotificationUtil.createProbeStatusChangedNotification(
+              pushMessageParams,
+            );
 
-        const eventType: NotificationSettingEventType =
-          NotificationSettingEventType.SEND_PROBE_STATUS_CHANGED_OWNER_NOTIFICATION;
+          const eventType: NotificationSettingEventType =
+            NotificationSettingEventType.SEND_PROBE_STATUS_CHANGED_OWNER_NOTIFICATION;
 
-        const whatsAppMessage: WhatsAppMessagePayload =
-          createWhatsAppMessageFromTemplate({
+          const whatsAppMessage: WhatsAppMessagePayload =
+            createWhatsAppMessageFromTemplate({
+              eventType,
+              templateVariables: {
+                probe_name: probe.name!,
+                probe_status: connectionStatus,
+                probe_link: vars["viewProbesLink"] || "",
+              },
+            });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: user.id!,
+            projectId: probe.projectId!,
+            emailEnvelope: emailMessage,
+            smsMessage: sms,
+            callRequestMessage: callMessage,
+            pushNotificationMessage: pushMessage,
+            whatsAppMessage,
             eventType,
-            templateVariables: {
-              probe_name: probe.name!,
-              probe_status: connectionStatus,
-              probe_link: vars["viewProbesLink"] || "",
-            },
           });
-
-        await UserNotificationSettingService.sendUserNotification({
-          userId: user.id!,
-          projectId: probe.projectId!,
-          emailEnvelope: emailMessage,
-          smsMessage: sms,
-          callRequestMessage: callMessage,
-          pushNotificationMessage: pushMessage,
-          whatsAppMessage,
-          eventType,
-        });
-      } catch (e) {
-        logger.error(
-          "Error in sending incident created resource notification",
-          { projectId: probe.projectId?.toString() } as LogAttributes,
-        );
-        logger.error(e, {
-          projectId: probe.projectId?.toString(),
-        } as LogAttributes);
+        } catch (e) {
+          logger.error(
+            "Error in sending incident created resource notification",
+            { projectId: probe.projectId?.toString() } as LogAttributes,
+          );
+          logger.error(e, {
+            projectId: probe.projectId?.toString(),
+          } as LogAttributes);
+        }
       }
-    }
+    });
   }
 
   /*

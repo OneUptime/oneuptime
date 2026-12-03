@@ -75,6 +75,7 @@ import SloHistoryService, {
   SloHistoryRow,
 } from "Common/Server/Services/SloHistoryService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
+import SharedReads from "Common/Server/Utils/SharedReads";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import Select from "Common/Server/Types/Database/Select";
 import IncidentStateService from "Common/Server/Services/IncidentStateService";
@@ -5089,84 +5090,99 @@ async function sendStatusChangeNotification(data: {
 
     const eventType: NotificationSettingEventType =
       NotificationSettingEventType.SEND_SLO_OWNER_STATUS_CHANGE_NOTIFICATION;
+    const sloId: ObjectID = slo.id;
+    const projectId: ObjectID = slo.projectId;
 
-    for (const user of owners) {
-      if (!user.id) {
-        continue;
-      }
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((user: User): ObjectID | null => {
+        return user.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const user of owners) {
+        if (!user.id) {
+          continue;
+        }
 
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.SloOwnerStatusChanged,
-        vars: {
-          ...vars,
-          subject: subject,
-        },
-        subject: subject,
-        isSubjectLiteral: true,
-      };
-
-      const news: string = `SLO ${newStatus}: "${sloName}" in ${projectName}. Error budget remaining: ${errorBudgetRemainingPercentage}% (${budgetLeftText}). View: ${sloViewLink}`;
-
-      const sms: SMSMessage = {
-        message: buildNotificationSms(news),
-      };
-
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is an alert from OneUptime. The service level objective ${sloName} is now ${newStatus}. Error budget remaining is ${errorBudgetRemainingPercentage} percent. Please check the OneUptime Dashboard.`,
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.SloOwnerStatusChanged,
+          vars: {
+            ...vars,
+            subject: subject,
           },
-        ],
-      };
+          subject: subject,
+          isSubjectLiteral: true,
+        };
 
-      /*
-       * Built through PushNotificationUtil rather than as a bare literal so
-       * the notification carries a clickAction: a push that names a burning
-       * error budget but cannot be tapped through to the SLO makes the
-       * recipient go hunting for it. Mirrors SloOwners/SendOwnerAddedNotification.
-       */
-      const pushMessage: PushNotificationMessage =
-        PushNotificationUtil.createGenericNotification({
-          title: `SLO ${newStatus}`,
-          body: `SLO "${sloName}" is now ${newStatus}. Error budget remaining: ${errorBudgetRemainingPercentage}%. Click to view details.`,
-          clickAction: sloViewLink,
-          tag: "slo-status-changed",
-          requireInteraction: false,
-        });
+        const news: string = `SLO ${newStatus}: "${sloName}" in ${projectName}. Error budget remaining: ${errorBudgetRemainingPercentage}% (${budgetLeftText}). View: ${sloViewLink}`;
 
-      /*
-       * Per-owner isolation: one owner with a broken notification setting must
-       * not cost the remaining owners their notification, and only an owner that
-       * was actually reached counts towards "the notification was sent".
-       */
-      try {
-        await UserNotificationSettingService.ensureSettingExistsForUser({
-          userId: user.id,
-          projectId: slo.projectId,
-          eventType: eventType,
-        });
+        const sms: SMSMessage = {
+          message: buildNotificationSms(news),
+        };
 
-        await UserNotificationSettingService.sendUserNotification({
-          userId: user.id,
-          projectId: slo.projectId,
-          emailEnvelope: emailMessage,
-          smsMessage: sms,
-          callRequestMessage: callMessage,
-          pushNotificationMessage: pushMessage,
-          eventType: eventType,
-        });
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is an alert from OneUptime. The service level objective ${sloName} is now ${newStatus}. Error budget remaining is ${errorBudgetRemainingPercentage} percent. Please check the OneUptime Dashboard.`,
+            },
+          ],
+        };
 
-        didDispatchAnyNotification = true;
-      } catch (err) {
-        logger.error(
-          `Slo:EvaluateSlos - Error notifying owner ${user.id.toString()} of SLO ${slo.id.toString()} status change: ${err}`,
-          {
-            projectId: slo.projectId.toString(),
-            sloId: slo.id.toString(),
-          } as LogAttributes,
-        );
+        /*
+         * Built through PushNotificationUtil rather than as a bare literal so
+         * the notification carries a clickAction: a push that names a burning
+         * error budget but cannot be tapped through to the SLO makes the
+         * recipient go hunting for it. Mirrors SloOwners/SendOwnerAddedNotification.
+         */
+        const pushMessage: PushNotificationMessage =
+          PushNotificationUtil.createGenericNotification({
+            title: `SLO ${newStatus}`,
+            body: `SLO "${sloName}" is now ${newStatus}. Error budget remaining: ${errorBudgetRemainingPercentage}%. Click to view details.`,
+            clickAction: sloViewLink,
+            tag: "slo-status-changed",
+            requireInteraction: false,
+          });
+
+        /*
+         * Per-owner isolation: one owner with a broken notification setting must
+         * not cost the remaining owners their notification, and only an owner that
+         * was actually reached counts towards "the notification was sent".
+         */
+        try {
+          await UserNotificationSettingService.ensureSettingExistsForUser({
+            userId: user.id,
+            projectId: projectId,
+            eventType: eventType,
+          });
+
+          await UserNotificationSettingService.sendUserNotification({
+            userId: user.id,
+            projectId: projectId,
+            emailEnvelope: emailMessage,
+            smsMessage: sms,
+            callRequestMessage: callMessage,
+            pushNotificationMessage: pushMessage,
+            eventType: eventType,
+          });
+
+          didDispatchAnyNotification = true;
+        } catch (err) {
+          logger.error(
+            `Slo:EvaluateSlos - Error notifying owner ${user.id.toString()} of SLO ${sloId.toString()} status change: ${err}`,
+            {
+              projectId: projectId.toString(),
+              sloId: sloId.toString(),
+            } as LogAttributes,
+          );
+        }
       }
-    }
+    });
 
     if (didDispatchAnyNotification) {
       logger.info(

@@ -238,6 +238,17 @@ function settingReadKey(
   return `UserNotificationSettingService:setting:${projectId.toString()}:${eventType}`;
 }
 
+/*
+ * What a pass reads of whether a person has a setting for an event in a
+ * project at all (hasSettingFor), by its key in the pass (SharedReads).
+ */
+function settingFoundReadKey(
+  projectId: ObjectID,
+  eventType: NotificationSettingEventType,
+): string {
+  return `UserNotificationSettingService:settingFound:${projectId.toString()}:${eventType}`;
+}
+
 export class Service extends DatabaseService<UserNotificationSetting> {
   public constructor() {
     super(UserNotificationSetting);
@@ -1936,19 +1947,14 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     userId: ObjectID,
     projectId: ObjectID,
   ): Promise<void> {
-    const existing: PositiveNumber = await this.countBy({
-      query: {
-        userId,
-        projectId,
+    if (
+      await this.hasSettingFor({
+        userId: userId,
+        projectId: projectId,
         eventType:
           NotificationSettingEventType.SEND_INCIDENT_SLA_BREACHED_OWNER_NOTIFICATION,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (existing.toNumber() > 0) {
+      })
+    ) {
       return;
     }
 
@@ -2008,19 +2014,14 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     userId: ObjectID,
     projectId: ObjectID,
   ): Promise<void> {
-    const existing: PositiveNumber = await this.countBy({
-      query: {
-        userId,
-        projectId,
+    if (
+      await this.hasSettingFor({
+        userId: userId,
+        projectId: projectId,
         eventType:
           NotificationSettingEventType.SEND_CLOUD_BUDGET_THRESHOLD_NOTIFICATION,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (existing.toNumber() > 0) {
+      })
+    ) {
       return;
     }
 
@@ -2239,30 +2240,128 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     eventType: NotificationSettingEventType,
     options?: { alertByPush?: boolean | undefined },
   ): Promise<void> {
-    const existingNotification: PositiveNumber = await this.countBy({
-      query: {
-        userId,
-        projectId,
-        eventType,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
-    if (existingNotification.toNumber() === 0) {
-      const item: UserNotificationSetting = new UserNotificationSetting();
-      item.userId = userId;
-      item.projectId = projectId;
-      item.eventType = eventType;
-      item.alertByEmail = true;
-
-      if (options?.alertByPush) {
-        item.alertByPush = true;
-      }
-
-      await this.createDefaultSetting(item);
+    if (
+      await this.hasSettingFor({
+        userId: userId,
+        projectId: projectId,
+        eventType: eventType,
+      })
+    ) {
+      return;
     }
+
+    const item: UserNotificationSetting = new UserNotificationSetting();
+    item.userId = userId;
+    item.projectId = projectId;
+    item.eventType = eventType;
+    item.alertByEmail = true;
+
+    if (options?.alertByPush) {
+      item.alertByPush = true;
+    }
+
+    await this.createDefaultSetting(item);
+  }
+
+  /*
+   * Whether a person has a setting for an event in a project: any row of
+   * theirs, member or not, as the check before a create counts them.
+   *
+   * Inside a pass that names them - a notification that tells several
+   * people, each seeded as they are told (#12603) - it is read once for
+   * everybody the pass names, and only a setting that read finds is taken
+   * from it. A person it finds none for is read again on their own, as
+   * everybody was: a setting another server made since the read is found
+   * then, and not made twice. Made since, it may be newer than the pass's
+   * read of everybody's settings too, so their notification reads their
+   * own setting, and finds it (forgetPerson), as after a setting is made
+   * for them here. Elsewhere, read on its own.
+   */
+  private async hasSettingFor(data: {
+    userId: ObjectID;
+    projectId: ObjectID;
+    eventType: NotificationSettingEventType;
+  }): Promise<boolean> {
+    const isTheirsFound: () => Promise<boolean> =
+      async (): Promise<boolean> => {
+        const settings: PositiveNumber = await this.countBy({
+          query: {
+            userId: data.userId,
+            projectId: data.projectId,
+            eventType: data.eventType,
+          },
+          props: {
+            isRoot: true,
+          },
+        });
+
+        return settings.toNumber() > 0;
+      };
+
+    // Null: the read for everybody found no setting of theirs.
+    const isFound: boolean | null = await SharedReads.forPerson<boolean | null>(
+      {
+        key: settingFoundReadKey(data.projectId, data.eventType),
+        userId: data.userId,
+        readForPeople: async (
+          userIds: Array<string>,
+        ): Promise<Map<string, boolean | null> | undefined> => {
+          const settings: Array<UserNotificationSetting> = await this.findBy({
+            query: {
+              userId: QueryHelper.any(userIds),
+              projectId: data.projectId,
+              eventType: data.eventType,
+            },
+            select: {
+              userId: true,
+            },
+            limit: LIMIT_PER_PROJECT,
+            skip: 0,
+            props: {
+              isRoot: true,
+            },
+          });
+
+          // Every row of theirs, or each reads their own.
+          if (settings.length >= LIMIT_PER_PROJECT) {
+            return undefined;
+          }
+
+          const found: Map<string, boolean | null> = new Map<
+            string,
+            boolean | null
+          >();
+
+          for (const setting of settings) {
+            const person: string =
+              setting.userId?.toString().toLowerCase() || "";
+
+            if (person) {
+              found.set(person, true);
+            }
+          }
+
+          return found;
+        },
+        readForOne: isTheirsFound,
+        nobody: null,
+      },
+    );
+
+    if (isFound !== null) {
+      return isFound;
+    }
+
+    const isMadeSince: boolean = await isTheirsFound();
+
+    if (isMadeSince) {
+      SharedReads.forgetPerson({
+        key: settingReadKey(data.projectId, data.eventType),
+        userId: data.userId,
+      });
+    }
+
+    return isMadeSince;
   }
 
   /*

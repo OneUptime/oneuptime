@@ -10,6 +10,7 @@ import IncidentService from "../../../../Server/Services/IncidentService";
 import ProjectService from "../../../../Server/Services/ProjectService";
 import TeamMemberService from "../../../../Server/Services/TeamMemberService";
 import UserNotificationSettingService from "../../../../Server/Services/UserNotificationSettingService";
+import PassesSeen, { idsAsSeen } from "../../TestingUtils/PassesSeen";
 import UserService from "../../../../Server/Services/UserService";
 import FindOneBy from "../../../../Server/Types/Database/FindOneBy";
 import logger from "../../../../Server/Utils/Logger";
@@ -633,6 +634,31 @@ describe("telling them", () => {
       );
       expect(entry.push.url).toBe(POSTMORTEM_URL);
     }
+  });
+
+  test("the people mentioned are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+    const seen: PassesSeen = new PassesSeen();
+    jest
+      .spyOn(UserNotificationSettingService, "ensureSettingExistsForUser")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+      }): Promise<void> => {
+        await seen.see("seed", data.userId);
+      }) as never);
+    jest
+      .spyOn(UserNotificationSettingService, "sendUserNotification")
+      .mockImplementation((async (data: {
+        userId: ObjectID;
+      }): Promise<void> => {
+        await seen.see("send", data.userId);
+      }) as never);
+
+    await notify([ALEX, SAM]);
+
+    expect(seen.people("seed")).toEqual(idsAsSeen([ALEX, SAM]));
+    expect(seen.people("send")).toEqual(idsAsSeen([ALEX, SAM]));
+    expect(seen.isOnePassNamingEveryone()).toBe(true);
+    expect(seen.namedBy(1)).toEqual(idsAsSeen([ALEX, SAM]));
   });
 
   test("one person's broken setting does not stop the others being told", async () => {

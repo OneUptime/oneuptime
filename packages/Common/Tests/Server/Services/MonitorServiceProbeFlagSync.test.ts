@@ -72,6 +72,7 @@ import MonitorType from "../../../Types/Monitor/MonitorType";
 import NotificationSettingEventType from "../../../Types/NotificationSetting/NotificationSettingEventType";
 import ObjectID from "../../../Types/ObjectID";
 import { getJestSpyOn } from "../../Spy";
+import PassesSeen, { idsAsSeen } from "../TestingUtils/PassesSeen";
 import { setTestBillingEnabled } from "../Enterprise/TestBillingFlag";
 import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
@@ -1281,6 +1282,51 @@ describe("MonitorService probe flags", () => {
         });
       },
     );
+
+    /*
+     * #12603: in one pass that names them all, so what each one's
+     * notification reads of them is read once for all of them.
+     */
+    const seeSends: () => PassesSeen = (): PassesSeen => {
+      const seen: PassesSeen = new PassesSeen();
+
+      getJestSpyOn(
+        UserNotificationSettingService,
+        "sendUserNotification",
+      ).mockImplementation(async (data: SentNotification): Promise<void> => {
+        await seen.see("send", data.userId);
+      });
+
+      return seen;
+    };
+
+    it("tells the monitor's owners its probes' status in one pass that names them all", async () => {
+      const seen: PassesSeen = seeSends();
+
+      await MonitorService.notifyOwnersProbesDisconnected({
+        monitorId: MONITOR_ID,
+        isProbeDisconnected: true,
+      });
+
+      const owners: Array<string> = idsAsSeen([OWNER_ID, SECOND_OWNER_ID]);
+      expect(seen.people("send")).toEqual(owners);
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(owners);
+    });
+
+    it("tells the monitor's owners that no probe is enabled in one pass that names them all", async () => {
+      const seen: PassesSeen = seeSends();
+
+      await MonitorService.notifyOwnersWhenNoProbeIsEnabled({
+        monitorId: MONITOR_ID,
+        isNoProbesEnabled: true,
+      });
+
+      const owners: Array<string> = idsAsSeen([OWNER_ID, SECOND_OWNER_ID]);
+      expect(seen.people("send")).toEqual(owners);
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(owners);
+    });
 
     it("falls back to the Project Owners when the monitor has no owners", async () => {
       ownersToReturn = [];

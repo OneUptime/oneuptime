@@ -30,6 +30,7 @@ import WebhookService from "../../../Server/Services/WebhookService";
 import WhatsAppService from "../../../Server/Services/WhatsAppService";
 import WorkspaceUserNotificationService from "../../../Server/Services/WorkspaceUserNotificationService";
 import logger from "../../../Server/Utils/Logger";
+import SharedReads from "../../../Server/Utils/SharedReads";
 import { OwnerNotificationDelivery } from "../../../Server/Utils/Notification/OwnerNotificationDeliveries";
 import { CallRequestMessage } from "../../../Types/Call/CallRequest";
 import TwilioConfig from "../../../Types/CallAndSMS/TwilioConfig";
@@ -79,7 +80,13 @@ import { DataSource, EntityMetadata, QueryRunner, Table } from "typeorm";
  *     own, to the same verified addresses, numbers and accounts;
  *   - the burst rollup's grouped count counts what each address's own count
  *     counts - this category, inside the window - so it holds back exactly
- *     the same emails, and writes the same rows.
+ *     the same emails, and writes the same rows;
+ *   - people a notice seeds and tells in one pass (#12603) - an SLA
+ *     breach's owners, a security case's people - are read in one SELECT
+ *     for whether each has a setting for the event, which finds what each
+ *     one's own count found, so the same settings are made, for the same
+ *     people, and everybody is sent the same - also a person whose setting
+ *     another server inserts as an earlier person is told.
  *
  * Opt in with RUN_POSTGRES_OWNER_NOTIFICATION_READS_TESTS=true. Any
  * Postgres serves: the suite makes a schema of its own, builds the tables
@@ -397,6 +404,7 @@ describePostgres(
     async function addPerson(
       index: number,
       standing: Standing = "member",
+      hasSetting: boolean = true,
     ): Promise<User> {
       const userId: ObjectID = new ObjectID(
         `10000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
@@ -414,22 +422,24 @@ describePostgres(
         ...(standing === "membershipDeleted" ? { deletedAt: new Date() } : {}),
       });
 
-      await insert("UserNotificationSetting", {
-        projectId: projectId.toString(),
-        userId: userId.toString(),
-        eventType: EVENT_TYPE,
-        alertByEmail: true,
-        alertBySMS: true,
-        alertByCall: true,
-        alertByPush: true,
-        alertByWhatsApp: true,
-        alertByTelegram: true,
-        alertBySlack: true,
-        alertByMicrosoftTeams: true,
-        alertByMattermost: true,
-        alertByWebhook: true,
-        alertByCustomChannel: false,
-      });
+      if (hasSetting) {
+        await insert("UserNotificationSetting", {
+          projectId: projectId.toString(),
+          userId: userId.toString(),
+          eventType: EVENT_TYPE,
+          alertByEmail: true,
+          alertBySMS: true,
+          alertByCall: true,
+          alertByPush: true,
+          alertByWhatsApp: true,
+          alertByTelegram: true,
+          alertBySlack: true,
+          alertByMicrosoftTeams: true,
+          alertByMattermost: true,
+          alertByWebhook: true,
+          alertByCustomChannel: false,
+        });
+      }
 
       // Another event's setting, and another project's: never read for this one.
       await insert("UserNotificationSetting", {
@@ -687,6 +697,94 @@ describePostgres(
         .sort();
     }
 
+    /*
+     * #12603: the notices that tell several people in a loop of their own
+     * make sure each has a setting for the event as they tell them
+     * (ensureSettingExistsForUser and the like), then send. They do it in
+     * one pass that names everybody, or - as before - each on their own.
+     * What another server does as each is told is `afterTelling`.
+     */
+    async function seedAndTell(
+      people: Array<User>,
+      isInOnePass: boolean,
+      afterTelling?: (person: User) => Promise<void>,
+    ): Promise<void> {
+      const seedAndTellEach: () => Promise<void> = async (): Promise<void> => {
+        for (const person of people) {
+          await UserNotificationSettingService.ensureSettingExistsForUser({
+            userId: person.id!,
+            projectId: projectId,
+            eventType: EVENT_TYPE,
+          });
+          await UserNotificationSettingService.sendUserNotification(
+            notificationFor(person),
+          );
+
+          if (afterTelling) {
+            await afterTelling(person);
+          }
+        }
+      };
+
+      selects = [];
+      isRecording = true;
+
+      try {
+        if (isInOnePass) {
+          await SharedReads.newPass({
+            people: people.map((user: User): ObjectID | null => {
+              return user.id;
+            }),
+          }).run(seedAndTellEach);
+        } else {
+          await seedAndTellEach();
+        }
+
+        await settle();
+      } finally {
+        isRecording = false;
+      }
+    }
+
+    // The COUNTs of `table` sent while recording.
+    function countsOf(table: string): number {
+      const reading: RegExp = new RegExp(`FROM\\s+("[^"]+"\\.)?"${table}"`);
+      const counting: RegExp = new RegExp("COUNT\\(", "i");
+
+      return selects.filter((statement: string): boolean => {
+        return counting.test(statement) && reading.test(statement);
+      }).length;
+    }
+
+    // Everybody's setting for the event: whose, in which project, what it turns on.
+    async function settingsOfTheEvent(): Promise<Array<string>> {
+      const rows: Array<{
+        userId: string;
+        projectId: string;
+        email: boolean | null;
+        sms: boolean | null;
+      }> = await database.query(
+        `SELECT "userId"::text AS "userId", "projectId"::text AS "projectId",
+                "alertByEmail" AS email, "alertBySMS" AS sms
+           FROM "${schema}"."UserNotificationSetting"
+          WHERE "eventType" = $1`,
+        [EVENT_TYPE],
+      );
+
+      return rows
+        .map(
+          (row: {
+            userId: string;
+            projectId: string;
+            email: boolean | null;
+            sms: boolean | null;
+          }): string => {
+            return `${row.userId} ${row.projectId} email:${Boolean(row.email)} sms:${Boolean(row.sms)}`;
+          },
+        )
+        .sort();
+    }
+
     test("30 owners read each table in one SELECT, as 3 do; each on their own, 30", async () => {
       const thirty: Array<User> = await addOwners(30);
 
@@ -848,6 +946,153 @@ describePostgres(
       expect(await rollupRowsWritten()).toEqual(rowsEachOnTheirOwn);
       expect(selectsFrom("UserNotificationEmailRollupItem")).toBe(1);
       expect(selectsFrom("UserNotificationEmailRollupSetting")).toBe(1);
+    }, 120_000);
+
+    test("people seeded and told in one pass: whether each has a setting is one SELECT, for 30 as for 3; each on their own, a COUNT each (#12603)", async () => {
+      await seedAndTell(await addOwners(30), false);
+
+      // Each: whether they have a setting, and the setting.
+      expect(countsOf("UserNotificationSetting")).toBe(30);
+      expect(selectsFrom("UserNotificationSetting")).toBe(60);
+
+      await empty();
+      sent = [];
+      await seedAndTell(await addOwners(30), true);
+
+      // Whether they have one, and the setting: a SELECT each, for all 30.
+      expect(countsOf("UserNotificationSetting")).toBe(0);
+      expect(selectsFrom("UserNotificationSetting")).toBe(2);
+      expect(
+        sent.filter((one: Sent): boolean => {
+          return one.channel === "email";
+        }),
+      ).toHaveLength(30);
+
+      await empty();
+      await seedAndTell(await addOwners(3, 100), true);
+
+      expect(selectsFrom("UserNotificationSetting")).toBe(2);
+    }, 120_000);
+
+    test("people seeded and told in one pass get the settings and the messages seeding and telling each on their own gave them (#12603)", async () => {
+      const build: () => Promise<Array<User>> = async (): Promise<
+        Array<User>
+      > => {
+        await empty();
+        const people: Array<User> = await addOwners(3);
+
+        // Members with no setting for the event yet: theirs is made.
+        people.push(await addPerson(4, "member", false));
+        people.push(await addPerson(5, "member", false));
+        // An invitee with one keeps it; one without gets one. Neither is told.
+        people.push(await addPerson(6, "invited"));
+        people.push(await addPerson(7, "invited", false));
+        // A member of another project only: a setting is made, nothing sent.
+        people.push(await addPerson(8, "otherProject", false));
+
+        return people;
+      };
+
+      await seedAndTell(await build(), false);
+      const sentEachOnTheirOwn: Array<string> = sentInOrder();
+      const settingsEachOnTheirOwn: Array<string> = await settingsOfTheEvent();
+      // A check each, and one more before each of the four settings made.
+      expect(countsOf("UserNotificationSetting")).toBe(12);
+
+      sent = [];
+      await seedAndTell(await build(), true);
+
+      expect(sentInOrder()).toEqual(sentEachOnTheirOwn);
+      expect(await settingsOfTheEvent()).toEqual(settingsEachOnTheirOwn);
+      // Everybody has one now, once: the seeded with email alone on.
+      expect(settingsEachOnTheirOwn).toHaveLength(8);
+      expect(
+        settingsEachOnTheirOwn.filter((setting: string): boolean => {
+          return setting.endsWith("email:true sms:false");
+        }),
+      ).toHaveLength(4);
+      // Only the members were told, the seeded by email alone.
+      expect(
+        sent
+          .filter((one: Sent): boolean => {
+            return one.channel === "email";
+          })
+          .map((one: Sent): string => {
+            return emailAddressOf(one);
+          })
+          .sort(),
+      ).toEqual([
+        "owner1@example.com",
+        "owner2@example.com",
+        "owner3@example.com",
+        "owner4@example.com",
+        "owner5@example.com",
+      ]);
+      /*
+       * Only the four the SELECT for everybody found no setting for counted
+       * their own - and the check before each of theirs was made.
+       */
+      expect(countsOf("UserNotificationSetting")).toBe(8);
+    }, 120_000);
+
+    test("a setting another server makes after everybody's settings were read is the one its person is told by, and is not made again (#12603)", async () => {
+      const first: string = "10000000-0000-4000-8000-000000000001";
+      const second: string = "10000000-0000-4000-8000-000000000002";
+
+      const build: () => Promise<Array<User>> = async (): Promise<
+        Array<User>
+      > => {
+        await empty();
+
+        // Owner 1 has one: their notification reads everybody's settings.
+        return [await addPerson(1), await addPerson(2, "member", false)];
+      };
+
+      // Owner 2's, email and SMS on: made by another server as owner 1 is told.
+      const madeElsewhere: (person: User) => Promise<void> = async (
+        person: User,
+      ): Promise<void> => {
+        if (person.id!.toString() === first) {
+          await insert("UserNotificationSetting", {
+            projectId: projectId.toString(),
+            userId: second,
+            eventType: EVENT_TYPE,
+            alertByEmail: true,
+            alertBySMS: true,
+          });
+        }
+      };
+
+      await seedAndTell(await build(), false, madeElsewhere);
+      const sentEachOnTheirOwn: Array<string> = sentInOrder();
+      const settingsEachOnTheirOwn: Array<string> = await settingsOfTheEvent();
+
+      sent = [];
+      await seedAndTell(await build(), true, madeElsewhere);
+
+      expect(sentInOrder()).toEqual(sentEachOnTheirOwn);
+      expect(await settingsOfTheEvent()).toEqual(settingsEachOnTheirOwn);
+      // One each: owner 2's is the one made elsewhere.
+      expect(settingsEachOnTheirOwn).toEqual([
+        `${first} ${projectId.toString()} email:true sms:true`,
+        `${second} ${projectId.toString()} email:true sms:true`,
+      ]);
+      // Both told, owner 2 by email and by SMS, as theirs says.
+      expect(
+        sent
+          .filter((one: Sent): boolean => {
+            return one.channel === "email";
+          })
+          .map((one: Sent): string => {
+            return emailAddressOf(one);
+          })
+          .sort(),
+      ).toEqual(["owner1@example.com", "owner2@example.com"]);
+      expect(
+        sent.filter((one: Sent): boolean => {
+          return one.channel === "sms";
+        }),
+      ).toHaveLength(2);
     }, 120_000);
   },
 );

@@ -82,6 +82,7 @@ import Dictionary from "../../Types/Dictionary";
 import { SMSMessage } from "../../Types/SMS/SMS";
 import { CallRequestMessage } from "../../Types/Call/CallRequest";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import SharedReads from "../Utils/SharedReads";
 import NotificationSettingEventType from "../../Types/NotificationSetting/NotificationSettingEventType";
 import Query from "../Types/Database/Query";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -5076,62 +5077,75 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       vars["isOwner"] = "true";
     }
 
-    for (const owner of owners) {
-      // send email to the owner.
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((owner: User): ObjectID | null => {
+        return owner.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const owner of owners) {
+        // send email to the owner.
 
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.MonitorProbesStatus,
-        vars: vars,
-        subject: `[${enabledStatus} Monitor Probes] ${monitor.name!}`,
-        isSubjectLiteral: true,
-      };
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.MonitorProbesStatus,
+          vars: vars,
+          subject: `[${enabledStatus} Monitor Probes] ${monitor.name!}`,
+          isSubjectLiteral: true,
+        };
 
-      const sms: SMSMessage = {
-        message: buildNotificationSms(
-          `Probes for monitor ${monitor.name} is ${enabledStatus}.`,
-        ),
-      };
+        const sms: SMSMessage = {
+          message: buildNotificationSms(
+            `Probes for monitor ${monitor.name} is ${enabledStatus}.`,
+          ),
+        };
 
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} is ${enabledStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
-          },
-        ],
-      };
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} is ${enabledStatus}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+            },
+          ],
+        };
 
-      const eventType: NotificationSettingEventType =
-        NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR;
+        const eventType: NotificationSettingEventType =
+          NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_NO_PROBES_ARE_MONITORING_THE_MONITOR;
 
-      const whatsAppMessage: WhatsAppMessagePayload =
-        createWhatsAppMessageFromTemplate({
+        const whatsAppMessage: WhatsAppMessagePayload =
+          createWhatsAppMessageFromTemplate({
+            eventType,
+            templateVariables: {
+              monitor_name: monitor.name!,
+              probe_status: enabledStatus,
+              monitor_link: vars["monitorViewLink"] || "",
+            },
+          });
+
+        await UserNotificationSettingService.sendUserNotification({
+          userId: owner.id!,
+          projectId: monitor.projectId!,
+          emailEnvelope: emailMessage,
+          smsMessage: sms,
+          callRequestMessage: callMessage,
+          pushNotificationMessage:
+            PushNotificationUtil.createMonitorProbeStatusNotification({
+              title: "OneUptime: Monitor Probe Status",
+              body: `Probes for monitor ${monitor.name} is ${enabledStatus}`,
+              tag: "monitor-probe-status",
+              monitorId: monitor.id!.toString(),
+              monitorName: monitor.name!,
+            }),
+          whatsAppMessage,
           eventType,
-          templateVariables: {
-            monitor_name: monitor.name!,
-            probe_status: enabledStatus,
-            monitor_link: vars["monitorViewLink"] || "",
-          },
+          monitorId: monitor.id!,
         });
-
-      await UserNotificationSettingService.sendUserNotification({
-        userId: owner.id!,
-        projectId: monitor.projectId!,
-        emailEnvelope: emailMessage,
-        smsMessage: sms,
-        callRequestMessage: callMessage,
-        pushNotificationMessage:
-          PushNotificationUtil.createMonitorProbeStatusNotification({
-            title: "OneUptime: Monitor Probe Status",
-            body: `Probes for monitor ${monitor.name} is ${enabledStatus}`,
-            tag: "monitor-probe-status",
-            monitorId: monitor.id!.toString(),
-            monitorName: monitor.name!,
-          }),
-        whatsAppMessage,
-        eventType,
-        monitorId: monitor.id!,
-      });
-    }
+      }
+    });
   }
 
   @CaptureSpan()
@@ -5209,62 +5223,75 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       vars["isOwner"] = "true";
     }
 
-    for (const owner of owners) {
-      // send email to the owner.
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: owners.map((owner: User): ObjectID | null => {
+        return owner.id;
+      }),
+    }).run(async (): Promise<void> => {
+      for (const owner of owners) {
+        // send email to the owner.
 
-      const emailMessage: EmailEnvelope = {
-        templateType: EmailTemplateType.MonitorProbesStatus,
-        vars: vars,
-        subject: `[${status} Monitor Probes] ${monitor.name!}`,
-        isSubjectLiteral: true,
-      };
+        const emailMessage: EmailEnvelope = {
+          templateType: EmailTemplateType.MonitorProbesStatus,
+          vars: vars,
+          subject: `[${status} Monitor Probes] ${monitor.name!}`,
+          isSubjectLiteral: true,
+        };
 
-      const sms: SMSMessage = {
-        message: buildNotificationSms(
-          `Probes for monitor ${monitor.name} are ${status}.`,
-        ),
-      };
+        const sms: SMSMessage = {
+          message: buildNotificationSms(
+            `Probes for monitor ${monitor.name} are ${status}.`,
+          ),
+        };
 
-      const callMessage: CallRequestMessage = {
-        data: [
-          {
-            sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} are ${status}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
-          },
-        ],
-      };
+        const callMessage: CallRequestMessage = {
+          data: [
+            {
+              sayMessage: `This is a message from OneUptime. Probes for monitor ${monitor.name} are ${status}. To unsubscribe from this notification go to User Settings in OneUptime Dashboard. Good bye.`,
+            },
+          ],
+        };
 
-      const eventType: NotificationSettingEventType =
-        NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES;
+        const eventType: NotificationSettingEventType =
+          NotificationSettingEventType.SEND_MONITOR_NOTIFICATION_WHEN_PORBE_STATUS_CHANGES;
 
-      const whatsAppMessage: WhatsAppMessagePayload =
-        createWhatsAppMessageFromTemplate({
+        const whatsAppMessage: WhatsAppMessagePayload =
+          createWhatsAppMessageFromTemplate({
+            eventType,
+            templateVariables: {
+              monitor_name: monitor.name!,
+              probe_status: status,
+              monitor_link: vars["monitorViewLink"] || "",
+            },
+          });
+
+        await UserNotificationSettingService.sendUserNotification({
+          userId: owner.id!,
+          projectId: monitor.projectId!,
+          emailEnvelope: emailMessage,
+          smsMessage: sms,
+          callRequestMessage: callMessage,
+          pushNotificationMessage:
+            PushNotificationUtil.createMonitorProbeStatusNotification({
+              title: "OneUptime: Monitor Probe Status",
+              body: `Probes for monitor ${monitor.name} are ${status}`,
+              tag: "monitor-probe-status",
+              monitorId: monitor.id!.toString(),
+              monitorName: monitor.name!,
+            }),
+          whatsAppMessage,
           eventType,
-          templateVariables: {
-            monitor_name: monitor.name!,
-            probe_status: status,
-            monitor_link: vars["monitorViewLink"] || "",
-          },
+          monitorId: monitor.id!,
         });
-
-      await UserNotificationSettingService.sendUserNotification({
-        userId: owner.id!,
-        projectId: monitor.projectId!,
-        emailEnvelope: emailMessage,
-        smsMessage: sms,
-        callRequestMessage: callMessage,
-        pushNotificationMessage:
-          PushNotificationUtil.createMonitorProbeStatusNotification({
-            title: "OneUptime: Monitor Probe Status",
-            body: `Probes for monitor ${monitor.name} are ${status}`,
-            tag: "monitor-probe-status",
-            monitorId: monitor.id!.toString(),
-            monitorName: monitor.name!,
-          }),
-        whatsAppMessage,
-        eventType,
-        monitorId: monitor.id!,
-      });
-    }
+      }
+    });
   }
 
   /*
@@ -5898,40 +5925,55 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
       .addQueryParam("probeId", data.probeId.toString())
       .toString();
 
-    for (const recipient of recipients) {
-      await this.notifySafely(
-        `grouped probe status notification to user ${recipient.user.id?.toString()}`,
-        async () => {
-          const content: ProbeMonitorsNotificationContent =
-            ProbeMonitorsNotification.buildContent({
-              probeName: data.probeName,
-              projectName: projectName,
-              isProbeDisconnected: data.isProbeDisconnected,
-              recipient: recipient,
-              viewMonitorsLink: viewMonitorsLink,
-            });
-
-          await UserNotificationSettingService.sendUserNotification({
-            userId: recipient.user.id!,
-            projectId: projectId,
-            emailEnvelope: content.emailEnvelope,
-            smsMessage: content.smsMessage,
-            callRequestMessage: content.callRequestMessage,
-            pushNotificationMessage: content.pushNotificationMessage,
-            whatsAppMessage: content.whatsAppMessage,
-            eventType: ProbeMonitorsNotification.EVENT_TYPE,
-            /*
-             * The notification logs can point at one monitor only. Tag the
-             * message when it is about exactly one, so it still shows in
-             * that monitor's Notification Logs.
-             */
-            ...(recipient.monitors.length === 1
-              ? { monitorId: recipient.monitors[0]!.monitorId }
-              : {}),
-          });
+    /*
+     * One pass that names everybody told here: what their notifications
+     * read of each of them - their setting for the event, their verified
+     * emails and numbers, their chat accounts - is read once for all of
+     * them (SharedReads, #12603), each handed what a read of their own
+     * finds.
+     */
+    await SharedReads.newPass({
+      people: recipients.map(
+        (recipient: ProbeMonitorsRecipient): ObjectID | null => {
+          return recipient.user.id;
         },
-      );
-    }
+      ),
+    }).run(async (): Promise<void> => {
+      for (const recipient of recipients) {
+        await this.notifySafely(
+          `grouped probe status notification to user ${recipient.user.id?.toString()}`,
+          async () => {
+            const content: ProbeMonitorsNotificationContent =
+              ProbeMonitorsNotification.buildContent({
+                probeName: data.probeName,
+                projectName: projectName,
+                isProbeDisconnected: data.isProbeDisconnected,
+                recipient: recipient,
+                viewMonitorsLink: viewMonitorsLink,
+              });
+
+            await UserNotificationSettingService.sendUserNotification({
+              userId: recipient.user.id!,
+              projectId: projectId,
+              emailEnvelope: content.emailEnvelope,
+              smsMessage: content.smsMessage,
+              callRequestMessage: content.callRequestMessage,
+              pushNotificationMessage: content.pushNotificationMessage,
+              whatsAppMessage: content.whatsAppMessage,
+              eventType: ProbeMonitorsNotification.EVENT_TYPE,
+              /*
+               * The notification logs can point at one monitor only. Tag the
+               * message when it is about exactly one, so it still shows in
+               * that monitor's Notification Logs.
+               */
+              ...(recipient.monitors.length === 1
+                ? { monitorId: recipient.monitors[0]!.monitorId }
+                : {}),
+            });
+          },
+        );
+      }
+    });
   }
 
   @CaptureSpan()

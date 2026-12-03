@@ -422,6 +422,9 @@ import ServiceLevelObjectiveErrorBudgetPolicyTier from "Common/Models/DatabaseMo
 import ServiceLevelObjectiveService from "Common/Server/Services/ServiceLevelObjectiveService";
 import SloHistoryService from "Common/Server/Services/SloHistoryService";
 import UserNotificationSettingService from "Common/Server/Services/UserNotificationSettingService";
+import PassesSeen, {
+  idsAsSeen,
+} from "Common/Tests/Server/TestingUtils/PassesSeen";
 import logger from "Common/Server/Utils/Logger";
 import CreatedNotificationHold, {
   OwnersAddedBy,
@@ -2399,6 +2402,34 @@ describe("Slo:EvaluateSlos worker", () => {
           "statusChangeNotificationSentAt",
         ),
       ).toHaveLength(1);
+    });
+
+    test("its owners are seeded and told in one pass that names them all, what their notifications read of them read once for all (#12603)", async () => {
+      sloService.getDueSlos.mockResolvedValue([makeSlo()]);
+      stubAtRisk();
+      sloService.findOwners.mockResolvedValue([
+        new User(OWNER_ID),
+        new User(SECOND_OWNER_ID),
+      ]);
+      const seen: PassesSeen = new PassesSeen();
+      notificationService.ensureSettingExistsForUser.mockImplementation(
+        async (data: { userId: ObjectID }): Promise<void> => {
+          await seen.see("seed", data.userId);
+        },
+      );
+      notificationService.sendUserNotification.mockImplementation(
+        async (data: { userId: ObjectID }): Promise<void> => {
+          await seen.see("send", data.userId);
+        },
+      );
+
+      await runWorkerTick();
+
+      const owners: Array<string> = idsAsSeen([OWNER_ID, SECOND_OWNER_ID]);
+      expect(seen.people("seed")).toEqual(owners);
+      expect(seen.people("send")).toEqual(owners);
+      expect(seen.isOnePassNamingEveryone()).toBe(true);
+      expect(seen.namedBy(1)).toEqual(owners);
     });
 
     test("a repeated transition into AtRisk within 60 minutes is rate limited", async () => {

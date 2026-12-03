@@ -29,7 +29,10 @@ import { AsyncLocalStorage } from "async_hooks";
  * read per owner and channel: 30 owners with every channel on read 30 times
  * as much as one (#12334). Their pass names them all (newPass), and such a
  * read is made through forPerson(): read once for everybody the pass names,
- * and each handed their part.
+ * and each handed their part. So are the people every other notification
+ * told to several at once tells one after another - an SLA breach's owners,
+ * a security case's people, a cost report's readers (#12603) - and whether
+ * each has a setting for the event yet, read as each is seeded one.
  *
  * What the pass shares:
  *
@@ -80,16 +83,18 @@ export const PEOPLE_PER_READ: number = 500;
  * A pass to enter as often as it is needed: every run() of it is the same
  * pass, its reads every other run's. For work handed out piece by piece - a
  * notification told to its owners one after another - where no one call
- * holds it all.
+ * holds it all. A person given without an id is nobody it names.
  */
 export class SharedReadsPass {
   private readonly pass: Pass;
 
-  public constructor(people: ReadonlyArray<{ toString: () => string }> = []) {
+  public constructor(
+    people: ReadonlyArray<{ toString: () => string } | null | undefined> = [],
+  ) {
     const named: Set<string> = new Set<string>();
 
     for (const person of people) {
-      const id: string = person.toString().toLowerCase();
+      const id: string = person ? person.toString().toLowerCase() : "";
 
       if (id) {
         named.add(id);
@@ -126,7 +131,7 @@ export default class SharedReads {
    * once.
    */
   public static newPass(data: {
-    people: ReadonlyArray<{ toString: () => string }>;
+    people: ReadonlyArray<{ toString: () => string } | null | undefined>;
   }): SharedReadsPass {
     return new SharedReadsPass(data.people);
   }
