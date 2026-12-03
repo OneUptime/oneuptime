@@ -1,5 +1,6 @@
 import http from "http";
 import { AddressInfo } from "net";
+import zlib from "zlib";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import Express, {
   ExpressApplication,
@@ -9,6 +10,9 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
+import CompatibleTranslator, {
+  CompatibleTranslationPool,
+} from "../../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool";
 
 /*
  * The compatible endpoints' route suites, against the real routers over
@@ -17,6 +21,12 @@ import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestion
  * exactly as it would in production. Only what needs a database or Redis
  * is mocked by each suite - the key lookup, the budget gate and the queue -
  * and the queue's mock records what each job would have carried.
+ *
+ * Requests are translated on the request thread unless a suite asks for
+ * translation threads (startRouteServer's translationThreads): a suite's
+ * spies on the translators then see every call, as they did before the
+ * threads (#12278). CompatibleTranslationThreadsRoutes runs every route
+ * both ways and holds them to the same answers and jobs.
  */
 
 export const INGESTION_KEY: string = "6b4a1d5c-0c5e-4a8f-9a30-1f1f2b7d1e11";
@@ -40,7 +50,10 @@ export function serverPolicy(
 
 export interface QueuedJob {
   signal: "logs" | "metrics" | "traces" | "profiles";
+  // The OTLP JSON the worker parses, its coding undone.
   body: JSONObject;
+  // The body as queued (a compatible endpoint's: OTLP JSON, zstd-coded).
+  stored: Buffer | null;
   productType: string;
   contentType: string | undefined;
   contentEncoding: string | undefined;
@@ -51,6 +64,32 @@ export interface QueuedJob {
   projectId: string;
 }
 
+/*
+ * The OTLP JSON a job's body holds: a body queued as bytes decoded as the
+ * worker decodes it (its Content-Encoding undone, then parsed), an object
+ * as the queue would serialize it.
+ */
+export function decodeQueuedBody(req: TelemetryRequest): JSONObject {
+  const body: unknown = req.body;
+
+  if (Buffer.isBuffer(body)) {
+    const coding: string | undefined = req.headers["content-encoding"] as
+      | string
+      | undefined;
+
+    if (coding !== undefined && coding !== "zstd") {
+      throw new Error(`A queued body coded as "${coding}" was not expected.`);
+    }
+
+    const json: Buffer =
+      coding === "zstd" ? zlib.zstdDecompressSync(body) : body;
+
+    return JSON.parse(json.toString("utf8")) as JSONObject;
+  }
+
+  return JSON.parse(JSON.stringify(body)) as JSONObject;
+}
+
 // What a queue mock's add*IngestJob is given, recorded as the job it makes.
 export function recordJob(
   jobs: Array<QueuedJob>,
@@ -59,7 +98,8 @@ export function recordJob(
 ): void {
   jobs.push({
     signal: signal,
-    body: JSON.parse(JSON.stringify(req.body)) as JSONObject,
+    body: decodeQueuedBody(req),
+    stored: Buffer.isBuffer(req.body) ? Buffer.from(req.body) : null,
     productType: String(req.productType),
     contentType: req.headers["content-type"] as string | undefined,
     contentEncoding: req.headers["content-encoding"] as string | undefined,
@@ -86,7 +126,17 @@ export interface RouteServer {
  */
 export async function startRouteServer(
   routers: Array<RequestHandler>,
+  options?: {
+    // Translation threads at most; none (the default) translates inline.
+    translationThreads?: number | undefined;
+  },
 ): Promise<RouteServer> {
+  const pool: CompatibleTranslationPool = new CompatibleTranslationPool({
+    threads: options?.translationThreads ?? 0,
+  });
+
+  CompatibleTranslator.usePool(pool);
+
   const app: ExpressApplication = Express.getExpressApp();
 
   for (const router of routers) {
@@ -111,6 +161,7 @@ export async function startRouteServer(
           resolve();
         });
       });
+      await pool.close();
     },
   };
 }

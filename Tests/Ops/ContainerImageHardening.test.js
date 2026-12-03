@@ -1370,6 +1370,8 @@ describe("App", () => {
       "/usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar";
     // Data Security's names-and-addresses model, whose worker thread alone requires ONNX Runtime.
     const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
+    // The compatible endpoints' translation threads (#12278), which the App's pool starts.
+    const COMPATIBLE = "/usr/src/app/FeatureSet/Telemetry/Utils/Compatible";
     const pruneLine = (extraEntries) => {
       return [
         "RUN node /tmp/PruneUnreachablePackages.js",
@@ -1377,6 +1379,7 @@ describe("App", () => {
         "--entry /usr/src/app/Migrate.ts",
         `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
         `--entry ${MODEL}/NameAddressModelWorker.cjs`,
+        `--entry ${COMPATIBLE}/CompatibleTranslationWorker.cjs`,
         "--entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
         ...extraEntries.map((entry) => {
           return `--entry ${entry}`;
@@ -1384,6 +1387,7 @@ describe("App", () => {
         "--entry-loader /usr/src/app/Utils/EnterpriseLoader.ts",
         `--entry-loader ${CALENDAR}/ExternalCalendarExpansion.ts`,
         `--entry-loader ${MODEL}/NameAddressModelThread.ts`,
+        `--entry-loader ${COMPATIBLE}/CompatibleTranslationPool.ts`,
         "--package /usr/src/Common",
         "&& npm prune --omit=dev --offline --no-audit --no-fund",
         "&& node -e \"for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }\"",
@@ -1465,7 +1469,7 @@ describe("App", () => {
         return match[1];
       });
 
-      expect(files).toHaveLength(9);
+      expect(files).toHaveLength(11);
       for (const file of files) {
         const [prefix, repository] = inImage.find(([candidate]) => {
           return file.startsWith(candidate);

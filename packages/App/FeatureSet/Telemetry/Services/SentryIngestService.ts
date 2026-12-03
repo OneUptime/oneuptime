@@ -6,27 +6,21 @@ import {
   headerValueToString,
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
-import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
-import { COMPATIBLE_JSON_MAX_VALUES } from "Common/Types/Telemetry/CompatibleIngest";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
-import CompatibleIngestBody from "../Utils/Compatible/CompatibleIngestBody";
+import CompatibleIngestBody, {
+  CompatibleUndecodedBody,
+} from "../Utils/Compatible/CompatibleIngestBody";
 import CompatibleIngestFailureMapper, {
   CompatibleIngestFailure,
 } from "../Utils/Compatible/CompatibleIngestFailure";
-import JsonElementCounter, {
-  JsonElementCount,
-  JsonElementCountOutcome,
-  JsonValueBudget,
-} from "Common/Utils/JsonElementCount";
-import SentryEnvelope, {
-  ParsedSentryEnvelope,
-  SentryEnvelopeError,
-  SentryTranslation,
-} from "../Utils/Compatible/SentryEnvelope";
-import CompatibleIngestService, {
-  CompatibleIngestBytes,
-} from "./CompatibleIngestService";
+import {
+  CompatibleTranslationKind,
+  CompatibleTranslationResult,
+} from "../Utils/Compatible/CompatibleTranslation";
+import CompatibleTranslator from "../Utils/Compatible/CompatibleTranslationPool";
+import { SentryEnvelopeError } from "../Utils/Compatible/SentryEnvelope";
+import CompatibleIngestService from "./CompatibleIngestService";
 
 /*
  * Sentry's ingest API: POST /sentry/api/<n>/envelope/ and
@@ -50,6 +44,9 @@ import CompatibleIngestService, {
  * browser SDKs as ?sentry_key= (a simple request, so no CORS preflight),
  * and a browser app's DSN carries a Browser ingestion key - this is the
  * one compatible surface a browser key may write to.
+ *
+ * A body is read here, and decoded, counted, parsed and translated in a
+ * translation thread (CompatibleTranslation), which says the event's id.
  */
 export default class SentryIngestService {
   public static setProductType(
@@ -61,6 +58,10 @@ export default class SentryIngestService {
     next();
   }
 
+  /*
+   * An envelope: one limit for its header lines and items together, each
+   * signal counted at the bytes of the items it came from.
+   */
   @CaptureSpan()
   public static async ingestEnvelope(
     req: ExpressRequest,
@@ -68,34 +69,20 @@ export default class SentryIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      // One limit for the envelope's header lines and items together.
-      const jsonValues: JsonValueBudget = new JsonValueBudget(
-        COMPATIBLE_JSON_MAX_VALUES,
+      await SentryIngestService.translateAndQueue(
+        req,
+        res,
+        CompatibleTranslationKind.SentryEnvelope,
       );
-      const envelope: ParsedSentryEnvelope = SentryEnvelope.parseEnvelope(
-        body,
-        jsonValues,
-      );
-      const translation: SentryTranslation = SentryEnvelope.fromEnvelope(
-        envelope,
-        {
-          serviceName: SentryIngestService.serviceNameOf(req),
-          jsonValues: jsonValues,
-        },
-      );
-
-      await SentryIngestService.enqueue(req, translation, {
-        traces: translation.ingestBytes.traces,
-        logs: translation.ingestBytes.logs,
-        profiles: translation.ingestBytes.profiles,
-      });
-      SentryIngestService.answer(res, translation);
     } catch (error) {
       SentryIngestService.fail(error, res, next);
     }
   }
 
+  /*
+   * A store event: its JSON values counted before it is parsed, and one
+   * event, which becomes a span or a log record, counted at all of the body.
+   */
   @CaptureSpan()
   public static async ingestStoreEvent(
     req: ExpressRequest,
@@ -103,70 +90,55 @@ export default class SentryIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await CompatibleIngestBody.read(req);
-      const text: string = body.toString("utf8");
-      const values: JsonElementCount = JsonElementCounter.count(
-        text,
-        COMPATIBLE_JSON_MAX_VALUES,
+      await SentryIngestService.translateAndQueue(
+        req,
+        res,
+        CompatibleTranslationKind.SentryStoreEvent,
       );
-
-      if (values.outcome === JsonElementCountOutcome.OverLimit) {
-        throw SentryEnvelope.tooManyValues(COMPATIBLE_JSON_MAX_VALUES);
-      }
-
-      let event: unknown;
-
-      try {
-        event = JSON.parse(text);
-      } catch {
-        throw new SentryEnvelopeError("The body is not a JSON event.");
-      }
-
-      if (!event || typeof event !== "object" || Array.isArray(event)) {
-        throw new SentryEnvelopeError("The body is not a JSON event.");
-      }
-
-      const translation: SentryTranslation = SentryEnvelope.fromStoreEvent(
-        event as JSONObject,
-        { serviceName: SentryIngestService.serviceNameOf(req) },
-      );
-
-      // One event, which becomes a span or a log record: all of the body.
-      await SentryIngestService.enqueue(req, translation, body.length);
-      SentryIngestService.answer(res, translation);
     } catch (error) {
       SentryIngestService.fail(error, res, next);
     }
   }
 
-  private static async enqueue(
+  private static async translateAndQueue(
     req: ExpressRequest,
-    translation: SentryTranslation,
-    ingestBytes: CompatibleIngestBytes,
+    res: ExpressResponse,
+    kind:
+      | CompatibleTranslationKind.SentryEnvelope
+      | CompatibleTranslationKind.SentryStoreEvent,
   ): Promise<void> {
-    await CompatibleIngestService.enqueue({
+    const body: CompatibleUndecodedBody =
+      await CompatibleIngestBody.readUndecoded(req);
+
+    const translation: CompatibleTranslationResult =
+      await CompatibleTranslator.translate(
+        {
+          kind: kind,
+          encoding: body.encoding,
+          serviceName: SentryIngestService.serviceNameOf(req),
+        },
+        body.raw,
+      );
+
+    await CompatibleIngestService.enqueueStaged({
       req: req as TelemetryRequest,
       surface: TelemetryIngestSurface.Sentry,
-      batch: {
-        traces: translation.traces,
-        logs: translation.logs,
-        profiles: translation.profiles,
-      },
-      ingestBytes: ingestBytes,
+      signals: translation.signals,
+      ingestBytes: translation.ingestBytes,
     });
+
+    SentryIngestService.answer(res, translation.eventId);
   }
 
   private static answer(
     res: ExpressResponse,
-    translation: SentryTranslation,
+    eventId: string | null | undefined,
   ): void {
     if (res.headersSent) {
       return;
     }
 
-    res
-      .status(200)
-      .json(translation.eventId ? { id: translation.eventId } : {});
+    res.status(200).json(eventId ? { id: eventId } : {});
   }
 
   private static serviceNameOf(req: ExpressRequest): string | undefined {

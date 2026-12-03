@@ -1,4 +1,4 @@
-import { CompatibleBodyError } from "./CompatibleIngestBody";
+import { CompatibleBodyError } from "./CompatibleBodyDecoding";
 
 /*
  * Why a compatible endpoint could not take a request, as the status code

@@ -131,6 +131,7 @@ jest.mock("Common/Server/Services/TelemetryIngestionKeyService", () => {
 });
 
 import path from "path";
+import zlib from "zlib";
 import protobuf from "protobufjs";
 // Importing the worker module registers its handler with the mocked QueueWorker.
 import "../../FeatureSet/Telemetry/Jobs/TelemetryIngest/ProcessTelemetry";
@@ -766,11 +767,15 @@ describe("a Sentry browser SDK's report, sent with a copied Browser key", () => 
       expect(jobs).toHaveLength(1);
       expect(jobs[0]!.isBrowserKey).toBe(true);
 
-      // Sentry's translation filed server_name as host.name...
+      /*
+       * Sentry's translation filed server_name as host.name (its OTLP JSON
+       * is stored zstd-coded, as an OTLP/HTTP export may be, #12278)...
+       */
+      expect(jobs[0]!.bodyEncoding).toBe("zstd");
       expect(
         Array.from(storedBodies.values())
           .map((buffer: Buffer): string => {
-            return buffer.toString("utf8");
+            return zlib.zstdDecompressSync(buffer).toString("utf8");
           })
           .join(""),
       ).toContain('"host.name"');

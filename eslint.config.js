@@ -68,6 +68,8 @@ export default tseslint.config(
       "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs", // The worker thread that runs Data Security's names-and-addresses model: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
       "packages/Common/Server/Utils/DataSecurity/Model/NameAddressModelNetworkLockdown.cjs", // What that worker thread loads first, to shut every network API: plain CommonJS, as the worker is.
       "packages/Common/Tests/Server/Utils/DataSecurity/Model/Fixtures/*.cjs", // Worker threads the model's tests start in its place, and one that tries the network after the lockdown: plain CommonJS, outside the TypeScript project.
+      "packages/App/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs", // The compatible endpoints' translation thread: a worker starts a fresh Node, which loads JavaScript, so plain CommonJS, outside the TypeScript project.
+      "packages/App/Tests/Telemetry/Compatible/Fixtures/*.cjs", // Threads the translation pool's tests start in its place (one that never starts, one that stops mid-request): plain CommonJS, outside the TypeScript project.
       "Tests/Ops/openstack-e2e/whole-path-pages.cjs", // What the whole path's real pages look like, which whole-path.py runs with plain Node in Playwright's image: plain CommonJS, outside the TypeScript project.
       "**/tmp/",
       "**/temp/",

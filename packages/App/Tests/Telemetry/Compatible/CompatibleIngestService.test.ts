@@ -1,3 +1,4 @@
+import zlib from "zlib";
 import { beforeEach, describe, expect, test } from "@jest/globals";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import { JSONObject } from "Common/Types/JSON";
@@ -6,12 +7,16 @@ import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurfac
 import CompatibleIngestService from "../../../FeatureSet/Telemetry/Services/CompatibleIngestService";
 import TelemetryQueueService from "../../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 import { CompatibleQueueUnavailableError } from "../../../FeatureSet/Telemetry/Utils/Compatible/CompatibleIngestFailure";
+import CompatibleTranslation, {
+  CompatibleStagedSignal,
+} from "../../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslation";
 import { QueuedJob, recordJob } from "./CompatibleIngestRouteHarness";
 
 /*
  * What a compatible endpoint's translation is queued as: one OTLP JSON job
- * per signal it holds, each with its own product type, the body's coding
- * gone - and the door's budget charge only on the job of the signal the
+ * per signal it holds, each with its own product type, the request's coding
+ * gone and the JSON zstd-coded (as an OTLP/HTTP export may be, which the
+ * worker undoes) - and the door's budget charge only on the job of the signal the
  * door checked, so a HEC batch's metric events or a Sentry envelope's logs
  * are counted against their own budgets, never another's. Each job is
  * counted at its share of the request's body decompressed, so a request is
@@ -244,11 +249,25 @@ describe("CompatibleIngestService.enqueue", () => {
 
     for (const job of jobs) {
       expect(job.contentType).toBe("application/json");
-      expect(job.contentEncoding).toBeUndefined();
+      // The request's snappy is gone: the JSON is queued zstd-coded.
+      expect(job.contentEncoding).toBe("zstd");
+      expect(job.stored).not.toBeNull();
     }
 
     expect(jobs[0]!.body).toEqual(LOGS);
     expect(jobs[2]!.body).toEqual(TRACES);
+  });
+
+  test("a job's body is its OTLP JSON - the text the queue would have stored for the object - coded with zstd", async () => {
+    await CompatibleIngestService.enqueue({
+      req: request(),
+      surface: TelemetryIngestSurface.Datadog,
+      batch: { metrics: metricsOf(3) },
+    });
+
+    expect(zlib.zstdDecompressSync(jobs[0]!.stored!).toString("utf8")).toBe(
+      JSON.stringify(metricsOf(3)),
+    );
   });
 
   test("an empty or missing signal is not queued", async () => {
@@ -420,12 +439,16 @@ describe("CompatibleIngestService.enqueue", () => {
       ingestBytes: { traces: 700 },
     });
 
+    /*
+     * Its OTLP JSON's size, carried: the queue cannot read it off the
+     * compressed body it stores.
+     */
     expect(
       jobs.map((job: QueuedJob) => {
         return [job.signal, job.ingestBytes];
       }),
     ).toEqual([
-      ["logs", undefined],
+      ["logs", Buffer.byteLength(JSON.stringify(logsOf(1)))],
       ["traces", 700],
     ]);
   });
@@ -439,11 +462,13 @@ describe("CompatibleIngestService.enqueue", () => {
       batch: { metrics: METRICS },
     });
 
-    expect(jobs[0]!.ingestBytes).toBeUndefined();
+    expect(jobs[0]!.ingestBytes).toBe(
+      Buffer.byteLength(JSON.stringify(METRICS)),
+    );
     expect(req.telemetryIngestBytes).toBeUndefined();
   });
 
-  test("the request's raw body is let go once it is queued", async () => {
+  test("the request's raw body is let go once it is queued, and its coding with it", async () => {
     const req: TelemetryRequest = request();
 
     await CompatibleIngestService.enqueue({
@@ -453,6 +478,104 @@ describe("CompatibleIngestService.enqueue", () => {
     });
 
     expect(req.body).toBeNull();
+    expect(req.headers["content-encoding"]).toBeUndefined();
+  });
+});
+
+describe("CompatibleIngestService.enqueueStaged", () => {
+  const staged: (
+    signal: CompatibleStagedSignal["signal"],
+    payload: JSONObject,
+  ) => CompatibleStagedSignal = (
+    signal: CompatibleStagedSignal["signal"],
+    payload: JSONObject,
+  ): CompatibleStagedSignal => {
+    return CompatibleTranslation.stage(signal, payload);
+  };
+
+  test("each staged body is queued as it is, with the coding it was staged with", async () => {
+    const logs: CompatibleStagedSignal = staged("logs", logsOf(2));
+    const json: Buffer = Buffer.from(JSON.stringify(metricsOf(1)));
+    const metrics: CompatibleStagedSignal = {
+      signal: "metrics",
+      body: json,
+      encoding: "none",
+      jsonBytes: json.length,
+      records: 1,
+    };
+
+    await CompatibleIngestService.enqueueStaged({
+      req: request(),
+      surface: TelemetryIngestSurface.SplunkHec,
+      signals: [logs, metrics],
+    });
+
+    expect(
+      jobs.map((job: QueuedJob) => {
+        return [job.signal, job.contentEncoding, job.contentType];
+      }),
+    ).toEqual([
+      ["logs", "zstd", "application/json"],
+      ["metrics", undefined, "application/json"],
+    ]);
+    expect(jobs[0]!.stored).toEqual(logs.body);
+    expect(jobs[1]!.stored).toEqual(json);
+    expect(jobs[0]!.body).toEqual(logsOf(2));
+    expect(jobs[1]!.body).toEqual(metricsOf(1));
+  });
+
+  test("a request's size is shared by the records each staged signal holds", async () => {
+    await CompatibleIngestService.enqueueStaged({
+      req: request(),
+      surface: TelemetryIngestSurface.SplunkHec,
+      signals: [staged("logs", logsOf(3)), staged("metrics", metricsOf(1))],
+      ingestBytes: 1234,
+    });
+
+    expect(
+      jobs.map((job: QueuedJob) => {
+        return [job.signal, job.ingestBytes];
+      }),
+    ).toEqual([
+      ["logs", 926],
+      ["metrics", 308],
+    ]);
+  });
+
+  test("no staged signal is no job, and the request is let go all the same", async () => {
+    const req: TelemetryRequest = request();
+
+    const result: Awaited<
+      ReturnType<typeof CompatibleIngestService.enqueueStaged>
+    > = await CompatibleIngestService.enqueueStaged({
+      req: req,
+      surface: TelemetryIngestSurface.SplunkHec,
+      signals: [],
+      ingestBytes: 10,
+    });
+
+    expect(jobs).toHaveLength(0);
+    expect(result).toEqual({
+      queuedLogs: false,
+      queuedMetrics: false,
+      queuedTraces: false,
+      queuedProfiles: false,
+    });
+    expect(req.body).toBeNull();
+  });
+
+  test("the queue failing midway is CompatibleQueueUnavailableError, for a 503", async () => {
+    queue["addTraceIngestJob"]!.mockRejectedValue(
+      new Error("redis down") as never,
+    );
+
+    await expect(
+      CompatibleIngestService.enqueueStaged({
+        req: request(),
+        surface: TelemetryIngestSurface.Sentry,
+        signals: [staged("logs", logsOf(1)), staged("traces", tracesOf(1))],
+      }),
+    ).rejects.toBeInstanceOf(CompatibleQueueUnavailableError);
   });
 });
 

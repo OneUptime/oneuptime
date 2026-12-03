@@ -1,3 +1,4 @@
+import os from "os";
 import { DEFAULT_SESSION_REPLAY_MAX_BYTES_PER_PROJECT_PER_DAY } from "Common/Types/Rum/SessionReplay";
 import logger from "Common/Server/Utils/Logger";
 
@@ -403,6 +404,34 @@ export const GRPC_MAX_CONCURRENT_STREAMS: number = parseBatchSize(
   "GRPC_MAX_CONCURRENT_STREAMS",
   256,
 );
+
+/*
+ * HOW MANY THREADS TRANSLATE THE COMPATIBLE ENDPOINTS' REQUESTS (#12278).
+ *
+ * Prometheus remote write, Loki, Datadog, Splunk HEC and Sentry requests are
+ * decoded and translated into OTLP in threads of their own
+ * (CompatibleTranslationPool), so the pod's other requests - the
+ * dashboard's API among them - never wait behind one. At most this many,
+ * each translating one request at a time; they start as requests come and
+ * stop after a minute with nothing to do. The default is the CPUs this
+ * process may use (its container's CPU limit counts), less one for the
+ * request thread, from 1 to 4: a remote write of Prometheus's default
+ * 2,000 samples takes a thread about 16 ms on a core of its own, so four
+ * keep up with some 200 a second. 0 translates on the request thread, as
+ * before.
+ */
+export const TELEMETRY_COMPATIBLE_INGEST_THREADS_SETTING: BoundedIntegerSetting =
+  {
+    envKey: "TELEMETRY_COMPATIBLE_INGEST_THREADS",
+    defaultValue: Math.min(4, Math.max(1, os.availableParallelism() - 1)),
+    min: 0,
+    max: 64,
+  };
+
+export const TELEMETRY_COMPATIBLE_INGEST_THREADS: number =
+  readBoundedIntegerFromEnvironment(
+    TELEMETRY_COMPATIBLE_INGEST_THREADS_SETTING,
+  );
 
 /*
  * MQTT ingestion for IoT devices. On by default (like the gRPC OTLP

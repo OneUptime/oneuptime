@@ -7,23 +7,20 @@ import {
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
-import { LOKI_PUSH_MAX_BYTES } from "Common/Types/Telemetry/CompatibleIngest";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import CompatibleIngestBody, {
-  CompatibleBodyEncoding,
-  CompatibleBodyLimits,
+  CompatibleUndecodedBody,
 } from "../Utils/Compatible/CompatibleIngestBody";
 import CompatibleIngestFailureMapper, {
   CompatibleIngestFailure,
 } from "../Utils/Compatible/CompatibleIngestFailure";
-import LokiPush, {
-  LokiPushError,
-  LokiStream,
-  LokiTranslation,
-} from "../Utils/Compatible/LokiPush";
-import SnappyBlock, {
-  SnappyTooLargeError,
-} from "../Utils/Compatible/SnappyBlock";
+import {
+  CompatibleTranslationKind,
+  CompatibleTranslationResult,
+  LOKI_LIMITS,
+} from "../Utils/Compatible/CompatibleTranslation";
+import CompatibleTranslator from "../Utils/Compatible/CompatibleTranslationPool";
+import { LokiPushError } from "../Utils/Compatible/LokiPush";
 import CompatibleIngestService from "./CompatibleIngestService";
 
 /*
@@ -57,6 +54,9 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * The key travels as the client's basic_auth (any username, the key as the
  * password) or bearer_token, or as an x-oneuptime-token header.
  *
+ * The body is read here, and decoded and translated in a translation
+ * thread (CompatibleTranslation).
+ *
  * INGESTION BUDGETS
  *
  * The door checked the logs budget without sizing the body (a deferred
@@ -65,11 +65,6 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * export is, and that same number is what the worker shares out over the
  * services, teams and labels of the batch.
  */
-
-const LOKI_LIMITS: CompatibleBodyLimits = {
-  maxBodyBytes: LOKI_PUSH_MAX_BYTES,
-  maxDecompressedBytes: LOKI_PUSH_MAX_BYTES,
-};
 
 export default class LokiIngestService {
   public static setProductType(
@@ -100,32 +95,34 @@ export default class LokiIngestService {
     next: NextFunction,
   ): Promise<void> {
     try {
-      const body: Buffer = await LokiIngestService.readBody(req);
+      /*
+       * Its Content-Encoding is undone where it is translated - except
+       * snappy, which Loki reads as saying nothing (a protobuf push's snappy
+       * is undone there all the same).
+       */
+      const body: CompatibleUndecodedBody =
+        await CompatibleIngestBody.readUndecoded(req, { limits: LOKI_LIMITS });
 
-      const isProtobuf: boolean = LokiIngestService.isProtobuf(
-        headerValueToString(req.headers["content-type"]),
-      );
+      const translation: CompatibleTranslationResult =
+        await CompatibleTranslator.translate(
+          {
+            kind: CompatibleTranslationKind.LokiPush,
+            encoding: body.encoding,
+            isProtobuf: LokiIngestService.isProtobuf(
+              headerValueToString(req.headers["content-type"]),
+            ),
+            serviceName: headerValueToString(
+              req.headers["x-oneuptime-service-name"],
+            ),
+          },
+          body.raw,
+        );
 
-      // The body decompressed: what the push's budget counts.
-      const decompressed: Buffer = isProtobuf
-        ? LokiIngestService.unsnappy(body)
-        : body;
-
-      const streams: Array<LokiStream> = isProtobuf
-        ? LokiPush.parseProtobuf(decompressed)
-        : LokiPush.parseJson(decompressed);
-
-      const translation: LokiTranslation = LokiPush.toOtlp(streams, {
-        serviceName: headerValueToString(
-          req.headers["x-oneuptime-service-name"],
-        ),
-      });
-
-      await CompatibleIngestService.enqueue({
+      await CompatibleIngestService.enqueueStaged({
         req: req as TelemetryRequest,
         surface: TelemetryIngestSurface.Loki,
-        batch: { logs: translation.logs },
-        ingestBytes: decompressed.length,
+        signals: translation.signals,
+        ingestBytes: translation.ingestBytes,
       });
 
       res.status(204).end();
@@ -145,38 +142,6 @@ export default class LokiIngestService {
       }
 
       next(error);
-    }
-  }
-
-  /*
-   * The body, its Content-Encoding undone - except snappy, which Loki reads
-   * as saying nothing (a protobuf push's snappy is undone below).
-   */
-  private static async readBody(req: ExpressRequest): Promise<Buffer> {
-    const encoding: CompatibleBodyEncoding | null =
-      CompatibleIngestBody.encodingOf(req.headers["content-encoding"]);
-
-    if (encoding === "snappy") {
-      return await CompatibleIngestBody.readRaw(req, LOKI_LIMITS);
-    }
-
-    return await CompatibleIngestBody.read(req, { limits: LOKI_LIMITS });
-  }
-
-  private static unsnappy(body: Buffer): Buffer {
-    const maxBytes: number =
-      CompatibleIngestBody.maxDecompressedBytes(LOKI_LIMITS);
-
-    try {
-      return SnappyBlock.decompress(body, maxBytes);
-    } catch (error) {
-      if (error instanceof SnappyTooLargeError) {
-        throw CompatibleIngestBody.decompressesTooLarge(maxBytes);
-      }
-
-      throw new LokiPushError(
-        "A protobuf push must be snappy-compressed, as Loki's clients send it.",
-      );
     }
   }
 }

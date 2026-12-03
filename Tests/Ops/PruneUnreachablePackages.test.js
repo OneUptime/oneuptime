@@ -44,9 +44,10 @@
  *    names the file that starts or loads it as an --entry-loader, whose
  *    computed loads and starts are then let through. An entry loader has to
  *    be a file the walk read that still loads or starts something by a
- *    computed name. The App's three (its Enterprise loader, and what starts
- *    the external calendar's worker and the names-and-addresses model's) are
- *    pinned here as they read today.
+ *    computed name. The App's four (its Enterprise loader, and what starts
+ *    the external calendar's worker, the names-and-addresses model's and
+ *    the compatible endpoints' translation threads) are pinned here as they
+ *    read today.
  *  - The prune: only dependencies the walk never reached leave package.json,
  *    every other field stays, then `npm prune --omit=dev --offline` runs in
  *    the package, and it fails if npm removed anything the walk reached.
@@ -1876,9 +1877,9 @@ describe("several entries and entry loaders", () => {
 });
 
 /*
- * The App's two entry loaders, as they read today: each one call the walk
+ * The App's entry loaders, as they read today: each one call the walk
  * cannot follow, of the file the App image walks as an entry of its own.
- * A new computed load or start in either file has to be looked at (is it of
+ * A new computed load or start in any of them has to be looked at (is it of
  * an entry?) before it is added here. Needs no installed packages, so it runs
  * in CI's Ops job too.
  */
@@ -1963,6 +1964,29 @@ describe("the App's entry loaders", () => {
         path.join(
           REPO_ROOT,
           "packages/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("the compatible endpoints' translation pool starts its threads' file, and nothing else, beside the App", () => {
+    const pool =
+      "packages/App/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts";
+    expect(computedIn(pool)).toEqual(["new Worker(this.workerPath, {"]);
+    const source = fs.readFileSync(path.join(REPO_ROOT, pool), "utf8");
+    /*
+     * The threads' file beside it, unless a test hands the pool another
+     * (the image's walk reads the default).
+     */
+    expect(source).toContain('"CompatibleTranslationWorker.cjs"');
+    expect(source).toContain(
+      "this.workerPath = options.workerPath ?? COMPATIBLE_TRANSLATION_WORKER_PATH;",
+    );
+    expect(
+      fs.existsSync(
+        path.join(
+          REPO_ROOT,
+          "packages/App/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs",
         ),
       ),
     ).toBe(true);
@@ -2692,8 +2716,9 @@ const RUNNER_INSTALLED =
 
 /*
  * The real App, as the App image walks it (packages/App/Dockerfile.tpl):
- * its entry and the external calendar's worker, with the Enterprise loader
- * and the external calendar as its entry loaders. Where its packages are
+ * its entry, the external calendar's worker, the names-and-addresses
+ * model's and the compatible endpoints' translation threads', with the
+ * Enterprise loader and what starts each of those as its entry loaders. Where its packages are
  * installed (after `npm ci` in packages/Common and packages/App); elsewhere
  * the image build runs this walk.
  */
@@ -2711,10 +2736,24 @@ const CALENDAR_WORKER = path.join(
   CALENDAR_DIRECTORY,
   "ExternalCalendarExpansionWorker.cjs",
 );
+const COMPATIBLE_DIRECTORY = path.join(
+  REPO_ROOT,
+  "packages",
+  "App",
+  "FeatureSet",
+  "Telemetry",
+  "Utils",
+  "Compatible",
+);
+const COMPATIBLE_WORKER = path.join(
+  COMPATIBLE_DIRECTORY,
+  "CompatibleTranslationWorker.cjs",
+);
 const APP_ENTRY_LOADERS = [
   path.join(REPO_ROOT, "packages", "App", "Utils", "EnterpriseLoader.ts"),
   path.join(CALENDAR_DIRECTORY, "ExternalCalendarExpansion.ts"),
   MODEL_THREAD,
+  path.join(COMPATIBLE_DIRECTORY, "CompatibleTranslationPool.ts"),
 ];
 const APP_INSTALLED =
   COMMON_INSTALLED &&
@@ -2728,13 +2767,13 @@ const APP_INSTALLED =
 
   beforeAll(async () => {
     walk = await walkImports({
-      entries: [APP_ENTRY, CALENDAR_WORKER, MODEL_WORKER],
+      entries: [APP_ENTRY, CALENDAR_WORKER, MODEL_WORKER, COMPATIBLE_WORKER],
       esbuild,
     });
     alone = await walkImports({ entry: APP_ENTRY, esbuild });
   }, 300000);
 
-  test("loads and starts code by a computed name only in its two entry loaders", () => {
+  test("loads and starts code by a computed name only in its entry loaders", () => {
     const computed = findComputedImports({ files: walk.ownFiles, typescript });
     expect(
       [

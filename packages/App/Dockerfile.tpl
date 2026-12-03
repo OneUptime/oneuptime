@@ -356,12 +356,13 @@ EXPOSE 3002
 
 # ---------------------------------------------------------------------------
 # enterprise-pruned: enterprise-build with only what the Enterprise Edition
-# runs. Common is pruned to the packages the App, the external calendar's
-# worker, the stack-trace support and ee/ reach; the App loses its
-# development packages (ts-node and TypeScript with them: the image runs the
-# JavaScript compiled above, and the check after the prune holds it to that),
-# the frontends their installs (their bundles are built), and Common and the
-# App their tests and the type-check's output.
+# runs. Common is pruned to the packages the App, its worker threads (the
+# external calendar's, the names-and-addresses model's, the compatible
+# endpoints' translation threads), the stack-trace support and ee/ reach;
+# the App loses its development packages (ts-node and TypeScript with them:
+# the image runs the JavaScript compiled above, and the check after the
+# prune holds it to that), the frontends their installs (their bundles are
+# built), and Common and the App their tests and the type-check's output.
 # ---------------------------------------------------------------------------
 FROM enterprise-build AS enterprise-pruned
 # Compile the App's TypeScript, Common's and ee/'s to JavaScript, each file
@@ -383,11 +384,13 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry /usr/src/ee/Server/Index.ts \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
@@ -465,10 +468,12 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/app/Migrate.ts \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
+        --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
+        --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \

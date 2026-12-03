@@ -20,6 +20,7 @@ import OtelPayloadDecoder, {
 } from "../../Utils/OtelPayloadDecoder";
 import { headerValueToString } from "Common/Server/Utils/Express";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
+import { binaryToBase64Replacer } from "../../Utils/BinaryToBase64Replacer";
 import SessionReplayChunkStore from "../../Utils/SessionReplayChunkStore";
 import IncomingRequestPendingStore, {
   PushedIncomingRequest,
@@ -866,91 +867,11 @@ export function pickWorkerConsumedRequestHeaders(
 }
 
 /*
- * JSON.stringify replacer that rewrites binary values to base64
- * strings. The gRPC entry point hands us proto-loader output where
- * `bytes` fields (traceId / spanId / profileId / ...) are Buffers;
- * a plain stringify would serialize those as `{"type":"Buffer",
- * "data":[...]}` which the downstream ingest services cannot read.
- * protobufjs' `.toJSON()` (the deferred-decode path) emits base64
- * for bytes fields, so converting here keeps both producer paths
- * byte-for-byte compatible for the worker.
- *
- * Exported for tests. Must be a `function` (not an arrow function):
- * JSON.stringify invokes the replacer with `this` bound to the object
- * or array holding the property, which is what lets us reach the
- * pre-toJSON value below.
+ * The replacer the queue serializes decoded objects with (moved to its own
+ * module for the compatible endpoints' translation threads), exported from
+ * here as it always was.
  */
-export function binaryToBase64Replacer(
-  this: unknown,
-  key: string,
-  value: unknown,
-): unknown {
-  /*
-   * JSON.stringify calls Buffer.prototype.toJSON BEFORE the replacer,
-   * so by the time `value` arrives a Buffer has already been reshaped
-   * into { type: "Buffer", data: [one JS number per byte] }. The
-   * ORIGINAL value is still reachable as this[key], so detect binary
-   * there and emit base64 straight from the original bytes. That skips
-   * ever touching the per-byte number array — previously every
-   * traceId / spanId was reshaped into that array and then
-   * re-materialized into a second Buffer just to emit the same base64.
-   */
-  const originalValue: unknown = (this as Record<string, unknown>)?.[key];
-
-  if (Buffer.isBuffer(originalValue)) {
-    return originalValue.toString("base64");
-  }
-
-  /*
-   * Plain Uint8Arrays have no toJSON (so `value` here IS the original)
-   * and would serialize as index maps. Wrap as a zero-copy Buffer VIEW
-   * over the same memory to emit base64 — Buffer.from(u8) would copy.
-   */
-  if (originalValue instanceof Uint8Array) {
-    return Buffer.from(
-      originalValue.buffer,
-      originalValue.byteOffset,
-      originalValue.byteLength,
-    ).toString("base64");
-  }
-
-  /*
-   * Legacy fallback, kept for exact behavior parity: a producer-supplied
-   * PLAIN object already shaped like Buffer JSON ({ type: "Buffer",
-   * data: [...] }) was converted to base64 by the previous
-   * implementation even though it never was a real Buffer. Real Buffers
-   * never reach this check — they returned above — so this costs the
-   * hot path nothing.
-   */
-  if (
-    value &&
-    typeof value === "object" &&
-    (value as JSONObject)["type"] === "Buffer" &&
-    Array.isArray((value as JSONObject)["data"])
-  ) {
-    return Buffer.from((value as { data: Array<number> }).data).toString(
-      "base64",
-    );
-  }
-
-  /*
-   * Second half of the parity fallback: a value can also REACH here as a
-   * Uint8Array/Buffer without the holder having held one — when a custom
-   * toJSON on the original returned binary (JSON.stringify calls toJSON
-   * once and does not re-invoke it on the result). The legacy replacer
-   * base64'd that too. Ordinary Buffers / Uint8Arrays never get here —
-   * they matched `originalValue` above.
-   */
-  if (value instanceof Uint8Array) {
-    return Buffer.from(
-      value.buffer,
-      value.byteOffset,
-      value.byteLength,
-    ).toString("base64");
-  }
-
-  return value;
-}
+export { binaryToBase64Replacer };
 
 export default class TelemetryQueueService {
   public static async addTelemetryIngestJob(
@@ -1165,6 +1086,18 @@ export default class TelemetryQueueService {
 
         const isBudgetAdmitted: boolean = await admitToBudget(
           (): TelemetryIngestBodySize => {
+            /*
+             * At the size its producer says a budget counts it at, when it
+             * says (ingestBytes): a compatible endpoint's body decompressed,
+             * or the OTLP JSON it became, which is stored compressed here
+             * (CompatibleIngestService); an OTLP/gRPC export's protobuf
+             * size, which is this body's own length. Else measured off the
+             * body as it was sent.
+             */
+            if (jobData.ingestBytes !== undefined) {
+              return { bytes: jobData.ingestBytes, isExact: true };
+            }
+
             return measureRawTelemetryIngestBody({
               body: buffer,
               contentEncoding: req.headers["content-encoding"],
