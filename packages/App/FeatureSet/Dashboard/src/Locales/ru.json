@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Хост Docker {{host}} отправляет данные в OneUptime, но ни один монитор не оповещает о нём.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Хост {{host}} отправляет данные в OneUptime, но ни один монитор не оповещает о нём.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Кластер Kubernetes {{cluster}} отправляет данные в OneUptime, но ни один монитор не оповещает о нём.",
-  "Payment Provider Active Monitors Count": "Число активных мониторов у платёжного провайдера"
+  "Payment Provider Active Monitors Count": "Число активных мониторов у платёжного провайдера",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Сообщение звонков вмещает не более {{count}} символов. Сократите его.",
+  "A call message is text. Write it as text, or leave it empty.": "Сообщение звонков — это текст. Напишите его текстом или оставьте пустым.",
+  "A page's call in English, for an example incident:": "Звонок дежурному на английском для примера инцидента:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "Предложение, в котором названо то, чего у инцидента или оповещения нет, пропускается. Если сказать больше нечего, звонки называют заголовок.",
+  "Call Message": "Сообщение звонков",
+  "Calls say up to {{count}} characters of the message.": "Звонки произносят не более {{count}} символов сообщения.",
+  "Edit Call Message": "Редактировать сообщение звонков",
+  "Filled in from the incident, alert or episode the call is about.": "Заполняются из инцидента, оповещения или эпизода, о котором звонок.",
+  "None: calls say the title.": "Нет: звонки называют заголовок.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Что звонки дежурным говорят об инциденте или оповещении после подсказки о клавишах, вместо заголовка.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}}: {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} — не то, что может сказать звонок. Выберите переменную в разделе «Переменные шаблона» или удалите её."
 }

@@ -2106,6 +2106,47 @@ export default class Project extends TenantModel {
   public callVoice?: string = undefined;
 
   /*
+   * THE PROJECT'S OWN CALL MESSAGE (#12547, Utils/Call/OnCallPageCallMessage):
+   * what every on-call page's call says about its incident, alert or
+   * episode where it said the title - after the keys, and again with them -
+   * filled in from the record: {{title}}, {{severity}},
+   * {{resourcesAffected}}, {{state}}, {{number}} and {{description}}. Who
+   * calls, the headline, the keys and every answer stay OneUptime's, so a
+   * message never moves the keys. Empty, as every project starts, a call
+   * says the title. ProjectService refuses a variable no call can say and a
+   * message longer than CALL_MESSAGE_TEMPLATE_MAX_LENGTH, and stores a
+   * blank one as none.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProject,
+      Permission.ProjectApiKey,
+      Permission.ProjectUser,
+    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.LongText,
+    title: "Call Message",
+    description:
+      "What on-call calls say about the incident or alert after the keys, in place of its title, with its title, severity, resources affected, state, number and description filled in. Leave it empty to say the title.",
+    example: "{{severity}} on {{resourcesAffected}}. {{title}}.",
+  })
+  @Column({
+    type: ColumnType.LongText,
+    length: ColumnLength.LongText,
+    nullable: true,
+    unique: false,
+  })
+  public callMessageTemplate?: string = undefined;
+
+  /*
    * Throttle flag for the owner notification sent when the fallback above is used or
    * when a responder turns out to be unreachable. An incident storm must not turn into a
    * mail storm, so the owners are told once and the flag is cleared on the usual

@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "میزبان Docker {{host}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "میزبان {{host}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "کلاستر Kubernetes {{cluster}} به OneUptime گزارش می‌دهد، اما هیچ مانیتوری درباره آن هشدار نمی‌دهد.",
-  "Payment Provider Active Monitors Count": "تعداد مانیتورهای فعال در ارائه‌دهنده پرداخت"
+  "Payment Provider Active Monitors Count": "تعداد مانیتورهای فعال در ارائه‌دهنده پرداخت",
+  "A call message holds up to {{count}} characters. Make it shorter.": "پیام تماس‌ها حداکثر {{count}} نویسه دارد. آن را کوتاه‌تر کنید.",
+  "A call message is text. Write it as text, or leave it empty.": "پیام تماس‌ها متن است. آن را به‌صورت متن بنویسید، یا خالی بگذارید.",
+  "A page's call in English, for an example incident:": "تماس یک فراخوان به انگلیسی، برای یک حادثهٔ نمونه:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "جمله‌ای که چیزی را نام می‌برد که حادثه یا هشدار ندارد، کنار گذاشته می‌شود. اگر چیزی برای گفتن نماند، تماس‌ها عنوان را می‌گویند.",
+  "Call Message": "پیام تماس‌ها",
+  "Calls say up to {{count}} characters of the message.": "تماس‌ها حداکثر {{count}} نویسه از پیام را می‌گویند.",
+  "Edit Call Message": "ویرایش پیام تماس‌ها",
+  "Filled in from the incident, alert or episode the call is about.": "از حادثه، هشدار یا اپیزودی که تماس دربارهٔ آن است پر می‌شوند.",
+  "None: calls say the title.": "هیچ: تماس‌ها عنوان را می‌گویند.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "آنچه تماس‌های آنکال پس از راهنمای کلیدها، به‌جای عنوان، دربارهٔ حادثه یا هشدار می‌گویند.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} در {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} چیزی نیست که تماس بتواند بگوید. متغیری از متغیرهای قالب انتخاب کنید، یا آن را حذف کنید."
 }

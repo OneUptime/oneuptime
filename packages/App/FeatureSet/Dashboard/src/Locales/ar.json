@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "يرسل مضيف Docker {{host}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "يرسل المضيف {{host}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "يرسل عنقود Kubernetes {{cluster}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه.",
-  "Payment Provider Active Monitors Count": "عدد المراقبات النشطة لدى مزوّد الدفع"
+  "Payment Provider Active Monitors Count": "عدد المراقبات النشطة لدى مزوّد الدفع",
+  "A call message holds up to {{count}} characters. Make it shorter.": "تتسع رسالة المكالمات لـ {{count}} حرف كحد أقصى. اجعلها أقصر.",
+  "A call message is text. Write it as text, or leave it empty.": "رسالة المكالمات نص. اكتبها نصًا، أو اتركها فارغة.",
+  "A page's call in English, for an example incident:": "مكالمة الاستدعاء بالإنجليزية، لحادثة على سبيل المثال:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "تُتخطى الجملة التي تذكر شيئًا لا تملكه الحادثة أو التنبيه. وإذا لم يبقَ ما يُقال، تقول المكالمات العنوان.",
+  "Call Message": "رسالة المكالمات",
+  "Calls say up to {{count}} characters of the message.": "تقول المكالمات حتى {{count}} حرفًا من الرسالة.",
+  "Edit Call Message": "تعديل رسالة المكالمات",
+  "Filled in from the incident, alert or episode the call is about.": "تُملأ من الحادثة أو التنبيه أو الحلقة التي تخصها المكالمة.",
+  "None: calls say the title.": "لا شيء: تقول المكالمات العنوان.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "ما تقوله مكالمات المناوبة عن الحادثة أو التنبيه بعد إرشادات المفاتيح، بدلًا من عنوانها.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} في {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ليس شيئًا يمكن للمكالمة قوله. اختر متغيرًا من «متغيرات القالب»، أو احذفه."
 }

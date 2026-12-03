@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "L'hôte Docker {{host}} envoie des données à OneUptime, mais aucun moniteur ne déclenche d'alerte dessus.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "L'hôte {{host}} envoie des données à OneUptime, mais aucun moniteur ne déclenche d'alerte dessus.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Le cluster Kubernetes {{cluster}} envoie des données à OneUptime, mais aucun moniteur ne déclenche d'alerte dessus.",
-  "Payment Provider Active Monitors Count": "Nombre de moniteurs actifs chez le prestataire de paiement"
+  "Payment Provider Active Monitors Count": "Nombre de moniteurs actifs chez le prestataire de paiement",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Un message des appels contient au plus {{count}} caractères. Raccourcissez-le.",
+  "A call message is text. Write it as text, or leave it empty.": "Un message des appels est du texte. Écrivez-le sous forme de texte, ou laissez-le vide.",
+  "A page's call in English, for an example incident:": "Un appel d'astreinte en anglais, pour un exemple d'incident :",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "Une phrase qui nomme quelque chose que l'incident ou l'alerte n'a pas est ignorée. S'il ne reste rien à dire, les appels disent le titre.",
+  "Call Message": "Message des appels",
+  "Calls say up to {{count}} characters of the message.": "Les appels disent jusqu'à {{count}} caractères du message.",
+  "Edit Call Message": "Modifier le message des appels",
+  "Filled in from the incident, alert or episode the call is about.": "Remplies à partir de l'incident, de l'alerte ou de l'épisode dont parle l'appel.",
+  "None: calls say the title.": "Aucun : les appels disent le titre.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Ce que les appels d'astreinte disent de l'incident ou de l'alerte après l'annonce des touches, à la place de son titre.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} sur {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} n'est pas une valeur qu'un appel peut dire. Choisissez une variable dans Variables de modèle, ou retirez-la."
 }

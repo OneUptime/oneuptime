@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker 主機 {{host}} 正在向 OneUptime 回報資料，但沒有監測器針對它發出警示。",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "主機 {{host}} 正在向 OneUptime 回報資料，但沒有監測器針對它發出警示。",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 叢集 {{cluster}} 正在向 OneUptime 回報資料，但沒有監測器針對它發出警示。",
-  "Payment Provider Active Monitors Count": "付款服務商的作用中監測器數量"
+  "Payment Provider Active Monitors Count": "付款服務商的作用中監測器數量",
+  "A call message holds up to {{count}} characters. Make it shorter.": "通話訊息最多 {{count}} 個字元。請縮短。",
+  "A call message is text. Write it as text, or leave it empty.": "通話訊息是文字。請以文字填寫，或留空。",
+  "A page's call in English, for an example incident:": "以範例事件為例，呼叫電話的英文內容：",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "提到事件或警示所沒有的內容的句子會被略過。若沒有剩下可說的內容，通話會說出標題。",
+  "Call Message": "通話訊息",
+  "Calls say up to {{count}} characters of the message.": "通話最多說出訊息的 {{count}} 個字元。",
+  "Edit Call Message": "編輯通話訊息",
+  "Filled in from the incident, alert or episode the call is about.": "取自通話所涉及的事件、警示或片段。",
+  "None: calls say the title.": "無：通話會說出標題。",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "待命電話在按鍵提示之後代替標題，就事件或警示所說的內容。",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} 發生 {{severity}}。{{title}}。",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通話可以說出的內容。請從「範本變數」中選擇變數，或將其刪除。"
 }

@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Der Docker-Host {{host}} meldet an OneUptime, aber keine Überwachung warnt dazu.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Der Host {{host}} meldet an OneUptime, aber keine Überwachung warnt dazu.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Der Kubernetes-Cluster {{cluster}} meldet an OneUptime, aber keine Überwachung warnt dazu.",
-  "Payment Provider Active Monitors Count": "Anzahl aktiver Monitore beim Zahlungsanbieter"
+  "Payment Provider Active Monitors Count": "Anzahl aktiver Monitore beim Zahlungsanbieter",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Eine Nachricht für Anrufe fasst bis zu {{count}} Zeichen. Kürzen Sie sie.",
+  "A call message is text. Write it as text, or leave it empty.": "Eine Nachricht für Anrufe ist Text. Schreiben Sie sie als Text, oder lassen Sie sie leer.",
+  "A page's call in English, for an example incident:": "Der Anruf einer Alarmierung auf Englisch, für einen Beispielvorfall:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "Ein Satz, der etwas nennt, das der Vorfall oder die Warnung nicht hat, wird übersprungen. Bleibt nichts zu sagen, sagen Anrufe den Titel.",
+  "Call Message": "Nachricht für Anrufe",
+  "Calls say up to {{count}} characters of the message.": "Anrufe sagen bis zu {{count}} Zeichen der Nachricht.",
+  "Edit Call Message": "Nachricht für Anrufe bearbeiten",
+  "Filled in from the incident, alert or episode the call is about.": "Ausgefüllt aus dem Vorfall, der Warnung oder der Episode, um die es im Anruf geht.",
+  "None: calls say the title.": "Keine: Anrufe sagen den Titel.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Was Bereitschaftsanrufe nach der Tastenansage über den Vorfall oder die Warnung sagen, anstelle des Titels.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} bei {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} kann ein Anruf nicht sagen. Wählen Sie eine Variable unter Vorlagenvariablen, oder entfernen Sie sie."
 }

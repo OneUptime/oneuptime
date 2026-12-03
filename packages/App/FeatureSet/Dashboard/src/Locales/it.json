@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "L'host Docker {{host}} invia dati a OneUptime, ma nessun monitor genera avvisi su di esso.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "L'host {{host}} invia dati a OneUptime, ma nessun monitor genera avvisi su di esso.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Il cluster Kubernetes {{cluster}} invia dati a OneUptime, ma nessun monitor genera avvisi su di esso.",
-  "Payment Provider Active Monitors Count": "Numero di monitor attivi presso il provider di pagamento"
+  "Payment Provider Active Monitors Count": "Numero di monitor attivi presso il provider di pagamento",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Un messaggio delle chiamate può contenere fino a {{count}} caratteri. Accorcialo.",
+  "A call message is text. Write it as text, or leave it empty.": "Un messaggio delle chiamate è testo. Scrivilo come testo, oppure lascialo vuoto.",
+  "A page's call in English, for an example incident:": "Una chiamata di reperibilità in inglese, per un incidente di esempio:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "Una frase che nomina qualcosa che l'incidente o l'avviso non ha viene saltata. Se non resta niente da dire, le chiamate dicono il titolo.",
+  "Call Message": "Messaggio delle chiamate",
+  "Calls say up to {{count}} characters of the message.": "Le chiamate dicono fino a {{count}} caratteri del messaggio.",
+  "Edit Call Message": "Modifica messaggio delle chiamate",
+  "Filled in from the incident, alert or episode the call is about.": "Compilate dall'incidente, dall'avviso o dall'episodio di cui parla la chiamata.",
+  "None: calls say the title.": "Nessuno: le chiamate dicono il titolo.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Ciò che le chiamate di reperibilità dicono dell'incidente o dell'avviso dopo l'indicazione dei tasti, al posto del titolo.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} su {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} non è qualcosa che una chiamata può dire. Scegli una variabile da Variabili del modello, oppure toglila."
 }

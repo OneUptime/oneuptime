@@ -71376,5 +71376,17 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker-värden {{host}} rapporterar till OneUptime, men ingen övervakning larmar på den.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Värden {{host}} rapporterar till OneUptime, men ingen övervakning larmar på den.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes-klustret {{cluster}} rapporterar till OneUptime, men ingen övervakning larmar på det.",
-  "Payment Provider Active Monitors Count": "Antal aktiva monitorer hos betalningsleverantören"
+  "Payment Provider Active Monitors Count": "Antal aktiva monitorer hos betalningsleverantören",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Ett meddelande för samtal rymmer upp till {{count}} tecken. Gör det kortare.",
+  "A call message is text. Write it as text, or leave it empty.": "Ett meddelande för samtal är text. Skriv det som text, eller lämna det tomt.",
+  "A page's call in English, for an example incident:": "Ett larmsamtal på engelska, för en exempelincident:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "En mening som nämner något som incidenten eller larmet inte har hoppas över. Finns inget kvar att säga säger samtal titeln.",
+  "Call Message": "Meddelande för samtal",
+  "Calls say up to {{count}} characters of the message.": "Samtal säger upp till {{count}} tecken av meddelandet.",
+  "Edit Call Message": "Redigera meddelande för samtal",
+  "Filled in from the incident, alert or episode the call is about.": "Fylls i från incidenten, larmet eller episoden som samtalet gäller.",
+  "None: calls say the title.": "Inget: samtal säger titeln.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Vad joursamtal säger om incidenten eller larmet efter knappinstruktionen, i stället för titeln.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} är inget som ett samtal kan säga. Välj en variabel under Mallvariabler, eller ta bort den."
 }
