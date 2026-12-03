@@ -70,6 +70,7 @@ import {
 } from "../../Utils/SecurityCase/SecurityConnectionMatch";
 import { foldCloudResourceAttribute } from "../Utils/SecurityEvent/SecurityEventRow";
 import {
+  DETECTION_GROUP_SET_SETTINGS,
   DetectionArrivalRead,
   detectionArrivedBefore,
   detectionArrivedBy,
@@ -120,6 +121,7 @@ export type {
   DetectionWriteArrival,
 } from "../Utils/SecurityEvent/DetectionArrivalRead";
 export {
+  DETECTION_GROUP_SET_SETTINGS,
   detectionArrivedBefore,
   detectionArrivedBy,
   isDetectionArrivalCandidate,
@@ -816,7 +818,11 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
       statement.append(" AND ");
       statement.append(detectionArrivedBy(arrival));
 
-      // Only the groups the events judged name: read where they happened.
+      /*
+       * Only the groups the events judged name: read where they happened.
+       * An IN of the table itself, which a sharded install reads as a
+       * GLOBAL IN (DETECTION_GROUP_SET_SETTINGS, below).
+       */
       if (data.groupByExpression) {
         statement.append(" AND ");
         statement.append(data.groupByExpression);
@@ -901,7 +907,13 @@ export class SecurityEventService extends AnalyticsDatabaseService<SecurityEvent
         value: data.maxGroups,
       }}`,
     );
-    statement.append(getQuerySettings({ maxExecutionTimeInSeconds: 60 }));
+    statement.append(
+      getQuerySettings({
+        maxExecutionTimeInSeconds: 60,
+        // The groups' IN, read once and handed to every shard of a sharded install (#12528).
+        additionalSettings: DETECTION_GROUP_SET_SETTINGS,
+      }),
+    );
 
     // A rule's watchlists travel with the read: refused here when one request cannot carry them.
     assertDetectionReadFits(statement);
