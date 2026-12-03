@@ -2165,10 +2165,10 @@ export default class AnalyticsDatabaseService<
    * Read-side retention filter. TTL deletes rows by `retentionDate`, and
    * ClickHouse applies it only when it merges: on a table with
    * ttl_only_drop_parts=1 a part survives until EVERY row in it has
-   * expired, and on the metric and log tables, whose TTL is rounded up
-   * to the midnight after retentionDate (RetentionTtl), an expired row
-   * survives until that midnight - up to a day. Either way rows past
-   * their retention stay on disk (and were queryable) for a while. For
+   * expired, and on the telemetry tables, whose TTL is rounded up to the
+   * midnight after retentionDate (RetentionTtl), an expired row survives
+   * until that midnight - up to a day. Either way rows past their
+   * retention stay on disk (and were queryable) for a while. For
    * models that carry a retentionDate column, every centrally generated
    * read appends this predicate so expired rows become invisible the
    * moment they expire rather than when they are finally removed.

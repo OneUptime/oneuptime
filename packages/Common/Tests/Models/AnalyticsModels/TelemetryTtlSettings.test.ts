@@ -3,42 +3,64 @@ import StatementGenerator from "../../../Server/Utils/AnalyticsDatabase/Statemen
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import "../../Server/TestingUtils/Init";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import ChangeEvent from "../../../Models/AnalyticsModels/ChangeEvent";
+import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
+import KubernetesCostAllocation from "../../../Models/AnalyticsModels/KubernetesCostAllocation";
 import Log from "../../../Models/AnalyticsModels/Log";
 import Metric from "../../../Models/AnalyticsModels/Metric";
 import MetricItemAggMV1m from "../../../Models/AnalyticsModels/MetricItemAggMV1m";
+import Profile from "../../../Models/AnalyticsModels/Profile";
+import ProfileSample from "../../../Models/AnalyticsModels/ProfileSample";
+import RumSession from "../../../Models/AnalyticsModels/RumSession";
+import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
+import Span from "../../../Models/AnalyticsModels/Span";
 import {
   RETENTION_TTL_ROUNDED_UP_TO_DAY,
   RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  retentionTtlRoundedUpToEventDay,
 } from "../../../Types/AnalyticsDatabase/RetentionTtl";
+import fs from "fs";
+import path from "path";
 
 /*
  * ttl_only_drop_parts drops a part only once EVERY row in it has expired. The
  * partitions of these tables hold rows with different retentions side by
  * side: a metric partition holds telemetry rows (retention per service) next
- * to monitor rows (GlobalConfig.monitorMetricRetentionInDays), and a log
+ * to monitor rows (GlobalConfig.monitorMetricRetentionInDays), a log
  * partition holds severities whose retention a project can override one by
- * one (TelemetryRetentionConfig.logs.bySeverity). With the setting on, the
- * longest-lived row keeps every other row of its part on disk - that filled a
- * production disk.
+ * one (TelemetryRetentionConfig.logs.bySeverity), and a day of spans,
+ * exceptions, profiles, security events, change events, session replays or
+ * Kubernetes costs holds every project's rows, kept per service, per span
+ * status (`traces.byStatus`), per application or per cluster. With the
+ * setting on, the longest-lived row keeps every other row of its part on
+ * disk - that filled a production disk (logs and metrics), and pinned every
+ * tenant's spans to the longest trace retention on a shared cluster
+ * (#12219).
  *
  * Boot-time schema reconciliation is purely additive - it never issues
  * MODIFY SETTING - so what these models declare is what a fresh install lives
  * with for good, and an existing install is repaired by a data migration
- * (DropTtlOnlyDropPartsFromMixedRetentionTables, tested with App), not by a
+ * (DropTtlOnlyDropPartsFromMixedRetentionTables and
+ * UnpinDayPartitionsFromLongestRetention, tested with App), not by a
  * redeploy.
  *
- * What is pinned: none of the three declares the setting, in the model or in
- * the CREATE TABLE generated from it, and each still expires rows by
+ * What is pinned: none of them declares the setting, in the model or in the
+ * CREATE TABLE generated from it, and each still expires rows by
  * retentionDate and keeps its insert dedup window. The fix must not be
  * "completed" by dropping the TTL itself.
  *
  * Row by row, `TTL retentionDate DELETE` rewrites a partition every
  * merge_with_ttl_timeout while its rows expire, so the TTL is rounded up to
  * the midnight after retentionDate (RetentionTtl): a day's rows of one
- * retention expire together. The raw tables also line a row stamped ahead
- * of the ingest clock up with its partition's day; the rollup has no ingest
- * time to do that with. An existing install gets the rounded TTL from
- * RoundTtlToDayOnMixedRetentionTables (tested with App).
+ * retention expire together. Where retentionDate counts from ingest, the
+ * raw tables also line a row stamped ahead of the ingest clock up with its
+ * partition's day. The minute rollup has no ingest time to line up by, and
+ * where retentionDate counts from the time the table is partitioned on (a
+ * session's start, a cost window's start) there is nothing to line up.
+ *
+ * And so that a new table cannot bring the problem back, every analytics
+ * model that keeps ttl_only_drop_parts must expire by nothing but the time
+ * it is partitioned on.
  */
 
 type ModelType = { new (): AnalyticsBaseModel };
@@ -68,6 +90,116 @@ const MIXED_RETENTION_TABLES: Array<MixedRetentionTable> = [
     modelType: Log,
     tableName: "LogItemV3",
     ttl: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  },
+  {
+    label: "the span table",
+    modelType: Span,
+    tableName: "SpanItemV3",
+    ttl: retentionTtlRoundedUpToEventDay("startTime"),
+  },
+  {
+    label: "the exception table",
+    modelType: ExceptionInstance,
+    tableName: "ExceptionItemV3",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  },
+  {
+    label: "the profile table",
+    modelType: Profile,
+    tableName: "ProfileItemV3",
+    ttl: retentionTtlRoundedUpToEventDay("startTime"),
+  },
+  {
+    label: "the profile sample table",
+    modelType: ProfileSample,
+    tableName: "ProfileSampleItemV3",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  },
+  {
+    label: "the security event table",
+    modelType: SecurityEvent,
+    tableName: "SecurityEventItemV1",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  },
+  {
+    label: "the session replay header table",
+    modelType: RumSession,
+    tableName: "RumSessionV1",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_DAY,
+  },
+  {
+    label: "the Kubernetes cost allocation table",
+    modelType: KubernetesCostAllocation,
+    tableName: "KubernetesCostAllocationV1",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_DAY,
+  },
+  {
+    label: "the change event table",
+    modelType: ChangeEvent,
+    tableName: "ChangeEventV1",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  },
+];
+
+/*
+ * The raw tables whose retentionDate counts from when the row was ingested
+ * (`createdAt`), and the column each is partitioned on: their TTL lines a
+ * row stamped ahead of the ingest clock up with that column's day.
+ */
+const INGEST_ANCHORED_TABLES: Array<{
+  label: string;
+  modelType: ModelType;
+  eventTimeColumn: string;
+}> = [
+  { label: "the raw metric table", modelType: Metric, eventTimeColumn: "time" },
+  { label: "the log table", modelType: Log, eventTimeColumn: "time" },
+  { label: "the span table", modelType: Span, eventTimeColumn: "startTime" },
+  {
+    label: "the exception table",
+    modelType: ExceptionInstance,
+    eventTimeColumn: "time",
+  },
+  {
+    label: "the profile table",
+    modelType: Profile,
+    eventTimeColumn: "startTime",
+  },
+  {
+    label: "the profile sample table",
+    modelType: ProfileSample,
+    eventTimeColumn: "time",
+  },
+  {
+    label: "the security event table",
+    modelType: SecurityEvent,
+    eventTimeColumn: "time",
+  },
+  {
+    label: "the change event table",
+    modelType: ChangeEvent,
+    eventTimeColumn: "time",
+  },
+];
+
+/*
+ * The tables whose retentionDate counts from the time they are partitioned
+ * on, so rounding retentionDate up lines a day's rows of one retention up
+ * already: a session's start, a cost window's start.
+ */
+const PARTITION_ANCHORED_TABLES: Array<{
+  label: string;
+  modelType: ModelType;
+  partitionColumn: string;
+}> = [
+  {
+    label: "the session replay header table",
+    modelType: RumSession,
+    partitionColumn: "startTime",
+  },
+  {
+    label: "the Kubernetes cost allocation table",
+    modelType: KubernetesCostAllocation,
+    partitionColumn: "windowStart",
   },
 ];
 
@@ -99,6 +231,9 @@ describe("Telemetry tables whose partitions mix retentions", () => {
 
       test("still expires rows by retentionDate, rounded up to the day", () => {
         expect(new modelType().ttlExpression).toBe(ttl);
+        expect(ttl).toMatch(
+          /^toStartOfDay\(retentionDate\b.*\) \+ INTERVAL 1 DAY DELETE$/,
+        );
       });
 
       test("keeps its insert dedup window", () => {
@@ -146,19 +281,252 @@ describe("The rounded retention TTL", () => {
     );
   });
 
+  test("measures how far ahead a row is on the column its table is partitioned on", () => {
+    expect(retentionTtlRoundedUpToEventDay("startTime")).toBe(
+      "toStartOfDay(retentionDate + toIntervalSecond(least(greatest(dateDiff('second', createdAt, startTime), 0), 86400))) + INTERVAL 1 DAY DELETE",
+    );
+
+    // The constant is the builder on `time`, so Log and Metric did not change.
+    expect(retentionTtlRoundedUpToEventDay("time")).toBe(
+      RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+    );
+  });
+
   test.each([
-    { label: "the raw metric table", modelType: Metric },
-    { label: "the log table", modelType: Log },
-  ])(
-    "$label has the createdAt and time columns the raw TTL reads",
-    ({ modelType }: { label: string; modelType: ModelType }) => {
+    "",
+    "start time",
+    "time)",
+    "time, 0), 86400))) + INTERVAL 1 DAY DELETE; DROP TABLE SpanItemV3 --",
+    "1time",
+  ])("takes nothing but a column name: %j", (column: string) => {
+    expect(() => {
+      return retentionTtlRoundedUpToEventDay(column);
+    }).toThrow(/is not a column name/);
+  });
+
+  test.each(INGEST_ANCHORED_TABLES)(
+    "$label has the createdAt, event time and retentionDate columns its TTL reads, and is partitioned on that event time",
+    ({
+      modelType,
+      eventTimeColumn,
+    }: {
+      label: string;
+      modelType: ModelType;
+      eventTimeColumn: string;
+    }) => {
       const model: AnalyticsBaseModel = new modelType();
 
       expect(model.getTableColumn("createdAt")).toBeTruthy();
-      expect(model.getTableColumn("time")).toBeTruthy();
+      expect(model.getTableColumn(eventTimeColumn)).toBeTruthy();
       expect(model.getTableColumn("retentionDate")).toBeTruthy();
       // The shift lines a row up with this partition key's day.
-      expect(model.partitionKey).toBe("toYYYYMMDD(time)");
+      expect(model.partitionKey).toBe(`toYYYYMMDD(${eventTimeColumn})`);
+      expect(model.ttlExpression).toBe(
+        retentionTtlRoundedUpToEventDay(eventTimeColumn),
+      );
     },
   );
+
+  test.each(PARTITION_ANCHORED_TABLES)(
+    "$label counts retention from the time it is partitioned on, so it rounds retentionDate alone",
+    ({
+      modelType,
+      partitionColumn,
+    }: {
+      label: string;
+      modelType: ModelType;
+      partitionColumn: string;
+    }) => {
+      const model: AnalyticsBaseModel = new modelType();
+
+      expect(model.partitionKey).toBe(`toYYYYMMDD(${partitionColumn})`);
+      expect(model.getTableColumn(partitionColumn)).toBeTruthy();
+      expect(model.getTableColumn("retentionDate")).toBeTruthy();
+      expect(model.ttlExpression).toBe(RETENTION_TTL_ROUNDED_UP_TO_DAY);
+    },
+  );
+});
+
+/*
+ * Every analytics model, read from the folder rather than a registry, so a
+ * table added later is checked without anyone remembering to list it.
+ */
+function allAnalyticsModels(): Array<AnalyticsBaseModel> {
+  const folder: string = path.join(
+    __dirname,
+    "..",
+    "..",
+    "..",
+    "Models",
+    "AnalyticsModels",
+  );
+
+  const models: Array<AnalyticsBaseModel> = [];
+
+  for (const file of fs.readdirSync(folder).sort()) {
+    if (!file.endsWith(".ts") || file === "Index.ts") {
+      continue;
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+    const exported: { default?: unknown } = require(path.join(folder, file));
+    const modelType: unknown = exported.default;
+
+    if (
+      typeof modelType === "function" &&
+      modelType.prototype instanceof AnalyticsBaseModel
+    ) {
+      models.push(new (modelType as ModelType)());
+    }
+  }
+
+  return models;
+}
+
+// The model's columns an expression reads.
+function columnsReadBy(
+  model: AnalyticsBaseModel,
+  expression: string,
+): Array<string> {
+  const identifiers: Array<string> = expression.match(/[A-Za-z_]\w*/g) || [];
+
+  return Array.from(new Set(identifiers)).filter((name: string): boolean => {
+    return Boolean(model.getTableColumn(name));
+  });
+}
+
+/*
+ * The tables allowed to keep ttl_only_drop_parts with a TTL that reads more
+ * than the time they are partitioned on, and why. Nothing else is: a table
+ * like that keeps each partition until its longest-lived row expires.
+ */
+const SHARED_LIFETIME_TABLES: Record<string, string> = {
+  /*
+   * One retention for every row: GlobalConfig.monitorLogRetentionInDays,
+   * stamped at the time the row is written, which is also its `time`.
+   */
+  MonitorLogV3: "one install-wide retention",
+};
+
+/*
+ * Still pinned to their longest-lived row: retention per project (audit
+ * logs) and per service (the per-entity metric rollups), in monthly
+ * partitions. #12222 takes them off this list.
+ */
+const PINNED_UNTIL_12222: Array<string> = [
+  "AuditLogV2",
+  "MetricItemAggMV1mByService",
+  "MetricItemAggMV1mByHostV2",
+  "MetricItemAggMV1mByK8sCluster",
+  "MetricItemAggMV1mByContainer",
+];
+
+describe("No table keeps a partition for its longest-lived row", () => {
+  const models: Array<AnalyticsBaseModel> = allAnalyticsModels();
+
+  const dropsOnlyWholePartsSetting: RegExp = /\bttl_only_drop_parts\s*=\s*1\b/;
+
+  const dropsOnlyWholeParts: Array<AnalyticsBaseModel> = models.filter(
+    (model: AnalyticsBaseModel): boolean => {
+      return dropsOnlyWholePartsSetting.test(model.tableSettings || "");
+    },
+  );
+
+  test("finds every analytics model in the folder", () => {
+    const tableNames: Array<string> = models.map(
+      (model: AnalyticsBaseModel): string => {
+        return model.tableName;
+      },
+    );
+
+    for (const tableName of [
+      "SpanItemV3",
+      "LogItemV3",
+      "MetricItemV3",
+      "MonitorLogV3",
+      "AuditLogV2",
+      "RumSessionChunkV1",
+      "CloudCostV1",
+    ]) {
+      expect(tableNames).toContain(tableName);
+    }
+
+    expect(dropsOnlyWholeParts.length).toBeGreaterThan(5);
+  });
+
+  test("a table that drops only whole parts expires by nothing but the time it is partitioned on", () => {
+    const offenders: Array<string> = [];
+
+    for (const model of dropsOnlyWholeParts) {
+      if (
+        SHARED_LIFETIME_TABLES[model.tableName] ||
+        PINNED_UNTIL_12222.includes(model.tableName)
+      ) {
+        continue;
+      }
+
+      const ttlColumns: Array<string> = columnsReadBy(
+        model,
+        model.ttlExpression || "",
+      );
+      const partitionColumns: Array<string> = columnsReadBy(
+        model,
+        model.partitionKey,
+      );
+
+      expect(ttlColumns.length).toBeGreaterThan(0);
+
+      for (const column of ttlColumns) {
+        if (!partitionColumns.includes(column)) {
+          offenders.push(
+            `${model.tableName}: its TTL reads ${column}, its partitions are by ${model.partitionKey}`,
+          );
+        }
+      }
+    }
+
+    expect(offenders).toEqual([]);
+  });
+
+  test("the tables it lets keep a TTL of their own still exist and still need it", () => {
+    for (const tableName of [
+      ...Object.keys(SHARED_LIFETIME_TABLES),
+      ...PINNED_UNTIL_12222,
+    ]) {
+      const model: AnalyticsBaseModel | undefined = dropsOnlyWholeParts.find(
+        (candidate: AnalyticsBaseModel): boolean => {
+          return candidate.tableName === tableName;
+        },
+      );
+
+      expect({ tableName, dropsOnlyWholeParts: Boolean(model) }).toEqual({
+        tableName,
+        dropsOnlyWholeParts: true,
+      });
+      expect(model!.ttlExpression).toContain("retentionDate");
+    }
+  });
+
+  test("tables partitioned by when their rows expire may drop only whole parts", () => {
+    for (const tableName of [
+      "RumSessionChunkV1",
+      "MutableMetricItem",
+      "ThreatIntelIndicatorItemV1",
+    ]) {
+      const model: AnalyticsBaseModel | undefined = dropsOnlyWholeParts.find(
+        (candidate: AnalyticsBaseModel): boolean => {
+          return candidate.tableName === tableName;
+        },
+      );
+
+      expect({ tableName, found: Boolean(model) }).toEqual({
+        tableName,
+        found: true,
+      });
+      expect(model!.partitionKey).toContain("retentionDate");
+      expect(columnsReadBy(model!, model!.ttlExpression || "")).toEqual([
+        "retentionDate",
+      ]);
+    }
+  });
 });

@@ -1795,14 +1795,27 @@ describe("Data Retention (telemetry/data-retention)", () => {
     expect(ttl).toContain("toStartOfDay(retentionDate");
     expect(ttl).toContain("+ INTERVAL 1 DAY DELETE");
 
-    for (const model of ["Log", "Metric"]) {
+    // Logs, metrics, exceptions and profile samples are partitioned on `time`...
+    for (const model of [
+      "Log",
+      "Metric",
+      "ExceptionInstance",
+      "ProfileSample",
+    ]) {
       expect(readCommonSource(`Models/AnalyticsModels/${model}.ts`)).toContain(
         "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,",
       );
     }
 
+    // ...spans and profiles on `startTime` (#12219).
+    for (const model of ["Span", "Profile"]) {
+      expect(readCommonSource(`Models/AnalyticsModels/${model}.ts`)).toContain(
+        'ttlExpression: retentionTtlRoundedUpToEventDay("startTime"),',
+      );
+    }
+
     expect(page).toContain(
-      "Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs and metrics are deleted at the first midnight after that, so their space comes back up to a day later.",
+      "Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs, metrics, traces, exceptions and profiles are deleted at the first midnight after that, so their space comes back up to a day later.",
     );
   });
 });

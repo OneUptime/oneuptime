@@ -1,6 +1,7 @@
 import AnalyticsBaseModel from "./AnalyticsBaseModel/AnalyticsBaseModel";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
@@ -1145,9 +1146,21 @@ export default class RumSession extends AnalyticsBaseModel {
       primaryKeys: ["projectId", "rumApplicationId", "startTime", "sessionId"],
       partitionKey: "toYYYYMMDD(startTime)",
       shardingKey: "cityHash64(projectId, sessionId)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts: replay retention is set per application
+       * (1 to 90 days), and a pinned recording's header copy keeps two
+       * years (MaterializePinnedSessions). One day holds every
+       * application's sessions, so with the setting the longest-lived
+       * header kept the whole day on disk as long (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate. That counts from the session's start, the time the
+       * table is partitioned on, so a day's sessions of one retention go
+       * together. See RetentionTtl.
+       */
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_DAY,
       defaultSortColumn: "startTime",
       /*
        * NO projections, and this is not negotiable on a ReplacingMergeTree.

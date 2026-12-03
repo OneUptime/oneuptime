@@ -32,8 +32,8 @@ import { EVERY_FIVE_MINUTE, EVERY_HOUR } from "Common/Utils/CronTime";
  * The worker that makes a pin actually protect a recording — and the
  * worker that takes that protection away again when the pin ends.
  *
- * Both replay tables TTL-drop whole partitions on retentionDate, and a
- * MergeTree row cannot be UPDATEd in place — so "keep this recording"
+ * Both replay tables expire rows by retentionDate, and a MergeTree row
+ * cannot be UPDATEd in place — so "keep this recording"
  * cannot be a flag on the existing rows. Instead (design doc §8 item 7)
  * the pinned session's chunks and header are RE-INSERTED with a
  * far-future retentionDate and an isPinnedCopy marker: the chunk copies
@@ -76,16 +76,14 @@ import { EVERY_FIVE_MINUTE, EVERY_HOUR } from "Common/Utils/CronTime";
  *      after the copy was taken, so a session re-finalized after a late
  *      tab is protected in full.
  *
- * Header partition caveat (workers-lifecycle-12): RumSession partitions
- * by toYYYYMMDD(startTime) with ttl_only_drop_parts = 1, and startTime is
- * part of the replace key, so the pinned header copy cannot be moved to a
- * partition keyed on its own retention the way the chunk copy is. While a
- * pin lives, its whole start-day header partition stays on disk (rows
- * past retention are hidden by the read path's `retentionDate >= now()`
- * but not physically dropped). The reconcile above bounds the damage to
- * the pin's lifetime by ALTER-deleting the copy rows when the pin ends;
- * partitioning the header table by retentionDate (a table version bump)
- * is the real fix and belongs to the model.
+ * The header copy stays in its session's start-day partition: RumSession
+ * partitions by toYYYYMMDD(startTime), and startTime is part of the
+ * replace key, so it cannot move to a partition keyed on its own retention
+ * the way the chunk copy does. That costs nothing more than the copy:
+ * RumSession expires rows one at a time (no ttl_only_drop_parts since
+ * #12219), so the rest of that day's headers still go when their own
+ * retention ends. The reconcile above ALTER-deletes the copy rows when the
+ * pin ends.
  * ------------------------------------------------------------------
  */
 

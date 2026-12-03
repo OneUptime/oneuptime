@@ -34,7 +34,10 @@ import logger from "Common/Server/Utils/Logger";
 import ResponseUtil from "Common/Server/Utils/Response";
 import { LEGACY_SLACK_COMMANDS } from "Common/Server/Utils/Workspace/Slack/SlackCommandParser";
 import WorkspaceCommands from "Common/Server/Utils/Workspace/WorkspaceCommands";
-import { RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY } from "Common/Types/AnalyticsDatabase/RetentionTtl";
+import {
+  RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  retentionTtlRoundedUpToEventDay,
+} from "Common/Types/AnalyticsDatabase/RetentionTtl";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
 import { getTableColumns } from "Common/Types/Database/TableColumn";
 import Domain from "Common/Types/Domain";
@@ -161,6 +164,10 @@ const SOURCES: Record<string, string> = {
   cnpgScheduledBackup: `${CHART}/templates/postgresql-cnpg-scheduledbackup.yaml`,
   logModel: "packages/Common/Models/AnalyticsModels/Log.ts",
   metricModel: "packages/Common/Models/AnalyticsModels/Metric.ts",
+  spanModel: "packages/Common/Models/AnalyticsModels/Span.ts",
+  exceptionModel: "packages/Common/Models/AnalyticsModels/ExceptionInstance.ts",
+  profileModel: "packages/Common/Models/AnalyticsModels/Profile.ts",
+  profileSampleModel: "packages/Common/Models/AnalyticsModels/ProfileSample.ts",
   settingsSideMenu: `${DASHBOARD}/Pages/Settings/SideMenu.tsx`,
   settingsRoutes: `${DASHBOARD}/Routes/SettingsRoutes.tsx`,
   telemetrySettings: `${DASHBOARD}/Pages/Settings/TelemetrySettings.tsx`,
@@ -2574,27 +2581,48 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
     );
   });
 
-  it("logs and metrics expire at the first midnight after their retention ends", () => {
+  it("logs, metrics, traces, exceptions and profiles expire at the first midnight after their retention ends", () => {
     expect(RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY).toMatch(
       /^toStartOfDay\(retentionDate/,
     );
     expect(RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY).toMatch(
       /\+ INTERVAL 1 DAY DELETE$/,
     );
+    expect(retentionTtlRoundedUpToEventDay("startTime")).toMatch(
+      /^toStartOfDay\(retentionDate.*\+ INTERVAL 1 DAY DELETE$/,
+    );
 
-    for (const model of ["logModel", "metricModel"]) {
+    const roundedTtls: Record<string, string> = {
+      logModel: "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      metricModel: "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      exceptionModel: "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      profileSampleModel:
+        "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+      spanModel: 'ttlExpression: retentionTtlRoundedUpToEventDay("startTime")',
+      profileModel:
+        'ttlExpression: retentionTtlRoundedUpToEventDay("startTime")',
+    };
+
+    for (const [model, ttl] of Object.entries(roundedTtls)) {
       expect({
         model,
-        roundedUp: readSource(model).includes(
-          "ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY",
+        roundedUp: readSource(model).includes(ttl),
+        // A day's rows of one retention go together, not with the longest.
+        dropsOnlyWholeParts: readSource(model).includes(
+          '"ttl_only_drop_parts = 1',
         ),
-      }).toEqual({ model, roundedUp: true });
+      }).toEqual({ model, roundedUp: true, dropsOnlyWholeParts: false });
     }
 
     expect(page).toContain(
-      "Logs and metrics are deleted a day at a time, at the first midnight (ClickHouse server time) after their retention ends",
+      "Logs, metrics, traces, exceptions and profiles are deleted a day at a time, at the first midnight (ClickHouse server time) after their retention ends",
     );
-    expect(page).toContain("size logs and metrics for **retention days + 1**");
+    expect(page).toContain(
+      "Each retention goes on its own: errors kept for 90 days do not keep the rest of their day's traces on disk.",
+    );
+    expect(page).toContain(
+      "size logs, metrics, traces, exceptions and profiles for **retention days + 1**",
+    );
   });
 
   it("the Docker Compose sizing the page quotes is the Docker Compose page's recommendation", () => {

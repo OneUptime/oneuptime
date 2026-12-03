@@ -116,7 +116,7 @@ Retention overrides need the Enterprise Edition on a self-hosted installation, a
 :::
 
 :::details Disk space comes back a day after data expires
-Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs and metrics are deleted at the first midnight after that, so their space comes back up to a day later.
+Expired records stop showing in searches, charts and lists as soon as they expire. On disk, logs, metrics, traces, exceptions and profiles are deleted at the first midnight after that, so their space comes back up to a day later.
 :::
 
 ## Next steps

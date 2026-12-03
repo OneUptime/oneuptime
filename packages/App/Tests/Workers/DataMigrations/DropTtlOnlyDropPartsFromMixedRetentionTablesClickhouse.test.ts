@@ -150,14 +150,15 @@ const monitorId: string = ObjectID.generate().toString();
 type ModelType = { new (): AnalyticsBaseModel };
 
 /*
- * A local table built from the model's own columns, keys and TTL, with the
- * settings given.
+ * A local table built from the model's own columns, keys and TTL (or the
+ * TTL given), with the settings given.
  */
 async function createLocalTable(data: {
   client: ClickhouseClient;
   clickhouse: ClickhouseDatabase;
   modelType: ModelType;
   settings: string;
+  ttl?: string | undefined;
   tableName?: string | undefined;
 }): Promise<void> {
   const model: AnalyticsBaseModel = new data.modelType();
@@ -172,7 +173,7 @@ async function createLocalTable(data: {
   );
 
   await data.client.command({
-    query: `CREATE TABLE ${database}.${data.tableName || getStorageTableName(model.tableName)} (${columns.query}) ENGINE = ${model.tableEngine} PARTITION BY (${model.partitionKey}) PRIMARY KEY (${model.primaryKeys.join(", ")}) ORDER BY (${model.sortKeys.join(", ")}) TTL ${model.ttlExpression} SETTINGS ${data.settings}, merge_with_ttl_timeout = 1`,
+    query: `CREATE TABLE ${database}.${data.tableName || getStorageTableName(model.tableName)} (${columns.query}) ENGINE = ${model.tableEngine} PARTITION BY (${model.partitionKey}) PRIMARY KEY (${model.primaryKeys.join(", ")}) ORDER BY (${model.sortKeys.join(", ")}) TTL ${data.ttl || model.ttlExpression} SETTINGS ${data.settings}, merge_with_ttl_timeout = 1`,
     query_params: columns.query_params,
   });
 }
@@ -294,12 +295,18 @@ integration(
         });
       }
 
-      // The migration leaves this one alone: as its model declares it.
+      /*
+       * The migration leaves this one alone: as an install created before
+       * #12219 has it (UnpinDayPartitionsFromLongestRetention, later in the
+       * chain, is what changes it).
+       */
       await createLocalTable({
         client,
         clickhouse,
         modelType: Span,
-        settings: new Span().tableSettings!,
+        settings:
+          "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
+        ttl: "retentionDate DELETE",
       });
 
       // As the metric model declares it now.

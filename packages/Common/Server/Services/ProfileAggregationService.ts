@@ -1980,7 +1980,7 @@ export class ProfileAggregationService {
 
     /*
      * Read-side retention filter: rows past their per-service retention
-     * stay in their part until the whole part drops (ttl_only_drop_parts).
+     * stay on disk until the midnight after it (RetentionTtl).
      */
     statement.append(" AND retentionDate >= now()");
 
@@ -2111,7 +2111,7 @@ export class ProfileAggregationService {
 
     /*
      * Read-side retention filter: rows past their per-service retention
-     * stay in their part until the whole part drops (ttl_only_drop_parts).
+     * stay on disk until the midnight after it (RetentionTtl).
      */
     statement.append(" AND retentionDate >= now()");
 
@@ -2228,7 +2228,7 @@ export class ProfileAggregationService {
 
     /*
      * Read-side retention filter: rows past their per-service retention
-     * stay in their part until the whole part drops (ttl_only_drop_parts).
+     * stay on disk until the midnight after it (RetentionTtl).
      */
     statement.append(" AND retentionDate >= now()");
 

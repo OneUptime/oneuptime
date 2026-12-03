@@ -4,6 +4,7 @@ import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import Route from "../../Types/API/Route";
 import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEngine";
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
@@ -811,9 +812,19 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
        * filters by cluster or fans out across all of a project's clusters).
        */
       shardingKey: "cityHash64(projectId, kubernetesClusterId)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts: retention is set per cluster, and one day
+       * holds every project's clusters. With the setting the longest-lived
+       * row of a part kept the rest of the day on disk as long (#12219).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      /*
+       * Rows expire one at a time, rounded up to the midnight after their
+       * retentionDate. That counts from the window's start, the time the
+       * table is partitioned on, so a day's windows of one retention go
+       * together. See RetentionTtl.
+       */
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_DAY,
       defaultSortColumn: "windowStart",
     });
   }

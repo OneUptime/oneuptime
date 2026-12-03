@@ -489,8 +489,8 @@ export class TraceAggregationService {
   private static readonly MAX_FACET_KEY_LENGTH: number = 256;
   /*
    * Read-side retention filter for raw-table queries (rows past their
-   * per-service retention stay in their part until the whole part drops
-   * — ttl_only_drop_parts). Deliberately NOT applied to the
+   * per-service retention stay on disk until the midnight after it —
+   * RetentionTtl). Deliberately NOT applied to the
    * projection-shaped queries (histogram / resource facet counts): the
    * proj_hist_by_minute aggregate projection does not store
    * retentionDate, so the predicate would silently force a full
