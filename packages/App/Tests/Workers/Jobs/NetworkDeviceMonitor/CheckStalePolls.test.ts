@@ -1790,10 +1790,9 @@ describe("NetworkDeviceMonitor:CheckStalePolls while a device's probe is behind"
 
   test("in one run, a device that waits is held and a device that is stale is evaluated, whether or not the owners are told", async () => {
     const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
-    const stale: NetworkDevice = device({
-      lastPolledAt: minutesAgo(30),
-      probeId: undefined,
-    });
+    // A device with no probe: nothing polls it, and it waits for nobody.
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    delete stale.probeId;
     devices = [waiting, stale];
     monitors = [
       monitorWith(deviceStep({ deviceId: waiting.id!.toString() })),

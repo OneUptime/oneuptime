@@ -80,7 +80,8 @@ function render(envelope: EmailEnvelope): string {
 
   return Handlebars.compile(
     fs.readFileSync(
-      Path.resolve(TEMPLATES_DIR, `${envelope.templateType!}.hbs`),
+      // The template type names the file, ".hbs" and all.
+      Path.resolve(TEMPLATES_DIR, envelope.templateType!),
       { encoding: "utf8" },
     ),
   )(vars).toString();

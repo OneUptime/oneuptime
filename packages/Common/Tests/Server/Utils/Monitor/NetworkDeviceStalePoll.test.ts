@@ -432,7 +432,9 @@ describe("while the device's probe is behind on its network device polls", () =>
 
     expect(why.state).toBe(StalePollState.Stale);
     expect(why.staleAfterInMinutes).toBe(15);
-    expect(why.reason).toContain('Assigned probe "DC-Core-Probe" is disconnected');
+    expect(why.reason).toContain(
+      'Assigned probe "DC-Core-Probe" is disconnected',
+    );
   });
 
   test("a probe that is connected and on time explains nothing", () => {
@@ -526,7 +528,10 @@ describe("while the device's probe is behind on its network device polls", () =>
     for (const device of [
       polledDevice({ lastPolledAt: minutesAgo(14) }),
       polledDevice({ lastPolledAt: minutesAgo(600), isPollingEnabled: false }),
-      polledDevice({ lastPolledAt: minutesAgo(600), monitoringMethod: "Monitor" }),
+      polledDevice({
+        lastPolledAt: minutesAgo(600),
+        monitoringMethod: "Monitor",
+      }),
     ]) {
       expect(stalePoll(device, probe).state).toBe(StalePollState.OnTime);
     }
