@@ -194,6 +194,14 @@ let entityRows: Array<RawRow> = [];
 const DISTINCT_ID_COLUMN: RegExp = /AS "(ids_[^"]+)"/;
 const ID_PAGE_ID_COLUMN: RegExp = /^SELECT "[^"]+"\."[^"]+" AS "([^"]+)" FROM /;
 
+/*
+ * A read that selects two lists or more reads them apart from its rows
+ * (PagedFind, #12185): the rows, then which of the lists have an entry for
+ * them (PagedFind.readLinkedRelations), then a read of each list that has.
+ * Answering that the first list has makes a read of that list render too.
+ */
+const LINKED_LISTS_PROBE: RegExp = /^SELECT 0 AS "relation" WHERE EXISTS /;
+
 // Set while PagedFind reads a page of ids (installIdPageMarker).
 let readingIdPage: boolean = false;
 
@@ -210,6 +218,10 @@ const rowsFor: (sql: string) => Array<RawRow> = (
       : ObjectID.generate().toString();
 
     return [{ [idColumn[1]!]: firstRowId }];
+  }
+
+  if (LINKED_LISTS_PROBE.test(sql)) {
+    return [{ relation: 0 }];
   }
 
   if (sql.startsWith("SELECT") && !sql.startsWith("SELECT COUNT(")) {
@@ -370,6 +382,30 @@ const manyToManyRelationNames: (metadata: EntityMetadata) => Array<string> = (
       return relation.propertyName;
     },
   );
+};
+
+/*
+ * Whether a read of a rule with every list it has reads them apart from its
+ * rows (LINKED_LISTS_PROBE): a rule with two lists or more.
+ */
+const readsListsApart: (modelType: RuleModelType) => boolean = (
+  modelType: RuleModelType,
+): boolean => {
+  return manyToManyRelationNames(dataSource.getMetadata(modelType)).length > 1;
+};
+
+// The join tables of a rule's lists a statement names.
+const listJoinTablesIn: (sql: string, modelType: RuleModelType) => number = (
+  sql: string,
+  modelType: RuleModelType,
+): number => {
+  return dataSource
+    .getMetadata(modelType)
+    .manyToManyRelations.filter(
+      (relation: EntityMetadata["manyToManyRelations"][number]): boolean => {
+        return sql.includes(`"${relation.junctionEntityMetadata!.tableName}"`);
+      },
+    ).length;
 };
 
 beforeAll(async () => {
@@ -965,21 +1001,43 @@ describe("DatabaseService translates a boolean isEnabled on relation-only rules"
         /*
          * The rows are read before they are deleted with every column, the
          * rule's lists among them, for the audit log's record of what was
-         * deleted (AuditLogCoverage audits these rules). A read that joins a
-         * list with a limit is paged in two statements: the page of ids,
-         * from the table itself as the filter and order need no join
-         * (PagedFind), then the rows of those ids with their lists. Both
-         * locate the rows with the quoted predicate.
+         * deleted (AuditLogCoverage audits these rules).
          */
         expect(new modelType().enableAuditLogOn?.delete).toBe(true);
-        expect(queries).toHaveLength(2);
-        expect(queries[0]!.sql).toMatch(
-          new RegExp(
-            `^SELECT "${escapeRegExp(alias)}"\\."_id" AS "${escapeRegExp(alias)}__id" FROM "${escapeRegExp(alias)}" "${escapeRegExp(alias)}" WHERE `,
-          ),
-        );
-        expect(queries[0]!.sql).not.toContain("JOIN");
-        expect(queries[1]!.sql).toContain("LEFT JOIN");
+
+        if (readsListsApart(modelType)) {
+          /*
+           * Two lists or more are read apart from the rows (PagedFind,
+           * #12185): the rows in one statement, paged in its own SQL with
+           * no list joined, located by the quoted predicate. It finds
+           * none, so no list is read.
+           */
+          expect(queries).toHaveLength(1);
+          expect(queries[0]!.sql).toMatch(
+            new RegExp(
+              `^SELECT "${escapeRegExp(alias)}"\\."_id" AS "${escapeRegExp(alias)}__id", `,
+            ),
+          );
+          expect(queries[0]!.sql).toContain("LIMIT 10 OFFSET 0");
+          expect(queries[0]!.sql).not.toContain("DISTINCT");
+          expect(listJoinTablesIn(queries[0]!.sql, modelType)).toBe(0);
+        } else {
+          /*
+           * A read that joins one list with a limit is paged in two
+           * statements: the page of ids, from the table itself as the
+           * filter and order need no join (PagedFind), then the rows of
+           * those ids with their list. Both locate the rows with the
+           * quoted predicate.
+           */
+          expect(queries).toHaveLength(2);
+          expect(queries[0]!.sql).toMatch(
+            new RegExp(
+              `^SELECT "${escapeRegExp(alias)}"\\."_id" AS "${escapeRegExp(alias)}__id" FROM "${escapeRegExp(alias)}" "${escapeRegExp(alias)}" WHERE `,
+            ),
+          );
+          expect(queries[0]!.sql).not.toContain("JOIN");
+          expect(queries[1]!.sql).toContain("LEFT JOIN");
+        }
 
         for (const query of queries) {
           expectEffectiveEnabledPredicate(query, {
@@ -1109,7 +1167,13 @@ describe("findMatchingRule on the reminder rule services (the call in the #4030 
 
         const queries: Array<CapturedQuery> = takeCapturedQueries();
 
-        expect(queries).toHaveLength(2);
+        /*
+         * Its lists read apart (#12185): the rules alone, and none found,
+         * so no list is read. Else the page of ids, then their rows.
+         */
+        expect(queries).toHaveLength(
+          readsListsApart(serviceCase.modelType) ? 1 : 2,
+        );
 
         for (const query of queries) {
           expectEffectiveEnabledPredicate(query, {
@@ -1140,15 +1204,46 @@ describe("findMatchingRule on the reminder rule services (the call in the #4030 
 
         const queries: Array<CapturedQuery> = takeCapturedQueries();
 
-        expect(queries).toHaveLength(2);
-        expect(queries[1]!.parameters).toContain(ruleId);
+        if (!readsListsApart(serviceCase.modelType)) {
+          // The page of ids, then the rows of that id with their list.
+          expect(queries).toHaveLength(2);
+          expect(queries[1]!.parameters).toContain(ruleId);
+
+          for (const query of queries) {
+            expectEffectiveEnabledPredicate(query, {
+              alias,
+              qualified: true,
+              value: true,
+            });
+          }
+
+          return;
+        }
+
+        /*
+         * Its lists read apart (#12185): the rules, located by the quoted
+         * predicate; which of their lists have entries, and a read of the
+         * one that has (LINKED_LISTS_PROBE) - both by the rules' ids alone.
+         */
+        expect(queries).toHaveLength(3);
+        expectEffectiveEnabledPredicate(queries[0]!, {
+          alias,
+          qualified: true,
+          value: true,
+        });
+        expect(listJoinTablesIn(queries[0]!.sql, serviceCase.modelType)).toBe(
+          0,
+        );
+        expect(queries[1]!.sql).toMatch(LINKED_LISTS_PROBE);
+        expect(queries[1]!.parameters).toEqual([[ruleId]]);
+        expect(listJoinTablesIn(queries[2]!.sql, serviceCase.modelType)).toBe(
+          1,
+        );
+        expect(queries[2]!.parameters).toEqual([[ruleId]]);
 
         for (const query of queries) {
-          expectEffectiveEnabledPredicate(query, {
-            alias,
-            qualified: true,
-            value: true,
-          });
+          expect(query.sql).not.toMatch(UNQUOTED_QUALIFIER);
+          expect(query.sql).not.toMatch(unquotedReferenceTo(alias));
         }
       });
     },

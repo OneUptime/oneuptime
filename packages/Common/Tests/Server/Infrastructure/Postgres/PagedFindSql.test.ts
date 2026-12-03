@@ -1198,6 +1198,11 @@ describe("reads that keep TypeORM's two queries", () => {
   });
 });
 
+/*
+ * A page whose relations are all joined (findPage): what find reads for a
+ * read with one list or none, and for the records of a read whose two
+ * lists or more it reads apart (PagedFindToManySql.test.ts).
+ */
 describe("how find reads a page by its ids", () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -1243,9 +1248,9 @@ describe("how find reads a page by its ids", () => {
       expressionMap: {},
     } as never);
 
-    expect(await PagedFind.find(repository, incidentsListOptions())).toEqual(
-      [],
-    );
+    expect(
+      await PagedFind.findPage(repository, incidentsListOptions()),
+    ).toEqual([]);
     expect(getMany).not.toHaveBeenCalled();
   });
 
@@ -1270,7 +1275,9 @@ describe("how find reads a page by its ids", () => {
       .spyOn(PagedFind, "createIdPageQueryBuilder")
       .mockReturnValue(idPage as never);
 
-    expect(await PagedFind.find(repository, incidentsListOptions())).toBe(rows);
+    expect(await PagedFind.findPage(repository, incidentsListOptions())).toBe(
+      rows,
+    );
     expect(getMany).toHaveBeenCalledTimes(1);
     expect(full.getParameters()["orm_distinct_ids"]).toEqual(["x", "y"]);
     expect(full.expressionMap.skip).toBeUndefined();
@@ -1289,7 +1296,7 @@ describe("how find reads a page by its ids", () => {
       expressionMap: {},
     } as never);
 
-    await PagedFind.find(repository, incidentsListOptions());
+    await PagedFind.findPage(repository, incidentsListOptions());
 
     expect(getMany).toHaveBeenCalledTimes(1);
   });
