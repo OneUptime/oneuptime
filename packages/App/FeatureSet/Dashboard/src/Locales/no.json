@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "For å holde tritt, sett {{setting}} til {{value}} på sonden og start den på nytt.",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Varsel utløst av kriteriet «{{criteria}}» for {{count}} serier til: en evaluering åpner høyst {{limit}} varsler for et kriterium om gangen, og dette står for resten.",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Hendelse utløst av kriteriet «{{criteria}}» for {{count}} serier til: en evaluering åpner høyst {{limit}} hendelser for et kriterium om gangen, og denne står for resten.",
-  "Rolled Up Series Fingerprints": "Fingeravtrykk for samlede serier"
+  "Rolled Up Series Fingerprints": "Fingeravtrykk for samlede serier",
+  "Add OneUptime's limits": "Legg til OneUptimes grenser",
+  "Add OneUptime's memory limits": "Legg til OneUptimes minnegrenser",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "Collectors kan vokse med hundrevis av megabyte mens OneUptime ikke kan nås",
+  "Limited": "Begrenset",
+  "Limits added. The hosts get the new version within two minutes.": "Grenser lagt til. Vertene får den nye versjonen innen to minutter.",
+  "Memory Limit": "Minnegrense",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "Ikke alle pipelines i denne konfigurasjonen har en memory_limiter, og dens exporter har ingen grense for hvor mye den legger i kø mens den ikke kan sende.",
+  "Not every pipeline in this config has a memory_limiter.": "Ikke alle pipelines i denne konfigurasjonen har en memory_limiter.",
+  "OneUptime's memory limits": "OneUptimes minnegrenser",
+  "Show OneUptime's limits": "Vis OneUptimes grenser",
+  "The limits were not added.": "Grensene ble ikke lagt til.",
+  "This config's exporter has no limit on how much it queues while it can't send.": "Denne konfigurasjonens exporter har ingen grense for hvor mye den legger i kø mens den ikke kan sende.",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "En memory_limiter legges først i hver pipeline som ikke har noen, og hver exporter uten grense får OneUptimes innstillinger for kø og nye forsøk. Ingenting annet endres.",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Fra OneUptimes standardkonfigurasjon. Legg til memory_limiter i prosessorene dine, først i hver pipeline, og gi exporteren din disse innstillingene i stedet for sine egne."
 }

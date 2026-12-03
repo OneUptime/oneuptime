@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Чтобы успевать, установите для {{setting}} значение {{value}} на зонде и перезапустите его.",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Оповещение сработало по критерию «{{criteria}}» для остальных рядов (ещё {{count}}): одна проверка открывает не больше {{limit}} оповещений критерия за раз, и это оповещение отвечает за остальные.",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Инцидент сработал по критерию «{{criteria}}» для остальных рядов (ещё {{count}}): одна проверка открывает не больше {{limit}} инцидентов критерия за раз, и этот инцидент отвечает за остальные.",
-  "Rolled Up Series Fingerprints": "Отпечатки объединённых рядов"
+  "Rolled Up Series Fingerprints": "Отпечатки объединённых рядов",
+  "Add OneUptime's limits": "Добавить ограничения OneUptime",
+  "Add OneUptime's memory limits": "Добавить ограничения памяти OneUptime",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "Пока OneUptime недоступен, коллекторы могут вырасти на сотни мегабайт",
+  "Limited": "Ограничено",
+  "Limits added. The hosts get the new version within two minutes.": "Ограничения добавлены. Хосты получат новую версию в течение двух минут.",
+  "Memory Limit": "Лимит памяти",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "Не в каждом конвейере этой конфигурации есть memory_limiter, и у её экспортёра нет ограничения на то, сколько он держит в очереди, пока не может отправить.",
+  "Not every pipeline in this config has a memory_limiter.": "Не в каждом конвейере этой конфигурации есть memory_limiter.",
+  "OneUptime's memory limits": "Ограничения памяти OneUptime",
+  "Show OneUptime's limits": "Показать ограничения OneUptime",
+  "The limits were not added.": "Ограничения не добавлены.",
+  "This config's exporter has no limit on how much it queues while it can't send.": "У экспортёра этой конфигурации нет ограничения на то, сколько он держит в очереди, пока не может отправить.",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "memory_limiter ставится первым в каждый конвейер, где его нет, а каждый экспортёр без ограничения получает настройки очереди и повторных попыток OneUptime. Больше ничего не меняется.",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Из конфигурации OneUptime по умолчанию. Добавьте memory_limiter к своим процессорам, первым в каждом конвейере, а своему экспортёру задайте эти настройки вместо его собственных."
 }

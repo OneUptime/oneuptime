@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "To keep up, set {{setting}} to {{value}} on the probe and restart it.",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.",
-  "Rolled Up Series Fingerprints": "Rolled Up Series Fingerprints"
+  "Rolled Up Series Fingerprints": "Rolled Up Series Fingerprints",
+  "Add OneUptime's limits": "Add OneUptime's limits",
+  "Add OneUptime's memory limits": "Add OneUptime's memory limits",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "Collectors can grow by hundreds of megabytes while OneUptime is away",
+  "Limited": "Limited",
+  "Limits added. The hosts get the new version within two minutes.": "Limits added. The hosts get the new version within two minutes.",
+  "Memory Limit": "Memory Limit",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.",
+  "Not every pipeline in this config has a memory_limiter.": "Not every pipeline in this config has a memory_limiter.",
+  "OneUptime's memory limits": "OneUptime's memory limits",
+  "Show OneUptime's limits": "Show OneUptime's limits",
+  "The limits were not added.": "The limits were not added.",
+  "This config's exporter has no limit on how much it queues while it can't send.": "This config's exporter has no limit on how much it queues while it can't send.",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own."
 }

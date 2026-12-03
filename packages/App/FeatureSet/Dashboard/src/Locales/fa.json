@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "برای عقب نماندن، {{setting}} را روی پراب برابر {{value}} قرار دهید و آن را دوباره راه‌اندازی کنید.",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "هشدار از معیار «{{criteria}}» برای {{count}} سری دیگر فعال شد: هر ارزیابی حداکثر {{limit}} هشدار از یک معیار را هم‌زمان باز می‌کند و این هشدار نماینده‌ی بقیه است.",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "حادثه از معیار «{{criteria}}» برای {{count}} سری دیگر فعال شد: هر ارزیابی حداکثر {{limit}} حادثه از یک معیار را هم‌زمان باز می‌کند و این حادثه نماینده‌ی بقیه است.",
-  "Rolled Up Series Fingerprints": "اثر انگشت سری‌های تجمیع‌شده"
+  "Rolled Up Series Fingerprints": "اثر انگشت سری‌های تجمیع‌شده",
+  "Add OneUptime's limits": "افزودن محدودیت‌های OneUptime",
+  "Add OneUptime's memory limits": "افزودن محدودیت‌های حافظهٔ OneUptime",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "تا وقتی OneUptime در دسترس نیست، جمع‌آورنده‌ها ممکن است صدها مگابایت بزرگ‌تر شوند",
+  "Limited": "محدود",
+  "Limits added. The hosts get the new version within two minutes.": "محدودیت‌ها اضافه شدند. میزبان‌ها ظرف دو دقیقه نسخه جدید را دریافت می‌کنند.",
+  "Memory Limit": "محدودیت حافظه",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "همهٔ خط‌لوله‌های این پیکربندی memory_limiter ندارند، و صادرکنندهٔ آن تا وقتی نمی‌تواند ارسال کند، برای مقداری که در صف نگه می‌دارد محدودیتی ندارد.",
+  "Not every pipeline in this config has a memory_limiter.": "همهٔ خط‌لوله‌های این پیکربندی memory_limiter ندارند.",
+  "OneUptime's memory limits": "محدودیت‌های حافظهٔ OneUptime",
+  "Show OneUptime's limits": "نمایش محدودیت‌های OneUptime",
+  "The limits were not added.": "محدودیت‌ها اضافه نشدند.",
+  "This config's exporter has no limit on how much it queues while it can't send.": "صادرکنندهٔ این پیکربندی تا وقتی نمی‌تواند ارسال کند، برای مقداری که در صف نگه می‌دارد محدودیتی ندارد.",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "در هر خط‌لوله‌ای که memory_limiter ندارد، یک memory_limiter در ابتدا قرار می‌گیرد، و هر صادرکنندهٔ بدون محدودیت تنظیمات صف و تلاش دوبارهٔ OneUptime را می‌گیرد. چیز دیگری تغییر نمی‌کند.",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "از پیکربندی پیش‌فرض OneUptime. memory_limiter را به پردازشگرهای خود اضافه کنید، در هر خط‌لوله اول، و به صادرکنندهٔ خود به جای تنظیمات خودش این تنظیمات را بدهید."
 }

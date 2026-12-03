@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "पीछे न रहने के लिए, प्रोब पर {{setting}} को {{value}} पर सेट करें और उसे फिर से चालू करें।",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "मानदंड “{{criteria}}” से {{count}} और सीरीज़ के लिए अलर्ट ट्रिगर हुआ: एक मूल्यांकन एक मानदंड के एक साथ अधिकतम {{limit}} अलर्ट खोलता है, और यह अलर्ट बाकी के लिए है।",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "मानदंड “{{criteria}}” से {{count}} और सीरीज़ के लिए घटना ट्रिगर हुई: एक मूल्यांकन एक मानदंड की एक साथ अधिकतम {{limit}} घटनाएँ खोलता है, और यह घटना बाकी के लिए है।",
-  "Rolled Up Series Fingerprints": "समेकित सीरीज़ के फ़िंगरप्रिंट"
+  "Rolled Up Series Fingerprints": "समेकित सीरीज़ के फ़िंगरप्रिंट",
+  "Add OneUptime's limits": "OneUptime की सीमाएँ जोड़ें",
+  "Add OneUptime's memory limits": "OneUptime की मेमोरी सीमाएँ जोड़ें",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "OneUptime तक न पहुँच पाने के दौरान कलेक्टर सैकड़ों मेगाबाइट तक बढ़ सकते हैं",
+  "Limited": "सीमित",
+  "Limits added. The hosts get the new version within two minutes.": "सीमाएँ जोड़ी गईं। होस्ट को दो मिनट में नया संस्करण मिलता है।",
+  "Memory Limit": "मेमोरी सीमा",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "इस कॉन्फ़िग की हर पाइपलाइन में memory_limiter नहीं है, और इसका एक्सपोर्टर भेज न पाने के दौरान क्यू में कितना रखता है, इसकी कोई सीमा नहीं है।",
+  "Not every pipeline in this config has a memory_limiter.": "इस कॉन्फ़िग की हर पाइपलाइन में memory_limiter नहीं है।",
+  "OneUptime's memory limits": "OneUptime की मेमोरी सीमाएँ",
+  "Show OneUptime's limits": "OneUptime की सीमाएँ दिखाएँ",
+  "The limits were not added.": "सीमाएँ नहीं जोड़ी गईं।",
+  "This config's exporter has no limit on how much it queues while it can't send.": "इस कॉन्फ़िग का एक्सपोर्टर भेज न पाने के दौरान क्यू में कितना रखता है, इसकी कोई सीमा नहीं है।",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "जिस भी पाइपलाइन में memory_limiter नहीं है, उसमें सबसे पहले एक memory_limiter जुड़ता है, और बिना सीमा वाले हर एक्सपोर्टर को OneUptime की क्यू और दोबारा प्रयास की सेटिंग मिलती हैं। कुछ और नहीं बदलता।",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime के डिफ़ॉल्ट कॉन्फ़िग से। memory_limiter को अपने प्रोसेसर में जोड़ें, हर पाइपलाइन में सबसे पहले, और अपने एक्सपोर्टर को उसकी अपनी सेटिंग की जगह ये सेटिंग दें।"
 }

@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "要跟上进度，请在探测器上将 {{setting}} 设为 {{value}} 并重启它。",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "警报由条件“{{criteria}}”为另外 {{count}} 个序列触发：一次评估最多同时为一个条件打开 {{limit}} 个警报，此警报代表其余序列。",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "事件由条件“{{criteria}}”为另外 {{count}} 个序列触发：一次评估最多同时为一个条件打开 {{limit}} 个事件，此事件代表其余序列。",
-  "Rolled Up Series Fingerprints": "汇总序列的指纹"
+  "Rolled Up Series Fingerprints": "汇总序列的指纹",
+  "Add OneUptime's limits": "添加 OneUptime 的限制",
+  "Add OneUptime's memory limits": "添加 OneUptime 的内存限制",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "在无法连接 OneUptime 期间，采集器的内存可能增长数百 MB",
+  "Limited": "有限制",
+  "Limits added. The hosts get the new version within two minutes.": "已添加限制。主机会在两分钟内收到新版本。",
+  "Memory Limit": "内存限制",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "此配置中并非每个管道都有 memory_limiter，且其导出器在无法发送期间，对排队的数据量没有限制。",
+  "Not every pipeline in this config has a memory_limiter.": "此配置中并非每个管道都有 memory_limiter。",
+  "OneUptime's memory limits": "OneUptime 的内存限制",
+  "Show OneUptime's limits": "显示 OneUptime 的限制",
+  "The limits were not added.": "未添加限制。",
+  "This config's exporter has no limit on how much it queues while it can't send.": "此配置的导出器在无法发送期间，对排队的数据量没有限制。",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "每个没有 memory_limiter 的管道都会在最前面加上 memory_limiter，每个没有上限的导出器都会获得 OneUptime 的队列和重试设置。其他部分保持不变。",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "摘自 OneUptime 的默认配置。将 memory_limiter 添加到你的处理器中，并在每个管道中将其列在首位，再用这些设置替换你的导出器自己的设置。"
 }

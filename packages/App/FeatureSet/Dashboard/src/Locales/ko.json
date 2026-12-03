@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "밀리지 않으려면 프로브에서 {{setting}} 값을 {{value}}(으)로 설정하고 다시 시작하세요.",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "기준 \"{{criteria}}\"에 의해 {{count}}개 시리즈에 대한 경고가 추가로 발생했습니다. 한 번의 평가는 기준당 최대 {{limit}}개의 경고를 동시에 열며, 이 경고가 나머지를 대표합니다.",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "기준 \"{{criteria}}\"에 의해 {{count}}개 시리즈에 대한 인시던트가 추가로 발생했습니다. 한 번의 평가는 기준당 최대 {{limit}}개의 인시던트를 동시에 열며, 이 인시던트가 나머지를 대표합니다.",
-  "Rolled Up Series Fingerprints": "묶인 시리즈의 지문"
+  "Rolled Up Series Fingerprints": "묶인 시리즈의 지문",
+  "Add OneUptime's limits": "OneUptime 제한 추가",
+  "Add OneUptime's memory limits": "OneUptime 메모리 제한 추가",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "OneUptime에 연결할 수 없는 동안 수집기가 수백 메가바이트까지 커질 수 있습니다",
+  "Limited": "제한 있음",
+  "Limits added. The hosts get the new version within two minutes.": "제한을 추가했습니다. 호스트는 2분 안에 새 버전을 받습니다.",
+  "Memory Limit": "메모리 제한",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "이 구성에는 memory_limiter가 없는 파이프라인이 있고, 익스포터는 보낼 수 없는 동안 큐에 쌓는 양에 제한이 없습니다.",
+  "Not every pipeline in this config has a memory_limiter.": "이 구성에는 memory_limiter가 없는 파이프라인이 있습니다.",
+  "OneUptime's memory limits": "OneUptime의 메모리 제한",
+  "Show OneUptime's limits": "OneUptime 제한 보기",
+  "The limits were not added.": "제한을 추가하지 못했습니다.",
+  "This config's exporter has no limit on how much it queues while it can't send.": "이 구성의 익스포터는 보낼 수 없는 동안 큐에 쌓는 양에 제한이 없습니다.",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "memory_limiter가 없는 각 파이프라인의 맨 앞에 memory_limiter가 들어가고, 한도가 없는 각 익스포터는 OneUptime의 큐 및 재시도 설정을 받습니다. 다른 부분은 바뀌지 않습니다.",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime 기본 구성에서 가져온 것입니다. memory_limiter를 프로세서에 추가하고 모든 파이프라인에서 맨 앞에 지정한 다음, 익스포터에는 자체 설정 대신 이 설정을 지정하세요."
 }

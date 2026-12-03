@@ -68907,5 +68907,19 @@
   "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Om bij te blijven: stel {{setting}} op de sonde in op {{value}} en start hem opnieuw.",
   "Alert triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.": "Waarschuwing geactiveerd door criterium \"{{criteria}}\" voor nog {{count}} reeksen: een evaluatie opent maximaal {{limit}} waarschuwingen van een criterium tegelijk, en deze staat voor de rest.",
   "Incident triggered from criteria \"{{criteria}}\" for {{count}} more series: an evaluation opens at most {{limit}} incidents of a criteria at once, and this one stands for the rest.": "Incident geactiveerd door criterium \"{{criteria}}\" voor nog {{count}} reeksen: een evaluatie opent maximaal {{limit}} incidenten van een criterium tegelijk, en dit staat voor de rest.",
-  "Rolled Up Series Fingerprints": "Vingerafdrukken van samengevoegde reeksen"
+  "Rolled Up Series Fingerprints": "Vingerafdrukken van samengevoegde reeksen",
+  "Add OneUptime's limits": "Limieten van OneUptime toevoegen",
+  "Add OneUptime's memory limits": "Geheugenlimieten van OneUptime toevoegen",
+  "Collectors can grow by hundreds of megabytes while OneUptime is away": "Collectors kunnen honderden megabytes groeien zolang OneUptime onbereikbaar is",
+  "Limited": "Begrensd",
+  "Limits added. The hosts get the new version within two minutes.": "Limieten toegevoegd. De hosts krijgen de nieuwe versie binnen twee minuten.",
+  "Memory Limit": "Geheugenlimiet",
+  "Not every pipeline in this config has a memory_limiter, and its exporter has no limit on how much it queues while it can't send.": "Niet elke pipeline in deze configuratie heeft een memory_limiter, en de exporter ervan heeft geen limiet op hoeveel hij in de wachtrij zet zolang hij niet kan versturen.",
+  "Not every pipeline in this config has a memory_limiter.": "Niet elke pipeline in deze configuratie heeft een memory_limiter.",
+  "OneUptime's memory limits": "Geheugenlimieten van OneUptime",
+  "Show OneUptime's limits": "Limieten van OneUptime tonen",
+  "The limits were not added.": "De limieten zijn niet toegevoegd.",
+  "This config's exporter has no limit on how much it queues while it can't send.": "De exporter van deze configuratie heeft geen limiet op hoeveel hij in de wachtrij zet zolang hij niet kan versturen.",
+  "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "Een memory_limiter komt vooraan in elke pipeline die er geen heeft, en elke exporter zonder grens krijgt de wachtrij- en retry-instellingen van OneUptime. Verder verandert er niets.",
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Uit de standaardconfiguratie van OneUptime. Voeg memory_limiter toe aan je processors, als eerste in elke pipeline, en geef je exporter deze instellingen in plaats van zijn eigen."
 }

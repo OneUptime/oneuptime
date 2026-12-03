@@ -50,6 +50,7 @@ import {
 import { HostCollectorTranslatableText } from "../../Components/HostCollector/HostCollectorStatus";
 import HostCollectorStatePill from "../../Components/HostCollector/HostCollectorStatePill";
 import HostCollectorJournaldOperatorsNotice from "../../Components/HostCollector/HostCollectorJournaldOperatorsNotice";
+import HostCollectorMemoryBoundsNotice from "../../Components/HostCollector/HostCollectorMemoryBoundsNotice";
 import HostCollectorHostCount from "../../Components/HostCollector/HostCollectorHostCount";
 import {
   HostCollectorHostCount as HostCount,
@@ -268,10 +269,19 @@ const CollectorConfigView: FunctionComponent<
     />
   );
 
+  // After a notice's new version is saved: the YAML and the page read again.
+  const onNoticeSaved: () => void = (): void => {
+    setYamlRefresher((value: boolean): boolean => {
+      return !value;
+    });
+    onSaved();
+  };
+
   /*
    * Above the YAML, what a journald receiver with no operators costs - a
    * failed systemd unit on these hosts cannot say why - and the way to add
-   * OneUptime's (#10127).
+   * OneUptime's (#10127); and what a config without memory limits costs
+   * while OneUptime is away, and the way to add OneUptime's (#12486).
    */
   const configYamlTab: ReactElement = (
     <Fragment>
@@ -279,12 +289,13 @@ const CollectorConfigView: FunctionComponent<
         modelId={modelId}
         configYaml={current?.configYaml}
         canEdit={updateGate.isAllowed}
-        onSaved={() => {
-          setYamlRefresher((value: boolean): boolean => {
-            return !value;
-          });
-          onSaved();
-        }}
+        onSaved={onNoticeSaved}
+      />
+      <HostCollectorMemoryBoundsNotice
+        modelId={modelId}
+        configYaml={current?.configYaml}
+        canEdit={updateGate.isAllowed}
+        onSaved={onNoticeSaved}
       />
       {configYamlCard}
     </Fragment>

@@ -444,6 +444,39 @@ export const HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB: number = 64;
 export const HOST_COLLECTOR_SENDING_QUEUE_MIB: number = 32;
 
 /*
+ * The memory limiter as the default's processors write it, two spaces in.
+ * A Collector Config without one is offered it as written here
+ * (HostCollectorMemoryBounds, #12486).
+ */
+export const HOST_COLLECTOR_MEMORY_LIMITER: string = `  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: ${HOST_COLLECTOR_MEMORY_LIMIT_MIB}
+    spike_limit_mib: ${HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB}`;
+
+/*
+ * How the default's exporter bounds what it holds while OneUptime cannot
+ * be reached, as written under the exporter, four spaces in. A Collector
+ * Config whose exporter queues without a bound is offered it as written
+ * here (HostCollectorMemoryBounds, #12486).
+ */
+export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most ${HOST_COLLECTOR_SENDING_QUEUE_MIB} MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}`;
+
+/*
  * Stamps host.name, host.id and os.type on everything the host sends: that
  * is how OneUptime files the telemetry under the host, so every config keeps
  * it.
@@ -458,13 +491,7 @@ export const HOST_COLLECTOR_SENDING_QUEUE_MIB: number = 32;
  * half a scrape would overwrite them with half the answer.
  */
 const PROCESSORS: string = `processors:
-  # Refuses new data while the collector's memory is near its limit, so an
-  # unreachable OneUptime costs this host a bounded amount of memory. Keep
-  # it first in every pipeline.
-  memory_limiter:
-    check_interval: 1s
-    limit_mib: ${HOST_COLLECTOR_MEMORY_LIMIT_MIB}
-    spike_limit_mib: ${HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB}
+${HOST_COLLECTOR_MEMORY_LIMITER}
   # Stamps host.name, host.id and os.type: this is how OneUptime files the
   # telemetry under this host. Keep it in every pipeline.
   resource_detection:
@@ -515,19 +542,7 @@ const EXPORTERS: string = `exporters:
     endpoint: ${HOST_COLLECTOR_EXPORTER_ENDPOINT}
     headers:
       x-oneuptime-token: ${HOST_COLLECTOR_INGESTION_KEY_REFERENCE}
-    # While OneUptime cannot be reached, retry each request for up to two
-    # minutes and hold at most ${HOST_COLLECTOR_SENDING_QUEUE_MIB} MiB of them per signal: what arrives
-    # while that is full is dropped, rather than kept in this host's memory.
-    retry_on_failure:
-      enabled: true
-      initial_interval: 5s
-      max_interval: 30s
-      max_elapsed_time: 120s
-    sending_queue:
-      enabled: true
-      num_consumers: 4
-      sizer: bytes
-      queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}`;
+${HOST_COLLECTOR_EXPORTER_BOUNDS}`;
 
 function getLinuxDefaultConfig(features: HostCollectorHostFeatures): string {
   const receivers: Array<string> = [HOST_METRICS_RECEIVER];
