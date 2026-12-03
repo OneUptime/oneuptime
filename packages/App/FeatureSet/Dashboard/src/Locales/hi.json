@@ -71431,5 +71431,6 @@
   "Refresh Interval (Minutes)": "रिफ्रेश अंतराल (मिनट)",
   "Resource Version": "संसाधन संस्करण",
   "Snapshot Written At": "स्नैपशॉट लिखे जाने का समय",
-  "Requests Made": "भेजे गए अनुरोध"
+  "Requests Made": "भेजे गए अनुरोध",
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "यह HAProxy का लॉग फ़ॉर्मैट है। OneUptime HAProxy की httplog और httpslog पंक्तियों को जैसी हैं वैसी ही पढ़ता है, इसलिए इसे खाली छोड़ दें।"
 }

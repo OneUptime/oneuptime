@@ -71431,5 +71431,6 @@
   "Refresh Interval (Minutes)": "새로 고침 간격(분)",
   "Resource Version": "리소스 버전",
   "Snapshot Written At": "스냅샷 기록 시각",
-  "Requests Made": "보낸 요청"
+  "Requests Made": "보낸 요청",
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "HAProxy 로그 형식입니다. OneUptime은 HAProxy의 httplog 및 httpslog 줄을 그대로 읽으므로 이 칸은 비워 두세요."
 }

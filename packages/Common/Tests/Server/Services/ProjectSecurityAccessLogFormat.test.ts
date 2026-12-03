@@ -226,6 +226,12 @@ describe("ProjectService.applySecurityAccessLogFormatRules: what a project may k
       "log_format main '$remote_addr",
       "A quote in your log format never closes. Paste it as your nginx.conf writes it.",
     ],
+    // #11387: HAProxy's own lines are read with no format given.
+    [
+      "HAProxy's log format",
+      "option httplog",
+      "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.",
+    ],
     [
       "too long",
       `$remote_addr ${"x".repeat(MAX_ACCESS_LOG_FORMAT_LENGTH)}`,
