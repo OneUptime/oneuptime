@@ -2,6 +2,10 @@ import {
   ALL_HOST_FEATURES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+  HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
+  HOST_COLLECTOR_PIPELINE_PROCESSORS,
+  HOST_COLLECTOR_SENDING_QUEUE_MIB,
   JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
   JOURNALD_SYSTEMD_EXIT_STATUS_ATTRIBUTE,
   JOURNALD_SYSTEMD_RESULT_ATTRIBUTE,
@@ -97,21 +101,29 @@ describe("every default config", () => {
       const config: ParsedConfig = parse(text);
 
       expect(Object.keys(config.exporters)).toEqual(["otlp_http/oneuptime"]);
-      expect(config.exporters["otlp_http/oneuptime"]).toEqual({
-        endpoint: HOST_COLLECTOR_EXPORTER_ENDPOINT,
-        headers: {
-          "x-oneuptime-token": HOST_COLLECTOR_INGESTION_KEY_REFERENCE,
-        },
+      const exporter: Record<string, unknown> =
+        config.exporters["otlp_http/oneuptime"]!;
+      expect(exporter["endpoint"]).toBe(HOST_COLLECTOR_EXPORTER_ENDPOINT);
+      expect(exporter["headers"]).toEqual({
+        "x-oneuptime-token": HOST_COLLECTOR_INGESTION_KEY_REFERENCE,
       });
+      // Nothing else of the exporter points anywhere: only how it retries.
+      expect(Object.keys(exporter).sort()).toEqual([
+        "endpoint",
+        "headers",
+        "retry_on_failure",
+        "sending_queue",
+      ]);
 
       for (const pipeline of Object.values(config.service.pipelines)) {
         expect(pipeline.exporters).toEqual(["otlp_http/oneuptime"]);
         /*
-         * host.name, host.id and os.type file everything under the host;
-         * on a cloud VM, the cloud step then stamps which instance it is
-         * (#11013).
+         * The memory limit first (#12446); host.name, host.id and os.type
+         * file everything under the host; on a cloud VM, the cloud step
+         * then stamps which instance it is (#11013).
          */
         expect(pipeline.processors).toEqual([
+          "memory_limiter",
           "resource_detection",
           "resource_detection/cloud",
           "batch",
@@ -119,6 +131,94 @@ describe("every default config", () => {
       }
     },
   );
+
+  /*
+   * WHAT AN UNREACHABLE ONEUPTIME COSTS A HOST (#12446). The default ran
+   * with no memory_limiter and the exporter's own defaults - 1,000 requests
+   * queued per pipeline, each retried for five minutes - so a host whose
+   * OneUptime was down or slow kept everything it could not send in
+   * memory, hundreds of megabytes on a busy host, with nothing to stop it.
+   */
+  test.each(everyDefault())(
+    "%s refuses data at a memory limit, before any other step spends work on it",
+    (_label: string, text: string) => {
+      const config: ParsedConfig = parse(text);
+
+      expect(config.processors["memory_limiter"]).toEqual({
+        check_interval: "1s",
+        limit_mib: HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+        spike_limit_mib: HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
+      });
+
+      for (const pipeline of Object.values(config.service.pipelines)) {
+        expect(pipeline.processors?.[0]).toBe("memory_limiter");
+      }
+    },
+  );
+
+  /*
+   * Counted in bytes, not requests: a request carries up to 5 seconds of a
+   * host's lines, so 256 requests of a busy journal held more than the old
+   * 1,000 of 200 ms each.
+   */
+  test.each(everyDefault())(
+    "%s holds at most 32 MiB per signal while OneUptime is away, and gives a request up after two minutes",
+    (_label: string, text: string) => {
+      const exporter: Record<string, unknown> =
+        parse(text).exporters["otlp_http/oneuptime"]!;
+
+      expect(HOST_COLLECTOR_SENDING_QUEUE_MIB).toBe(32);
+      expect(exporter["sending_queue"]).toEqual({
+        enabled: true,
+        num_consumers: 4,
+        sizer: "bytes",
+        queue_size: 32 * 1024 * 1024,
+      });
+      expect(exporter["retry_on_failure"]).toEqual({
+        enabled: true,
+        initial_interval: "5s",
+        max_interval: "30s",
+        max_elapsed_time: "120s",
+      });
+    },
+  );
+
+  /*
+   * A request every 5 seconds rather than every 200 ms, the processor's own
+   * default - and never half a scrape: OneUptime reads a host's fullest
+   * disk and failed systemd units from each request whole
+   * (HostReadingsScan), so send_batch_max_size, which splits one, stays out.
+   */
+  test.each(everyDefault())(
+    "%s sends a request every 5 seconds, or at 1,024 readings or lines, and never splits a scrape",
+    (_label: string, text: string) => {
+      const batch: Record<string, unknown> = parse(text).processors[
+        "batch"
+      ] as Record<string, unknown>;
+
+      expect(batch).toEqual({ timeout: "5s", send_batch_size: 1024 });
+      expect(batch).not.toHaveProperty("send_batch_max_size");
+    },
+  );
+
+  test("the limiter refuses data well above what a busy host holds, and above both signals' full queues", () => {
+    // limit_mib - spike_limit_mib is where the limiter starts refusing.
+    const softLimitMib: number =
+      HOST_COLLECTOR_MEMORY_LIMIT_MIB - HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB;
+
+    expect(HOST_COLLECTOR_MEMORY_LIMIT_MIB).toBe(256);
+    expect(HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB).toBe(64);
+    // A busy host's collector keeps its heap under 100 MiB.
+    expect(softLimitMib).toBeGreaterThanOrEqual(128);
+    // Metrics and logs each queue up to their bytes, which take more than that in memory.
+    expect(softLimitMib).toBeGreaterThan(2 * HOST_COLLECTOR_SENDING_QUEUE_MIB);
+    expect(HOST_COLLECTOR_PIPELINE_PROCESSORS[0]).toBe("memory_limiter");
+    expect(
+      HOST_COLLECTOR_PIPELINE_PROCESSORS[
+        HOST_COLLECTOR_PIPELINE_PROCESSORS.length - 1
+      ],
+    ).toBe("batch");
+  });
 
   /*
    * THE CLOUD VM A HOST IS (#11013). OneUptime links a host to the VM its

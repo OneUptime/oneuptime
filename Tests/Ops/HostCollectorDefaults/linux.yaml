@@ -114,6 +114,13 @@ receivers:
         enabled: false
 
 processors:
+  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
   # Stamps host.name, host.id and os.type: this is how OneUptime files the
   # telemetry under this host. Keep it in every pipeline.
   resource_detection:
@@ -154,7 +161,11 @@ processors:
       resource_attributes:
         host.name:
           enabled: false
+  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
   batch:
+    timeout: 5s
+    send_batch_size: 1024
 
 exporters:
   # Sends to the OneUptime this host was installed with, with its key.
@@ -162,14 +173,27 @@ exporters:
     endpoint: ${env:ONEUPTIME_URL}/otlp
     headers:
       x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}
+    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most 32 MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: 33554432
 
 service:
   pipelines:
     metrics:
       receivers: [host_metrics, systemd]
-      processors: [resource_detection, resource_detection/cloud, batch]
+      processors: [memory_limiter, resource_detection, resource_detection/cloud, batch]
       exporters: [otlp_http/oneuptime]
     logs:
       receivers: [journald]
-      processors: [resource_detection, resource_detection/cloud, batch]
+      processors: [memory_limiter, resource_detection, resource_detection/cloud, batch]
       exporters: [otlp_http/oneuptime]
