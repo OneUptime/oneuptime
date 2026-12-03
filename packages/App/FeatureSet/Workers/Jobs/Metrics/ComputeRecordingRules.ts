@@ -55,10 +55,13 @@ import {
  * once for the whole window, grouped by minute.
  *
  * The empty string is used as the "no-group" group key when the rule has no
- * groupByAttribute set. Such a rule aggregates each minute without a GROUP
- * BY of its values, so ClickHouse answers even a minute with no points - a
- * sum or a count of 0, an average of nothing as null, which reads as 0 - and
- * the minutes a window's query has no row for are bound the same way.
+ * groupByAttribute set. A minute such a rule's query has no row for had no
+ * points (#12648). A sum or a count of no points is 0, so the minute is bound
+ * to 0. Any other aggregation of no points (an average, a percentile, a
+ * minimum, a maximum) has no value, so the minute is left unbound and
+ * nothing is written for it, as for a grouped rule, rather than a made-up
+ * 0. A value ClickHouse answers as null (an aggregation over NaN, which its
+ * JSON writes as null) has no value either.
  */
 
 // What a source's query answers for one minute bucket and group.
@@ -415,7 +418,11 @@ async function computeWindow(args: {
       bind(bindings, point.bucketStart, point.group, source.alias, point.value);
     }
 
-    if (!definition.groupByAttribute) {
+    // Ungrouped, a minute with no points sums or counts to 0; it has no other value.
+    if (
+      !definition.groupByAttribute &&
+      isZeroOverNoPoints(source.aggregationType)
+    ) {
       for (const bucketStart of LogRecordingRuleWindowUtil.getBucketStarts(
         window,
       )) {
@@ -467,6 +474,14 @@ async function computeWindow(args: {
   }
 
   return { rule, computedUntil, window, outRows };
+}
+
+/*
+ * Whether an aggregation over no points is 0: a sum or a count. An average,
+ * a percentile, a minimum or a maximum of no points has no value (#12648).
+ */
+function isZeroOverNoPoints(type: AggregationType): boolean {
+  return type === AggregationType.Sum || type === AggregationType.Count;
 }
 
 function bind(
@@ -594,9 +609,10 @@ interface SourceRow {
 }
 
 /*
- * A row per minute and group, as the query answers it. A value is read as
- * one minute's query always read it - null (an average of nothing) as 0 -
- * and one that is still not a number is kept as null, to be left unbound.
+ * A row per minute and group, as the query answers it. A value that is not
+ * a number is kept as null, to be left unbound: null itself (an aggregation
+ * over NaN, which ClickHouse's JSON writes as null) is no value, never 0
+ * (#12648).
  */
 function readSourcePoints(
   rows: Array<SourceRow>,
@@ -612,15 +628,22 @@ function readSourcePoints(
     ) {
       continue;
     }
-    const n: number =
-      typeof row.value === "number" ? row.value : Number(row.value);
     out.push({
       bucketStart,
       group: row.groupKey ?? "",
-      value: Number.isFinite(n) ? n : null,
+      value: readValue(row.value),
     });
   }
   return out;
+}
+
+// A row's value, or null when ClickHouse answered something that is not a number.
+function readValue(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const n: number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 function toAggregateSql(type: AggregationType): string {

@@ -44,6 +44,8 @@ The metric's name is made from the rule's name ("HTTP 5xx error rate" writes \`h
 
 Each 1-minute bucket is worked out ${LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS}${NO_BREAK_SPACE}seconds after it ends, so late points still land in it. A rule remembers the last minute it wrote: after a restart or other downtime it catches up on the minutes it missed, up to ${LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES}${NO_BREAK_SPACE}minutes back, and never writes a minute twice. A result that is not a number, such as a division by zero, a missing source or an overflow, writes nothing, so dashboards and alerts see a gap rather than a wrong value.
 
+With no group by, a source's Sum or Count of a minute with no points is 0. Any other aggregation of such a minute has no value, nor has a grouped rule's, so a rule that reads it writes nothing for that minute rather than a made-up 0.
+
 ## How Points Are Labelled
 
 Every point carries \`oneuptime.derived.rule_id\` with the rule's ID, so you can tell a rule's series from raw data, and its group-by value when it has one.

@@ -49,9 +49,11 @@ import {
  * watermark before it queries anything, and hands it back when the query
  * or the write fails. Each source is read once for the whole window,
  * grouped by minute, from the table named without a database (the one the
- * connection uses, CLICKHOUSE_DATABASE). A rule with no group-by binds the
- * minutes its query has no row for as one minute's query reads them: a
- * count of 0, a duration of nothing as null, which reads as 0.
+ * connection uses, CLICKHOUSE_DATABASE). A minute a rule with no group-by
+ * has no row for had no spans (#12648). A count or an error count of no
+ * spans is 0, so the minute is bound to 0. A duration of no spans (an
+ * average, a percentile, a minimum, a maximum) has no value, so the minute
+ * is left unbound and nothing is written for it, as for a grouped rule.
  */
 
 // What a source's query answers for one minute bucket and group.
@@ -396,7 +398,11 @@ async function computeWindow(args: {
       bind(bindings, point.bucketStart, point.group, source.alias, point.value);
     }
 
-    if (!definition.groupByAttribute) {
+    // Ungrouped, a minute with no spans counts 0; it has no duration.
+    if (
+      !definition.groupByAttribute &&
+      isZeroOverNoSpans(source.aggregationType)
+    ) {
       for (const bucketStart of LogRecordingRuleWindowUtil.getBucketStarts(
         window,
       )) {
@@ -443,6 +449,17 @@ async function computeWindow(args: {
   }
 
   return { rule, computedUntil, window, outRows };
+}
+
+/*
+ * Whether an aggregation over no spans is 0: a count or an error count. A
+ * duration of no spans has no value (#12648).
+ */
+function isZeroOverNoSpans(type: TraceAggregationType): boolean {
+  return (
+    type === TraceAggregationType.Count ||
+    type === TraceAggregationType.ErrorCount
+  );
 }
 
 function bind(
@@ -602,9 +619,10 @@ interface SourceRow {
 }
 
 /*
- * A row per minute and group, as the query answers it. A value is read as
- * one minute's query always read it - null (a duration of nothing) as 0 -
- * and one that is still not a number is kept as null, to be left unbound.
+ * A row per minute and group, as the query answers it. A value that is not
+ * a number is kept as null, to be left unbound: null itself (an aggregation
+ * ClickHouse could not work out, which its JSON writes as null) is no
+ * value, never 0 (#12648).
  */
 function readSourcePoints(
   rows: Array<SourceRow>,
@@ -620,15 +638,22 @@ function readSourcePoints(
     ) {
       continue;
     }
-    const n: number =
-      typeof row.value === "number" ? row.value : Number(row.value);
     out.push({
       bucketStart,
       group: row.groupKey ?? "",
-      value: Number.isFinite(n) ? n : null,
+      value: readValue(row.value),
     });
   }
   return out;
+}
+
+// A row's value, or null when ClickHouse answered something that is not a number.
+function readValue(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const n: number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 function toSpanAggregateSql(type: TraceAggregationType): string {
