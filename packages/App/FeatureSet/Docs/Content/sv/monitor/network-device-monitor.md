@@ -164,6 +164,8 @@ De övriga massåtgärderna beskrivs där de hör hemma: **Set OID Collection Te
 
 Varje avsökning av en sondavsökt enhet är en ping. När enheten har användbara SNMP-autentiseringsuppgifter kör sonden också en fullständig SNMP-walk. De två körs sida vid sida och walken väntar aldrig på pingen, så SNMP-utrustning bakom en ACL som kastar ICMP rapporterar ändå **Uppe**.
 
+Sonden pingar de IPv4-enheter vars avsökningar startar samtidigt från en enda `fping`-process, med de två ekona med en sekunds mellanrum som `ping` skulle skicka till var och en. En enhet som inte svarar på något av dem pingas en gång till med operativsystemets `ping`, som rapporterar varför. Enheter som anges med ett värdnamn eller en IPv6-adress, och alla enheter på en sond utan `fping`, pingas med `ping`, vilket kostar sonden mer CPU.
+
 | Resultat | Enhet med bara ping | Enhet med SNMP-autentiseringsuppgifter |
 | --- | --- | --- |
 | Status (Up eller Down) | Från pingen | Från pingen eller walken: det räcker att någon av dem svarar |

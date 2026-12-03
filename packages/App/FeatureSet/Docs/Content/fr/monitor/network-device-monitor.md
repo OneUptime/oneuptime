@@ -164,6 +164,8 @@ Les autres actions groupées sont décrites là où elles ont leur place : **Set
 
 Chaque interrogation d'un équipement interrogé par sonde est un ping. Quand l'équipement a des identifiants SNMP utilisables, la sonde exécute aussi un parcours SNMP complet. Les deux s'exécutent côte à côte et le parcours n'attend jamais le ping, si bien qu'un matériel SNMP derrière une ACL qui rejette l'ICMP indique quand même **En service**.
 
+La sonde envoie ses pings aux équipements IPv4 dont les interrogations commencent ensemble depuis un seul processus `fping`, avec les deux échos à une seconde d'intervalle que `ping` enverrait à chacun. Un équipement qui ne répond à aucun reçoit un nouveau ping du `ping` du système d'exploitation, qui en indique la raison. Les équipements désignés par un nom d'hôte ou une adresse IPv6, et tous les équipements d'une sonde sans `fping`, reçoivent leurs pings de `ping`, ce qui coûte plus de CPU à la sonde.
+
 | Résultat | Équipement seulement pingué | Équipement avec identifiants SNMP |
 | --- | --- | --- |
 | Statut (Up ou Hors service) | Du ping | Du ping ou du parcours : il suffit que l'un réponde |

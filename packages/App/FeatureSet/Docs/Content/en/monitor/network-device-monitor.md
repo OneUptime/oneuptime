@@ -164,6 +164,8 @@ The other bulk actions are covered where they belong: **Set OID Collection Templ
 
 Every poll of a probe-polled device is a ping. When the device has usable SNMP credentials, the probe also runs a full SNMP walk. The two run side by side and the walk never waits for the ping, so SNMP gear behind an ACL that drops ICMP still reports **Up**.
 
+The probe pings the IPv4 devices whose polls start together from one `fping` process, with the two echoes a second apart that `ping` would send each. A device that answers neither is pinged again with the operating system's `ping`, which reports why. Devices named by a host name or an IPv6 address, and every device on a probe without `fping`, are pinged with `ping`, which costs the probe more CPU.
+
 | Result | Ping-only device | Device with SNMP credentials |
 | --- | --- | --- |
 | Status (Up or Down) | From the ping | From the ping or the walk: either answering is enough |
