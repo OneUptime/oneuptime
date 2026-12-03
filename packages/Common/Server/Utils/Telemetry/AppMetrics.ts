@@ -1347,6 +1347,7 @@ export default class AppMetrics {
   private static dbSlowQueryCounter: TelemetryCounter | null = null;
   private static dbLockContentionCounter: TelemetryCounter | null = null;
   private static dbTimeoutCounter: TelemetryCounter | null = null;
+  private static dbReadReplicaRoutingCounter: TelemetryCounter | null = null;
   private static postgresPoolGaugesRegistered: boolean = false;
   private static queueJobConnectionGaugesRegistered: boolean = false;
 
@@ -1432,6 +1433,27 @@ export default class AppMetrics {
     }
 
     return this.dbTimeoutCounter;
+  }
+
+  /*
+   * The API's reads the Postgres read replica could serve, by where each
+   * went (ReadReplicaRouting, #12186): `outcome` is `replica`, or why the
+   * primary served it - a write in the read-your-writes window
+   * (`primary_recent_write`), a replica too far behind or cut off
+   * (`primary_replica_behind`), or marks Valkey could not answer for
+   * (`primary_marks_unavailable`). Only installs with a read replica count.
+   */
+  public static getDbReadReplicaRoutingCounter(): TelemetryCounter {
+    if (!this.dbReadReplicaRoutingCounter) {
+      this.dbReadReplicaRoutingCounter = Telemetry.getCounter({
+        name: "oneuptime.db.read_replica.read.count",
+        description:
+          "Number of API reads the Postgres read replica could serve, partitioned by outcome: served by the replica, or kept on the primary by a recent write, a lagging replica or unavailable marks.",
+        unit: "1",
+      });
+    }
+
+    return this.dbReadReplicaRoutingCounter;
   }
 
   public static registerPostgresPoolGauges(

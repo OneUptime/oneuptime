@@ -5,6 +5,9 @@ import PostgresAppInstance, {
   PostgresReadReplicaStatus,
   PostgresSessionDiagnostics,
 } from "Common/Server/Infrastructure/PostgresDatabase";
+import ReadReplicaRouting, {
+  ReadReplicaRoutingStats,
+} from "Common/Server/Infrastructure/Postgres/ReadReplicaRouting";
 import {
   AppVersion,
   ClickhouseDatabase as ClickhouseDatabaseName,
@@ -1275,6 +1278,7 @@ function getRedactedPostgresSessionDiagnostics(): JSONObject | null {
 async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> {
   const fallbacks: PostgresReadReplicaFallbackStats =
     PostgresAppInstance.getReadReplicaFallbackStats();
+  const routing: ReadReplicaRoutingStats = ReadReplicaRouting.getStats();
   let status: PostgresReadReplicaStatus;
 
   try {
@@ -1301,6 +1305,17 @@ async function getRedactedPostgresReadReplicaDiagnostics(): Promise<JSONObject> 
         ? scrubSecretsFromText(fallbacks.lastError)
         : null,
       lastFallbackAt: fallbacks.lastFallbackAt,
+    },
+    /*
+     * The API's reads the replica could serve, since this process started:
+     * how many it served, and how many the primary did instead and why
+     * (ReadReplicaRouting, #12186).
+     */
+    routing: {
+      servedByReplica: routing.servedByReplica,
+      keptOnPrimaryForWrites: routing.keptOnPrimaryForWrites,
+      keptOnPrimaryForLag: routing.keptOnPrimaryForLag,
+      keptOnPrimaryForMarks: routing.keptOnPrimaryForMarks,
     },
   };
 }

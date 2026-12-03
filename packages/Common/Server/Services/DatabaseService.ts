@@ -2,6 +2,7 @@ import { EncryptionSecret, WorkflowHostname } from "../EnvironmentConfig";
 import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
 import PagedFind from "../Infrastructure/Postgres/PagedFind";
 import CappedCount from "../Infrastructure/Postgres/CappedCount";
+import ReadReplicaRouting from "../Infrastructure/Postgres/ReadReplicaRouting";
 import ClusterKeyAuthorization from "../Middleware/ClusterKeyAuthorization";
 import AggregateBy, {
   AggregateColumn,
@@ -893,6 +894,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * releases the slave runner, logs a warning, records the fallback for Admin
    * Health, and transparently retries on the primary repository. Caller/logic
    * errors (e.g. BadDataException, SQL syntax errors) are rethrown untouched.
+   *
+   * The replica serves the read only while it is close behind the primary,
+   * asked on the very connection that would serve it
+   * (ReadReplicaRouting.isCaughtUp, #12186): one further behind, or that
+   * cannot say, leaves the read to the primary.
    */
   private async withReadRepository<TResult>(
     useReadReplica: boolean | undefined,
@@ -914,9 +920,18 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     try {
       queryRunner = dataSource.createQueryRunner("slave");
-      const repository: Repository<TBaseModel> =
-        queryRunner.manager.getRepository<TBaseModel>(this.modelType.name);
-      return await run(repository);
+
+      if (await ReadReplicaRouting.isCaughtUp(queryRunner)) {
+        const repository: Repository<TBaseModel> =
+          queryRunner.manager.getRepository<TBaseModel>(this.modelType.name);
+        const result: TResult = await run(repository);
+
+        ReadReplicaRouting.recordServedByReplica();
+
+        return result;
+      }
+
+      ReadReplicaRouting.recordKeptOnPrimaryForLag();
     } catch (err) {
       if (!PostgresAppInstance.isReadReplicaFailoverError(err)) {
         throw err;
@@ -947,6 +962,74 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
 
     return await run(this.getRepository());
+  }
+
+  /*
+   * Marks a write for the read replica's routing (ReadReplicaRouting
+   * .markWrite, #12186): the writer's next reads, and the reads of this
+   * table in the projects it writes in (the caller's, and getTenantIds'),
+   * are the primary's for a few seconds. A write marks as it starts - for
+   * the reads made while it runs - and again once it is done, so the marks
+   * outlast it. Nothing, not even getTenantIds, without a read replica; and
+   * it never fails the write.
+   */
+  private async markWriteForReadReplica(
+    props: DatabaseCommonInteractionProps | undefined,
+    getTenantIds?: () => Array<ObjectID | null | undefined>,
+  ): Promise<void> {
+    if (!ReadReplicaRouting.hasReadReplica()) {
+      return;
+    }
+
+    try {
+      if (!this.model.tableName) {
+        return;
+      }
+
+      const tenantIds: Array<ObjectID> = (
+        getTenantIds ? getTenantIds() : []
+      ).filter(
+        (tenantId: ObjectID | null | undefined): tenantId is ObjectID => {
+          return Boolean(tenantId);
+        },
+      );
+
+      await ReadReplicaRouting.markWrite({
+        props: props,
+        tableName: this.model.tableName,
+        tenantIds: tenantIds,
+      });
+    } catch (err) {
+      logger.debug(
+        `Could not mark a write to ${this.model.tableName} for the read replica's routing: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  // The projects of these rows, by the tenant column they were read with.
+  private getTenantIdsOfRows(
+    rows: Array<TBaseModel>,
+  ): Array<ObjectID | null | undefined> {
+    const tenantColumn: string | null = this.getModel().getTenantColumn();
+
+    if (!tenantColumn) {
+      return [];
+    }
+
+    const tenantIds: Map<string, ObjectID> = new Map<string, ObjectID>();
+
+    for (const row of rows) {
+      const tenantId: ObjectID | undefined =
+        row.getValue<ObjectID>(tenantColumn);
+
+      if (tenantId) {
+        tenantIds.set(tenantId.toString(), tenantId);
+      }
+    }
+
+    return [...tenantIds.values()];
   }
 
   /*
@@ -7246,6 +7329,23 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       projectId: projectId?.toString(),
     } as LogAttributes);
 
+    /*
+     * The table's reads in the project are the primary's for a few seconds,
+     * marked before a page open on it hears of the change and reads it
+     * again (ReadReplicaRouting.markTableWrite, #12186). Nothing without a
+     * read replica.
+     */
+    if (
+      projectId &&
+      this.model.tableName &&
+      ReadReplicaRouting.hasReadReplica()
+    ) {
+      await ReadReplicaRouting.markTableWrite({
+        tenantId: projectId,
+        tableName: this.model.tableName,
+      });
+    }
+
     if (Realtime.isInitialized() && this.model.enableRealtimeEventsOn) {
       logger.debug("Emitting realtime event", {
         projectId: projectId?.toString(),
@@ -7880,6 +7980,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     };
 
     try {
+      await this.markWriteForReadReplica(createBy.props, () => {
+        return [this.getTenantIdOfCreate(createBy)];
+      });
+
       return await this._create(createBy, handedBack);
     } catch (error) {
       await this.onCreateError(
@@ -7900,6 +8004,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * (_create), so it has none left to give.
        */
       await this.giveBackUniqueNameOfCreate(handedBack, createBy.props);
+
+      // Marked again once it is done (markWriteForReadReplica).
+      await this.markWriteForReadReplica(createBy.props, () => {
+        return [this.getTenantIdOfCreate(createBy)];
+      });
     }
   }
 
@@ -8000,26 +8109,43 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       preparedItems.push(item);
     }
 
+    // Marked for the read replica's routing in each project of its rows.
+    const getTenantIdsOfItems: () => Array<
+      ObjectID | null | undefined
+    > = (): Array<ObjectID | null | undefined> => {
+      return this.getTenantIdsOfRows(preparedItems);
+    };
+
+    await this.markWriteForReadReplica(createManyBy.props, getTenantIdsOfItems);
+
     const requestedChunkSize: number =
       createManyBy.chunkSize ?? DatabaseService.CREATE_MANY_DEFAULT_CHUNK_SIZE;
     const chunkSize: number = Math.max(1, Math.floor(requestedChunkSize));
 
-    for (
-      let start: number = 0;
-      start < preparedItems.length;
-      start += chunkSize
-    ) {
-      const chunk: Array<TBaseModel> = preparedItems.slice(
-        start,
-        start + chunkSize,
-      );
+    try {
+      for (
+        let start: number = 0;
+        start < preparedItems.length;
+        start += chunkSize
+      ) {
+        const chunk: Array<TBaseModel> = preparedItems.slice(
+          start,
+          start + chunkSize,
+        );
 
-      await this.getRepository()
-        .createQueryBuilder()
-        .insert()
-        .into(this.modelType)
-        .values(chunk as unknown as Array<QueryDeepPartialEntity<TBaseModel>>)
-        .execute();
+        await this.getRepository()
+          .createQueryBuilder()
+          .insert()
+          .into(this.modelType)
+          .values(chunk as unknown as Array<QueryDeepPartialEntity<TBaseModel>>)
+          .execute();
+      }
+    } finally {
+      // Marked again once it is done (markWriteForReadReplica).
+      await this.markWriteForReadReplica(
+        createManyBy.props,
+        getTenantIdsOfItems,
+      );
     }
 
     return preparedItems;
@@ -10962,6 +11088,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     hardDeletes.add(deleteBy);
 
     try {
+      await this.markWriteForReadReplica(deleteBy.props);
+
       // A query on a column the model no longer has (RetiredColumns).
       if (this.takeOutRetiredColumnsOfDelete(deleteBy).matchesNothing) {
         return 0;
@@ -11203,6 +11331,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+      });
+
+      // Marked again once it is done, in its rows' projects too.
+      await this.markWriteForReadReplica(deleteBy.props, () => {
+        return this.getTenantIdsOfRows(rowsOfDelete);
       });
     }
   }
@@ -11522,6 +11655,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     try {
       this.setTelemetryContextFromProps(deleteBy.props);
+      await this.markWriteForReadReplica(deleteBy.props);
 
       // A query on a column the model no longer has (RetiredColumns).
       if (this.takeOutRetiredColumnsOfDelete(deleteBy).matchesNothing) {
@@ -11829,6 +11963,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+      });
+
+      // Marked again once it is done, in its rows' projects too.
+      await this.markWriteForReadReplica(deleteBy.props, () => {
+        return this.getTenantIdsOfRows(rowsOfDelete);
       });
     }
   }
@@ -13883,6 +14022,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     try {
       this.setTelemetryContextFromProps(updateBy.props);
+      await this.markWriteForReadReplica(updateBy.props);
 
       /*
        * A column the model no longer has (RetiredColumns): a value for it is
@@ -15241,6 +15381,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         tableName: this.model.tableName,
         rows: rowsOfWrite,
         written: writtenData,
+      });
+
+      // Marked again once it is done, in its rows' projects too.
+      await this.markWriteForReadReplica(updateBy.props, () => {
+        return this.getTenantIdsOfRows(rowsOfWrite);
       });
     }
   }

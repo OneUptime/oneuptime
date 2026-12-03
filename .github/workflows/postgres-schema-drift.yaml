@@ -1986,15 +1986,20 @@ jobs:
           PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          READ_REPLICA_ROUTING_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          READ_REPLICA_ROUTING_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          READ_REPLICA_ROUTING_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
+          RUN_POSTGRES_READ_REPLICA_ROUTING_TESTS: "true"
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/API/MonitorListTelemetryPostgres.test.ts
           Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

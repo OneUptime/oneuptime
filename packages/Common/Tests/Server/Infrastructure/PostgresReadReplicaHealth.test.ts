@@ -364,6 +364,14 @@ describe("DatabaseService.withReadRepository safe primary failover", () => {
       return undefined;
     });
 
+    /*
+     * The replica is asked how far behind it is before it serves a read
+     * (ReadReplicaRouting.isCaughtUp, #12186): this one is caught up.
+     */
+    const lagQuery: ReturnType<typeof jest.fn> = jest.fn(async () => {
+      return [{ lagInMs: 0 }];
+    });
+
     const createQueryRunner: ReturnType<typeof jest.fn> = jest.fn(() => {
       if (options.throwOnCreateRunner) {
         throw options.throwOnCreateRunner;
@@ -374,6 +382,7 @@ describe("DatabaseService.withReadRepository safe primary failover", () => {
             return slaveRepo as unknown as Repository<WhatsAppLog>;
           },
         },
+        query: lagQuery,
         release,
       } as unknown as QueryRunner;
     });

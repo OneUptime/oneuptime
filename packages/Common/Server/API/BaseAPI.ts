@@ -53,6 +53,12 @@ import { JSONObject, JSONValue } from "../../Types/JSON";
 import JSONFunctions from "../../Types/JSONFunctions";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
+import ReadReplicaRouting from "../Infrastructure/Postgres/ReadReplicaRouting";
+
+// What a read is told of the read replica: to read from it, or nothing.
+interface ReadReplicaOption {
+  useReadReplica?: boolean | undefined;
+}
 
 export default class BaseAPI<
   TBaseModel extends BaseModel,
@@ -62,6 +68,9 @@ export default class BaseAPI<
 
   public router: ExpressRouter;
   public service: TBaseService;
+
+  // The table this API reads (getReadTableName), once asked.
+  private readTableName: string | undefined = undefined;
 
   public constructor(type: { new (): TBaseModel }, service: TBaseService) {
     this.entityType = type;
@@ -388,6 +397,25 @@ export default class BaseAPI<
     const skipCount: boolean = BaseAPI.shouldSkipCount(req);
 
     /*
+     * From the read replica where that cannot show the reader less than
+     * they just did (ReadReplicaRouting, #12186): the count of any table,
+     * and the page too of a table that only grows. Not asked when neither
+     * read could be the replica's; without a replica, never.
+     */
+    const hasReadReplica: boolean = ReadReplicaRouting.hasReadReplica();
+    const listsFromReplica: boolean =
+      hasReadReplica &&
+      ReadReplicaRouting.readsListsFromReplica(this.getReadTableName());
+    const replicaOption: ReadReplicaOption =
+      hasReadReplica && (!skipCount || listsFromReplica)
+        ? await this.getReadReplicaOption(databaseProps)
+        : {};
+    const countFromReplica: ReadReplicaOption = replicaOption;
+    const listFromReplica: ReadReplicaOption = listsFromReplica
+      ? replicaOption
+      : {};
+
+    /*
      * findBy and countBy are independent reads, so run them in parallel to
      * cut list latency where the count is costly. Services declare whether
      * they support parallel execution via `supportsParallelListCount`
@@ -417,6 +445,7 @@ export default class BaseAPI<
         groupBy: groupBy,
         sort: sort,
         props: databaseProps,
+        ...listFromReplica,
       });
       count = new PositiveNumber(0);
     } else if (canRunListCountInParallel) {
@@ -433,12 +462,14 @@ export default class BaseAPI<
         groupBy: groupBy,
         sort: sort,
         props: { ...databaseProps },
+        ...listFromReplica,
       });
 
       const countPromise: Promise<PositiveNumber> = this.service.countBy({
         query: { ...query },
         props: { ...databaseProps },
         ...(countCap !== undefined ? { upTo: countCap } : {}),
+        ...countFromReplica,
       });
 
       /*
@@ -471,12 +502,14 @@ export default class BaseAPI<
         groupBy: groupBy,
         sort: sort,
         props: databaseProps,
+        ...listFromReplica,
       });
 
       count = await this.service.countBy({
         query,
         props: databaseProps,
         ...(countCap !== undefined ? { upTo: countCap } : {}),
+        ...countFromReplica,
       });
     }
 
@@ -530,6 +563,34 @@ export default class BaseAPI<
   }
 
   /*
+   * `{ useReadReplica: true }` for a read of this API's table that the read
+   * replica may serve (ReadReplicaRouting.mayReadFromReplica, #12186), and
+   * nothing else. Asked only with a replica: without one, a read is asked
+   * as it always was, and nothing more is awaited.
+   */
+  private async getReadReplicaOption(
+    props: DatabaseCommonInteractionProps,
+  ): Promise<ReadReplicaOption> {
+    const mayReadFromReplica: boolean =
+      await ReadReplicaRouting.mayReadFromReplica({
+        props: props,
+        tableName: this.getReadTableName(),
+      });
+
+    return mayReadFromReplica ? { useReadReplica: true } : {};
+  }
+
+  // The table this API reads.
+  private getReadTableName(): string {
+    if (this.readTableName === undefined) {
+      this.readTableName =
+        new this.entityType().tableName || this.entityType.name;
+    }
+
+    return this.readTableName;
+  }
+
+  /*
    * The countUpTo a list read asks for, from its body or its query string
    * as skip and limit are read: a whole number of at least 1, or undefined
    * when it asks for none (an exact count).
@@ -572,9 +633,15 @@ export default class BaseAPI<
     const databaseProps: DatabaseCommonInteractionProps =
       await CommonAPI.getDatabaseCommonInteractionProps(req);
 
+    // From the read replica where it may be (see getList).
+    const fromReplica: ReadReplicaOption = ReadReplicaRouting.hasReadReplica()
+      ? await this.getReadReplicaOption(databaseProps)
+      : {};
+
     const count: PositiveNumber = await this.service.countBy({
       query,
       props: databaseProps,
+      ...fromReplica,
     });
 
     return Response.sendJsonObjectResponse(req, res, {
@@ -605,11 +672,34 @@ export default class BaseAPI<
       select,
     );
 
-    const item: BaseModel | null = await this.service.findOneById({
+    const databaseProps: DatabaseCommonInteractionProps =
+      await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+    /*
+     * A record of a table that only grows, from the read replica where it
+     * may be (see getList). One the replica does not have yet is read again
+     * from the primary before it is answered as missing.
+     */
+    const fromReplica: ReadReplicaOption =
+      ReadReplicaRouting.hasReadReplica() &&
+      ReadReplicaRouting.readsListsFromReplica(this.getReadTableName())
+        ? await this.getReadReplicaOption(databaseProps)
+        : {};
+
+    let item: BaseModel | null = await this.service.findOneById({
       id: objectId,
       select,
-      props: await CommonAPI.getDatabaseCommonInteractionProps(req),
+      props: databaseProps,
+      ...fromReplica,
     });
+
+    if (!item && fromReplica.useReadReplica) {
+      item = await this.service.findOneById({
+        id: objectId,
+        select,
+        props: databaseProps,
+      });
+    }
 
     /*
      * A record that does not exist, is in another project or is one the
