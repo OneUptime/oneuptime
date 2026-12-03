@@ -811,7 +811,7 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     "MonitorFirstMeasured.stamp Monitor": Why.Bookkeeping,
   },
   "packages/Common/Server/Utils/Monitor/MonitorResource.ts": {
-    "MonitorResourceUtil.monitorResource Monitor": Why.Reported,
+    "MonitorResourceUtil.evaluateResource Monitor": Why.Reported,
   },
   "packages/Common/Server/Utils/Monitor/MonitorStatusTimelineReconciler.ts": {
     "MonitorStatusTimelineReconciler.repairStaleOpenRowsBatch MonitorStatusTimeline":

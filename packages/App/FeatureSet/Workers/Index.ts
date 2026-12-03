@@ -44,6 +44,7 @@ import "./Jobs/TelemetryException/MergeBackExceptionsSplitByFailedLookups";
 
 // Monitor Jobs.
 import "./Jobs/Monitor/KeepCurrentStateConsistent";
+import "./Jobs/Monitor/FollowUpStatusChanges";
 import "./Jobs/Monitor/ClearStoredLogScreenshots";
 import "./Jobs/Monitor/TrimOversizedStoredChecks";
 

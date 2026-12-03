@@ -73,6 +73,8 @@ import MonitorStatusEventDelete, {
 } from "../../Utils/Monitor/MonitorStatusEventDelete";
 import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreenshots";
 import { FIRST_MEASURED_AT_UPTIME_HISTORY_MIGRATION_NAME } from "../Utils/Monitor/UptimeHistoryMigration";
+import MonitorStatusChangeFollowUp from "../Utils/Monitor/MonitorStatusChangeFollowUp";
+import JobDeadline from "../Utils/JobDeadline";
 
 /*
  * Thrown by onBeforeCreate when the incoming status is the same as the status of
@@ -243,6 +245,26 @@ export interface MonitorGroupDailyUptimeRow {
  * under a microsecond is no time at all.
  */
 export const MINIMUM_GROUP_STATUS_SECONDS: number = 0.000001;
+
+/*
+ * The most status changes one run of a monitor's follow-up job follows up
+ * (followUpWaitingStatusChanges): the rest get the monitor's next job,
+ * behind the other monitors' jobs waiting, so one flapping monitor does not
+ * keep a worker to itself.
+ */
+export const MAX_STATUS_CHANGES_FOLLOWED_UP_PER_JOB: number = 50;
+
+// What a run of a monitor's follow-up job did.
+export interface WaitingStatusChangesFollowedUp {
+  // Bridged (when still current) and given their feed items.
+  followedUp: number;
+  // Deleted since they were made: nothing to follow up.
+  gone: number;
+  // Left out after their follow-up failed on the job's last attempt.
+  leftOut: number;
+  // Status changes still wait in the line, for the monitor's next job.
+  isMoreWaiting: boolean;
+}
 
 /*
  * What onBeforeDelete hands onDeleteSuccess for one status event deleted by
@@ -1972,8 +1994,10 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
   /*
    * The status change itself, then what follows it once the monitor's lock
    * is given back (onCreateSuccess): the network-site bridge and the feed
-   * item. A create that skips the hooks moved no current status and runs
-   * neither; one that fails runs neither.
+   * item - here, or, for a status change a result's evaluation makes, in
+   * the monitor's follow-up job (MonitorStatusChangeFollowUp). A create
+   * that skips the hooks moved no current status and runs neither; one
+   * that fails runs neither.
    */
   @CaptureSpan()
   public override async create(
@@ -2003,6 +2027,32 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     }
 
     /*
+     * Made while a result is evaluated, the monitor's evaluation lock is
+     * still held: the bridge and the feed item (Slack/Teams HTTP) wait in
+     * the monitor's line for its follow-up job, so the next result for the
+     * monitor need not wait for them (#12321). So does a status change made
+     * elsewhere while that line has some waiting, to stay in order behind
+     * them. Otherwise - or when Valkey or the queue cannot take it - they
+     * run here, as below.
+     */
+    if (
+      createdItem.id &&
+      createdItem.monitorId &&
+      createdItem.monitorStatusId &&
+      (await MonitorStatusChangeFollowUp.queue({
+        statusChangeId: createdItem.id,
+        monitorId: createdItem.monitorId,
+        projectId:
+          createdItem.projectId ||
+          createBy.data.projectId ||
+          createBy.props.tenantId,
+        startsAt: createdItem.startsAt,
+      }))
+    ) {
+      return createdItem;
+    }
+
+    /*
      * Both side effects below run AFTER the mutex is released. Only the
      * predecessor read -> INSERT -> predecessor close (plus the monitor's
      * currentMonitorStatusId write in onCreateSuccess) needs the lock, and all
@@ -2014,7 +2064,10 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
      * the feed item's Slack/Teams round trip below. It is deliberately NOT run
      * from onCreateSuccess, which executes under the lock - see bridgeIfCurrent.
      */
-    await this.bridgeIfCurrent(createdItem, createBy);
+    await this.bridgeIfCurrent(
+      createdItem,
+      createBy.data.projectId || createBy.props.tenantId,
+    );
 
     /*
      * The feed item and its workspace notification can involve third-party
@@ -2023,9 +2076,165 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
      * monitor until acquireTimeout - turning one slow webhook into refused
      * status transitions.
      */
-    await this.createStatusChangeFeedItem(createdItem, createBy);
+    await this.createStatusChangeFeedItem(createdItem, {
+      userId: createdItem.createdByUserId || createBy.props.userId,
+    });
 
     return createdItem;
+  }
+
+  /*
+   * The monitor's follow-up job (MonitorStatusChangeFollowUp): follows up
+   * the status changes waiting in the monitor's line, earliest first, one
+   * at a time, each taken out of the line once followed up:
+   *
+   *   - the bridge, for the one that is still the monitor's current status
+   *     when its turn comes (no end yet): an earlier one has been closed by
+   *     a later one, which moves the devices itself;
+   *   - the feed item - posted to Slack and Teams by the project's rules -
+   *     for every one, filed when the status changed and credited to whoever
+   *     changed it, as it would have been had it been followed up then.
+   *
+   * One whose follow-up fails stays first in line and the job throws, for
+   * BullMQ to try it again; on the job's last attempt it is left out, with
+   * an error logged, so one status change can never hold up the monitor's
+   * line, and the rest wait for the next job, queued a while later. Stops
+   * at the job's deadline, after at most `maxStatusChanges`; whatever is
+   * still waiting gets the monitor's next job. Throws when Valkey cannot be
+   * read: the job's retry, or the monitor's next status change, follows
+   * them up then.
+   */
+  @CaptureSpan()
+  public async followUpWaitingStatusChanges(data: {
+    monitorId: ObjectID;
+    isFinalAttempt: boolean;
+    deadline?: JobDeadline | undefined;
+    maxStatusChanges?: number | undefined;
+  }): Promise<WaitingStatusChangesFollowedUp> {
+    const result: WaitingStatusChangesFollowedUp = {
+      followedUp: 0,
+      gone: 0,
+      leftOut: 0,
+      isMoreWaiting: false,
+    };
+
+    const maxStatusChanges: number =
+      data.maxStatusChanges || MAX_STATUS_CHANGES_FOLLOWED_UP_PER_JOB;
+
+    const logAttributes: LogAttributes = {
+      monitorId: data.monitorId.toString(),
+    };
+
+    while (
+      result.followedUp + result.gone + result.leftOut <
+      maxStatusChanges
+    ) {
+      if (data.deadline?.hasPassed()) {
+        break;
+      }
+
+      const [statusChangeId]: Array<ObjectID> =
+        await MonitorStatusChangeFollowUp.getFirstInLine(data.monitorId, 1);
+
+      if (!statusChangeId) {
+        return result;
+      }
+
+      try {
+        if (await this.followUpStatusChange(statusChangeId)) {
+          result.followedUp++;
+        } else {
+          result.gone++;
+        }
+      } catch (err) {
+        if (!data.isFinalAttempt) {
+          throw err;
+        }
+
+        result.leftOut++;
+
+        logger.error(
+          `Monitor ${data.monitorId.toString()}: status change ${statusChangeId.toString()} was left out of its feed, Slack and Microsoft Teams, and its network devices were not moved to it, after its follow-up failed ${MonitorStatusChangeFollowUp.JOB_ATTEMPTS} times: ${err}`,
+          logAttributes,
+        );
+
+        await MonitorStatusChangeFollowUp.remove(
+          data.monitorId,
+          statusChangeId,
+        );
+
+        /*
+         * Whatever failed may fail the next one too: the rest wait for the
+         * monitor's next job, a while later, with attempts of its own.
+         */
+        result.isMoreWaiting = await MonitorStatusChangeFollowUp.hasWaiting(
+          data.monitorId,
+        );
+
+        if (result.isMoreWaiting) {
+          await MonitorStatusChangeFollowUp.queueJob({
+            monitorId: data.monitorId,
+            delayInMs: MonitorStatusChangeFollowUp.RETRY_LATER_MS,
+          });
+        }
+
+        return result;
+      }
+
+      await MonitorStatusChangeFollowUp.remove(data.monitorId, statusChangeId);
+    }
+
+    result.isMoreWaiting = await MonitorStatusChangeFollowUp.hasWaiting(
+      data.monitorId,
+    );
+
+    if (result.isMoreWaiting) {
+      /*
+       * This job is running, so BullMQ keeps the next one to run after it,
+       * behind the jobs already waiting.
+       */
+      await MonitorStatusChangeFollowUp.queueJob({ monitorId: data.monitorId });
+    }
+
+    return result;
+  }
+
+  /*
+   * One waiting status change, read again: false when it is gone - deleted
+   * since - and there is nothing to follow up.
+   */
+  private async followUpStatusChange(
+    statusChangeId: ObjectID,
+  ): Promise<boolean> {
+    const statusChange: MonitorStatusTimeline | null = await this.findOneById({
+      id: statusChangeId,
+      select: {
+        _id: true,
+        projectId: true,
+        monitorId: true,
+        monitorStatusId: true,
+        endsAt: true,
+        rootCause: true,
+        createdByUserId: true,
+        createdAt: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    if (!statusChange) {
+      return false;
+    }
+
+    await this.bridgeIfCurrent(statusChange, undefined);
+
+    await this.createStatusChangeFeedItem(statusChange, {
+      userId: statusChange.createdByUserId,
+      postedAt: statusChange.createdAt,
+    });
+
+    return true;
   }
 
   /*
@@ -2854,19 +3063,21 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
    * read -> INSERT -> predecessor close needs the lock (see onBeforeCreate).
    *
    * Ordering note: two status writes for the same monitor bridge in release
-   * order, and a bridge carries the status of ITS row. Probe results for one
-   * monitor are already serialised by MonitorResource's outer lock, and a
-   * manual change racing a probe result is rare and self-corrects on the next
-   * status change, so this is the right side of the trade-off.
+   * order, and a bridge carries the status of ITS row. A result's status
+   * changes are bridged by the monitor's follow-up job, one at a time and
+   * in order, each only while it is still current (followUpWaitingStatusChanges),
+   * and a manual change racing a probe result is rare and self-corrects on
+   * the next status change, so this is the right side of the trade-off.
    *
    * The row's projectId is the tenant column and is populated by every writer
    * (onBeforeCreate reads it or falls back to props.tenantId), so it is the
-   * authoritative source here; the createBy data and tenantId are only
-   * defensive fallbacks for a saved entity that somehow came back without it.
+   * authoritative source here; the create's projectId or tenantId
+   * (fallbackProjectId) is only a defensive fallback for a saved entity that
+   * somehow came back without it.
    */
   private async bridgeIfCurrent(
     createdItem: MonitorStatusTimeline,
-    createBy: CreateBy<MonitorStatusTimeline>,
+    fallbackProjectId: ObjectID | undefined,
   ): Promise<void> {
     if (
       createdItem.endsAt ||
@@ -2878,9 +3089,7 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     }
 
     const projectId: ObjectID | undefined =
-      createdItem.projectId ||
-      createBy.data.projectId ||
-      createBy.props.tenantId;
+      createdItem.projectId || fallbackProjectId;
 
     await this.bridgeCurrentStatusToNetworkSites({
       projectId: projectId,
@@ -2938,13 +3147,19 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
   /*
    * Writes the monitor feed item (and its workspace notification, which can be
    * third-party HTTP to Slack/Teams) for a status change. Called from create()
-   * AFTER the per-monitor mutex has been released - see the comment there. Kept
-   * out of onCreateSuccess on purpose: everything in onCreateSuccess runs while
-   * the mutex is held.
+   * AFTER the per-monitor mutex has been released - see the comment there - or
+   * from the monitor's follow-up job, which files it when the status changed
+   * (postedAt). Kept out of onCreateSuccess on purpose: everything in
+   * onCreateSuccess runs while the mutex is held.
    */
   private async createStatusChangeFeedItem(
     createdItem: MonitorStatusTimeline,
-    createBy: CreateBy<MonitorStatusTimeline>,
+    options: {
+      // Who changed the status: the feed item and its message name them.
+      userId: ObjectID | undefined;
+      // When the feed item is filed: now unless given.
+      postedAt?: Date | undefined;
+    },
   ): Promise<void> {
     if (!createdItem.monitorId || !createdItem.monitorStatusId) {
       return;
@@ -2998,7 +3213,8 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         mdText`${stateEmoji} Changed Monitor **[${monitorName}](${(await MonitorService.getMonitorLinkInDashboard(projectId!, monitorId!)).toString()}) State** to **${stateName}**`.toString(),
       moreInformationInMarkdown: mdText`**Cause:**
     ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString(),
-      userId: createdItem.createdByUserId || createBy.props.userId,
+      userId: options.userId,
+      ...(options.postedAt ? { postedAt: options.postedAt } : {}),
       workspaceNotification: {
         sendWorkspaceNotification: true,
         leadWithAuthor: true,
