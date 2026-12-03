@@ -8,6 +8,7 @@ import {
   roundCost,
   toCloudCostDay,
 } from "../../../../Types/Cloud/CloudCost";
+import { isCloudCostUsd } from "../../../../Types/Cloud/CloudCostBasis";
 import {
   CloudCommitmentKind,
   CloudCommitmentKindFigures,
@@ -428,9 +429,11 @@ export default class GcpCostClient {
       }
 
       const tags: Record<string, string> = readGcpLabels(cells[7] || "");
+      const currency: string = cells[5] || CLOUD_COST_DEFAULT_CURRENCY;
       /*
        * Its dollars, at the export's own rate - only when every row of the
-       * group had one to convert at, and the query gave all three.
+       * group had one to convert at, and the query gave all three. A cost
+       * billed in dollars is its own figure in them: it says none.
        */
       const inUsd: Array<number> = [cells[10], cells[11], cells[12]].map(
         (cell: string | undefined): number => {
@@ -438,6 +441,7 @@ export default class GcpCostClient {
         },
       );
       const hasUsd: boolean =
+        !isCloudCostUsd(currency) &&
         (cells[13] || "").toLowerCase() === "true" &&
         inUsd.every((value: number): boolean => {
           return Number.isFinite(value);
@@ -451,7 +455,7 @@ export default class GcpCostClient {
         resourceId: detailed
           ? getCloudCostResourceKey("gcp", cells[4] || "")
           : "",
-        currency: cells[5] || CLOUD_COST_DEFAULT_CURRENCY,
+        currency,
         amount,
         amortizedAmount,
         netAmount,

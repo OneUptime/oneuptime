@@ -121,12 +121,15 @@ export function mergeAzureCostRecords(data: {
   /*
    * Each dataset's dollars, when its read kept them (readAzureCosts keeps
    * a read's dollars whole or not at all): a record one dataset has and
-   * the other has not is nothing in the other's dollars too.
+   * the other has not is nothing in the other's dollars too. A record
+   * billed in dollars is its own figure in them, and says none.
    */
   const hasInUsd: (record: CloudCostRecord) => boolean = (
     record: CloudCostRecord,
   ): boolean => {
-    return Number.isFinite(record.amountInUsd);
+    return (
+      isCloudCostUsd(record.currency) || Number.isFinite(record.amountInUsd)
+    );
   };
   const actualInUsd: boolean =
     data.actual !== undefined && data.actual.every(hasInUsd);
@@ -153,6 +156,7 @@ export function mergeAzureCostRecords(data: {
       return existing;
     }
 
+    const isOther: boolean = !isCloudCostUsd(record.currency);
     const entry: CloudCostRecord = {
       accountId: record.accountId,
       day: record.day,
@@ -163,8 +167,10 @@ export function mergeAzureCostRecords(data: {
       amount: 0,
       amortizedAmount: 0,
       netAmount: 0,
-      ...(actualInUsd ? { amountInUsd: 0 } : {}),
-      ...(amortizedInUsd ? { amortizedAmountInUsd: 0, netAmountInUsd: 0 } : {}),
+      ...(isOther && actualInUsd ? { amountInUsd: 0 } : {}),
+      ...(isOther && amortizedInUsd
+        ? { amortizedAmountInUsd: 0, netAmountInUsd: 0 }
+        : {}),
     };
 
     merged.set(key, entry);
@@ -175,7 +181,7 @@ export function mergeAzureCostRecords(data: {
     const entry: CloudCostRecord = entryOf(record);
     entry.amount += record.amount;
 
-    if (actualInUsd) {
+    if (actualInUsd && !isCloudCostUsd(record.currency)) {
       entry.amountInUsd = (entry.amountInUsd || 0) + record.amountInUsd!;
     }
   }
@@ -185,7 +191,7 @@ export function mergeAzureCostRecords(data: {
     entry.amortizedAmount = (entry.amortizedAmount || 0) + record.amount;
     entry.netAmount = (entry.netAmount || 0) + record.amount;
 
-    if (amortizedInUsd) {
+    if (amortizedInUsd && !isCloudCostUsd(record.currency)) {
       entry.amortizedAmountInUsd =
         (entry.amortizedAmountInUsd || 0) + record.amountInUsd!;
       entry.netAmountInUsd = (entry.netAmountInUsd || 0) + record.amountInUsd!;
@@ -289,7 +295,7 @@ export async function readAzureCosts(data: {
       throw error;
     }
 
-    // A refused query cost no query units: asked again, in its own currency.
+    // Asked again from its first page, in its own currency alone.
     return await queryAzureCosts({ ...data, inUsd: false });
   }
 }
@@ -376,13 +382,13 @@ async function queryAzureCosts(data: {
         );
         const currency: string =
           readText(row[currencyAt]) || CLOUD_COST_DEFAULT_CURRENCY;
-        // A cost billed in dollars is its own figure in them.
-        const inUsd: number = isCloudCostUsd(currency)
-          ? amount
-          : usdAt >= 0 &&
-              row[usdAt] !== null &&
-              row[usdAt] !== undefined &&
-              row[usdAt] !== ""
+        // A cost billed in dollars is its own figure in them: it says none.
+        const inUsd: number =
+          !isCloudCostUsd(currency) &&
+          usdAt >= 0 &&
+          row[usdAt] !== null &&
+          row[usdAt] !== undefined &&
+          row[usdAt] !== ""
             ? Number(row[usdAt])
             : NaN;
 
@@ -406,9 +412,7 @@ async function queryAzureCosts(data: {
    */
   if (!hasUsdColumn || !hasAzureCostsInUsd(records)) {
     for (const record of records) {
-      if (!isCloudCostUsd(record.currency)) {
-        delete record.amountInUsd;
-      }
+      delete record.amountInUsd;
     }
   }
 

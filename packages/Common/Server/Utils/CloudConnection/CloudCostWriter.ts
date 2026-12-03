@@ -251,6 +251,30 @@ const ZERO_AMOUNTS: Readonly<CloudCostAmounts> = {
   netAmountInUsd: 0,
 };
 
+/*
+ * A point's figures as it carries them: in US dollars too only when billed
+ * in another currency. A point billed in dollars is its own figure in them
+ * (getCloudCostPointAmountInUsd), so it carries no second copy.
+ */
+function keptAmounts(
+  currency: string,
+  amounts: CloudCostAmounts,
+): Partial<CloudCostAmounts> & {
+  amount: number;
+  amortizedAmount: number;
+  netAmount: number;
+} {
+  if (isCloudCostUsd(currency)) {
+    return {
+      amount: amounts.amount,
+      amortizedAmount: amounts.amortizedAmount,
+      netAmount: amounts.netAmount,
+    };
+  }
+
+  return { ...amounts };
+}
+
 // Each basis's fields on a point: its figure, and the same in US dollars.
 const BASIS_FIELDS: Readonly<
   Record<
@@ -317,22 +341,16 @@ export function hasCloudCostPointsInUsd(
 }
 
 /*
- * A stored sum in US dollars as the query gave it - or, from a table that
- * has no such column yet, what its DEFAULT reads: the figure itself when
- * billed in dollars, else nothing.
+ * A stored sum in US dollars of a series billed in another currency, as
+ * the query gave it - or, from a table that has no such column yet, what
+ * its DEFAULT reads for such a series: nothing.
  */
-function readSumInUsd(data: {
-  value: unknown;
-  currency: string;
-  own: number;
-}): number {
-  const number: number = Number(data.value);
+function readSumInUsd(value: unknown): number {
+  const number: number = Number(value);
 
-  if (data.value !== undefined && data.value !== null && Number.isFinite(number)) {
-    return number;
-  }
-
-  return isCloudCostUsd(data.currency) ? data.own : 0;
+  return value !== undefined && value !== null && Number.isFinite(number)
+    ? number
+    : 0;
 }
 
 export interface CloudCostWriteTarget {
@@ -422,7 +440,7 @@ export default class CloudCostWriter {
         resourceId: record.isServiceTotal ? "" : record.resourceId,
         currency,
         tags: record.isServiceTotal ? {} : normalizeCloudCostTags(record.tags),
-        ...amounts,
+        ...keptAmounts(currency, amounts),
         ...(record.isServiceTotal ? { isServiceTotal: true } : {}),
       };
       const key: string = point.isServiceTotal
@@ -433,7 +451,7 @@ export default class CloudCostWriter {
       if (existing) {
         const sum: CloudCostAmounts = amountsOf(existing);
         addAmounts(sum, amounts);
-        Object.assign(existing, sum);
+        Object.assign(existing, keptAmounts(existing.currency, sum));
       } else {
         points.set(key, point);
       }
@@ -485,9 +503,12 @@ export default class CloudCostWriter {
       if (existing) {
         const sum: CloudCostAmounts = amountsOf(existing);
         addAmounts(sum, amountsOf(point));
-        Object.assign(existing, sum);
+        Object.assign(existing, keptAmounts(existing.currency, sum));
       } else {
-        map.set(key, { ...point, ...amountsOf(point) });
+        map.set(key, {
+          ...point,
+          ...keptAmounts(point.currency, amountsOf(point)),
+        });
       }
     }
 
@@ -523,9 +544,12 @@ export default class CloudCostWriter {
       if (existing) {
         const sum: CloudCostAmounts = amountsOf(existing);
         addAmounts(sum, amountsOf(point));
-        Object.assign(existing, sum);
+        Object.assign(existing, keptAmounts(existing.currency, sum));
       } else {
-        stored.set(key, { ...point, ...amountsOf(point) });
+        stored.set(key, {
+          ...point,
+          ...keptAmounts(point.currency, amountsOf(point)),
+        });
       }
     }
 
@@ -616,12 +640,7 @@ export default class CloudCostWriter {
       resourceId: template.resourceId,
       currency: template.currency,
       tags: template.tags,
-      amount: amounts.amount,
-      amortizedAmount: amounts.amortizedAmount,
-      netAmount: amounts.netAmount,
-      amountInUsd: amounts.amountInUsd,
-      amortizedAmountInUsd: amounts.amortizedAmountInUsd,
-      netAmountInUsd: amounts.netAmountInUsd,
+      ...keptAmounts(template.currency, amounts),
     };
   }
 
@@ -701,21 +720,14 @@ export default class CloudCostWriter {
         amount: total,
         amortizedAmount,
         netAmount,
-        amountInUsd: readSumInUsd({
-          value: row["totalInUsd"],
-          currency,
-          own: total,
-        }),
-        amortizedAmountInUsd: readSumInUsd({
-          value: row["amortizedTotalInUsd"],
-          currency,
-          own: amortizedAmount,
-        }),
-        netAmountInUsd: readSumInUsd({
-          value: row["netTotalInUsd"],
-          currency,
-          own: netAmount,
-        }),
+        // Billed in dollars, a series is its own figure in them.
+        ...(isCloudCostUsd(currency)
+          ? {}
+          : {
+              amountInUsd: readSumInUsd(row["totalInUsd"]),
+              amortizedAmountInUsd: readSumInUsd(row["amortizedTotalInUsd"]),
+              netAmountInUsd: readSumInUsd(row["netTotalInUsd"]),
+            }),
       });
     }
 
