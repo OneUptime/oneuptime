@@ -51,6 +51,16 @@ export const getBillingProvider: () => BillingProvider | null =
   };
 
 /*
+ * The same provider as Stripe's own class, for the billing jobs that read
+ * what only Stripe answers - a page of the account's subscriptions
+ * (PaymentProvider:CheckSubscriptionStatus). Null with billing off.
+ */
+export const getStripeBillingProvider: () => StripeBillingProvider | null =
+  (): StripeBillingProvider | null => {
+    return getBillingProvider() ? stripeBillingProvider : null;
+  };
+
+/*
  * Each job module registers itself with RunCron as it is evaluated, so
  * requiring it IS the registration - and only a billing-enabled process
  * requires them. A second call is a no-op (the module cache).

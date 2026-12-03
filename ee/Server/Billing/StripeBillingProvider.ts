@@ -40,6 +40,13 @@ import Telemetry from "Common/Server/Utils/Telemetry";
 import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
 import BillingMarketingEvents from "./BillingMarketingEvents";
+import SubscriptionStatusSync, {
+  SubscriptionStatusSyncResult,
+} from "./SubscriptionStatusSync";
+import {
+  SubscriptionStatusCursorMissingError,
+  type SubscriptionStatusPage,
+} from "./SubscriptionStatusReconciliation";
 
 /*
  * OneUptime Cloud's payment provider: Stripe. Core's BillingService hands it
@@ -170,6 +177,10 @@ export class StripeBillingProvider implements BillingProvider {
   private marketingEvents: BillingMarketingEvents = new BillingMarketingEvents(
     this.stripe,
   );
+
+  // Keeps projects' subscription statuses in step with Stripe's webhook.
+  private subscriptionStatusSync: SubscriptionStatusSync =
+    new SubscriptionStatusSync(this);
 
   // returns billing id of the customer.
   @CaptureSpan()
@@ -1017,6 +1028,20 @@ export class StripeBillingProvider implements BillingProvider {
       providerError.code === "resource_missing" &&
       (providerError.type === "StripeInvalidRequestError" ||
         providerError.rawType === "invalid_request_error")
+    );
+  }
+
+  /*
+   * A list's `starting_after` naming an object Stripe does not have: the
+   * only object a list call names, unless the error names another
+   * parameter.
+   */
+  private isMissingListCursor(error: unknown): boolean {
+    const param: unknown = ((error || {}) as { param?: unknown }).param;
+
+    return (
+      this.isResourceMissingError(error) &&
+      (param === undefined || param === null || param === "starting_after")
     );
   }
 
@@ -2538,6 +2563,83 @@ export class StripeBillingProvider implements BillingProvider {
     return subscription;
   }
 
+  /*
+   * One page of the account's subscriptions, newest first, of every status
+   * (cancelled ones too): what the daily reconciliation of projects'
+   * subscription statuses reads, a hundred subscriptions a call
+   * (SubscriptionStatusReconciliation, #12352).
+   */
+  @CaptureSpan()
+  public async listSubscriptionStatuses(data: {
+    startingAfter: string | null;
+    limit: number;
+  }): Promise<SubscriptionStatusPage> {
+    if (!this.isBillingEnabled()) {
+      throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
+    }
+
+    const params: Stripe.SubscriptionListParams = {
+      status: "all",
+      limit: data.limit,
+    };
+
+    if (data.startingAfter) {
+      params.starting_after = data.startingAfter;
+    }
+
+    let page: Stripe.ApiList<Stripe.Subscription>;
+
+    try {
+      page = await this.readPaymentProvider(() => {
+        return this.stripe.subscriptions.list(params);
+      });
+    } catch (err) {
+      /*
+       * Stripe answers resource_missing for a subscription to start after
+       * that it does not have: another account's, or gone.
+       */
+      if (data.startingAfter && this.isMissingListCursor(err)) {
+        throw new SubscriptionStatusCursorMissingError(data.startingAfter);
+      }
+
+      throw err;
+    }
+
+    return {
+      subscriptions: page.data.map((subscription: Stripe.Subscription) => {
+        return {
+          id: subscription.id,
+          status: subscription.status as SubscriptionStatus,
+        };
+      }),
+      hasMore: page.has_more,
+    };
+  }
+
+  /*
+   * Whether the customer has an invoice to pay - an open or uncollectible
+   * one among its latest hundred: what decides the status kept for an
+   * inactive subscription (SubscriptionStatusSync.getStatusToStore).
+   */
+  @CaptureSpan()
+  public async hasUnpaidInvoices(customerId: string): Promise<boolean> {
+    if (!this.isBillingEnabled()) {
+      throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
+    }
+
+    const invoices: Stripe.ApiList<Stripe.Invoice> =
+      await this.readPaymentProvider(() => {
+        return this.stripe.invoices.list({
+          customer: customerId,
+          limit: 100,
+        });
+      });
+
+    return invoices.data.some((invoice: Stripe.Invoice): boolean => {
+      return invoice.status === "open" || invoice.status === "uncollectible";
+    });
+  }
+
   @CaptureSpan()
   public async getInvoice(
     customerId: string,
@@ -3123,6 +3225,35 @@ export class StripeBillingProvider implements BillingProvider {
     }
   }
 
+  /*
+   * A subscription's status changed, or whether its customer has an
+   * invoice to pay: the statuses of the project that holds it are brought up
+   * to date before the webhook answers (SubscriptionStatusSync, #12352).
+   * Like every event here, a failure is logged and the webhook still answers
+   * Stripe: the daily reconciliation (PaymentProvider:CheckSubscriptionStatus)
+   * writes what this could not.
+   */
+  private async syncSubscriptionStatuses(event: Stripe.Event): Promise<void> {
+    try {
+      const result: SubscriptionStatusSyncResult =
+        await this.subscriptionStatusSync.syncFromWebhookEvent(event);
+
+      this.recordBillingWebhookMetric(
+        event.type,
+        result.failed > 0
+          ? "error"
+          : result.subscriptionsFound > 0
+            ? "processed"
+            : "ignored",
+      );
+    } catch (err) {
+      this.recordBillingWebhookMetric(event.type, "error");
+      logger.error(
+        `Could not bring the subscription statuses of Stripe event ${event.id} (${event.type}) up to date; the daily reconciliation will: ${err}`,
+      );
+    }
+  }
+
   @CaptureSpan()
   public async handleWebhookEvent(event: Stripe.Event): Promise<void> {
     logger.debug(
@@ -3144,6 +3275,11 @@ export class StripeBillingProvider implements BillingProvider {
      * hold up the webhook, or Stripe would send it again.
      */
     this.marketingEvents.reportInBackground(event);
+
+    if (SubscriptionStatusSync.isStatusEvent(event.type)) {
+      await this.syncSubscriptionStatuses(event);
+      return;
+    }
 
     // Handle invoice.finalized event to send invoice by email if customer has opted in
     if (event.type === "invoice.finalized") {

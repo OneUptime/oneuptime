@@ -1262,6 +1262,7 @@ import { AddCollaborativePostmortems1809188420000 } from "./1809188420000-AddCol
 import { AddProjectMeteredBillingStartsAt1809188430000 } from "./1809188430000-AddProjectMeteredBillingStartsAt";
 import { AddNotificationAndRunLogRetention1809188440000 } from "./1809188440000-AddNotificationAndRunLogRetention";
 import { AddKubernetesInventoryFingerprints1809188450000 } from "./1809188450000-AddKubernetesInventoryFingerprints";
+import { AddProjectPaymentProviderIdIndexes1809188460000 } from "./1809188460000-AddProjectPaymentProviderIdIndexes";
 
 export default [
   InitialMigration,
@@ -2528,4 +2529,5 @@ export default [
   AddProjectMeteredBillingStartsAt1809188430000,
   AddNotificationAndRunLogRetention1809188440000,
   AddKubernetesInventoryFingerprints1809188450000,
+  AddProjectPaymentProviderIdIndexes1809188460000,
 ];

@@ -126,6 +126,13 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "ee/Server/AuditLogExport/AuditLogExporter.ts": {
     "AuditLogExporter.writeBookkeeping AuditLogExport": Why.Bookkeeping,
   },
+  /*
+   * A project's subscription statuses: Stripe's, copied as its webhook
+   * reports a change and as the daily reconciliation reads them (#12352).
+   */
+  "ee/Server/Billing/SubscriptionStatusSync.ts": {
+    "(module) Project": Why.Reported,
+  },
   "packages/App/FeatureSet/Identity/Utils/SsoTeamMembership.ts": {
     "SsoTeamMembership.addToTeams TeamMember": Why.Recorded,
   },

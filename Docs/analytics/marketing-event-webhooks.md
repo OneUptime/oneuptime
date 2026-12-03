@@ -38,23 +38,31 @@ not measured.
 ### Stripe webhook events (OneUptime Cloud)
 
 `first_payment` and `subscription_ended` are read from Stripe's webhook, and
-Stripe sends an endpoint only the event types ticked on it. A maintainer has to
-tick them in the Stripe dashboard (Developers > Webhooks > the endpoint for
+so are the changes to each project's subscription statuses. Stripe sends an
+endpoint only the event types ticked on it. A maintainer has to tick them in
+the Stripe dashboard (Developers > Webhooks > the endpoint for
 `https://oneuptime.com/api/billing/webhook` > Select events); nothing in this
-repository can do it, and until it is done neither event is ever sent.
+repository can do it, and until it is done none of these events is ever sent.
 
-| Stripe event                    | What OneUptime does with it                                                     |
-| ------------------------------- | ------------------------------------------------------------------------------- |
-| `invoice.finalized`             | Already enabled: emails the invoice to customers who asked for invoice emails.  |
-| `invoice.paid`                  | `first_payment`, when the invoice is the first of a project that took money.    |
-| `customer.subscription.deleted` | `subscription_ended`, when a paid plan's subscription is cancelled.             |
-| `customer.subscription.updated` | `subscription_ended`, when Stripe marks it `unpaid` or `incomplete_expired`.   |
+| Stripe event                    | What OneUptime does with it                                                                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `invoice.finalized`             | Already enabled: emails the invoice to customers who asked for invoice emails.                                                                                   |
+| `invoice.paid`                  | `first_payment`, when the invoice is the first of a project that took money. Reads the project's subscription statuses again when one is not active or trialing. |
+| `invoice.payment_failed`        | Reads the project's subscription statuses again.                                                                                                                 |
+| `customer.subscription.created` | Stores the new subscription's status.                                                                                                                            |
+| `customer.subscription.deleted` | `subscription_ended`, when a paid plan's subscription is cancelled. Stores the project's new status.                                                             |
+| `customer.subscription.updated` | `subscription_ended`, when Stripe marks it `unpaid` or `incomplete_expired`. Stores the project's new status.                                                    |
 
-The list is `MARKETING_STRIPE_WEBHOOK_EVENTS` in
-`ee/Server/Billing/BillingMarketingEvents.ts`, and a test fails if one named
+The marketing events' list is `MARKETING_STRIPE_WEBHOOK_EVENTS` in
+`ee/Server/Billing/BillingMarketingEvents.ts`, the statuses' is
+`SUBSCRIPTION_STATUS_STRIPE_WEBHOOK_EVENTS` in
+`ee/Server/Billing/SubscriptionStatusSync.ts`, and a test fails if one named
 there is missing from this table. Whatever happens to these events, the webhook
-answers Stripe at once: they are reported in the background, and a failure costs
-one marketing event, never the webhook.
+answers Stripe: marketing events are reported in the background, and a failure
+costs one marketing event, never the webhook. A status the webhook could not
+store, or one from an event that is not ticked, is stored by
+`PaymentProvider:CheckSubscriptionStatus`, which reconciles every subscription
+of the account once a day.
 
 ### Google Analytics Measurement Protocol (OneUptime Cloud)
 

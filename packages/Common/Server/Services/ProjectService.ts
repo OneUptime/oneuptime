@@ -3583,9 +3583,10 @@ export class ProjectService extends ProjectReferencesService<Model> {
    * row left pointing at the old id mints another live subscription every
    * time it runs.
    *
-   * The status columns are refreshed daily by
-   * PaymentProvider:CheckSubscriptionStatus, so leaving one behind costs a
-   * day of staleness. Losing the id costs a subscription nobody can find.
+   * The status columns are kept in step by Stripe's webhook and reconciled
+   * daily by PaymentProvider:CheckSubscriptionStatus (#12352), so leaving one
+   * behind costs at most a day of staleness. Losing the id costs a
+   * subscription nobody can find.
    */
   private async findSubscriptionStatus(
     subscriptionId: string,

@@ -312,7 +312,11 @@ describe("the billing jobs", () => {
     const schedules: Record<string, string> = {
       // Hourly: each run carries the day's pass over every project on (#12340).
       "MeteredPlan:ReportTelemetryMeteredPlan": EVERY_HOUR,
-      "PaymentProvider:CheckSubscriptionStatus": EVERY_DAY,
+      /*
+       * Hourly too: each run carries the day's reconciliation of every
+       * subscription's status on (#12352).
+       */
+      "PaymentProvider:CheckSubscriptionStatus": EVERY_HOUR,
       "PaymentProvider:PopulatePlanNameInProject": EVERY_WEEK,
       "PaymentProvider:UpdateTeamMembersIfNull": EVERY_FIFTEEN_MINUTE,
       "PaymentProvider:SendDailyEmailsToOwnersIfSubscriptionIsOverdue":

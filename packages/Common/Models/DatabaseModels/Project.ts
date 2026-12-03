@@ -260,6 +260,13 @@ export default class Project extends TenantModel {
   })
   public paymentProviderPlanId?: string = undefined;
 
+  /*
+   * Indexed: Stripe's webhook names a subscription, and the project that
+   * holds it is looked up by it (SubscriptionStatusSync, the marketing
+   * events), as is each page of the daily reconciliation of subscription
+   * statuses (#12352).
+   */
+  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -285,6 +292,8 @@ export default class Project extends TenantModel {
   })
   public paymentProviderSubscriptionId?: string = undefined;
 
+  // Indexed for the same lookups as paymentProviderSubscriptionId.
+  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
@@ -358,6 +367,12 @@ export default class Project extends TenantModel {
   })
   public trialEndsAt?: Date = undefined;
 
+  /*
+   * Indexed: an invoice's webhook names the customer, and the project is
+   * looked up by it - to email the invoice, report a first payment, and
+   * bring the subscription statuses up to date (#12352).
+   */
+  @Index()
   @ColumnAccessControl({
     create: [],
     read: [
