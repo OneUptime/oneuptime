@@ -2431,10 +2431,20 @@ export default class SessionReplayReadService {
         sessionId,
         toString(rumApplicationId) AS applicationId`;
 
-    const groupedQuery: string = grouped.query;
+    /*
+     * The aggregates the page's HAVING and ORDER BY name, as whole words.
+     * Every alias is a word of letters, digits and underscores, so it is
+     * named exactly when the grouped text, split at everything else, has
+     * it as a word. Split with a pattern written here rather than a RegExp
+     * built from each alias, which PatternsAProjectWritesGuard reads as a
+     * pattern from text the code did not write.
+     */
+    const groupedWords: ReadonlySet<string> = new Set<string>(
+      grouped.query.split(/[^A-Za-z0-9_]+/),
+    );
     const selected: Array<AggregatedColumn> = options.isIdsOnly
       ? aggregates.filter((column: AggregatedColumn): boolean => {
-          return new RegExp(`\\b${column.alias}\\b`).test(groupedQuery);
+          return groupedWords.has(column.alias);
         })
       : aggregates;
 
