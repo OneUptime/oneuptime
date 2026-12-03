@@ -1,6 +1,6 @@
 # Hosts
 
-Añade una máquina Linux, Windows o macOS a OneUptime con un solo comando. El comando instala el OpenTelemetry Collector en el host, y OneUptime envía al recolector su configuración y la mantiene al día: no hay ningún `config.yaml` que escribir, copiar a cada host o mantener sincronizado. Para cambiar lo que recopilan tus hosts, edita una configuración del recolector una vez, y cada host al que se aplica recibe el cambio en menos de un minuto.
+Añade una máquina Linux, Windows o macOS a OneUptime con un solo comando. El comando instala el OpenTelemetry Collector en el host, y OneUptime envía al recolector su configuración y la mantiene al día: no hay ningún `config.yaml` que escribir, copiar a cada host o mantener sincronizado. Para cambiar lo que recopilan tus hosts, edita una configuración del recolector una vez, y cada host al que se aplica recibe el cambio en menos de dos minutos.
 
 :::cards
 - [Añadir un host](#añadir-un-host): Un comando en Linux, Windows o macOS.
@@ -17,13 +17,13 @@ El comando instala dos programas de las versiones publicadas del OpenTelemetry C
 ```mermaid title="Un comando, y OneUptime mantiene el host configurado"
 flowchart TB
     command["El comando de instalación<br/>en el host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"pide su configuración<br/>cada 30 segundos"| oneuptime["OneUptime"]
+    supervisor -->|"pide su configuración<br/>cada 2 minutos"| oneuptime["OneUptime"]
     oneuptime -->|"la configuración<br/>que ejecuta el host"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP por HTTPS"| oneuptime
 ```
 
-El supervisor pide a OneUptime la configuración del host cada 30 segundos aproximadamente, con tu clave de ingesta, e informa de qué configuración ejecuta el host y de si arrancó. El host se registra en **Hosts** cuando el supervisor se conecta por primera vez, con el nombre de su máquina, y sus páginas se llenan a medida que llegan sus métricas y logs.
+El supervisor pide a OneUptime la configuración del host cada 2 minutos aproximadamente, con tu clave de ingesta, e informa de qué configuración ejecuta el host y de si arrancó. El host se registra en **Hosts** cuando el supervisor se conecta por primera vez, con el nombre de su máquina, y sus páginas se llenan a medida que llegan sus métricas y logs.
 
 Cada host ejecuta una configuración, elegida en este orden:
 
@@ -144,7 +144,7 @@ En la página de la configuración, selecciona **Editar configuración**, cambia
 
 ### Comprueba que llega a los hosts
 
-Cada cambio guardado es una versión nueva, y los hosts a los que se aplica la reciben en menos de un minuto. La pestaña **Hosts** de la configuración muestra cada host, el estado de su recolector y la versión que ejecuta.
+Cada cambio guardado es una versión nueva, y los hosts a los que se aplica la reciben en menos de dos minutos. La pestaña **Hosts** de la configuración muestra cada host, el estado de su recolector y la versión que ejecuta.
 :::
 
 Un host ejecuta la primera configuración de la lista que se le aplica: arrastra las filas en **Configuraciones del recolector** para cambiar el orden. Pon primero las configuraciones más específicas, como una para los servidores web con `env:production`, y las generales, como una para todos los hosts Linux, después. Cada fila indica cuántos hosts ejecutan la configuración y en cuántos falló. La tarjeta **Configuraciones predeterminadas de OneUptime** bajo la lista muestra lo que ejecuta un host cuando no se le aplica ninguna configuración, y cuántos hosts lo ejecutan. Para cambiarlo en un sistema, selecciona **Ver configuración** en su predeterminada y luego **Crear una configuración a partir de esta**.

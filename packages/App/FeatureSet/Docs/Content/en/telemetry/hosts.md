@@ -1,6 +1,6 @@
 # Hosts
 
-Add a Linux, Windows or macOS machine to OneUptime with one command. The command installs the OpenTelemetry Collector on the host, and OneUptime sends the collector its config and keeps it up to date: there is no `config.yaml` to write, copy to each host or keep in step. To change what your hosts collect, edit a Collector Config once, and every host it applies to gets the change within a minute.
+Add a Linux, Windows or macOS machine to OneUptime with one command. The command installs the OpenTelemetry Collector on the host, and OneUptime sends the collector its config and keeps it up to date: there is no `config.yaml` to write, copy to each host or keep in step. To change what your hosts collect, edit a Collector Config once, and every host it applies to gets the change within two minutes.
 
 :::cards
 - [Add a host](#add-a-host): One command on Linux, Windows or macOS.
@@ -17,13 +17,13 @@ The command installs two programs from the OpenTelemetry Collector releases, eac
 ```mermaid title="One command, then OneUptime keeps the host configured"
 flowchart TB
     command["The install command<br/>on the host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"asks for its config<br/>every 30 seconds"| oneuptime["OneUptime"]
+    supervisor -->|"asks for its config<br/>every 2 minutes"| oneuptime["OneUptime"]
     oneuptime -->|"the config<br/>the host runs"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-The supervisor asks OneUptime for the host's config about every 30 seconds, with your ingestion key, and reports which config the host runs and whether it started. The host registers under **Hosts** when the supervisor first connects, named after its hostname, and its pages fill in as its metrics and logs arrive.
+The supervisor asks OneUptime for the host's config about every 2 minutes, with your ingestion key, and reports which config the host runs and whether it started. The host registers under **Hosts** when the supervisor first connects, named after its hostname, and its pages fill in as its metrics and logs arrive.
 
 Each host runs one config, chosen in this order:
 
@@ -144,7 +144,7 @@ On the config's page, select **Edit config**, change the YAML and save. OneUptim
 
 ### Watch it reach the hosts
 
-Every saved change is a new version, and the hosts it applies to get it within a minute. The config's **Hosts** tab shows each host, its collector's state and the version it runs.
+Every saved change is a new version, and the hosts it applies to get it within two minutes. The config's **Hosts** tab shows each host, its collector's state and the version it runs.
 :::
 
 A host runs the first config in the list that applies to it: drag the rows on **Collector Configs** to change the order. Put the narrowest configs first, such as one for `env:production` web servers, and broad ones, such as one for every Linux host, after them. Each row says how many hosts run the config, and on how many it failed. The **OneUptime defaults** card under the list shows what a host runs when no config applies, and how many hosts run it. To change that for a system, select **View config** on its default, then **Create a config from it**.

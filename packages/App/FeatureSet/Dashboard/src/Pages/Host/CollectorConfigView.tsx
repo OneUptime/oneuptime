@@ -74,7 +74,7 @@ import React, {
  *
  *   - config.yaml: the config itself. Saving it checks it on the server
  *     (HostCollectorConfigPolicy) and makes a new version, which its hosts
- *     get within a minute.
+ *     get within two minutes.
  *   - Hosts: the hosts that run it, and the version each one runs. Its
  *     badge is how many, red when the config failed on one of them.
  *   - Versions: every version it has had. Put back sends an older one
@@ -222,7 +222,7 @@ const CollectorConfigView: FunctionComponent<
       cardProps={{
         title: "config.yaml",
         description:
-          "The OpenTelemetry Collector config its hosts run. A saved change is checked, becomes a new version and reaches them within a minute.",
+          "The OpenTelemetry Collector config its hosts run. A saved change is checked, becomes a new version and reaches them within two minutes.",
       }}
       isEditable={true}
       editButtonText="Edit config"

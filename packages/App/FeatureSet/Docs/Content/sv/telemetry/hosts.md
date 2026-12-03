@@ -1,6 +1,6 @@
 # Värdar
 
-Lägg till en Linux-, Windows- eller macOS-dator i OneUptime med ett enda kommando. Kommandot installerar OpenTelemetry Collector på värden, och OneUptime skickar insamlaren dess konfiguration och håller den uppdaterad: Det finns ingen `config.yaml` att skriva, kopiera till varje värd eller hålla i takt. För att ändra vad dina värdar samlar in redigerar du en insamlarkonfiguration en gång, och varje värd som den gäller för får ändringen inom en minut.
+Lägg till en Linux-, Windows- eller macOS-dator i OneUptime med ett enda kommando. Kommandot installerar OpenTelemetry Collector på värden, och OneUptime skickar insamlaren dess konfiguration och håller den uppdaterad: Det finns ingen `config.yaml` att skriva, kopiera till varje värd eller hålla i takt. För att ändra vad dina värdar samlar in redigerar du en insamlarkonfiguration en gång, och varje värd som den gäller för får ändringen inom två minuter.
 
 :::cards
 - [Lägg till en värd](#lägg-till-en-värd): Ett kommando på Linux, Windows eller macOS.
@@ -17,13 +17,13 @@ Kommandot installerar två program från OpenTelemetry Collectors versioner, bå
 ```mermaid title="Ett kommando, sedan håller OneUptime värden konfigurerad"
 flowchart TB
     command["Installationskommandot<br/>på värden"] --> supervisor["opampsupervisor"]
-    supervisor -->|"ber om sin konfiguration<br/>var 30:e sekund"| oneuptime["OneUptime"]
+    supervisor -->|"ber om sin konfiguration<br/>varannan minut"| oneuptime["OneUptime"]
     oneuptime -->|"konfigurationen<br/>som värden kör"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP över HTTPS"| oneuptime
 ```
 
-Supervisorn ber OneUptime om värdens konfiguration ungefär var 30:e sekund, med din intagningsnyckel, och rapporterar vilken konfiguration värden kör och om den startade. Värden registreras under **Värdar** när supervisorn ansluter första gången, med datorns namn, och dess sidor fylls i allteftersom dess mätvärden och loggar kommer in.
+Supervisorn ber OneUptime om värdens konfiguration ungefär varannan minut, med din intagningsnyckel, och rapporterar vilken konfiguration värden kör och om den startade. Värden registreras under **Värdar** när supervisorn ansluter första gången, med datorns namn, och dess sidor fylls i allteftersom dess mätvärden och loggar kommer in.
 
 Varje värd kör en konfiguration, vald i den här ordningen:
 
@@ -144,7 +144,7 @@ Välj **Redigera konfiguration** på konfigurationens sida, ändra YAML-koden oc
 
 ### Se den nå värdarna
 
-Varje sparad ändring är en ny version, och de värdar den gäller för får den inom en minut. Konfigurationens flik **Värdar** visar varje värd, dess insamlares tillstånd och versionen den kör.
+Varje sparad ändring är en ny version, och de värdar den gäller för får den inom två minuter. Konfigurationens flik **Värdar** visar varje värd, dess insamlares tillstånd och versionen den kör.
 :::
 
 En värd kör den första konfigurationen i listan som gäller för den: Dra raderna under **Insamlarkonfigurationer** för att ändra ordningen. Lägg de smalaste konfigurationerna först, till exempel en för webbservrar med `env:production`, och breda, till exempel en för alla Linux-värdar, efter dem. Varje rad visar hur många värdar som kör konfigurationen och på hur många den misslyckades. Kortet **OneUptime-standarder** under listan visar vad en värd kör när ingen konfiguration gäller, och hur många värdar som kör den. Om du vill ändra det för ett system väljer du **Visa konfiguration** på dess standard och sedan **Skapa en konfiguration från den**.

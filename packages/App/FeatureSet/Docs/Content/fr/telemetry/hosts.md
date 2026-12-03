@@ -1,6 +1,6 @@
 # Hôtes
 
-Ajoutez une machine Linux, Windows ou macOS à OneUptime avec une seule commande. La commande installe l'OpenTelemetry Collector sur l'hôte, et OneUptime envoie au collecteur sa configuration et la tient à jour : aucun `config.yaml` à écrire, à copier sur chaque hôte ou à garder synchronisé. Pour changer ce que vos hôtes collectent, modifiez une seule fois une configuration du collecteur, et chaque hôte auquel elle s'applique reçoit le changement dans la minute.
+Ajoutez une machine Linux, Windows ou macOS à OneUptime avec une seule commande. La commande installe l'OpenTelemetry Collector sur l'hôte, et OneUptime envoie au collecteur sa configuration et la tient à jour : aucun `config.yaml` à écrire, à copier sur chaque hôte ou à garder synchronisé. Pour changer ce que vos hôtes collectent, modifiez une seule fois une configuration du collecteur, et chaque hôte auquel elle s'applique reçoit le changement en moins de deux minutes.
 
 :::cards
 - [Ajouter un hôte](#ajouter-un-hôte): Une commande sous Linux, Windows ou macOS.
@@ -17,13 +17,13 @@ La commande installe deux programmes issus des versions publiées de l'OpenTelem
 ```mermaid title="Une commande, puis OneUptime garde l'hôte configuré"
 flowchart TB
     command["La commande d'installation<br/>sur l'hôte"] --> supervisor["opampsupervisor"]
-    supervisor -->|"demande sa configuration<br/>toutes les 30 secondes"| oneuptime["OneUptime"]
+    supervisor -->|"demande sa configuration<br/>toutes les 2 minutes"| oneuptime["OneUptime"]
     oneuptime -->|"la configuration<br/>qu'exécute l'hôte"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP sur HTTPS"| oneuptime
 ```
 
-Le superviseur demande à OneUptime la configuration de l'hôte environ toutes les 30 secondes, avec votre clé d'ingestion, et indique quelle configuration l'hôte exécute et si elle a démarré. L'hôte est enregistré dans **Hôtes** dès la première connexion du superviseur, sous le nom de sa machine, et ses pages se remplissent à mesure que ses métriques et ses logs arrivent.
+Le superviseur demande à OneUptime la configuration de l'hôte environ toutes les 2 minutes, avec votre clé d'ingestion, et indique quelle configuration l'hôte exécute et si elle a démarré. L'hôte est enregistré dans **Hôtes** dès la première connexion du superviseur, sous le nom de sa machine, et ses pages se remplissent à mesure que ses métriques et ses logs arrivent.
 
 Chaque hôte exécute une seule configuration, choisie dans cet ordre :
 
@@ -144,7 +144,7 @@ Sur la page de la configuration, sélectionnez **Modifier la configuration**, ch
 
 ### La voir arriver sur les hôtes
 
-Chaque modification enregistrée est une nouvelle version, et les hôtes auxquels elle s'applique la reçoivent dans la minute. L'onglet **Hôtes** de la configuration montre chaque hôte, l'état de son collecteur et la version qu'il exécute.
+Chaque modification enregistrée est une nouvelle version, et les hôtes auxquels elle s'applique la reçoivent en moins de deux minutes. L'onglet **Hôtes** de la configuration montre chaque hôte, l'état de son collecteur et la version qu'il exécute.
 :::
 
 Un hôte exécute la première configuration de la liste qui s'applique à lui : faites glisser les lignes dans **Configurations du collecteur** pour changer l'ordre. Placez en premier les configurations les plus ciblées, comme une pour les serveurs web en `env:production`, et les plus larges, comme une pour tous les hôtes Linux, après elles. Chaque ligne indique combien d'hôtes exécutent la configuration, et sur combien elle a échoué. La carte **Configurations par défaut de OneUptime** sous la liste montre ce qu'exécute un hôte quand aucune configuration ne s'applique, et combien d'hôtes l'exécutent. Pour le changer pour un système, sélectionnez **Voir la configuration** sur sa configuration par défaut, puis **Créer une configuration à partir de celle-ci**.

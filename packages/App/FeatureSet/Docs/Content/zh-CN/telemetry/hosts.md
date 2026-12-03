@@ -1,6 +1,6 @@
 # 主机
 
-用一条命令把 Linux、Windows 或 macOS 机器添加到 OneUptime。该命令在主机上安装 OpenTelemetry Collector，OneUptime 向收集器发送配置并保持其为最新：无需编写 `config.yaml`，也无需把它复制到每台主机或保持一致。要更改主机收集的内容，只需编辑一次收集器配置，它适用的每台主机都会在一分钟内收到更改。
+用一条命令把 Linux、Windows 或 macOS 机器添加到 OneUptime。该命令在主机上安装 OpenTelemetry Collector，OneUptime 向收集器发送配置并保持其为最新：无需编写 `config.yaml`，也无需把它复制到每台主机或保持一致。要更改主机收集的内容，只需编辑一次收集器配置，它适用的每台主机都会在两分钟内收到更改。
 
 :::cards
 - [添加主机](#添加主机): 在 Linux、Windows 或 macOS 上运行一条命令。
@@ -17,13 +17,13 @@
 ```mermaid title="一条命令之后，由 OneUptime 保持主机的配置"
 flowchart TB
     command["主机上的<br/>安装命令"] --> supervisor["opampsupervisor"]
-    supervisor -->|"每 30 秒<br/>请求一次配置"| oneuptime["OneUptime"]
+    supervisor -->|"每 2 分钟<br/>请求一次配置"| oneuptime["OneUptime"]
     oneuptime -->|"主机运行的<br/>配置"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"通过 HTTPS 的 OTLP"| oneuptime
 ```
 
-监管程序大约每 30 秒使用你的摄取密钥向 OneUptime 请求一次主机的配置，并报告主机运行的是哪个配置以及它是否已启动。监管程序首次连接时，主机就以机器名注册到 **主机** 中，随着指标和日志到达，它的页面会逐步填充。
+监管程序大约每 2 分钟使用你的摄取密钥向 OneUptime 请求一次主机的配置，并报告主机运行的是哪个配置以及它是否已启动。监管程序首次连接时，主机就以机器名注册到 **主机** 中，随着指标和日志到达，它的页面会逐步填充。
 
 每台主机运行一个配置，按以下顺序选出：
 
@@ -144,7 +144,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 ### 查看它送达主机
 
-每次保存的更改都是一个新版本，它适用的主机会在一分钟内收到。配置的 **主机** 选项卡会显示每台主机、其收集器的状态以及它运行的版本。
+每次保存的更改都是一个新版本，它适用的主机会在两分钟内收到。配置的 **主机** 选项卡会显示每台主机、其收集器的状态以及它运行的版本。
 :::
 
 主机运行列表中第一个适用于它的配置：在 **收集器配置** 中拖动行即可更改顺序。把范围最窄的配置放在前面，例如面向 `env:production` Web 服务器的配置，把范围宽的配置放在后面，例如面向所有 Linux 主机的配置。每一行都会显示有多少台主机运行该配置，以及它在其中多少台主机上失败。列表下方的 **OneUptime 默认配置** 卡片显示没有适用配置时主机运行的内容，以及有多少台主机在运行它。要为某个系统更改它，请在其默认配置上选择 **查看配置**，然后选择 **以此为基础创建配置**。

@@ -36,6 +36,7 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
 import HostCollectorAgentCache from "./HostCollectorAgentCache";
 import HostCollectorProjectConfigsMemo, {
   HostCollectorProjectConfig,
+  HostCollectorProjectConfigsStamp,
 } from "./HostCollectorProjectConfigsMemo";
 import { getHostCollectorConfigHash } from "./HostCollectorConfigHash";
 import OpAmpCodec, {
@@ -73,9 +74,10 @@ import {
  *   3. What it reports and what to answer (OpAmpExchange): its config's
  *      status, its health, and the config when it needs it.
  *
- * Polls are frequent (every 30 seconds per host) and mostly say nothing new,
- * so a poll that changes nothing reads the host from the shared cache and
- * writes nothing; last contact is written at most every few minutes.
+ * Polls are frequent (every 2 minutes per host, HOST_COLLECTOR_POLL_INTERVAL_SECONDS,
+ * or every 30 seconds from a supervisor not yet told) and mostly say nothing
+ * new, so a poll that changes nothing reads the host from the shared cache
+ * and writes nothing; last contact is written at most every few minutes.
  */
 
 // How often a host that reports nothing new has its last contact written.
@@ -729,8 +731,15 @@ export default class HostCollectorAgent {
     projectId: ObjectID,
   ): Promise<Array<ProjectConfig>> {
     const key: string = projectId.toString();
+
+    /*
+     * The stamp before the configs: a config saved between the two reads
+     * leaves the new configs kept under the old stamp, read again next time.
+     */
+    const stamp: HostCollectorProjectConfigsStamp =
+      await HostCollectorProjectConfigsMemo.getStamp(key);
     const memoed: Array<ProjectConfig> | undefined =
-      HostCollectorProjectConfigsMemo.get(key);
+      HostCollectorProjectConfigsMemo.get(key, stamp);
 
     if (memoed) {
       return memoed;
@@ -788,7 +797,7 @@ export default class HostCollectorAgent {
       });
     });
 
-    HostCollectorProjectConfigsMemo.set(key, configs);
+    HostCollectorProjectConfigsMemo.set(key, configs, stamp);
 
     return configs;
   }

@@ -71,7 +71,7 @@ A config applies to a host by:
 
 ## Changing a Config
 
-Every saved change is checked and becomes a new version, and the hosts it applies to get it within about a minute. Each host shows the version it runs. A config that does not start on a host is rolled back there to the last one that worked, and the host shows why.
+Every saved change is checked and becomes a new version, and the hosts it applies to get it within two minutes. Each host shows the version it runs. A config that does not start on a host is rolled back there to the last one that worked, and the host shows why.
 
 ## What a Config May Do
 

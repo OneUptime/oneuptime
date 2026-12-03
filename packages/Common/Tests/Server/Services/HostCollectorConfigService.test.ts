@@ -11,7 +11,9 @@ import HostCollectorConfigService from "../../../Server/Services/HostCollectorCo
 import HostCollectorConfigVersionService from "../../../Server/Services/HostCollectorConfigVersionService";
 import HostCollectorProjectConfigsMemo, {
   HostCollectorProjectConfig,
+  HostCollectorProjectConfigsStamp,
 } from "../../../Server/Utils/HostCollector/HostCollectorProjectConfigsMemo";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import { getHostCollectorConfigHash } from "../../../Server/Utils/HostCollector/HostCollectorConfigHash";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
 import { OnDelete } from "../../../Server/Types/Database/Hooks";
@@ -100,6 +102,32 @@ const WRITERS: Array<[string, Array<Permission>]> = [
   ["a Project Owner", [Permission.ProjectOwner]],
   ["a Project Admin", [Permission.ProjectAdmin]],
 ];
+
+/*
+ * The shared cache, as one map: what one OneUptime server writes there,
+ * every server reads.
+ */
+function useSharedCache(): void {
+  const shared: Map<string, string> = new Map<string, string>();
+  getJestSpyOn(GlobalCache, "getString").mockImplementation(
+    async (namespace: string, key: string): Promise<string | null> => {
+      return shared.get(`${namespace}:${key}`) ?? null;
+    },
+  );
+  getJestSpyOn(GlobalCache, "setString").mockImplementation(
+    async (namespace: string, key: string, value: string): Promise<void> => {
+      shared.set(`${namespace}:${key}`, value);
+    },
+  );
+}
+
+/*
+ * The project's stamp, which a poll on any server reads before the
+ * configs it keeps: a new one means they are read again.
+ */
+async function projectStamp(): Promise<HostCollectorProjectConfigsStamp> {
+  return HostCollectorProjectConfigsMemo.getStamp(PROJECT_ID.toString());
+}
 
 function newConfig(
   overrides: Partial<Record<string, unknown>> = {},
@@ -313,9 +341,11 @@ describe("HostCollectorConfigService, through the whole write", () => {
       },
     );
 
-    test("the hosts of the project read the new config with their next poll", async () => {
+    test("the hosts of the project read the new config with their next poll, through any server", async () => {
+      useSharedCache();
       const stale: Array<HostCollectorProjectConfig> = [];
       HostCollectorProjectConfigsMemo.set(PROJECT_ID.toString(), stale);
+      const before: HostCollectorProjectConfigsStamp = await projectStamp();
 
       await HostCollectorConfigService.create({
         data: newConfig(),
@@ -325,6 +355,8 @@ describe("HostCollectorConfigService, through the whole write", () => {
       expect(
         HostCollectorProjectConfigsMemo.get(PROJECT_ID.toString()),
       ).toBeUndefined();
+      expect(await projectStamp()).toEqual(expect.any(String));
+      expect(await projectStamp()).not.toBe(before);
     });
   });
 
@@ -484,8 +516,11 @@ describe("HostCollectorConfigService, through the whole write", () => {
       });
     });
 
-    test("a saved change reaches the project's hosts with their next poll", async () => {
+    test("a saved change reaches the project's hosts with their next poll, through any server", async () => {
+      useSharedCache();
       HostCollectorProjectConfigsMemo.set(PROJECT_ID.toString(), []);
+      await HostCollectorProjectConfigsMemo.changeStamp(PROJECT_ID.toString());
+      const before: HostCollectorProjectConfigsStamp = await projectStamp();
 
       await HostCollectorConfigService.updateOneById({
         id: new ObjectID(CONFIG_ID),
@@ -496,6 +531,8 @@ describe("HostCollectorConfigService, through the whole write", () => {
       expect(
         HostCollectorProjectConfigsMemo.get(PROJECT_ID.toString()),
       ).toBeUndefined();
+      expect(await projectStamp()).toEqual(expect.any(String));
+      expect(await projectStamp()).not.toBe(before);
     });
 
     test("a change of the YAML of two configs at once is refused, and both stay as they were", async () => {
@@ -650,8 +687,10 @@ describe("HostCollectorConfigService, through the whole write", () => {
   });
 
   describe("deleting a config", () => {
-    test("its project's hosts go back to the list with their next poll", async () => {
+    test("its project's hosts go back to the list with their next poll, through any server", async () => {
+      useSharedCache();
       HostCollectorProjectConfigsMemo.set(PROJECT_ID.toString(), []);
+      const before: HostCollectorProjectConfigsStamp = await projectStamp();
 
       await HostCollectorConfigService.deleteOneById({
         id: new ObjectID(CONFIG_ID),
@@ -662,6 +701,8 @@ describe("HostCollectorConfigService, through the whole write", () => {
       expect(
         HostCollectorProjectConfigsMemo.get(PROJECT_ID.toString()),
       ).toBeUndefined();
+      expect(await projectStamp()).toEqual(expect.any(String));
+      expect(await projectStamp()).not.toBe(before);
     });
 
     test("a project member cannot delete one", async () => {

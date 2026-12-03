@@ -1,6 +1,6 @@
 # Hosts
 
-Fügen Sie OneUptime mit einem einzigen Befehl einen Linux-, Windows- oder macOS-Rechner hinzu. Der Befehl installiert den OpenTelemetry Collector auf dem Host, und OneUptime sendet dem Collector seine Konfiguration und hält sie aktuell: Es gibt keine `config.yaml`, die Sie schreiben, auf jeden Host kopieren oder abgleichen müssten. Um zu ändern, was Ihre Hosts erfassen, bearbeiten Sie eine Collector-Konfiguration einmal, und jeder Host, für den sie gilt, erhält die Änderung innerhalb einer Minute.
+Fügen Sie OneUptime mit einem einzigen Befehl einen Linux-, Windows- oder macOS-Rechner hinzu. Der Befehl installiert den OpenTelemetry Collector auf dem Host, und OneUptime sendet dem Collector seine Konfiguration und hält sie aktuell: Es gibt keine `config.yaml`, die Sie schreiben, auf jeden Host kopieren oder abgleichen müssten. Um zu ändern, was Ihre Hosts erfassen, bearbeiten Sie eine Collector-Konfiguration einmal, und jeder Host, für den sie gilt, erhält die Änderung innerhalb von zwei Minuten.
 
 :::cards
 - [Einen Host hinzufügen](#einen-host-hinzufügen): Ein Befehl unter Linux, Windows oder macOS.
@@ -17,13 +17,13 @@ Der Befehl installiert zwei Programme aus den Releases des OpenTelemetry Collect
 ```mermaid title="Ein Befehl, dann hält OneUptime den Host konfiguriert"
 flowchart TB
     command["Der Installationsbefehl<br/>auf dem Host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"fragt nach seiner Konfiguration<br/>alle 30 Sekunden"| oneuptime["OneUptime"]
+    supervisor -->|"fragt nach seiner Konfiguration<br/>alle 2 Minuten"| oneuptime["OneUptime"]
     oneuptime -->|"die Konfiguration,<br/>die der Host ausführt"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP über HTTPS"| oneuptime
 ```
 
-Der Supervisor fragt OneUptime etwa alle 30 Sekunden mit Ihrem Ingestion-Schlüssel nach der Konfiguration des Hosts und meldet, welche Konfiguration der Host ausführt und ob sie gestartet ist. Der Host wird unter **Hosts** registriert, sobald sich der Supervisor zum ersten Mal verbindet, benannt nach seinem Hostnamen, und seine Seiten füllen sich, während seine Metriken und Logs eintreffen.
+Der Supervisor fragt OneUptime etwa alle 2 Minuten mit Ihrem Ingestion-Schlüssel nach der Konfiguration des Hosts und meldet, welche Konfiguration der Host ausführt und ob sie gestartet ist. Der Host wird unter **Hosts** registriert, sobald sich der Supervisor zum ersten Mal verbindet, benannt nach seinem Hostnamen, und seine Seiten füllen sich, während seine Metriken und Logs eintreffen.
 
 Jeder Host führt eine Konfiguration aus, gewählt in dieser Reihenfolge:
 
@@ -144,7 +144,7 @@ Wählen Sie auf der Seite der Konfiguration **Konfiguration bearbeiten**, änder
 
 ### Zusehen, wie sie die Hosts erreicht
 
-Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie gilt, erhalten sie innerhalb einer Minute. Der Tab **Hosts** der Konfiguration zeigt jeden Host, den Zustand seines Collectors und die Version, die er ausführt.
+Jede gespeicherte Änderung ist eine neue Version, und die Hosts, für die sie gilt, erhalten sie innerhalb von zwei Minuten. Der Tab **Hosts** der Konfiguration zeigt jeden Host, den Zustand seines Collectors und die Version, die er ausführt.
 :::
 
 Ein Host führt die erste Konfiguration der Liste aus, die für ihn gilt: Ziehen Sie die Zeilen unter **Collector-Konfigurationen**, um die Reihenfolge zu ändern. Setzen Sie die engsten Konfigurationen nach oben, etwa eine für Webserver mit `env:production`, und breite, etwa eine für jeden Linux-Host, darunter. Jede Zeile zeigt, wie viele Hosts die Konfiguration ausführen und auf wie vielen sie fehlgeschlagen ist. Die Karte **OneUptime-Standards** unter der Liste zeigt, was ein Host ausführt, wenn keine Konfiguration gilt, und wie viele Hosts das tun. Um das für ein System zu ändern, wählen Sie bei seinem Standard **Konfiguration anzeigen** und dann **Konfiguration daraus erstellen**.

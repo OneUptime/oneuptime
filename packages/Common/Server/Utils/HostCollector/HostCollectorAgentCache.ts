@@ -4,7 +4,7 @@ import logger from "../Logger";
 
 /*
  * What a managed host's supervisor needs OneUptime to remember between its
- * polls (every 30 seconds per host), kept in the shared cache so a poll that
+ * polls (every 2 minutes per host), kept in the shared cache so a poll that
  * changes nothing reads no row and writes none:
  *
  *   - which host an instance belongs to (an instance sends only its id when
@@ -22,8 +22,13 @@ const STATE_NAMESPACE: string = "host-collector-state";
 
 // The host an instance belongs to rarely changes.
 const INSTANCE_TTL_SECONDS: number = 60 * 60;
-// The state: a change made outside the poll shows within a minute.
-export const HOST_COLLECTOR_STATE_TTL_SECONDS: number = 60;
+/*
+ * The state outlives the 2 minutes between a host's polls
+ * (HOST_COLLECTOR_POLL_INTERVAL_SECONDS in OpAmpExchange), with room for a
+ * poll missed: each poll writes it again, and a poll that found it gone
+ * would read the host.
+ */
+export const HOST_COLLECTOR_STATE_TTL_SECONDS: number = 5 * 60;
 
 function getInstanceKey(projectId: string, instanceUid: string): string {
   return `${projectId}:${instanceUid}`;
