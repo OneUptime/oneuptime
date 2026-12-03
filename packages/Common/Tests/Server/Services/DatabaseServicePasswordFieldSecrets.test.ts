@@ -17,7 +17,6 @@ import { JSONObject } from "../../../Types/JSON";
 import JSONFunctions from "../../../Types/JSONFunctions";
 import ObjectID from "../../../Types/ObjectID";
 import TableColumnType from "../../../Types/Database/TableColumnType";
-import CryptoJS from "crypto-js";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 // node-postgres's own parameter serializer (an untyped internal module).
@@ -45,12 +44,13 @@ const pgUtils: {
  *     column stored `{"_type":"HashedString","value":"U2FsdGVkX1..."}`
  *     rather than the ciphertext.
  *
- * Decrypting that envelope is not merely wrong, it is random: it carries no
- * OpenSSL salt, so crypto-js derives the key with a fresh random salt on
+ * Decrypting that envelope was not merely wrong, it was random: it carries
+ * no OpenSSL salt, so crypto-js derived the key with a fresh random salt on
  * every attempt. Most polls decrypted to "" (and polled anonymously), and
  * roughly one in eight threw "Malformed UTF-8 data" out of findBy — failing
  * the whole job, for every feed in every project. Nothing about the token's
- * characters (the underscore in the report) mattered.
+ * characters (the underscore in the report) mattered. (Since #12170 such a
+ * text always throws "Malformed UTF-8 data": Server/Utils/SaltedAES.)
  *
  * No Postgres here. Each test drives the real service write and read paths
  * with the repository stubbed, and runs the captured value through the real
@@ -428,8 +428,8 @@ describe("rows stored in the HashedString envelope before the fix still decrypt"
   });
 
   test("only the HashedString envelope is unwrapped, and a value that is not our ciphertext is returned untouched", async () => {
-    const decryptSpy: jest.SpyInstance = jest.spyOn(CryptoJS.AES, "decrypt");
-    decryptSpy.mockReturnValue(CryptoJS.enc.Utf8.parse("stubbed") as never);
+    const decryptSpy: jest.SpyInstance = jest.spyOn(Encryption, "decrypt");
+    decryptSpy.mockResolvedValue("stubbed" as never);
 
     const innerCipherText: string = await Encryption.encrypt("inner");
 
@@ -437,7 +437,7 @@ describe("rows stored in the HashedString envelope before the fix still decrypt"
      * None of these is our ciphertext: not a HashedString envelope that
      * unwraps to a string (so the stored string stands), and the stored
      * string does not begin with the AES envelope prefix. The read hands it
-     * back as it is, without ever calling AES.decrypt - the same tolerance
+     * back as it is, without ever calling decrypt - the same tolerance
      * that lets a column freshly made encrypted read its not-yet-encrypted
      * rows (Encryption.looksEncrypted).
      */

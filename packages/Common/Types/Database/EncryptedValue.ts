@@ -2,9 +2,9 @@
  * HOW A VALUE KEPT ENCRYPTED AT REST BEGINS.
  *
  * DatabaseService keeps a column marked `encrypted: true` encrypted at rest
- * (Server/Utils/Encryption): every value it stores there is CryptoJS's
- * salted AES, base64, which begins with OpenSSL's "Salted__" header written
- * in base64 - this prefix. Nothing else a column holds starts with it: a
+ * (Server/Utils/Encryption): every value it stores there is OpenSSL's
+ * salted AES, base64 (Server/Utils/SaltedAES, as crypto-js wrote it), which
+ * begins with OpenSSL's "Salted__" header written in base64 - this prefix. Nothing else a column holds starts with it: a
  * webhook address starts with its scheme, a community string or a token is
  * never base64 of that header. So a stored value that does not start with
  * it was written before its column was encrypted, and is read as it is
