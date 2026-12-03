@@ -68,8 +68,17 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  * It is now described once, as a schema of its own each refers to
  * (OpenAPI.ts, READABLE_COLUMNS_ONLY_SCHEMA_NAME): 24,882,228 bytes. This
  * leaves room for about 0.5% more.
+ *
+ * Raised on 2026-12-03, from 25,000,000: holiday calendars (#12639) are two
+ * new resources, Holiday Calendar and Holiday (63,441 bytes of schemas and
+ * endpoints, less than an average resource each), and the calendar a
+ * schedule layer and the four on-call rules read. They took the spec to
+ * 24,966,982 bytes, 33,018 under the budget: less than its biggest schema,
+ * so the control below could no longer grow it past the budget with a
+ * schema bigger than every other. This leaves room for about 0.5% more, as
+ * before.
  */
-const MAX_SPEC_BYTES: number = 25_000_000;
+const MAX_SPEC_BYTES: number = 25_100_000;
 
 /*
  * The budget for what is sent: 995,447 bytes gzipped on 2026-11-16, 1,948
@@ -90,6 +99,9 @@ const MAX_SPEC_BYTES: number = 25_000_000;
  * Kept on 2026-12-03: 1,174,980 bytes gzipped, and 1,175,896 with
  * readableColumnsOnly described once (above) - its words, the same 1,087
  * times, had compressed well. This leaves room for about 2% more.
+ *
+ * Kept on 2026-12-03 with holiday calendars (#12639, above): 1,181,099
+ * bytes gzipped. This leaves room for about 1.6% more.
  */
 const MAX_SPEC_GZIP_BYTES: number = 1_200_000;
 
