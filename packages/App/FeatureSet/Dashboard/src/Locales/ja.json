@@ -71388,6 +71388,18 @@
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "ホスト {{host}} は OneUptime に報告していますが、それをアラートするモニターがありません。",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes クラスター {{cluster}} は OneUptime に報告していますが、それをアラートするモニターがありません。",
   "Payment Provider Active Monitors Count": "決済プロバイダーのアクティブなモニター数",
+  "A call message holds up to {{count}} characters. Make it shorter.": "通話のメッセージは {{count}} 文字までです。短くしてください。",
+  "A call message is text. Write it as text, or leave it empty.": "通話のメッセージはテキストです。テキストで書くか、空欄のままにしてください。",
+  "A page's call in English, for an example incident:": "例のインシデントについての、英語の呼び出しの電話:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "インシデントやアラートにない値を含む文は読み上げません。読み上げる文が残らない場合は、タイトルを読み上げます。",
+  "Call Message": "通話のメッセージ",
+  "Calls say up to {{count}} characters of the message.": "通話で読み上げるのは、メッセージの最初の {{count}} 文字までです。",
+  "Edit Call Message": "通話のメッセージを編集",
+  "Filled in from the incident, alert or episode the call is about.": "通話の対象となるインシデント、アラート、エピソードの値が入ります。",
+  "None: calls say the title.": "なし: 通話ではタイトルを読み上げます。",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "オンコール通話がキーの案内の後に、タイトルの代わりにインシデントやアラートについて話す内容です。",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
-  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings."
+  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} で {{severity}}。{{title}}。",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。"
 }

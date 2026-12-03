@@ -71388,6 +71388,18 @@
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Verten {{host}} rapporterer til OneUptime, men ingen monitor varsler om den.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes-klyngen {{cluster}} rapporterer til OneUptime, men ingen monitor varsler om den.",
   "Payment Provider Active Monitors Count": "Antall aktive monitorer hos betalingsleverandøren",
+  "A call message holds up to {{count}} characters. Make it shorter.": "En melding for anrop kan inneholde opptil {{count}} tegn. Gjør den kortere.",
+  "A call message is text. Write it as text, or leave it empty.": "En melding for anrop er tekst. Skriv den som tekst, eller la den stå tom.",
+  "A page's call in English, for an example incident:": "Et vaktanrop på engelsk, for en eksempelhendelse:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "En setning som nevner noe hendelsen eller varselet ikke har, hoppes over. Er det ingenting igjen å si, sier anrop tittelen.",
+  "Call Message": "Melding for anrop",
+  "Calls say up to {{count}} characters of the message.": "Anrop sier opptil {{count}} tegn av meldingen.",
+  "Edit Call Message": "Rediger melding for anrop",
+  "Filled in from the incident, alert or episode the call is about.": "Fylles ut fra hendelsen, varselet eller episoden anropet gjelder.",
+  "None: calls say the title.": "Ingen: anrop sier tittelen.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Hva vaktanrop sier om hendelsen eller varselet etter beskjeden om tastene, i stedet for tittelen.",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
-  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings."
+  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noe et anrop kan si. Velg en variabel under Malvariabler, eller fjern den."
 }

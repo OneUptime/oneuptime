@@ -71388,6 +71388,18 @@
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Host {{host}} reports to OneUptime, but no monitor alerts on it.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.",
   "Payment Provider Active Monitors Count": "Payment Provider Active Monitors Count",
+  "A call message holds up to {{count}} characters. Make it shorter.": "A call message holds up to {{count}} characters. Make it shorter.",
+  "A call message is text. Write it as text, or leave it empty.": "A call message is text. Write it as text, or leave it empty.",
+  "A page's call in English, for an example incident:": "A page's call in English, for an example incident:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.",
+  "Call Message": "Call Message",
+  "Calls say up to {{count}} characters of the message.": "Calls say up to {{count}} characters of the message.",
+  "Edit Call Message": "Edit Call Message",
+  "Filled in from the incident, alert or episode the call is about.": "Filled in from the incident, alert or episode the call is about.",
+  "None: calls say the title.": "None: calls say the title.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "What on-call calls say about the incident or alert after the keys, in place of its title.",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
-  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings."
+  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} on {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out."
 }

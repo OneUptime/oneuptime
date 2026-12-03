@@ -9,9 +9,10 @@ import PrecompressedFiles from "Common/Server/Utils/PrecompressedFiles";
  * gzip, whichever the browser takes (Common/Server/Utils/PrecompressedFiles.ts),
  * rather than compressed again by the ingress for every visitor (#12392).
  * What a browser and a CDN may keep is decided by the file's own name, never
- * by the .br or .gz sent for it: a content-hashed chunk and a versioned asset
- * for a year, anything else - the build's Index.js and build.json among them -
- * only after asking again.
+ * by the .br or .gz sent for it: a content-hashed chunk - a production
+ * build's entry, Index-<HASH>.js, among them (#12411) - and a versioned asset
+ * for a year, anything else - a development build's Index.js and build.json
+ * among them - only after asking again.
  */
 
 export const IMMUTABLE_DIST_CHUNK_PATTERN: RegExp =

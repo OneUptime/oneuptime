@@ -71388,6 +71388,18 @@
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "O host {{host}} envia dados ao OneUptime, mas nenhum monitor alerta sobre ele.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "O cluster Kubernetes {{cluster}} envia dados ao OneUptime, mas nenhum monitor alerta sobre ele.",
   "Payment Provider Active Monitors Count": "Número de monitores ativos no provedor de pagamento",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Uma mensagem das chamadas comporta até {{count}} caracteres. Encurte-a.",
+  "A call message is text. Write it as text, or leave it empty.": "Uma mensagem das chamadas é texto. Escreva-a como texto ou deixe-a vazia.",
+  "A page's call in English, for an example incident:": "A chamada de um acionamento em inglês, para um incidente de exemplo:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "Uma frase que cita algo que o incidente ou alerta não tem é ignorada. Sem nada mais a dizer, as chamadas dizem o título.",
+  "Call Message": "Mensagem das chamadas",
+  "Calls say up to {{count}} characters of the message.": "As chamadas dizem até {{count}} caracteres da mensagem.",
+  "Edit Call Message": "Editar mensagem das chamadas",
+  "Filled in from the incident, alert or episode the call is about.": "Preenchidas a partir do incidente, alerta ou episódio de que a chamada trata.",
+  "None: calls say the title.": "Nenhuma: as chamadas dizem o título.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "O que as chamadas de plantão dizem sobre o incidente ou alerta depois de indicar as teclas, no lugar do título.",
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
-  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings."
+  "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} em {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} não é algo que uma chamada possa dizer. Escolha uma variável em Variáveis de modelo, ou remova-a."
 }
