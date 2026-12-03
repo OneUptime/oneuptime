@@ -36,11 +36,18 @@ export interface LocaleAreaPlanOptions {
   importer: string;
   fallback: RuntimeLocaleTree;
   minimumSharedBytes?: number | undefined;
+  /*
+   * How many areas' shards a group under minimumSharedBytes may be copied
+   * into: such a group that more areas spell joins the one shard of them all.
+   */
+  maximumCopies?: number | undefined;
   // Sentences that can reach any page as data, which load first.
   dataSentences?: Set<string> | undefined;
 }
 
 export const MINIMUM_SHARED_SHARD_BYTES: number;
+
+export const MAXIMUM_SHARED_COPIES: number;
 
 // The strings among `wanted` a script spells: strings, template text, names.
 export function getSpelledStrings(
