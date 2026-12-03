@@ -5,6 +5,7 @@ import Express, {
   ExpressRouter,
   NextFunction,
 } from "Common/Server/Utils/Express";
+import SnmpTrapReceiverReplicaReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReplicaReports";
 import SnmpTrapReceiverReports from "Common/Server/Utils/Monitor/SnmpTrapReceiverReports";
 import SnmpTrapReceiverUsers from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
 import Response from "Common/Server/Utils/Response";
@@ -22,7 +23,7 @@ import ProbeConnectionRefusals from "Common/Types/Probe/ProbeConnectionRefusals"
  * #11005; Types/Probe/SnmpTrapReceiver):
  *
  *   POST /probe/snmp-trap/receiver
- *     { snmpTrapReceiver: SnmpTrapReceiverReport }
+ *     { snmpTrapReceiver: SnmpTrapReceiverReport, probeInstanceId?: string }
  *   -> { users: Array<SnmpTrapReceiverUser>, isReportKept: boolean }
  *
  * The probe says how its receiver is - its engine ID, how many SNMPv3 users
@@ -39,6 +40,11 @@ import ProbeConnectionRefusals from "Common/Types/Probe/ProbeConnectionRefusals"
  * start, keyed by the authenticated probe (getSharedUsersForProbe,
  * SnmpTrapReceiverUsersCache). A read that fails fails the requests
  * waiting for it, and the next request reads again.
+ *
+ * Each replica sees only the traps that reach it, and says which replica it
+ * is (probeInstanceId): what is kept for the probe is its replicas' latest
+ * reports together (SnmpTrapReceiverReplicaReports), not whichever replica
+ * reported last.
  *
  * A receiver that is off is handed no users. A project's own probe keeps
  * its report whole; a global probe keeps on itself only what belongs to no
@@ -77,8 +83,9 @@ router.post(
         );
       }
 
+      const body: JSONObject = readBody(req);
       const report: SnmpTrapReceiverReport | null =
-        SnmpTrapReceiverUtil.sanitizeReport(readBody(req)["snmpTrapReceiver"]);
+        SnmpTrapReceiverUtil.sanitizeReport(body["snmpTrapReceiver"]);
 
       if (!report) {
         return Response.sendErrorResponse(
@@ -88,23 +95,34 @@ router.post(
         );
       }
 
+      // This replica's report, with the probe's other replicas' latest.
+      const probeReport: SnmpTrapReceiverReport =
+        await SnmpTrapReceiverReplicaReports.combine({
+          probeId: probeId,
+          instanceId: SnmpTrapReceiverUtil.sanitizeInstanceId(
+            body["probeInstanceId"],
+          ),
+          report: report,
+        });
+
       /*
        * The users first: a global probe's refusals are split by project
        * against the user names each project handed it (#11173). Shared
-       * with the probe's other replicas, and frozen.
+       * with the probe's other replicas, and frozen. Read while any of the
+       * probe's receivers is on, and handed only to a replica whose own is.
        */
-      const users: ReadonlyArray<SnmpTrapReceiverUser> = report.isEnabled
+      const users: ReadonlyArray<SnmpTrapReceiverUser> = probeReport.isEnabled
         ? await SnmpTrapReceiverUsers.getSharedUsersForProbe(probeId)
         : [];
 
       const isReportKept: boolean = await SnmpTrapReceiverReports.record({
         probeId: probeId,
-        report: report,
+        report: probeReport,
         users: users,
       });
 
       return Response.sendJsonObjectResponse(req, res, {
-        users: users as unknown as JSONArray,
+        users: (report.isEnabled ? users : []) as unknown as JSONArray,
         isReportKept: isReportKept,
       });
     } catch (err) {

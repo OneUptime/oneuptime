@@ -61,6 +61,14 @@ import IpCanonicalUtil from "../../Utils/IpCanonicalUtil";
  *     is kept or logged - only that it came, from where, as whom, and why it
  *     was refused.
  *
+ * A probe with several replicas runs a receiver in each, and each reports
+ * only what it saw: a trap reaches one replica. Each says which replica it
+ * is (probeInstanceId, an ID it makes when it starts), and OneUptime keeps
+ * every replica's latest report for a couple of minutes and keeps them
+ * together as the probe's (SnmpTrapReceiverReplicaReports, mergeReports):
+ * the probe's page shows what all of them saw, not whichever reported
+ * last. A probe that sends no ID is kept as one replica, as before.
+ *
  * OneUptime keeps each refusal with the devices it came from (#11406):
  * every device on the probe that has its source address, as its hostname,
  * one of its Other Addresses or the address its DNS name resolves to - the
@@ -209,6 +217,11 @@ export const MAX_SNMP_TRAP_REFUSAL_DEVICES: number = 25;
 // How many users one probe is handed at most, and addresses per user.
 export const MAX_SNMP_TRAP_RECEIVER_USERS: number = 5000;
 export const MAX_SNMP_TRAP_RECEIVER_USER_ADDRESSES: number = 256;
+
+// The most characters a probe replica's ID has (probeInstanceId).
+export const MAX_PROBE_INSTANCE_ID_LENGTH: number = 64;
+
+const PROBE_INSTANCE_ID: RegExp = /^[A-Za-z0-9._-]+$/;
 
 // What a key is at most: a passphrase, never a document.
 const MAX_SNMP_KEY_LENGTH: number = 1024;
@@ -439,6 +452,183 @@ export default class SnmpTrapReceiverUtil {
     return report.refusals.filter((refusal: SnmpTrapRefusal): boolean => {
       return canonicalAddresses.has(refusal.sourceAddress);
     });
+  }
+
+  /*
+   * Which replica of a probe sent a report (probeInstanceId): letters,
+   * digits, dots, dashes and underscores, at most
+   * MAX_PROBE_INSTANCE_ID_LENGTH of them. Null for anything else, and for
+   * a probe that sends none - one older than replicas' reports kept apart,
+   * whose report is kept as the probe's, as it always was.
+   */
+  public static sanitizeInstanceId(value: unknown): string | null {
+    if (typeof value !== "string") {
+      return null;
+    }
+
+    const instanceId: string = value.trim();
+
+    if (
+      !instanceId ||
+      instanceId.length > MAX_PROBE_INSTANCE_ID_LENGTH ||
+      !PROBE_INSTANCE_ID.test(instanceId)
+    ) {
+      return null;
+    }
+
+    return instanceId;
+  }
+
+  /*
+   * The reports of a probe's replicas - the most recent first - as the
+   * probe's one report. On when any replica's receiver is on, and then:
+   *
+   *   - its port, engine ID and how many users it takes: the most recent
+   *     report's that says, as its replicas share their configuration and
+   *     are handed the same users;
+   *   - why it cannot listen: the most recent report's that says - a
+   *     replica that cannot listen loses every trap sent to it, so one is
+   *     enough to say so;
+   *   - when it last took a trap: the latest any replica did;
+   *   - its refusals: every replica's, those of one source address, reason
+   *     and user name added up - each trap reaches one replica - from the
+   *     first any replica saw to the last, the most recent first, at most
+   *     MAX_REPORTED_SNMP_TRAP_REFUSALS.
+   *
+   * A report of a receiver that is off adds nothing. Each report as a probe
+   * sends it (sanitizeReport): a refusal carries no devices yet, and the
+   * one kept carries none either.
+   */
+  public static mergeReports(
+    reports: Array<SnmpTrapReceiverReport>,
+  ): SnmpTrapReceiverReport {
+    const enabled: Array<SnmpTrapReceiverReport> = reports.filter(
+      (report: SnmpTrapReceiverReport): boolean => {
+        return report.isEnabled;
+      },
+    );
+
+    if (enabled.length === 0) {
+      return { isEnabled: false, refusals: [] };
+    }
+
+    const merged: SnmpTrapReceiverReport = {
+      isEnabled: true,
+      refusals: SnmpTrapReceiverUtil.mergeRefusals(enabled),
+    };
+
+    const port: number | undefined = enabled.find(
+      (report: SnmpTrapReceiverReport): boolean => {
+        return report.port !== undefined;
+      },
+    )?.port;
+
+    if (port !== undefined) {
+      merged.port = port;
+    }
+
+    const listenError: string | undefined = enabled.find(
+      (report: SnmpTrapReceiverReport): boolean => {
+        return report.listenError !== undefined;
+      },
+    )?.listenError;
+
+    if (listenError !== undefined) {
+      merged.listenError = listenError;
+    }
+
+    const engineId: string | undefined = enabled.find(
+      (report: SnmpTrapReceiverReport): boolean => {
+        return report.engineId !== undefined;
+      },
+    )?.engineId;
+
+    if (engineId !== undefined) {
+      merged.engineId = engineId;
+    }
+
+    const userCount: number | undefined = enabled.find(
+      (report: SnmpTrapReceiverReport): boolean => {
+        return report.userCount !== undefined;
+      },
+    )?.userCount;
+
+    if (userCount !== undefined) {
+      merged.userCount = userCount;
+    }
+
+    for (const report of enabled) {
+      if (
+        report.lastReceivedAt !== undefined &&
+        (merged.lastReceivedAt === undefined ||
+          SnmpTrapReceiverUtil.timeOf(report.lastReceivedAt) >
+            SnmpTrapReceiverUtil.timeOf(merged.lastReceivedAt))
+      ) {
+        merged.lastReceivedAt = report.lastReceivedAt;
+      }
+    }
+
+    return merged;
+  }
+
+  private static mergeRefusals(
+    reports: Array<SnmpTrapReceiverReport>,
+  ): Array<SnmpTrapRefusal> {
+    const byKey: Map<string, SnmpTrapRefusal> = new Map();
+
+    for (const report of reports) {
+      for (const refusal of report.refusals) {
+        const key: string = [
+          refusal.sourceAddress,
+          refusal.reason,
+          refusal.userName,
+        ].join("\u0000");
+        const kept: SnmpTrapRefusal | undefined = byKey.get(key);
+
+        if (!kept) {
+          byKey.set(key, {
+            sourceAddress: refusal.sourceAddress,
+            reason: refusal.reason,
+            userName: refusal.userName,
+            count: refusal.count,
+            firstSeenAt: refusal.firstSeenAt,
+            lastSeenAt: refusal.lastSeenAt,
+          });
+          continue;
+        }
+
+        kept.count += refusal.count;
+
+        if (
+          SnmpTrapReceiverUtil.timeOf(refusal.firstSeenAt) <
+          SnmpTrapReceiverUtil.timeOf(kept.firstSeenAt)
+        ) {
+          kept.firstSeenAt = refusal.firstSeenAt;
+        }
+
+        if (
+          SnmpTrapReceiverUtil.timeOf(refusal.lastSeenAt) >
+          SnmpTrapReceiverUtil.timeOf(kept.lastSeenAt)
+        ) {
+          kept.lastSeenAt = refusal.lastSeenAt;
+        }
+      }
+    }
+
+    return Array.from(byKey.values())
+      .sort((a: SnmpTrapRefusal, b: SnmpTrapRefusal): number => {
+        return (
+          SnmpTrapReceiverUtil.timeOf(b.lastSeenAt) -
+          SnmpTrapReceiverUtil.timeOf(a.lastSeenAt)
+        );
+      })
+      .slice(0, MAX_REPORTED_SNMP_TRAP_REFUSALS);
+  }
+
+  private static timeOf(isoDate: string): number {
+    const time: number = new Date(isoDate).getTime();
+
+    return isNaN(time) ? 0 : time;
   }
 
   // How many refused notifications the refusals count together.
