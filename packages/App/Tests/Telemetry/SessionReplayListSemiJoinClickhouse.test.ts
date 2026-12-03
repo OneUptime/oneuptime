@@ -51,7 +51,9 @@ import {
  *      subquery's idx_visitor_id drops granules.
  *   4. User Flows narrowed to a person is what it was, too.
  *   5. A sharded install lists the same: through Distributed tables over two
- *      shards, the semi-join's set is built once and handed to both.
+ *      shards, the semi-join's set is built once and handed to both. So
+ *      does User Flows over everyone, whose header and chunk reads take the
+ *      sessions its key read reached by a GLOBAL IN (#12538).
  *   6. A server that still uses ClickHouse's older analyzer
  *      (enable_analyzer = 0) lists the same, on one shard and on two.
  *
@@ -1709,6 +1711,61 @@ integration("the session list narrowed by a semi-join (#12240)", () => {
       expect(await throughShards(readChunkSessions(newestThree))).toEqual(
         MANY_SESSIONS.slice(0, 3),
       );
+    });
+
+    /*
+     * A read over everyone finds the window's newest sessions in the sort
+     * key first, then groups only the sessions that read reached (#12538):
+     * the header read takes them by a GLOBAL IN over the Distributed header
+     * table, as the chunk read does.
+     */
+    test("User Flows over everyone groups only the sessions its key read reached, across both shards", async () => {
+      const everyone: FlowRead = { scope: undefined, maxSessions: 3 };
+      const spies: Array<ReturnType<typeof jest.spyOn>> = [
+        jest.spyOn(RumSessionService, "executeQuery"),
+        jest.spyOn(RumSessionChunkService, "executeQuery"),
+      ];
+      let queries: Array<string> = [];
+      let flows: UserFlowJourneysResponseDto | null = null;
+
+      try {
+        flows = await throughShards(readFlows(everyone));
+        queries = spies.flatMap(
+          (spy: ReturnType<typeof jest.spyOn>): Array<string> => {
+            return (spy.mock.calls as Array<Array<unknown>>).map(
+              (call: Array<unknown>): string => {
+                return (call[0] as Statement).query;
+              },
+            );
+          },
+        );
+      } finally {
+        for (const spy of spies) {
+          spy.mockRestore();
+        }
+      }
+
+      expect(
+        queries.filter((query: string): boolean => {
+          return query.includes("AS newestSessionId");
+        }).length,
+      ).toBeGreaterThan(0);
+      expect(
+        queries.filter((query: string): boolean => {
+          return (
+            query.includes("AS flowDeviceType") && query.includes("GLOBAL IN")
+          );
+        }).length,
+      ).toBeGreaterThan(0);
+      expect(
+        queries.filter((query: string): boolean => {
+          return (
+            query.includes("AS flowPages") && !query.includes("flowNewestStart")
+          );
+        }).length,
+      ).toBeGreaterThan(0);
+      expect(flows?.sessions).toHaveLength(3);
+      expect(flows).toEqual(await readFlows(everyone)());
     });
 
     test("on the older analyzer, too", async () => {

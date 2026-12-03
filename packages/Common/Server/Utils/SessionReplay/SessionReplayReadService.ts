@@ -395,6 +395,16 @@ export interface NewestSessions {
   boundaryStartMs: number | null;
 }
 
+/*
+ * The rows findNewestSessions reads: the session list's window and keyset
+ * cursor, or the window of User Flows' read over everyone, which has no
+ * cursor (#12538).
+ */
+export type NewestSessionsWindow = Pick<
+  SessionReplayListRequest,
+  "projectId" | "rumApplicationId" | "startTime" | "endTime" | "cursor"
+>;
+
 export interface SessionReplaySummariesRequest {
   projectId: ObjectID;
   rumApplicationId: ObjectID;
@@ -2108,18 +2118,19 @@ export default class SessionReplayReadService {
   }
 
   /*
-   * The newest sessions of an unfiltered list, found in the sort key
-   * (buildNewestSessionsStatement). A session's versions can be several
-   * rows, so the first read takes a few rows per session of the page, and a
-   * read that ends before the page is known is repeated with more. Null
-   * when even the last read cannot tell, and the page is found the other
-   * way.
+   * The newest sessions of a window, found in the sort key
+   * (buildNewestSessionsStatement): an unfiltered list's page, or the
+   * sessions User Flows reads over everyone (#12538). A session's versions
+   * can be several rows, so the first read takes a few rows per session
+   * sought, and a read that ends before they are known is repeated with
+   * more. Null when even the last read cannot tell, and the caller finds
+   * them the other way.
    */
-  private static async findNewestSessions(
-    request: SessionReplayListRequest,
-    pageRows: number,
+  public static async findNewestSessions(
+    request: NewestSessionsWindow,
+    sessionCount: number,
   ): Promise<NewestSessions | null> {
-    let rowLimit: number = pageRows * NEWEST_SESSION_ROWS_PER_SESSION;
+    let rowLimit: number = sessionCount * NEWEST_SESSION_ROWS_PER_SESSION;
 
     for (let read: number = 0; read < NEWEST_SESSION_READS; read++) {
       const rows: Array<JSONObject> =
@@ -2138,7 +2149,7 @@ export default class SessionReplayReadService {
               sessionId: readString(row, "newestSessionId"),
             };
           }),
-          pageRows: pageRows,
+          pageRows: sessionCount,
           isEveryRow: rows.length < rowLimit,
         });
 
@@ -2197,7 +2208,8 @@ export default class SessionReplayReadService {
 
   /*
    * The newest header rows of an unfiltered list, newest first. The WHERE is
-   * the list's own: its window, retention and keyset cursor. Then
+   * the list's own: its window, retention and keyset cursor. User Flows'
+   * read over everyone has the same WHERE without a cursor (#12538). Then
    * ORDER BY startTime DESC, sessionId DESC with a LIMIT, which ClickHouse
    * reads newest first and stops early.
    *
@@ -2212,7 +2224,7 @@ export default class SessionReplayReadService {
    * same way.
    */
   public static buildNewestSessionsStatement(
-    request: SessionReplayListRequest,
+    request: NewestSessionsWindow,
     rowLimit: number,
   ): Statement {
     const statement: Statement = SQL`
