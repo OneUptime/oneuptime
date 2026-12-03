@@ -239,10 +239,34 @@ describe("every Node image updates npm with Scripts/Docker/UpdateNpmCli.js", () 
 });
 
 /*
- * .dockerignore semantics for plain (glob-free) patterns: a pattern matches a
- * path or any of its parent directories, `!` re-includes, and the last
- * matching line wins. Enough for the lines that decide the script's fate; the
- * real Docker check is in UpdateNpmCli.test.js.
+ * A .dockerignore pattern as a regular expression for a path or any of its
+ * parent directories: `*` is any run of characters but `/`, `?` one of them,
+ * and `**` any number of directories. Character classes are not supported,
+ * and no line of the file uses one.
+ */
+function dockerignorePatternExpression(pattern) {
+  let source = "";
+  for (let index = 0; index < pattern.length; index++) {
+    const character = pattern[index];
+    if (character === "*" && pattern[index + 1] === "*") {
+      source += ".*";
+      index++;
+    } else if (character === "*") {
+      source += "[^/]*";
+    } else if (character === "?") {
+      source += "[^/]";
+    } else {
+      source += character.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${source}(/.*)?$`);
+}
+
+/*
+ * .dockerignore semantics: a pattern matches a path or any of its parent
+ * directories, `!` re-includes, and the last matching line wins. Enough for
+ * the lines these tests decide; the real Docker check is in
+ * UpdateNpmCli.test.js.
  */
 function dockerignored(relativePath) {
   let ignored = false;
@@ -253,12 +277,10 @@ function dockerignored(relativePath) {
     }
     const negated = line.startsWith("!");
     const pattern = (negated ? line.slice(1) : line).replace(/^\/+|\/+$/g, "");
-    if (/[*?[]/.test(pattern)) {
+    if (/\[/.test(pattern)) {
       continue;
     }
-    const matches =
-      relativePath === pattern || relativePath.startsWith(`${pattern}/`);
-    if (matches) {
+    if (dockerignorePatternExpression(pattern).test(relativePath)) {
       ignored = !negated;
     }
   }
@@ -274,6 +296,55 @@ describe(".dockerignore", () => {
     expect(dockerignored("Scripts/Security/ValidateNpmAudit.js")).toBe(true);
     expect(dockerignored("Scripts/Docker/Other.js")).toBe(true);
     expect(dockerignored("Scripts")).toBe(true);
+  });
+
+  /*
+   * `npm run compile` in a package writes tsc's output to its build folder,
+   * and the images copy their packages whole: an image built from a
+   * checkout where a package was compiled carried that output, its compiled
+   * tests included (#12561).
+   */
+  test("keeps every package's compile output out, and the package itself in", () => {
+    const packages = fs
+      .readdirSync(path.join(REPO_ROOT, "packages"), { withFileTypes: true })
+      .filter((entry) => {
+        return (
+          entry.isDirectory() &&
+          fs.existsSync(
+            path.join(REPO_ROOT, "packages", entry.name, "tsconfig.json"),
+          )
+        );
+      })
+      .map((entry) => {
+        return entry.name;
+      });
+
+    expect(packages).toEqual(expect.arrayContaining(["Common", "Probe"]));
+
+    for (const name of packages) {
+      const tsconfig = read(`packages/${name}/tsconfig.json`);
+      const outDir = /"outDir"\s*:\s*"(?:\.\/)?([^"]+)"/.exec(tsconfig);
+
+      // Where its compile writes, if it writes (the mobile app's does not):
+      // a build folder of its own.
+      if (outDir) {
+        expect({ name, outDir: outDir[1] }).toEqual({
+          name,
+          outDir: "build/dist",
+        });
+      }
+      expect({
+        name,
+        compiled: dockerignored(`packages/${name}/build/dist/Index.js`),
+        buildFolder: dockerignored(`packages/${name}/build`),
+        packageJson: dockerignored(`packages/${name}/package.json`),
+      }).toEqual({
+        name,
+        compiled: true,
+        buildFolder: true,
+        packageJson: false,
+      });
+    }
   });
 });
 
