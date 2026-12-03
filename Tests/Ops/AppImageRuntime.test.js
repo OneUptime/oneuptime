@@ -445,6 +445,33 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     ).toEqual(["Runtime monitor"]);
   });
 
+  /*
+   * The App builds the spec in a worker thread of its own (#12168,
+   * OpenAPISpecWorker.cjs), on the JavaScript the build compiled and with the
+   * App's own flags: the whole spec a few seconds after boot, and a scoped
+   * one when it is asked for.
+   */
+  test("the API's OpenAPI spec, built in the spec's worker thread", () => {
+    const whole = request("GET", "/api/openapi/spec");
+    expect({
+      status: whole.status,
+      body: whole.status === 200 ? "" : whole.body.slice(0, 2000),
+    }).toEqual({ status: 200, body: "" });
+    const spec = json(whole.body);
+    expect(String(spec.openapi)).toMatch(/^3\./);
+    expect(Object.keys(spec.paths || {}).length).toBeGreaterThan(2000);
+    expect(whole.headers).toMatch(/^etag: W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"/im);
+
+    const scoped = request("GET", "/api/openapi/spec?group=monitors");
+    expect({
+      status: scoped.status,
+      body: scoped.status === 200 ? "" : scoped.body.slice(0, 2000),
+    }).toEqual({ status: 200, body: "" });
+    const paths = Object.keys(json(scoped.body).paths || {});
+    expect(paths).toContain("/monitor/get-list");
+    expect(paths).not.toContain("/incident/get-list");
+  });
+
   test("the external calendar's worker thread expands a calendar: it alone loads ical.js", () => {
     const run = compose([
       "exec",

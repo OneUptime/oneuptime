@@ -11,7 +11,9 @@ import { JSONObject, JSONValue } from "../../../Types/JSON";
  *
  * GET /api/openapi/spec serves one document that describes every resource
  * the API has: its JSON, gzipped (OpenAPIUtil.getOpenAPISpecResponse). The
- * App builds it at boot, before it serves requests. Every SDK generator,
+ * App builds it in a thread of its own a few seconds after it starts
+ * (OpenAPISpecThread), with OpenAPIUtil.buildOpenAPISpecResponse, which
+ * these measure. Every SDK generator,
  * the Terraform and OpenTofu provider generator (Scripts/TerraformProvider)
  * and the API reference read the whole of it.
  *
@@ -211,13 +213,27 @@ function withSchema(
   };
 }
 
+/*
+ * The spec as the App's thread builds it, built once here for every check:
+ * the build is seven to ten seconds of CPU.
+ */
+let builtResponse: OpenAPISpecResponse | null = null;
+
+function builtSpecResponse(): OpenAPISpecResponse {
+  if (!builtResponse) {
+    builtResponse = OpenAPIUtil.buildOpenAPISpecResponse();
+  }
+
+  return builtResponse;
+}
+
 describe("the OpenAPI spec's size", () => {
   let response: OpenAPISpecResponse;
   let spec: JSONObject = {};
   let size: SpecSize = { bytes: 0, gzipBytes: 0 };
 
   beforeAll(() => {
-    response = OpenAPIUtil.getOpenAPISpecResponse();
+    response = builtSpecResponse();
     spec = JSON.parse(
       zlib.gunzipSync(response.gzip).toString("utf8"),
     ) as JSONObject;
@@ -266,9 +282,7 @@ describe("the budget, as a control", () => {
 
   beforeAll(() => {
     spec = JSON.parse(
-      zlib
-        .gunzipSync(OpenAPIUtil.getOpenAPISpecResponse().gzip)
-        .toString("utf8"),
+      zlib.gunzipSync(builtSpecResponse().gzip).toString("utf8"),
     ) as JSONObject;
     size = sizeOf(spec);
   }, 180000);

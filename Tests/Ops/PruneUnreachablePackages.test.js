@@ -1945,6 +1945,29 @@ describe("the App's entry loaders", () => {
     ).toBe(true);
   });
 
+  test("the OpenAPI spec's thread starts its worker's file, and nothing else, beside the App", () => {
+    expect(
+      computedIn("packages/Common/Server/Utils/OpenAPISpecThread.ts"),
+    ).toEqual(["new Worker("]);
+    const source = fs.readFileSync(
+      path.join(REPO_ROOT, "packages/Common/Server/Utils/OpenAPISpecThread.ts"),
+      "utf8",
+    );
+    expect(source).toContain('"OpenAPISpecWorker.cjs"');
+    expect(
+      fs.existsSync(
+        path.join(
+          REPO_ROOT,
+          "packages/Common/Server/Utils/OpenAPISpecWorker.cjs",
+        ),
+      ),
+    ).toBe(true);
+    // The worker requires what the App's entry reaches already: OpenAPI.
+    expect(
+      computedIn("packages/Common/Server/Utils/OpenAPISpecWorker.cjs"),
+    ).toEqual([]);
+  });
+
   test("the external calendar starts its worker's file, and nothing else, beside the App", () => {
     expect(
       computedIn(
@@ -2717,10 +2740,11 @@ const RUNNER_INSTALLED =
 /*
  * The real App, as the App image walks it (packages/App/Dockerfile.tpl):
  * its entry, the external calendar's worker, the names-and-addresses
- * model's and the compatible endpoints' translation threads', with the
- * Enterprise loader and what starts each of those as its entry loaders. Where its packages are
- * installed (after `npm ci` in packages/Common and packages/App); elsewhere
- * the image build runs this walk.
+ * model's, the compatible endpoints' translation threads' and the OpenAPI
+ * spec's, with the Enterprise loader and what starts each of those as its
+ * entry loaders. Where its packages are installed (after `npm ci` in
+ * packages/Common and packages/App); elsewhere the image build runs this
+ * walk.
  */
 const APP_ENTRY = path.join(REPO_ROOT, "packages", "App", "Index.ts");
 const CALENDAR_DIRECTORY = path.join(
@@ -2749,11 +2773,23 @@ const COMPATIBLE_WORKER = path.join(
   COMPATIBLE_DIRECTORY,
   "CompatibleTranslationWorker.cjs",
 );
+const OPENAPI_SPEC_DIRECTORY = path.join(
+  REPO_ROOT,
+  "packages",
+  "Common",
+  "Server",
+  "Utils",
+);
+const OPENAPI_SPEC_WORKER = path.join(
+  OPENAPI_SPEC_DIRECTORY,
+  "OpenAPISpecWorker.cjs",
+);
 const APP_ENTRY_LOADERS = [
   path.join(REPO_ROOT, "packages", "App", "Utils", "EnterpriseLoader.ts"),
   path.join(CALENDAR_DIRECTORY, "ExternalCalendarExpansion.ts"),
   MODEL_THREAD,
   path.join(COMPATIBLE_DIRECTORY, "CompatibleTranslationPool.ts"),
+  path.join(OPENAPI_SPEC_DIRECTORY, "OpenAPISpecThread.ts"),
 ];
 const APP_INSTALLED =
   COMMON_INSTALLED &&
@@ -2767,7 +2803,13 @@ const APP_INSTALLED =
 
   beforeAll(async () => {
     walk = await walkImports({
-      entries: [APP_ENTRY, CALENDAR_WORKER, MODEL_WORKER, COMPATIBLE_WORKER],
+      entries: [
+        APP_ENTRY,
+        CALENDAR_WORKER,
+        MODEL_WORKER,
+        COMPATIBLE_WORKER,
+        OPENAPI_SPEC_WORKER,
+      ],
       esbuild,
     });
     alone = await walkImports({ entry: APP_ENTRY, esbuild });

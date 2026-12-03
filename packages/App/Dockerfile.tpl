@@ -40,7 +40,9 @@
 # (Scripts/Docker/PruneUnreachablePackages.js) from its entry, from the
 # external calendar's worker thread (which alone requires ical.js), from
 # Data Security's names-and-addresses model's worker thread (which alone
-# requires ONNX Runtime's WebAssembly build), from the
+# requires ONNX Runtime's WebAssembly build), from the OpenAPI spec's
+# worker thread (which builds what GET /api/openapi/spec serves off the
+# event loop, #12168), from the
 # stack-trace support every start command requires first
 # (Common/Server/Utils/TsNode/PrecompiledSourceMaps.js) and, for the
 # Enterprise Edition, from ee/'s entry, which the Enterprise loader requires,
@@ -385,12 +387,14 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/OpenAPISpecWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry /usr/src/ee/Server/Index.ts \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
         --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
+        --entry-loader /usr/src/Common/Server/Utils/OpenAPISpecThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \
@@ -469,11 +473,13 @@ RUN node /tmp/PruneUnreachablePackages.js \
         --entry /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansionWorker.cjs \
         --entry /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelWorker.cjs \
         --entry /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationWorker.cjs \
+        --entry /usr/src/Common/Server/Utils/OpenAPISpecWorker.cjs \
         --entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js \
         --entry-loader /usr/src/app/Utils/EnterpriseLoader.ts \
         --entry-loader /usr/src/Common/Server/Utils/ScheduledMaintenance/ExternalCalendar/ExternalCalendarExpansion.ts \
         --entry-loader /usr/src/Common/Server/Utils/DataSecurity/Model/NameAddressModelThread.ts \
         --entry-loader /usr/src/app/FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool.ts \
+        --entry-loader /usr/src/Common/Server/Utils/OpenAPISpecThread.ts \
         --package /usr/src/Common \
     && npm prune --omit=dev --offline --no-audit --no-fund \
     && node -e "for (const name of ['ts-node', 'typescript']) for (const from of ['/usr/src/app', '/usr/src/Common']) { let found = ''; try { found = require.resolve(name, { paths: [from] }); } catch {} if (found) throw new Error(found + ' is still installed, and the image runs JavaScript'); }" \

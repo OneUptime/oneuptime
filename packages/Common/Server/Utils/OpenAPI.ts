@@ -43,6 +43,7 @@ import {
   doesTableMatchOpenApiGroups,
   OpenApiSpecGroupKey,
 } from "../../Utils/ApiResourceCategories";
+import OpenAPISpecThread, { OpenAPISpecResponse } from "./OpenAPISpecThread";
 import crypto from "crypto";
 import zlib from "zlib";
 
@@ -50,12 +51,7 @@ import zlib from "zlib";
  * The spec as GET /api/openapi/spec serves it: its JSON, gzipped, with an
  * ETag. See OpenAPIUtil.getOpenAPISpecResponse.
  */
-export interface OpenAPISpecResponse {
-  gzip: Buffer;
-  etag: string;
-  // The JSON's size in bytes, before gzip.
-  bytes: number;
-}
+export type { OpenAPISpecResponse };
 
 export default class OpenAPIUtil {
   private static specResponse: OpenAPISpecResponse | null = null;
@@ -64,6 +60,9 @@ export default class OpenAPIUtil {
     string,
     OpenAPISpecResponse
   > = new OldestKeyMap<string, OpenAPISpecResponse>();
+  // Builds the thread runs or will run, by their groups: asked again, shared.
+  private static buildsInThread: Map<string, Promise<OpenAPISpecResponse>> =
+    new Map<string, Promise<OpenAPISpecResponse>>();
 
   /**
    * Helper method to check if permissions should exclude API generation.
@@ -112,11 +111,6 @@ export default class OpenAPIUtil {
   }
 
   /*
-   * What GET /api/openapi/spec serves: the spec's JSON, gzipped, built the
-   * first time it is asked for and kept. The App asks at boot, before it
-   * serves requests, because building it walks every model for about ten
-   * seconds of CPU.
-   *
    * Kept gzipped because the document is large and asked for rarely: its
    * JSON was 22.9 MB on 2026-11-16, twice that as a string (it has
    * characters past Latin-1, so V8 holds two bytes a character), and more
@@ -142,13 +136,34 @@ export default class OpenAPIUtil {
     };
   }
 
-  public static getOpenAPISpecResponse(): OpenAPISpecResponse {
+  /*
+   * The spec's gzipped JSON and ETag, built here, in this thread: the whole
+   * spec for no groups, or the spec of these groups. What the OpenAPI
+   * spec's thread runs (OpenAPISpecWorker.cjs); the App does not call it.
+   */
+  public static buildOpenAPISpecResponse(
+    groups: ReadonlyArray<OpenApiSpecGroupKey> = [],
+  ): OpenAPISpecResponse {
+    return OpenAPIUtil.toGzippedSpecResponse(
+      groups.length > 0
+        ? OpenAPIUtil.buildOpenAPISpec({ groups: groups })
+        : OpenAPIUtil.buildOpenAPISpec(),
+    );
+  }
+
+  /*
+   * What GET /api/openapi/spec serves: the spec's JSON, gzipped, built the
+   * first time it is asked for and kept. The App asks a few seconds after
+   * it starts serving, so the first request finds it built.
+   *
+   * Built in a thread of its own (OpenAPISpecThread, #12168): building it
+   * walks every model for seconds of CPU, which on the event loop held up
+   * every request on the pod. A build asked for while one runs is the same
+   * build.
+   */
+  public static async getOpenAPISpecResponse(): Promise<OpenAPISpecResponse> {
     if (!OpenAPIUtil.specResponse) {
-      // The document scripts or tests built already, or a new one, not kept.
-      const spec: JSONObject =
-        (LocalCache.getJSON("openapi", "spec") as JSONObject | undefined) ||
-        OpenAPIUtil.buildOpenAPISpec();
-      OpenAPIUtil.specResponse = OpenAPIUtil.toGzippedSpecResponse(spec);
+      OpenAPIUtil.specResponse = await OpenAPIUtil.buildInThread([]);
     }
 
     return OpenAPIUtil.specResponse;
@@ -157,11 +172,12 @@ export default class OpenAPIUtil {
   /*
    * Category-scoped OpenAPI spec for GET /api/openapi/spec?group=<category>.
    * Keeps the response small enough for Swagger Editor, Postman, and browser
-   * tools without loading the full 22+ MB spec.
+   * tools without loading the full 22+ MB spec. Built in the spec's thread,
+   * as the whole spec is, and the last MAX_SCOPED_SPEC_CACHE_ENTRIES kept.
    */
-  public static getScopedOpenAPISpecResponse(
+  public static async getScopedOpenAPISpecResponse(
     groups: ReadonlyArray<OpenApiSpecGroupKey>,
-  ): OpenAPISpecResponse {
+  ): Promise<OpenAPISpecResponse> {
     const canonicalGroups: Array<OpenApiSpecGroupKey> = Array.from(
       new Set<OpenApiSpecGroupKey>(groups),
     ).sort();
@@ -178,11 +194,15 @@ export default class OpenAPIUtil {
       return cached;
     }
 
-    const spec: JSONObject = OpenAPIUtil.buildOpenAPISpec({
-      groups: canonicalGroups,
-    });
     const response: OpenAPISpecResponse =
-      OpenAPIUtil.toGzippedSpecResponse(spec);
+      await OpenAPIUtil.buildInThread(canonicalGroups);
+    // Kept by a caller that asked for the same build, while this one waited.
+    const keptMeanwhile: OpenAPISpecResponse | undefined =
+      OpenAPIUtil.scopedSpecResponses.get(cacheKey);
+
+    if (keptMeanwhile) {
+      return keptMeanwhile;
+    }
 
     if (
       OpenAPIUtil.scopedSpecResponses.size >=
@@ -198,6 +218,29 @@ export default class OpenAPIUtil {
     OpenAPIUtil.scopedSpecResponses.set(cacheKey, response);
 
     return response;
+  }
+
+  // A build in the spec's thread, or the one of these groups it runs already.
+  private static buildInThread(
+    groups: Array<OpenApiSpecGroupKey>,
+  ): Promise<OpenAPISpecResponse> {
+    const key: string = groups.join(",");
+    const inFlight: Promise<OpenAPISpecResponse> | undefined =
+      OpenAPIUtil.buildsInThread.get(key);
+
+    if (inFlight) {
+      return inFlight;
+    }
+
+    const build: Promise<OpenAPISpecResponse> = OpenAPISpecThread.build(
+      groups,
+    ).finally((): void => {
+      OpenAPIUtil.buildsInThread.delete(key);
+    });
+
+    OpenAPIUtil.buildsInThread.set(key, build);
+
+    return build;
   }
 
   // The spec, built anew from every model (or only the requested groups). Nothing is kept.
