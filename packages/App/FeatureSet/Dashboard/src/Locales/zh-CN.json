@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "快照写入时间",
   "Requests Made": "已发送的请求",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "这是 HAProxy 日志格式。OneUptime 会按原样读取 HAProxy 的 httplog 和 httpslog 行，因此请将此处留空。",
-  "AI History Retention (Days)": "AI 历史记录保留期（天）"
+  "AI History Retention (Days)": "AI 历史记录保留期（天）",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "它每分钟轮询约 {{count}} 台设备，多于按设置的频率轮询每台设备所需的约 {{due}} 台，因此它正在追赶进度。",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "它每分钟轮询约 {{count}} 台设备，多于按设置的频率轮询每台设备所需的约 {{due}} 台，因此它正在追赶进度。",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "它每分钟轮询约 {{count}} 台设备；要按设置的频率轮询每台设备，它每分钟需要轮询约 {{due}} 台。",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "它每分钟轮询约 {{count}} 台设备；要按设置的频率轮询每台设备，它每分钟需要轮询约 {{due}} 台。",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "要跟上进度，请运行 {{count}} 个探测器副本，并在每个副本上将 {{setting}} 设为 {{value}}。",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "要跟上进度，请在探测器上将 {{setting}} 设为 {{value}} 并重启它。"
 }

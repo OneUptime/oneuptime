@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "स्नैपशॉट लिखे जाने का समय",
   "Requests Made": "भेजे गए अनुरोध",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "यह HAProxy का लॉग फ़ॉर्मैट है। OneUptime HAProxy की httplog और httpslog पंक्तियों को जैसी हैं वैसी ही पढ़ता है, इसलिए इसे खाली छोड़ दें।",
-  "AI History Retention (Days)": "एआई इतिहास प्रतिधारण (दिन)"
+  "AI History Retention (Days)": "एआई इतिहास प्रतिधारण (दिन)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "यह एक मिनट में लगभग {{count}} डिवाइस पोल करता है, जो हर डिवाइस को तय जितनी बार पोल करने के लिए ज़रूरी लगभग {{due}} से ज़्यादा है, इसलिए यह पिछड़ा काम पूरा कर रहा है।",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "यह एक मिनट में लगभग {{count}} डिवाइस पोल करता है, जो हर डिवाइस को तय जितनी बार पोल करने के लिए ज़रूरी लगभग {{due}} से ज़्यादा है, इसलिए यह पिछड़ा काम पूरा कर रहा है।",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "यह एक मिनट में लगभग {{count}} डिवाइस पोल करता है; हर डिवाइस को तय जितनी बार पोल करने के लिए इसे एक मिनट में लगभग {{due}} डिवाइस पोल करने होंगे।",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "यह एक मिनट में लगभग {{count}} डिवाइस पोल करता है; हर डिवाइस को तय जितनी बार पोल करने के लिए इसे एक मिनट में लगभग {{due}} डिवाइस पोल करने होंगे।",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "पीछे न रहने के लिए, प्रोब की {{count}} कॉपी चलाएँ और हर कॉपी पर {{setting}} को {{value}} पर सेट करें।",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "पीछे न रहने के लिए, प्रोब पर {{setting}} को {{value}} पर सेट करें और उसे फिर से चालू करें।"
 }

@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Snapshot scritto il",
   "Requests Made": "Richieste inviate",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Questo è un formato di log di HAProxy. OneUptime legge le righe httplog e httpslog di HAProxy così come sono, quindi lascia vuoto questo campo.",
-  "AI History Retention (Days)": "Conservazione della cronologia IA (giorni)"
+  "AI History Retention (Days)": "Conservazione della cronologia IA (giorni)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "La sonda interroga circa {{count}} dispositivi al minuto, più dei {{due}} necessari per interrogare ciascuno con la frequenza impostata, quindi sta recuperando il ritardo.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "La sonda interroga circa {{count}} dispositivo al minuto, più dei {{due}} necessari per interrogare ciascuno con la frequenza impostata, quindi sta recuperando il ritardo.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "La sonda interroga circa {{count}} dispositivi al minuto; per interrogare ciascuno con la frequenza impostata, dovrebbe interrogarne circa {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "La sonda interroga circa {{count}} dispositivo al minuto; per interrogare ciascuno con la frequenza impostata, dovrebbe interrogarne circa {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Per stare al passo, esegui {{count}} copie della sonda, ciascuna con {{setting}} impostato a {{value}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Per stare al passo, imposta {{setting}} a {{value}} sulla sonda e riavviala."
 }

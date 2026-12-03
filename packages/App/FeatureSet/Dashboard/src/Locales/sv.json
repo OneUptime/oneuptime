@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Ögonblicksbild skriven den",
   "Requests Made": "Skickade begäranden",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Det här är ett loggformat för HAProxy. OneUptime läser HAProxys httplog- och httpslog-rader som de är, så lämna fältet tomt.",
-  "AI History Retention (Days)": "Lagring av AI-historik (dagar)"
+  "AI History Retention (Days)": "Lagring av AI-historik (dagar)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "Sonden avfrågar omkring {{count}} enheter per minut, fler än de {{due}} som behövs för att avfråga varje enhet så ofta som inställt, så den håller på att komma ikapp.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "Sonden avfrågar omkring {{count}} enhet per minut, fler än de {{due}} som behövs för att avfråga varje enhet så ofta som inställt, så den håller på att komma ikapp.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Sonden avfrågar omkring {{count}} enheter per minut; för att avfråga varje enhet så ofta som inställt behöver den avfråga omkring {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Sonden avfrågar omkring {{count}} enhet per minut; för att avfråga varje enhet så ofta som inställt behöver den avfråga omkring {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "För att hinna med, kör {{count}} kopior av sonden, var och en med {{setting}} satt till {{value}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "För att hinna med, sätt {{setting}} till {{value}} på sonden och starta om den."
 }

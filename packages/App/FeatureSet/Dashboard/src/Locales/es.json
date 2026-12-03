@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Instantánea escrita el",
   "Requests Made": "Solicitudes enviadas",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Esto es un formato de registro de HAProxy. OneUptime lee las líneas httplog y httpslog de HAProxy tal como son, así que deja este campo vacío.",
-  "AI History Retention (Days)": "Retención del historial de IA (días)"
+  "AI History Retention (Days)": "Retención del historial de IA (días)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "La sonda sondea alrededor de {{count}} dispositivos por minuto, más que los {{due}} que necesita para sondear cada uno con la frecuencia configurada, así que se está poniendo al día.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "La sonda sondea alrededor de {{count}} dispositivo por minuto, más que los {{due}} que necesita para sondear cada uno con la frecuencia configurada, así que se está poniendo al día.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "La sonda sondea alrededor de {{count}} dispositivos por minuto; para sondear cada uno con la frecuencia configurada, necesita sondear alrededor de {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "La sonda sondea alrededor de {{count}} dispositivo por minuto; para sondear cada uno con la frecuencia configurada, necesita sondear alrededor de {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Para mantener el ritmo, ejecuta {{count}} copias de la sonda, cada una con {{setting}} establecido en {{value}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Para mantener el ritmo, establece {{setting}} en {{value}} en la sonda y reiníciala."
 }

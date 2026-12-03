@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Время записи снимка",
   "Requests Made": "Отправлено запросов",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Это формат журнала HAProxy. OneUptime читает строки httplog и httpslog HAProxy как есть, поэтому оставьте это поле пустым.",
-  "AI History Retention (Days)": "Хранение истории ИИ (дни)"
+  "AI History Retention (Days)": "Хранение истории ИИ (дни)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "Он опрашивает около {{count}} устройств в минуту, а чтобы опрашивать каждое так часто, как задано, нужно около {{due}}, поэтому он наверстывает отставание.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "Он опрашивает около {{count}} устройства в минуту, а чтобы опрашивать каждое так часто, как задано, нужно около {{due}}, поэтому он наверстывает отставание.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Он опрашивает около {{count}} устройств в минуту; чтобы опрашивать каждое так часто, как задано, ему нужно опрашивать около {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Он опрашивает около {{count}} устройства в минуту; чтобы опрашивать каждое так часто, как задано, ему нужно опрашивать около {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Чтобы успевать, запустите копии зонда (число копий: {{count}}) и на каждой установите для {{setting}} значение {{value}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Чтобы успевать, установите для {{setting}} значение {{value}} на зонде и перезапустите его."
 }

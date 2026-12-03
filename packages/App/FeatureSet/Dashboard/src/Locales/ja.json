@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "スナップショットの書き込み日時",
   "Requests Made": "送信したリクエスト",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "これは HAProxy のログ形式です。OneUptime は HAProxy の httplog と httpslog の行をそのまま読み取るため、ここは空のままにしてください。",
-  "AI History Retention (Days)": "AI の履歴の保持期間 (日)"
+  "AI History Retention (Days)": "AI の履歴の保持期間 (日)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "1 分あたり約 {{count}} 台のデバイスをポーリングしており、各デバイスを設定どおりの頻度でポーリングするのに必要な約 {{due}} 台を上回っているため、遅れを取り戻しつつあります。",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "1 分あたり約 {{count}} 台のデバイスをポーリングしており、各デバイスを設定どおりの頻度でポーリングするのに必要な約 {{due}} 台を上回っているため、遅れを取り戻しつつあります。",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "1 分あたり約 {{count}} 台のデバイスをポーリングしています。各デバイスを設定どおりの頻度でポーリングするには、1 分あたり約 {{due}} 台をポーリングする必要があります。",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "1 分あたり約 {{count}} 台のデバイスをポーリングしています。各デバイスを設定どおりの頻度でポーリングするには、1 分あたり約 {{due}} 台をポーリングする必要があります。",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "遅れずにポーリングするには、{{setting}} を {{value}} に設定したプローブのコピーを {{count}} 個実行してください。",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "遅れずにポーリングするには、プローブで {{setting}} を {{value}} に設定し、再起動してください。"
 }

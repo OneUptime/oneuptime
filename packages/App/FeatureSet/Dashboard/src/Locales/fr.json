@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Instantané écrit le",
   "Requests Made": "Requêtes envoyées",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "C'est un format de journal HAProxy. OneUptime lit les lignes httplog et httpslog de HAProxy telles quelles : laissez donc ce champ vide.",
-  "AI History Retention (Days)": "Rétention de l'historique de l'IA (jours)"
+  "AI History Retention (Days)": "Rétention de l'historique de l'IA (jours)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "La sonde interroge environ {{count}} équipements par minute, plus que les {{due}} nécessaires pour interroger chacun aussi souvent que prévu : elle rattrape donc son retard.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "La sonde interroge environ {{count}} équipement par minute, plus que les {{due}} nécessaires pour interroger chacun aussi souvent que prévu : elle rattrape donc son retard.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "La sonde interroge environ {{count}} équipements par minute ; pour interroger chacun aussi souvent que prévu, elle doit en interroger environ {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "La sonde interroge environ {{count}} équipement par minute ; pour interroger chacun aussi souvent que prévu, elle doit en interroger environ {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Pour suivre le rythme, exécutez {{count}} copies de la sonde, chacune avec {{setting}} réglé sur {{value}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Pour suivre le rythme, réglez {{setting}} sur {{value}} sur la sonde et redémarrez-la."
 }

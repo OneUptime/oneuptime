@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Momentopname geschreven op",
   "Requests Made": "Verzonden aanvragen",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Dit is een HAProxy-logformaat. OneUptime leest de httplog- en httpslog-regels van HAProxy zoals ze zijn, dus laat dit veld leeg.",
-  "AI History Retention (Days)": "Bewaring van AI-geschiedenis (dagen)"
+  "AI History Retention (Days)": "Bewaring van AI-geschiedenis (dagen)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "De sonde bevraagt ongeveer {{count}} apparaten per minuut, meer dan de {{due}} die nodig zijn om elk apparaat zo vaak als ingesteld te bevragen, dus hij haalt zijn achterstand in.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "De sonde bevraagt ongeveer {{count}} apparaat per minuut, meer dan de {{due}} die nodig zijn om elk apparaat zo vaak als ingesteld te bevragen, dus hij haalt zijn achterstand in.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "De sonde bevraagt ongeveer {{count}} apparaten per minuut; om elk apparaat zo vaak als ingesteld te bevragen, moet hij er ongeveer {{due}} bevragen.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "De sonde bevraagt ongeveer {{count}} apparaat per minuut; om elk apparaat zo vaak als ingesteld te bevragen, moet hij er ongeveer {{due}} bevragen.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Om bij te blijven: draai {{count}} kopieën van de sonde, elk met {{setting}} ingesteld op {{value}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Om bij te blijven: stel {{setting}} op de sonde in op {{value}} en start hem opnieuw."
 }

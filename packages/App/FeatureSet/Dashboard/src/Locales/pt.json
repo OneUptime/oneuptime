@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Instantâneo gravado em",
   "Requests Made": "Requisições enviadas",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Este é um formato de log do HAProxy. O OneUptime lê as linhas httplog e httpslog do HAProxy como elas são, então deixe este campo vazio.",
-  "AI History Retention (Days)": "Retenção do histórico de IA (dias)"
+  "AI History Retention (Days)": "Retenção do histórico de IA (dias)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "A sonda consulta cerca de {{count}} dispositivos por minuto, mais do que os {{due}} necessários para consultar cada um com a frequência configurada, então está recuperando o atraso.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "A sonda consulta cerca de {{count}} dispositivo por minuto, mais do que os {{due}} necessários para consultar cada um com a frequência configurada, então está recuperando o atraso.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "A sonda consulta cerca de {{count}} dispositivos por minuto; para consultar cada um com a frequência configurada, ela precisa consultar cerca de {{due}}.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "A sonda consulta cerca de {{count}} dispositivo por minuto; para consultar cada um com a frequência configurada, ela precisa consultar cerca de {{due}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Para acompanhar o ritmo, execute {{count}} cópias da sonda, cada uma com {{setting}} definido como {{value}}.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Para acompanhar o ritmo, defina {{setting}} como {{value}} na sonda e reinicie-a."
 }

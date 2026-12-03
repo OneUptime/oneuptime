@@ -71468,5 +71468,11 @@
   "Snapshot Written At": "Snapshot geschrieben am",
   "Requests Made": "Gesendete Anfragen",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Das ist ein Protokollformat von HAProxy. OneUptime liest die httplog- und httpslog-Zeilen von HAProxy so, wie sie sind, lassen Sie dieses Feld also leer.",
-  "AI History Retention (Days)": "Aufbewahrung des KI-Verlaufs (Tage)"
+  "AI History Retention (Days)": "Aufbewahrung des KI-Verlaufs (Tage)",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up.": "Die Sonde fragt etwa {{count}} Geräte pro Minute ab, mehr als die {{due}}, die nötig sind, um jedes so oft wie eingestellt abzufragen, und holt daher auf.",
+  "It polls about {{count}} devices a minute, more than the {{due}} it needs to poll each as often as set, so it is catching up._one": "Die Sonde fragt etwa {{count}} Gerät pro Minute ab, mehr als die {{due}}, die nötig sind, um jedes so oft wie eingestellt abzufragen, und holt daher auf.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}.": "Die Sonde fragt etwa {{count}} Geräte pro Minute ab; um jedes so oft wie eingestellt abzufragen, müsste sie etwa {{due}} abfragen.",
+  "It polls about {{count}} devices a minute; to poll each as often as set, it needs to poll about {{due}}._one": "Die Sonde fragt etwa {{count}} Gerät pro Minute ab; um jedes so oft wie eingestellt abzufragen, müsste sie etwa {{due}} abfragen.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each.": "Um Schritt zu halten, betreiben Sie {{count}} Kopien der Sonde, jede mit {{setting}} auf {{value}} gesetzt.",
+  "To keep up, run {{count}} copies of the probe with {{setting}} set to {{value}} on each._one": "Um Schritt zu halten, setzen Sie {{setting}} an der Sonde auf {{value}} und starten Sie sie neu."
 }
