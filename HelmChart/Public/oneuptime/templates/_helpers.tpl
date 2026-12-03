@@ -1174,10 +1174,19 @@ to three quarters of the memory limit, 256 to 8096 MB).
     of the limit instead of the node's memory. Set limits.memory to bound
     them; Postgres then derives shared_buffers from it.
   - Valkey and Home keep the defaults in values.yaml.
+  - ClamAV and the test server, which run only once turned on (#12530), get
+    a request and a memory limit. clamd holds its signatures in memory: 952
+    MiB measured with clamav/clamav:1.4's 3.6 million, and 1.9 GiB for the
+    13 seconds it takes to reload them, as it does after each update, with
+    the old ones still scanning. So it requests 1536Mi, room for the
+    signatures to grow, and its 4Gi holds a reload of twice today's. The
+    test server is a Node.js test fixture: 50 MiB at rest and 86 MiB after
+    2,000 requests, in a 1Gi limit, a 768 MB heap.
 
 `scale:` profiles and anything set in a service's resources replace these
-whole. tests/stock-resources_test.yaml and Tests/Ops/HelmStockResources.test.js
-check them.
+whole, but for a service no profile sizes: ClamAV and the test server keep
+these under a profile too. tests/stock-resources_test.yaml and
+Tests/Ops/HelmStockResources.test.js check them.
 */}}
 {{- define "oneuptime.stockResources" -}}
 nginx:
@@ -1242,14 +1251,27 @@ clickhouse:
   requests:
     cpu: 500m
     memory: 1Gi
+clamav:
+  requests:
+    cpu: 100m
+    memory: 1536Mi
+  limits:
+    memory: 4Gi
+testServer:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 1Gi
 {{- end -}}
 
 {{/*
 Effective container resources for a service. When `scale:` is active, supplies
 the profile's requests/limits unless the operator overrode them (merging
-partial user overrides on top of the profile and keeping request <= limit).
-Without a profile, what the service's resources set, or, when they set
-nothing, oneuptime.stockResources.
+partial user overrides on top of the profile and keeping request <= limit);
+for a service the profile does not size, oneuptime.stockResources take the
+profile's place. Without a profile, what the service's resources set, or,
+when they set nothing, oneuptime.stockResources.
 */}}
 {{- define "oneuptime.effectiveResources" -}}
 {{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
@@ -1265,7 +1287,7 @@ nothing, oneuptime.stockResources.
 {{- end -}}
 {{- else -}}
 {{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
-{{- $scaleRes := index ($cfg.resources | default dict) .Service | default dict -}}
+{{- $scaleRes := index ($cfg.resources | default dict) .Service | default (index (include "oneuptime.stockResources" . | fromYaml) (toString .Service)) | default dict -}}
 {{- $isStock := empty $configured -}}
 {{- if and (not $isStock) .StockDefault -}}
 {{- if eq (toJson $configured) (toJson .StockDefault) -}}

@@ -242,12 +242,13 @@ visits load them from the gateway, also while the app restarts. They have a
 ## Resources
 
 Without a `scale` profile, each service whose `resources` you leave empty
-requests the CPU and memory below, and each Node.js service gets a memory
-limit. So every pod is Burstable: the scheduler reserves room for it, the
-kubelet does not evict it first when a node runs short of memory, and the
+requests the CPU and memory below, and each Node.js service and ClamAV gets a
+memory limit. So every pod is Burstable: the scheduler reserves room for it,
+the kubelet does not evict it first when a node runs short of memory, and the
 cluster autoscaler adds a node when one is full. Nothing gets a CPU limit,
 which would throttle the one thread that serves each Node.js process. A
-`scale` profile sets its own resources instead.
+`scale` profile sets its own resources instead, but for ClamAV's and the test
+server's, which no profile sizes: they keep these.
 
 | Service | Values key | Requests: CPU, memory | Memory limit |
 |---|---|---|---|
@@ -260,6 +261,8 @@ which would throttle the one thread that serves each Node.js process. A
 | Telemetry writer, when turned on | `telemetryWriter.resources` | 250m, 512Mi | 3Gi |
 | Ingest, when turned on | `ingest.resources` | 250m, 512Mi | 3Gi |
 | PgBouncer, when turned on | `pgbouncer.resources` | 100m, 128Mi | 512Mi |
+| ClamAV, when turned on | `clamav.resources` | 100m, 1536Mi | 4Gi |
+| Test server, when turned on | `testServer.resources` | 50m, 128Mi | 1Gi |
 | PostgreSQL | `postgresql.primary.resources` | 250m, 512Mi | none |
 | ClickHouse | `clickhouse.resources` | 500m, 1Gi | none |
 | Valkey | `valkey.master.resources` | 250m, 512Mi | 4Gi |
@@ -270,6 +273,11 @@ about five times what it was measured to use with 100 monitors, and a probe's
 4Gi holds two synthetic checks at once. nginx starts a worker per core of its
 node, about 510 MiB in all on 32 cores, so its 2Gi holds a node of about 240
 cores.
+
+ClamAV keeps its signatures in memory: 952 MiB measured with
+`clamav/clamav:1.4`. After each update it loads the new ones while the old
+ones still scan, which took 1.9 GiB for 13 seconds, so its 4Gi holds a reload
+of signatures twice today's size.
 
 PostgreSQL and ClickHouse get no memory limit, so an upgrade never stops a
 database that uses more than a new limit would allow. ClickHouse then caps

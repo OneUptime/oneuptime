@@ -2695,6 +2695,8 @@ testServer:
   #   targetMemoryUtilizationPercentage: 80
   ports:
     http: 3800
+  # Empty: requests 50m CPU and 128Mi memory, and a 1Gi memory limit, with or
+  # without a scale profile (see app.resources).
   resources: {}
   nodeSelector: {}
   # Affinity and topology spread for this service only. Each replaces the
@@ -3845,7 +3847,10 @@ clamav:
     repository: clamav/clamav
     tag: "1.4"
     pullPolicy: IfNotPresent
-  # ClamAV keeps its signatures in memory: about 2 GiB, more while it reloads them.
+  # ClamAV keeps its signatures in memory: 952 MiB measured with 1.4's, and
+  # twice that for the seconds it takes to reload them after each update.
+  # Empty: requests 100m CPU and 1536Mi memory, and a 4Gi memory limit, with
+  # or without a scale profile (see app.resources).
   resources:
   nodeSelector: {}
   affinity: {}

@@ -151,6 +151,97 @@ tests:
             limits:
               memory: 512Mi
 
+  # clamd held 952 MiB of signatures, and 1.9 GiB while it reloaded them; the
+  # test server 50 to 86 MiB (#12530).
+  - it: gives ClamAV and the test server theirs once they are turned on, with ClamAV's limit twice its signatures while it reloads them
+    set:
+      clamav.enabled: true
+      testServer.enabled: true
+    asserts:
+      - template: templates/clamav.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 1536Mi
+            limits:
+              memory: 4Gi
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+
+  - it: keeps ClamAV's and the test server's under a scale profile, which sizes neither
+    set:
+      scale: small
+      clamav.enabled: true
+      testServer.enabled: true
+    asserts:
+      - template: templates/clamav.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 100m
+              memory: 1536Mi
+            limits:
+              memory: 4Gi
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+
+  - it: replaces ClamAV's and the test server's whole with what is set, without a profile
+    set:
+      clamav.enabled: true
+      clamav.resources:
+        requests:
+          memory: 3Gi
+      testServer.enabled: true
+      testServer.resources:
+        requests: {}
+    asserts:
+      - template: templates/clamav.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests:
+              memory: 3Gi
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        equal:
+          path: spec.template.spec.containers[0].resources
+          value:
+            requests: {}
+
   - it: gives PostgreSQL requests and no limit, so its tuning stays as it was
     asserts:
       - template: templates/postgresql-statefulset.yaml
