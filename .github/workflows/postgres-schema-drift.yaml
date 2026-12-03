@@ -842,6 +842,7 @@ jobs:
           Tests/Server/Services/KubernetesResourceHealthPostgres.test.ts
           Tests/Server/Services/KubernetesVolumeClaimUsagePostgres.test.ts
           Tests/Server/Services/KubernetesDiskVerdictsPostgres.test.ts
+          Tests/Server/Services/KubernetesInventoryWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/FoldAiSwitchesIntoEnableAiPostgres.test.ts
           Tests/Server/Services/TeamMemberInvitationAcceptancePostgres.test.ts
           Tests/Server/Services/PermissionBlockDeletionPostgres.test.ts

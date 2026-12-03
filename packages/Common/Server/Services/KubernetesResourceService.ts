@@ -1,8 +1,10 @@
+import { createHash } from "crypto";
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/KubernetesResource";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import ColumnLength from "../../Types/Database/ColumnLength";
 import ObjectID from "../../Types/ObjectID";
+import { JSONObject } from "../../Types/JSON";
 import OneUptimeDate from "../../Types/Date";
 import { ParsedKubernetesResource } from "../../Types/Kubernetes/KubernetesInventoryExtractor";
 import {
@@ -370,8 +372,132 @@ const UPSERT_COLUMNS: Array<keyof ParsedKubernetesResource | string> = [
   "lastSeenAt",
   "resourceCreationTimestamp",
   "healthSeverity",
+  "specFingerprint",
+  "statusFingerprint",
   "version",
 ];
+
+/*
+ * The agent sends every object every five minutes, and nearly all of them
+ * say the same each time (#12344). Rewriting a row's JSON when nothing in it
+ * changed writes its spec and status again - often several kilobytes, kept
+ * out of line in the table's TOAST relation - with the WAL to match, and
+ * leaves the old copy for vacuum. So a snapshot hashes what it says, and the
+ * upsert writes these columns only when their hash changed. Otherwise it
+ * keeps the stored values, whose TOAST pointers the new row version reuses,
+ * and writes only that the object was seen.
+ */
+
+// What an object declares: its labels, annotations, owners and spec.
+const SPEC_JSON_COLUMNS: Array<string> = [
+  "labels",
+  "annotations",
+  "ownerReferences",
+  "spec",
+];
+
+// What a snapshot writes as it says it, every time: short values, in the row.
+const SNAPSHOT_SCALAR_COLUMNS: Array<string> = [
+  "uid",
+  "phase",
+  "isReady",
+  "hasMemoryPressure",
+  "hasDiskPressure",
+  "hasPidPressure",
+  "containerCount",
+  "resourceCreationTimestamp",
+  "healthSeverity",
+];
+
+const SPEC_CHANGED_SQL: string = `EXCLUDED."specFingerprint" IS DISTINCT FROM "KubernetesResource"."specFingerprint"`;
+const STATUS_CHANGED_SQL: string = `EXCLUDED."statusFingerprint" IS DISTINCT FROM "KubernetesResource"."statusFingerprint"`;
+
+// Anything a snapshot writes, other than when it saw the object, changed.
+const SNAPSHOT_CHANGED_SQL: string = [
+  SPEC_CHANGED_SQL,
+  STATUS_CHANGED_SQL,
+  ...SNAPSHOT_SCALAR_COLUMNS.map((column: string): string => {
+    return `EXCLUDED."${column}" IS DISTINCT FROM "KubernetesResource"."${column}"`;
+  }),
+].join("\n            OR ");
+
+// Sorted keys, all the way down: two snapshots that say the same write the same text.
+function canonical(value: unknown): unknown {
+  if (value && typeof (value as { toJSON?: unknown }).toJSON === "function") {
+    return canonical((value as { toJSON: () => unknown }).toJSON());
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(canonical);
+  }
+
+  if (value && typeof value === "object") {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      sorted[key] = canonical((value as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+
+  return value;
+}
+
+function toJsonColumn(value: JSONObject | null | undefined): string | null {
+  return value ? JSON.stringify(canonical(value)) : null;
+}
+
+function sha1(text: string): string {
+  return createHash("sha1").update(text, "utf8").digest("hex");
+}
+
+// A snapshot's JSON columns as the upsert writes them, with their hashes.
+export interface KubernetesInventoryJson {
+  labels: string | null;
+  annotations: string | null;
+  ownerReferences: string | null;
+  spec: string | null;
+  status: string | null;
+  // Of labels, annotations, ownerReferences and spec.
+  specFingerprint: string;
+  // Of status.
+  statusFingerprint: string;
+}
+
+/*
+ * The JSON a snapshot writes for an object, keys sorted - the agent sends
+ * maps (labels, annotations) in whatever order its collector read them, so
+ * the same object can arrive with its keys in another order - and the two
+ * hashes the upsert compares. Values that are absent are hashed as "-",
+ * which no JSON text is.
+ */
+export function getKubernetesInventoryJson(
+  resource: Pick<
+    ParsedKubernetesResource,
+    "labels" | "annotations" | "ownerReferences" | "spec" | "status"
+  >,
+): KubernetesInventoryJson {
+  const labels: string | null = toJsonColumn(resource.labels);
+  const annotations: string | null = toJsonColumn(resource.annotations);
+  const ownerReferences: string | null = toJsonColumn(resource.ownerReferences);
+  const spec: string | null = toJsonColumn(resource.spec);
+  const status: string | null = toJsonColumn(resource.status);
+
+  return {
+    labels,
+    annotations,
+    ownerReferences,
+    spec,
+    status,
+    specFingerprint: sha1(
+      [labels, annotations, ownerReferences, spec]
+        .map((text: string | null): string => {
+          return text ?? "-";
+        })
+        .join("\n"),
+    ),
+    statusFingerprint: sha1(status ?? "-"),
+  };
+}
 
 /*
  * KubernetesResource's text columns are bounded varchars — name and
@@ -408,6 +534,12 @@ export class Service extends DatabaseService<Model> {
    * pair. Uses ON CONFLICT on the UNIQUE (projectId, clusterId, kind,
    * namespaceKey, name) index with a dominance guard on lastSeenAt
    * so out-of-order ingest never regresses a newer snapshot.
+   *
+   * lastSeenAt moves on every snapshot - the stale sweep and the database
+   * discovery read it - but the JSON columns are written only when their
+   * hash changed, and updatedAt only when anything did (#12344). When an
+   * object appeared or what one declares changed, the cluster's
+   * inventoryChangedAt moves too.
    */
   @CaptureSpan()
   public async bulkUpsert(data: {
@@ -437,6 +569,8 @@ export class Service extends DatabaseService<Model> {
       resources: resources,
     });
 
+    let inventoryChanged: boolean = false;
+
     // Chunk to keep individual statement parameter counts reasonable.
     for (let i: number = 0; i < resources.length; i += UPSERT_BATCH_SIZE) {
       const chunk: Array<ParsedKubernetesResource> = resources.slice(
@@ -455,6 +589,8 @@ export class Service extends DatabaseService<Model> {
         }
         valueFragments.push(`(${placeholders.join(", ")})`);
 
+        const json: KubernetesInventoryJson = getKubernetesInventoryJson(r);
+
         params.push(
           data.projectId.toString(),
           data.kubernetesClusterId.toString(),
@@ -467,54 +603,105 @@ export class Service extends DatabaseService<Model> {
           r.hasMemoryPressure,
           r.hasDiskPressure,
           r.hasPidPressure,
-          r.labels ? JSON.stringify(r.labels) : null,
-          r.annotations ? JSON.stringify(r.annotations) : null,
-          r.ownerReferences ? JSON.stringify(r.ownerReferences) : null,
-          r.spec ? JSON.stringify(r.spec) : null,
+          json.labels,
+          json.annotations,
+          json.ownerReferences,
+          json.spec,
           r.containerCount,
-          r.status ? JSON.stringify(r.status) : null,
+          json.status,
           r.lastSeenAt,
           r.resourceCreationTimestamp,
           r.healthSeverity ?? null,
+          json.specFingerprint,
+          json.statusFingerprint,
           0, // version (BaseModel @VersionColumn)
         );
       }
 
+      /*
+       * Every SET expression reads the row as it was, so each CASE compares
+       * the stored hashes, not the ones it writes. A new row's specChangedAt
+       * is its default, now(). Each row written says whether an object
+       * appeared or what one declares changed - or a node's status did, as
+       * compliance reads the kubelet version from it - for the cluster's
+       * inventoryChangedAt; a row only seen again says no.
+       */
       const sql: string = `
         INSERT INTO "KubernetesResource" (
           "projectId", "kubernetesClusterId", "kind", "namespaceKey", "name",
           "uid", "phase", "isReady",
           "hasMemoryPressure", "hasDiskPressure", "hasPidPressure",
           "labels", "annotations", "ownerReferences", "spec", "containerCount", "status",
-          "lastSeenAt", "resourceCreationTimestamp", "healthSeverity", "version"
+          "lastSeenAt", "resourceCreationTimestamp", "healthSeverity",
+          "specFingerprint", "statusFingerprint", "version"
         )
         VALUES ${valueFragments.join(", ")}
         ON CONFLICT ("projectId", "kubernetesClusterId", "kind", "namespaceKey", "name")
         DO UPDATE SET
-          "uid" = EXCLUDED."uid",
-          "phase" = EXCLUDED."phase",
-          "isReady" = EXCLUDED."isReady",
-          "hasMemoryPressure" = EXCLUDED."hasMemoryPressure",
-          "hasDiskPressure" = EXCLUDED."hasDiskPressure",
-          "hasPidPressure" = EXCLUDED."hasPidPressure",
-          "labels" = EXCLUDED."labels",
-          "annotations" = EXCLUDED."annotations",
-          "ownerReferences" = EXCLUDED."ownerReferences",
-          "spec" = EXCLUDED."spec",
-          "containerCount" = EXCLUDED."containerCount",
-          "status" = EXCLUDED."status",
+          ${SNAPSHOT_SCALAR_COLUMNS.map((column: string): string => {
+            return `"${column}" = EXCLUDED."${column}"`;
+          }).join(",\n          ")},
+          ${SPEC_JSON_COLUMNS.map((column: string): string => {
+            return `"${column}" = CASE WHEN ${SPEC_CHANGED_SQL} THEN EXCLUDED."${column}" ELSE "KubernetesResource"."${column}" END`;
+          }).join(",\n          ")},
+          "status" = CASE WHEN ${STATUS_CHANGED_SQL} THEN EXCLUDED."status" ELSE "KubernetesResource"."status" END,
+          "specFingerprint" = EXCLUDED."specFingerprint",
+          "statusFingerprint" = EXCLUDED."statusFingerprint",
+          "specChangedAt" = CASE WHEN ${SPEC_CHANGED_SQL} THEN now() ELSE "KubernetesResource"."specChangedAt" END,
           "lastSeenAt" = EXCLUDED."lastSeenAt",
-          "resourceCreationTimestamp" = EXCLUDED."resourceCreationTimestamp",
-          "healthSeverity" = EXCLUDED."healthSeverity",
           ${KUBERNETES_DISK_COLUMNS.map((column: string): string => {
             return `"${column}" = CASE WHEN ${UID_CHANGED_SQL} THEN NULL ELSE "KubernetesResource"."${column}" END`;
           }).join(",\n          ")},
-          "updatedAt" = now()
+          "updatedAt" = CASE
+            WHEN ${SNAPSHOT_CHANGED_SQL}
+            THEN now() ELSE "KubernetesResource"."updatedAt" END
         WHERE EXCLUDED."lastSeenAt" >= "KubernetesResource"."lastSeenAt"
+        RETURNING (
+          "specChangedAt" = now() OR ("kind" = 'Node' AND "updatedAt" = now())
+        ) AS "inventoryChanged"
       `;
 
-      await this.getRepository().manager.query(sql, params);
+      if (
+        Service.anyInventoryChanged(
+          await this.getRepository().manager.query(sql, params),
+        )
+      ) {
+        inventoryChanged = true;
+      }
     }
+
+    if (inventoryChanged) {
+      await this.markInventoryChanged(data.kubernetesClusterId);
+    }
+  }
+
+  // Whether a row the upsert returned says the inventory changed.
+  private static anyInventoryChanged(result: unknown): boolean {
+    const rows: Array<unknown> =
+      Array.isArray(result) && Array.isArray(result[0])
+        ? (result[0] as Array<unknown>)
+        : Array.isArray(result)
+          ? result
+          : [];
+    return rows.some((row: unknown): boolean => {
+      return (
+        (row as { inventoryChanged?: unknown } | null)?.inventoryChanged ===
+        true
+      );
+    });
+  }
+
+  /*
+   * The cluster's inventory changed: an object appeared or went, or what
+   * one declares changed (KubernetesCluster.inventoryChangedAt).
+   */
+  private async markInventoryChanged(
+    kubernetesClusterId: ObjectID,
+  ): Promise<void> {
+    await this.getRepository().manager.query(
+      `UPDATE "KubernetesCluster" SET "inventoryChangedAt" = now() WHERE "_id" = $1`,
+      [kubernetesClusterId.toString()],
+    );
   }
 
   /*
@@ -1058,6 +1245,11 @@ export class Service extends DatabaseService<Model> {
       logger.warn(
         `KubernetesResource cleanup deleted ${affected} stale rows for cluster ${data.kubernetesClusterId.toString()} — larger than expected; investigate agent health.`,
       );
+    }
+
+    // Objects went: the cluster's inventory changed.
+    if (affected > 0) {
+      await this.markInventoryChanged(data.kubernetesClusterId);
     }
 
     return affected;

@@ -9,6 +9,7 @@ import {
   truncateLongText,
   truncateShortText,
 } from "../Utils/Database/TruncateColumnValue";
+import { getCoalescedColumnsChangedSql } from "../Utils/Database/InventoryUpsertChange";
 import logger from "../Utils/Logger";
 
 /*
@@ -73,6 +74,15 @@ export interface DockerHostInventoryCounts {
 
 const UPSERT_BATCH_SIZE: number = 500;
 const STALE_DELETE_WARN_THRESHOLD: number = 100;
+
+// What bulkUpsert's snapshot writes, each kept when the snapshot leaves it out.
+const SNAPSHOT_COLUMNS: Array<string> = [
+  "containerId",
+  "imageName",
+  "state",
+  "labels",
+  "resourceCreationTimestamp",
+];
 
 /*
  * DockerResource's text columns are bounded varchars — name / imageName
@@ -186,6 +196,10 @@ export class Service extends DatabaseService<Model> {
        * the metric labels are merged into whatever the inventory wrote,
        * and the start time only moves forward (a restart) — by more than
        * a minute, so clock jitter between scrapes never rewrites it.
+       * Labels the row holds already are kept as they are, not merged
+       * into a copy: every scrape carries them, and a merge writes the
+       * row's whole label set again, out of line when it is large
+       * (#12344).
        */
       const sql: string = `
         INSERT INTO "DockerResource" (
@@ -209,6 +223,9 @@ export class Service extends DatabaseService<Model> {
             WHEN EXCLUDED."labels" IS NULL THEN "DockerResource"."labels"
             WHEN lower(left(EXCLUDED."containerId", 12)) <> lower(left("DockerResource"."containerId", 12))
               THEN EXCLUDED."labels"
+            WHEN jsonb_typeof("DockerResource"."labels") = 'object'
+              AND "DockerResource"."labels" @> EXCLUDED."labels"
+              THEN "DockerResource"."labels"
             WHEN jsonb_typeof("DockerResource"."labels") = 'object'
               THEN "DockerResource"."labels" || EXCLUDED."labels"
             ELSE EXCLUDED."labels"
@@ -300,10 +317,16 @@ export class Service extends DatabaseService<Model> {
           "containerId" = COALESCE(EXCLUDED."containerId", "DockerResource"."containerId"),
           "imageName" = COALESCE(EXCLUDED."imageName", "DockerResource"."imageName"),
           "state" = COALESCE(EXCLUDED."state", "DockerResource"."state"),
-          "labels" = COALESCE(EXCLUDED."labels", "DockerResource"."labels"),
+          "labels" = CASE
+            WHEN EXCLUDED."labels" IS NULL OR EXCLUDED."labels" = "DockerResource"."labels"
+              THEN "DockerResource"."labels"
+            ELSE EXCLUDED."labels"
+          END,
           "resourceCreationTimestamp" = COALESCE(EXCLUDED."resourceCreationTimestamp", "DockerResource"."resourceCreationTimestamp"),
           "lastSeenAt" = EXCLUDED."lastSeenAt",
-          "updatedAt" = now()
+          "updatedAt" = CASE
+            WHEN ${getCoalescedColumnsChangedSql({ table: "DockerResource", columns: SNAPSHOT_COLUMNS })}
+            THEN now() ELSE "DockerResource"."updatedAt" END
         WHERE EXCLUDED."lastSeenAt" >= "DockerResource"."lastSeenAt"
       `;
 

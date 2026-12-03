@@ -67,6 +67,26 @@ const UPSERT_COLUMNS: Array<string> = [
 ];
 
 /*
+ * What a snapshot says of a container. The agent sends every pod every five
+ * minutes and nearly all say the same each time, so updatedAt moves only
+ * when one of these changed; lastSeenAt moves every time (#12344).
+ */
+const SNAPSHOT_COLUMNS: Array<string> = [
+  "image",
+  "state",
+  "reason",
+  "isReady",
+  "restartCount",
+  "memoryLimitBytes",
+];
+
+const SNAPSHOT_CHANGED_SQL: string = SNAPSHOT_COLUMNS.map(
+  (column: string): string => {
+    return `EXCLUDED."${column}" IS DISTINCT FROM "KubernetesContainer"."${column}"`;
+  },
+).join("\n              OR ");
+
+/*
  * KubernetesContainer's text columns are bounded varchars — podName and
  * image at 500 chars, podNamespaceKey / name / state / reason at 100.
  * The bulk paths below go through manager.query(), which skips the
@@ -172,14 +192,13 @@ export class Service extends DatabaseService<Model> {
         VALUES ${valueFragments.join(", ")}
         ON CONFLICT ("projectId", "kubernetesClusterId", "podNamespaceKey", "podName", "name")
         DO UPDATE SET
-          "image" = EXCLUDED."image",
-          "state" = EXCLUDED."state",
-          "reason" = EXCLUDED."reason",
-          "isReady" = EXCLUDED."isReady",
-          "restartCount" = EXCLUDED."restartCount",
-          "memoryLimitBytes" = EXCLUDED."memoryLimitBytes",
+          ${SNAPSHOT_COLUMNS.map((column: string): string => {
+            return `"${column}" = EXCLUDED."${column}"`;
+          }).join(",\n          ")},
           "lastSeenAt" = EXCLUDED."lastSeenAt",
-          "updatedAt" = now()
+          "updatedAt" = CASE
+            WHEN ${SNAPSHOT_CHANGED_SQL}
+            THEN now() ELSE "KubernetesContainer"."updatedAt" END
         WHERE EXCLUDED."lastSeenAt" >= "KubernetesContainer"."lastSeenAt"
       `;
 

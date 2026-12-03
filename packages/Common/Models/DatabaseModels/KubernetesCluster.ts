@@ -1408,4 +1408,31 @@ export default class KubernetesCluster extends BaseModel {
     nullable: true,
   })
   public complianceSummaryRefreshedAt?: Date = undefined;
+
+  /*
+   * When the cluster's inventory last changed in a way its compliance can
+   * read: an object appeared or went, what one declares (labels,
+   * annotations, owners, spec) changed, or a node's status did (its kubelet
+   * version). A snapshot that only says the same again leaves it, as does a
+   * status that moves on its own (a pod's restarts, an autoscaler's
+   * readings). Written by the inventory upsert and the stale sweep
+   * (KubernetesResourceService), from #12344. Server only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.Date,
+    title: "Inventory Changed At",
+    description:
+      "When an object of the cluster's inventory last appeared or went, or what one declares last changed. Used by OneUptime only.",
+  })
+  @Column({
+    type: ColumnType.Date,
+    nullable: true,
+  })
+  public inventoryChangedAt?: Date = undefined;
 }

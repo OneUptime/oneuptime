@@ -461,6 +461,54 @@ export interface ExtractedInventoryRecord {
  * rows) ready for upsert. Returns null when the record is malformed,
  * unsupported, or missing required identity fields.
  */
+/*
+ * kubectl's copy of the manifest it last applied, as JSON, on every object
+ * `kubectl apply` (or a tool that applies the way it does) wrote: the whole
+ * object a second time, beside the spec the row keeps already.
+ */
+export const KUBECTL_LAST_APPLIED_ANNOTATION: string =
+  "kubectl.kubernetes.io/last-applied-configuration";
+
+/*
+ * The longest annotation value an inventory row keeps. Annotations are short
+ * - a revision, a checksum, a release name, a tracking id - and one longer
+ * than this is another copy of a document: an operator's last handled
+ * configuration, a tool's state.
+ */
+export const KUBERNETES_ANNOTATION_MAX_STORED_LENGTH: number = 4096;
+
+/*
+ * The annotations an inventory row keeps: every one but kubectl's
+ * last-applied copy and any longer than
+ * KUBERNETES_ANNOTATION_MAX_STORED_LENGTH. Each snapshot of every object
+ * stores them, and the agent sends every object every five minutes, so
+ * these copies were most of what some rows held (#12344). Null when none
+ * is left.
+ */
+export function getStoredKubernetesAnnotations(
+  annotations: Record<string, string> | null | undefined,
+): JSONObject | null {
+  if (!annotations) {
+    return null;
+  }
+
+  const stored: JSONObject = {};
+  for (const [key, value] of Object.entries(annotations)) {
+    if (key === KUBECTL_LAST_APPLIED_ANNOTATION) {
+      continue;
+    }
+    if (
+      typeof value === "string" &&
+      value.length > KUBERNETES_ANNOTATION_MAX_STORED_LENGTH
+    ) {
+      continue;
+    }
+    stored[key] = value;
+  }
+
+  return Object.keys(stored).length > 0 ? stored : null;
+}
+
 export function extractInventoryResource(data: {
   resourceType: string;
   logBody: string;
@@ -556,10 +604,7 @@ export function extractInventoryResource(data: {
       metadata.labels && Object.keys(metadata.labels).length > 0
         ? (metadata.labels as JSONObject)
         : null,
-    annotations:
-      metadata.annotations && Object.keys(metadata.annotations).length > 0
-        ? (metadata.annotations as JSONObject)
-        : null,
+    annotations: getStoredKubernetesAnnotations(metadata.annotations),
     ownerReferences:
       metadata.ownerReferences && metadata.ownerReferences.length > 0
         ? ({

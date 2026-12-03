@@ -158,7 +158,8 @@ const CASES: Array<UpsertCase> = [
     label: "KubernetesResourceService.bulkUpsert",
     service: KubernetesResourceService,
     model: new KubernetesResource(),
-    boundedColumnCount: 5,
+    // kind, namespaceKey, name, uid, phase, and the two hashes (#12344).
+    boundedColumnCount: 7,
     jsonPayloadColumnCount: 1,
     invoke: async (): Promise<void> => {
       await KubernetesResourceService.bulkUpsert({

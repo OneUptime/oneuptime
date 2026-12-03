@@ -1261,6 +1261,7 @@ import { AddEmailRollupPendingFlushIndex1809188410000 } from "./1809188410000-Ad
 import { AddCollaborativePostmortems1809188420000 } from "./1809188420000-AddCollaborativePostmortems";
 import { AddProjectMeteredBillingStartsAt1809188430000 } from "./1809188430000-AddProjectMeteredBillingStartsAt";
 import { AddNotificationAndRunLogRetention1809188440000 } from "./1809188440000-AddNotificationAndRunLogRetention";
+import { AddKubernetesInventoryFingerprints1809188450000 } from "./1809188450000-AddKubernetesInventoryFingerprints";
 
 export default [
   InitialMigration,
@@ -2526,4 +2527,5 @@ export default [
   AddCollaborativePostmortems1809188420000,
   AddProjectMeteredBillingStartsAt1809188430000,
   AddNotificationAndRunLogRetention1809188440000,
+  AddKubernetesInventoryFingerprints1809188450000,
 ];

@@ -9,6 +9,7 @@ import {
   truncateLongText,
   truncateShortText,
 } from "../Utils/Database/TruncateColumnValue";
+import { getCoalescedColumnsChangedSql } from "../Utils/Database/InventoryUpsertChange";
 import logger from "../Utils/Logger";
 
 /*
@@ -98,6 +99,28 @@ const UPSERT_COLUMNS: Array<string> = [
   "attributes",
   "lastSeenAt",
   "version",
+];
+
+/*
+ * What a snapshot writes, each kept when the snapshot leaves it out. The
+ * agent sends the whole swarm every five minutes and nearly all of it says
+ * the same each time, so updatedAt moves only when one of these changed,
+ * and attributes (JSON) is written only when it did (#12344).
+ */
+const SNAPSHOT_COLUMNS: Array<string> = [
+  "name",
+  "state",
+  "role",
+  "serviceMode",
+  "desiredReplicas",
+  "runningReplicas",
+  "image",
+  "stackName",
+  "serviceName",
+  "nodeHostname",
+  "driver",
+  "isReady",
+  "attributes",
 ];
 
 /*
@@ -231,9 +254,15 @@ export class Service extends DatabaseService<Model> {
           "nodeHostname" = COALESCE(EXCLUDED."nodeHostname", "DockerSwarmResource"."nodeHostname"),
           "driver" = COALESCE(EXCLUDED."driver", "DockerSwarmResource"."driver"),
           "isReady" = COALESCE(EXCLUDED."isReady", "DockerSwarmResource"."isReady"),
-          "attributes" = COALESCE(EXCLUDED."attributes", "DockerSwarmResource"."attributes"),
+          "attributes" = CASE
+            WHEN EXCLUDED."attributes" IS NULL OR EXCLUDED."attributes" = "DockerSwarmResource"."attributes"
+              THEN "DockerSwarmResource"."attributes"
+            ELSE EXCLUDED."attributes"
+          END,
           "lastSeenAt" = EXCLUDED."lastSeenAt",
-          "updatedAt" = now()
+          "updatedAt" = CASE
+            WHEN ${getCoalescedColumnsChangedSql({ table: "DockerSwarmResource", columns: SNAPSHOT_COLUMNS })}
+            THEN now() ELSE "DockerSwarmResource"."updatedAt" END
         WHERE EXCLUDED."lastSeenAt" >= "DockerSwarmResource"."lastSeenAt"
       `;
 
