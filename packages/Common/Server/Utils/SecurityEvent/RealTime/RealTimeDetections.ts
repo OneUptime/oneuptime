@@ -284,8 +284,9 @@ export default class RealTimeDetections {
    * A write's half: the rows it just stored, screened against the
    * project's real-time rules, and a confirming job queued for the events
    * some rule may match - every rule they may match in the one job, its
-   * events in chunks of REAL_TIME_EVENTS_PER_JOB (#12268). Returns how many
-   * jobs were queued. Never throws: a write is never failed for a detection.
+   * events in chunks of REAL_TIME_EVENTS_PER_JOB (#12268), queued together
+   * (RealTimeJobs.enqueueAll, #12586). Returns how many jobs were queued.
+   * Never throws: a write is never failed for a detection.
    */
   @CaptureSpan()
   public static async screen(data: {
@@ -303,7 +304,6 @@ export default class RealTimeDetections {
         return 0;
       }
 
-      let jobs: number = 0;
       /*
        * The event loop is handed back by the time the screening took, not
        * every so many rows: a row's screening grows with the rule's
@@ -365,6 +365,7 @@ export default class RealTimeDetections {
           return a - b;
         },
       );
+      const jobs: Array<RealTimeJobData> = [];
 
       for (
         let offset: number = 0;
@@ -409,7 +410,7 @@ export default class RealTimeDetections {
           }),
         );
 
-        await this.enqueue({
+        jobs.push({
           projectId: data.projectId.toString(),
           events: chunk.map((index: number): RealTimeCandidate => {
             return candidates.get(index)!;
@@ -418,10 +419,11 @@ export default class RealTimeDetections {
           attempt: 1,
           ...(arrival ? { arrival } : {}),
         });
-        jobs++;
       }
 
-      return jobs;
+      await RealTimeJobs.enqueueAll(jobs);
+
+      return jobs.length;
     } catch (error) {
       logger.error(
         `RealTimeDetections: events of project ${data.projectId.toString()} could not be screened:`,

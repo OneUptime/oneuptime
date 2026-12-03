@@ -28,7 +28,9 @@ import RealTimeDetectionJob, {
 } from "../../../../Server/Utils/SecurityEvent/RealTime/RealTimeDetectionJob";
 import RealTimeDetections from "../../../../Server/Utils/SecurityEvent/RealTime/RealTimeDetections";
 import { buildSecurityEventDbRow } from "../../../../Server/Utils/SecurityEvent/SecurityEventRow";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+} from "../../../../Server/Infrastructure/Queue";
 import OcsfSeverity from "../../../../Types/SecurityEvent/OcsfSeverity";
 import OneUptimeDate from "../../../../Types/Date";
 import DetectionRule from "../../../../Models/DatabaseModels/DetectionRule";
@@ -872,14 +874,14 @@ describe("a confirmation's reads, by when its write arrived", () => {
         }) || null,
       );
     }) as never);
-    getJestSpyOn(Queue, "addJob").mockImplementation(((
+    getJestSpyOn(Queue, "addJobs").mockImplementation(((
       _queue: unknown,
-      _id: unknown,
-      _name: unknown,
-      data: JSONObject,
+      jobs: Array<QueueBulkJobInput>,
     ) => {
-      queued.push(data);
-      return Promise.resolve();
+      for (const job of jobs) {
+        queued.push(job.data);
+      }
+      return Promise.resolve([]);
     }) as never);
   });
 

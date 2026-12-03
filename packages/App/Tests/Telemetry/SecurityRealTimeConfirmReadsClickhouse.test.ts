@@ -4,7 +4,7 @@ import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/Clic
 import ClickhouseDatabase, {
   ClickhouseClient,
 } from "Common/Server/Infrastructure/ClickhouseDatabase";
-import Queue from "Common/Server/Infrastructure/Queue";
+import Queue, { QueueBulkJobInput } from "Common/Server/Infrastructure/Queue";
 import { TelemetryServiceMetadata } from "Common/Server/Services/OpenTelemetryIngestService";
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementGenerator";
@@ -341,16 +341,16 @@ integration("a real-time confirmation's reads, against ClickHouse", () => {
 
     const queued: Array<JSONObject> = [];
 
-    const addJob: SpyInstance<typeof Queue.addJob> = jest
-      .spyOn(Queue, "addJob")
+    const addJobs: SpyInstance<typeof Queue.addJobs> = jest
+      .spyOn(Queue, "addJobs")
       .mockImplementation(((
         _queue: unknown,
-        _id: unknown,
-        _name: unknown,
-        data: JSONObject,
+        jobs: Array<QueueBulkJobInput>,
       ) => {
-        queued.push(data);
-        return Promise.resolve();
+        for (const queuedJob of jobs) {
+          queued.push(queuedJob.data);
+        }
+        return Promise.resolve([]);
       }) as never);
 
     RealTimeDetections.clearCache();
@@ -361,7 +361,7 @@ integration("a real-time confirmation's reads, against ClickHouse", () => {
 
     job = readRealTimeJobData(queued[0])!;
     findBy.mockRestore();
-    addJob.mockRestore();
+    addJobs.mockRestore();
   });
 
   // The job reads its rule again; a confirmation's effects are not this suite's.

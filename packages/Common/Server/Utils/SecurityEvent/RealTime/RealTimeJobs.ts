@@ -5,7 +5,10 @@ import {
   DETECTION_EVALUATION_DELAY_IN_SECONDS,
   DETECTION_MAX_LOOKBACK_IN_MINUTES,
 } from "../../../../Types/SecurityEvent/DetectionFindingConstants";
-import Queue, { QueueName } from "../../../Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../../Infrastructure/Queue";
 
 /*
  * The jobs a real-time rule runs on (Types/SecurityEvent/RealTimeDetection):
@@ -172,24 +175,44 @@ export function doesRealTimeJobCountInWindows(job: RealTimeJobData): boolean {
   );
 }
 
+// A confirming job as the queue takes it: later for every attempt, the first after a few seconds, then twice as long.
+function getRealTimeQueueJob(job: RealTimeJobData): QueueBulkJobInput {
+  return {
+    // The first event, the attempt and how far it went on: never two jobs for the same work.
+    jobId: `real-time-detection-${job.events[0]?.id || "none"}-${job.attempt}-${job.continued || 0}`,
+    jobName: REAL_TIME_DETECTION_JOB,
+    data: job as unknown as JSONObject,
+    options: {
+      delayInMs: getRealTimeJobDelayInMs({
+        attempt: job.attempt,
+        countsInWindows: doesRealTimeJobCountInWindows(job),
+        continued: job.continued,
+      }),
+      attempts: 1,
+    },
+  };
+}
+
 export default class RealTimeJobs {
-  // A confirming job, later for every attempt: the first after a few seconds, then twice as long.
+  // A confirming job: its next attempt, or the job that goes on from it.
   public static async enqueue(job: RealTimeJobData): Promise<void> {
-    await Queue.addJob(
-      QueueName.Worker,
-      // The first event, the attempt and how far it went on: never two jobs for the same work.
-      `real-time-detection-${job.events[0]?.id || "none"}-${job.attempt}-${job.continued || 0}`,
-      REAL_TIME_DETECTION_JOB,
-      job as unknown as JSONObject,
-      {
-        delayInMs: getRealTimeJobDelayInMs({
-          attempt: job.attempt,
-          countsInWindows: doesRealTimeJobCountInWindows(job),
-          continued: job.continued,
-        }),
-        attempts: 1,
-      },
-    );
+    await this.enqueueAll([job]);
+  }
+
+  /*
+   * Confirming jobs, together: a write's, one for each
+   * REAL_TIME_EVENTS_PER_JOB of its events, in one call (Queue.addJobs).
+   * It looks for no stored job: the same work added again - its first
+   * event, attempt and how far it went on - finds its job stored, waiting,
+   * running or done, and BullMQ keeps that job and adds nothing. So a job
+   * that is running never stops the rest, and none is run twice (#12586).
+   */
+  public static async enqueueAll(jobs: Array<RealTimeJobData>): Promise<void> {
+    if (jobs.length === 0) {
+      return;
+    }
+
+    await Queue.addJobs(QueueName.Worker, jobs.map(getRealTimeQueueJob));
   }
 
   /*
