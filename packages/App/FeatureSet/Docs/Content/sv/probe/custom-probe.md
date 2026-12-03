@@ -473,7 +473,10 @@ En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` nätverksenhe
 
 - Uppdatera sonden. En äldre sond ber om sina enheter bara en gång i minuten, och avfrågar därför högst `NETWORK_DEVICE_POLL_FETCH_LIMIT` enheter i minuten, 250 som standard.
 - Låt den avfråga fler enheter samtidigt: höj `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` och starta sedan om sonden. För de sonder som en självhostad OneUptime kör är det `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` i `config.env` med Docker Compose, eller sondens `networkDevicePollConcurrency` i Helm-diagrammets värden.
+- Ge den mer CPU och minne, eller kör en kopia till med samma `PROBE_ID` och samma `PROBE_KEY`: kopiorna delar på dess enheter.
 - Flytta några av dess enheter till en annan sond.
+
+Medan den ligger efter med sina enheter säger dess sida hur många den avfrågar per minut, hur många den behöver avfråga för att avfråga varje enhet så ofta som inställt, och vad `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` ska sättas till på hur många kopior för att hinna med. Aviseringen som dess ägare får säger detsamma.
 
 ### Andra problem
 

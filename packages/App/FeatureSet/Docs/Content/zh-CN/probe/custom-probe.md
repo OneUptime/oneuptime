@@ -473,7 +473,10 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 - 更新探测器。旧版探测器每分钟只请求一次设备，因此每分钟最多轮询 `NETWORK_DEVICE_POLL_FETCH_LIMIT` 台设备（默认 250 台）。
 - 让它一次轮询更多设备：调高 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`，然后重启探测器。对于自托管 OneUptime 运行的探测器，使用 Docker Compose 时是 `config.env` 中的 `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`，使用 Helm chart 时是 values 中该探测器的 `networkDevicePollConcurrency`。
+- 给它更多 CPU 和内存，或用相同的 `PROBE_ID` 和 `PROBE_KEY` 再运行一个副本：副本会分担它的设备。
 - 把它的一部分设备移到另一个探测器。
+
+在它的设备轮询滞后期间，它的页面会显示它每分钟轮询多少台设备、要按设置的频率轮询每台设备需要轮询多少台，以及要跟上进度应把 `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` 设为多少、运行多少个副本。它的所有者收到的通知也会说明同样的内容。
 
 ### 其他问题
 

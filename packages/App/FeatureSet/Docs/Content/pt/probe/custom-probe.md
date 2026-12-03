@@ -473,7 +473,10 @@ Uma sonda consulta até `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos de 
 
 - Atualize a sonda. Uma sonda mais antiga pede seus dispositivos apenas uma vez por minuto, então consulta no máximo `NETWORK_DEVICE_POLL_FETCH_LIMIT` dispositivos por minuto, 250 por padrão.
 - Deixe que ela consulte mais dispositivos ao mesmo tempo: aumente `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` e reinicie a sonda. Para as sondas que um OneUptime auto-hospedado executa, é `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` no `config.env` com Docker Compose, ou o `networkDevicePollConcurrency` da sonda nos valores do chart do Helm.
+- Dê a ela mais CPU e memória, ou execute outra cópia com o mesmo `PROBE_ID` e o mesmo `PROBE_KEY`: as cópias dividem os dispositivos dela.
 - Mova alguns dos dispositivos dela para outra sonda.
+
+Enquanto ela está atrasada com seus dispositivos, a página dela diz quantos consulta por minuto, quantos precisa consultar para consultar cada um com a frequência configurada, e para qual valor definir `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, e em quantas cópias, para acompanhar o ritmo. O aviso que os proprietários dela recebem diz o mesmo.
 
 ### Outros problemas
 

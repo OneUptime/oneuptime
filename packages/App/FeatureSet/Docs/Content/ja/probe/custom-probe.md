@@ -473,7 +473,10 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 
 - プローブを更新します。古いプローブは 1 分に 1 回しかデバイスを求めないため、1 分あたり最大 `NETWORK_DEVICE_POLL_FETCH_LIMIT` 台 (既定では 250 台) しかポーリングしません。
 - 一度にポーリングするデバイスを増やします。`PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` を引き上げてから、プローブを再起動します。セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` の `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY`、Helm チャートならプローブの値の `networkDevicePollConcurrency` です。
+- CPU とメモリを増やすか、同じ `PROBE_ID` と `PROBE_KEY` でプローブをもう 1 つ動かします。コピー同士でデバイスを分け合います。
 - デバイスの一部を別のプローブに移します。
+
+デバイスのポーリングが遅れている間、プローブのページには、1 分あたりにポーリングしているデバイス数、各デバイスを設定どおりの頻度でポーリングするのに必要な数、遅れずにポーリングするために `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` をいくつに設定し、コピーをいくつ動かせばよいかが表示されます。オーナーに届く通知にも同じ内容が書かれています。
 
 ### その他の問題
 

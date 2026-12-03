@@ -473,7 +473,10 @@ Eine Sonde fragt bis zu `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` Netzwerkgeräte 
 
 - Aktualisieren Sie die Sonde. Eine ältere Sonde fragt nur einmal pro Minute nach ihren Geräten und fragt daher höchstens `NETWORK_DEVICE_POLL_FETCH_LIMIT` Geräte pro Minute ab, standardmäßig 250.
 - Lassen Sie sie mehr Geräte gleichzeitig abfragen: Erhöhen Sie `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` und starten Sie die Sonde neu. Für die Sonden, die ein selbst gehostetes OneUptime betreibt, ist das `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` in `config.env` mit Docker Compose oder `networkDevicePollConcurrency` der Sonde in den Werten des Helm-Charts.
+- Geben Sie ihr mehr CPU und Arbeitsspeicher, oder betreiben Sie eine weitere Kopie mit derselben `PROBE_ID` und demselben `PROBE_KEY`: Die Kopien teilen sich ihre Geräte.
 - Verschieben Sie einige ihrer Geräte auf eine andere Sonde.
+
+Solange sie mit ihren Geräten in Rückstand ist, sagt ihre Seite, wie viele sie pro Minute abfragt, wie viele sie abfragen müsste, um jedes so oft wie eingestellt abzufragen, und worauf `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` auf wie vielen Kopien zu setzen ist, damit sie Schritt hält. Die Benachrichtigung an ihre Besitzer sagt dasselbe.
 
 ### Andere Probleme
 
