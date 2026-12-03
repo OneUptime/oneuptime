@@ -71375,5 +71375,6 @@
   "Status Fingerprint": "상태 지문",
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker 호스트 {{host}}이(가) OneUptime으로 보고하고 있지만, 이를 경고하는 모니터가 없습니다.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "호스트 {{host}}이(가) OneUptime으로 보고하고 있지만, 이를 경고하는 모니터가 없습니다.",
-  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 클러스터 {{cluster}}이(가) OneUptime으로 보고하고 있지만, 이를 경고하는 모니터가 없습니다."
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 클러스터 {{cluster}}이(가) OneUptime으로 보고하고 있지만, 이를 경고하는 모니터가 없습니다.",
+  "Payment Provider Active Monitors Count": "결제 제공업체의 활성 모니터 수"
 }

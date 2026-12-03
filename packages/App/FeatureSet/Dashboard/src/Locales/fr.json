@@ -71375,5 +71375,6 @@
   "Status Fingerprint": "Empreinte du statut",
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "L'hôte Docker {{host}} envoie des données à OneUptime, mais aucun moniteur ne déclenche d'alerte dessus.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "L'hôte {{host}} envoie des données à OneUptime, mais aucun moniteur ne déclenche d'alerte dessus.",
-  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Le cluster Kubernetes {{cluster}} envoie des données à OneUptime, mais aucun moniteur ne déclenche d'alerte dessus."
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Le cluster Kubernetes {{cluster}} envoie des données à OneUptime, mais aucun moniteur ne déclenche d'alerte dessus.",
+  "Payment Provider Active Monitors Count": "Nombre de moniteurs actifs chez le prestataire de paiement"
 }

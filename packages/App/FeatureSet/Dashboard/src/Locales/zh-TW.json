@@ -71375,5 +71375,6 @@
   "Status Fingerprint": "狀態指紋",
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker 主機 {{host}} 正在向 OneUptime 回報資料，但沒有監測器針對它發出警示。",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "主機 {{host}} 正在向 OneUptime 回報資料，但沒有監測器針對它發出警示。",
-  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 叢集 {{cluster}} 正在向 OneUptime 回報資料，但沒有監測器針對它發出警示。"
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 叢集 {{cluster}} 正在向 OneUptime 回報資料，但沒有監測器針對它發出警示。",
+  "Payment Provider Active Monitors Count": "付款服務商的作用中監測器數量"
 }
