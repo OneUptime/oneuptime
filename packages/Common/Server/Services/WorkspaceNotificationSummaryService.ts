@@ -95,6 +95,15 @@ import FeedMarkdown, {
   MarkdownText,
   MarkdownValue,
 } from "../../Utils/Markdown/FeedMarkdown";
+import Query from "../Types/Database/Query";
+import Select from "../Types/Database/Select";
+import Sort from "../../Types/BaseDatabase/Sort";
+import NewestFirstPages, {
+  NewestFirstPageRead,
+} from "../Utils/Database/NewestFirstPages";
+import WorkspaceSummaryWindowTally, {
+  SummaryTimelineData,
+} from "../Utils/Workspace/WorkspaceSummaryWindowTally";
 
 /*
  * NOTE ON FORMATTING:
@@ -105,13 +114,7 @@ import FeedMarkdown, {
  *   [text](url)  (NOT <url|text>)
  */
 
-interface TimelineData {
-  ackBy?: string | undefined;
-  resolvedBy?: string | undefined;
-  ackAt?: Date | undefined;
-  resolvedAt?: Date | undefined;
-  declaredAt?: Date | undefined;
-}
+type TimelineData = SummaryTimelineData;
 
 /*
  * Whether a state of the project counts as resolved and as acknowledged, by
@@ -194,6 +197,12 @@ const TIMEZONE_BACKFILL_BATCH_SIZE: number = 100;
 
 // How many monitors a summary reads the labels of in one query.
 const SUMMARY_READ_BATCH_SIZE: number = 500;
+
+/*
+ * How many of the records in a summary's window it reads at a time
+ * (forEachPageOfWindow), with their timelines and linked resources.
+ */
+const SUMMARY_WINDOW_PAGE_SIZE: number = 1000;
 
 /*
  * What became of a summary in one of the channels it names (sendSummary):
@@ -1748,6 +1757,11 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
       item: TItem,
       read: Partial<NotificationRuleConditionValues>,
     ) => NotificationRuleConditionValues;
+    /*
+     * The labels of the monitors read for an earlier page of the same
+     * window: read once a summary, however many pages name the monitor.
+     */
+    monitorLabelIds?: Map<string, Array<string>> | undefined;
   }): Promise<Array<TItem>> {
     if (!data.filters || data.filters.length === 0) {
       return data.items;
@@ -1779,6 +1793,7 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
         ? await Service.getLabelIdsOfMonitors({
             projectId: data.projectId,
             monitorIds: data.items.flatMap(getMonitorIds),
+            read: data.monitorLabelIds,
           })
         : null;
 
@@ -1812,12 +1827,17 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     });
   }
 
-  // The ids of each monitor's labels, by the monitor's id (lower case).
+  /*
+   * The ids of each monitor's labels, by the monitor's id (lower case).
+   * `read` holds the monitors read before: they are not read again, and
+   * the ones read now join them. A monitor not found has none.
+   */
   private static async getLabelIdsOfMonitors(data: {
     projectId: ObjectID;
     monitorIds: Array<string>;
+    read?: Map<string, Array<string>> | undefined;
   }): Promise<Map<string, Array<string>>> {
-    const labelIds: Map<string, Array<string>> = new Map();
+    const labelIds: Map<string, Array<string>> = data.read || new Map();
     const monitorIds: Array<string> = Array.from(
       new Set(
         data.monitorIds
@@ -1828,7 +1848,9 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
             return monitorId.toLowerCase();
           }),
       ),
-    );
+    ).filter((monitorId: string): boolean => {
+      return !labelIds.has(monitorId);
+    });
 
     for (
       let start: number = 0;
@@ -1864,6 +1886,15 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
               return Boolean(labelId);
             }),
         );
+      }
+
+      for (const monitorId of monitorIds.slice(
+        start,
+        start + SUMMARY_READ_BATCH_SIZE,
+      )) {
+        if (!labelIds.has(monitorId)) {
+          labelIds.set(monitorId, []);
+        }
       }
     }
 
@@ -1954,6 +1985,105 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     return blocks;
   }
 
+  // ───────────────────────── the window, a page at a time ─────────────────────────
+
+  // How many of a window's records a summary reads at a time.
+  private static getWindowPageSize(): number {
+    return SUMMARY_WINDOW_PAGE_SIZE;
+  }
+
+  /*
+   * Every record of the project created in a summary's window, newest
+   * first - the order its list has always had - a page at a time
+   * (NewestFirstPages): each page read with a LIMIT and handed to `onPage`
+   * before the next is read. What a summary holds of its window is a page,
+   * however many records the window has (#12328). It read the whole window
+   * at once before, and a year of a busy project's alerts is hundreds of
+   * thousands of rows.
+   */
+  private static async forEachPageOfWindow<TModel extends BaseModel>(data: {
+    service: DatabaseService<TModel>;
+    projectId: ObjectID;
+    fromDate: Date;
+    select: Select<TModel>;
+    onPage: (page: Array<TModel>) => Promise<void>;
+  }): Promise<void> {
+    await NewestFirstPages.forEach<TModel>({
+      pageSize: Service.getWindowPageSize(),
+      readPage: async (read: NewestFirstPageRead): Promise<Array<TModel>> => {
+        return await data.service.findBy({
+          query: {
+            projectId: data.projectId,
+            createdAt: read.before
+              ? QueryHelper.inBetween(data.fromDate, read.before, {
+                  includesEnd: false,
+                })
+              : QueryHelper.greaterThanEqualTo(data.fromDate),
+          } as unknown as Query<TModel>,
+          select: data.select,
+          // The order a read of the records has without one asked for (getReadSort).
+          sort: {
+            createdAt: SortOrder.Descending,
+            _id: SortOrder.Ascending,
+          } as unknown as Sort<TModel>,
+          skip: 0,
+          limit: read.limit,
+          props: { isRoot: true },
+        });
+      },
+      onPage: data.onPage,
+    });
+  }
+
+  /*
+   * The first move of each record into a state that counts as acknowledged
+   * - the acknowledged state, one placed after it, or a resolved one - and
+   * into a resolved one, and who made it, from the records' state timelines
+   * read oldest first; with when each record was declared (or created). One
+   * entry for every record named.
+   */
+  private static toTimelineData(data: {
+    declaredAt: Map<string, Date | undefined>;
+    rows: Array<{
+      recordId: string;
+      stateId: ObjectID | undefined;
+      createdAt: Date | undefined;
+      createdByUser: User | undefined;
+    }>;
+    stateRules: SummaryStateRules;
+  }): Map<string, TimelineData> {
+    const tlMap: Map<string, TimelineData> = new Map();
+
+    for (const row of data.rows) {
+      if (!tlMap.has(row.recordId)) {
+        tlMap.set(row.recordId, {});
+      }
+      const td: TimelineData = tlMap.get(row.recordId)!;
+      const userName: string =
+        row.createdByUser?.name?.toString() ||
+        row.createdByUser?.email?.toString() ||
+        "System";
+
+      if (data.stateRules.isAcknowledged(row.stateId) && !td.ackAt) {
+        td.ackBy = userName;
+        td.ackAt = row.createdAt;
+      }
+      if (data.stateRules.isResolved(row.stateId) && !td.resolvedAt) {
+        td.resolvedBy = userName;
+        td.resolvedAt = row.createdAt;
+      }
+    }
+
+    for (const [recordId, declaredAt] of data.declaredAt) {
+      if (!tlMap.has(recordId)) {
+        tlMap.set(recordId, {});
+      }
+      tlMap.get(recordId)!.declaredAt = declaredAt;
+    }
+
+    return tlMap;
+  }
+
   // ───────────────────────── Incidents ─────────────────────────
 
   @CaptureSpan()
@@ -1975,47 +2105,6 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
 
     const { blocks, items, fromDate, projectId } = data;
 
-    let incidents: Array<Incident> = await IncidentService.findAllBy({
-      query: {
-        projectId,
-        createdAt: QueryHelper.greaterThanEqualTo(fromDate),
-      },
-      select: {
-        _id: true,
-        title: true,
-        description: true,
-        incidentNumber: true,
-        incidentNumberWithPrefix: true,
-        incidentSeverity: { name: true, _id: true },
-        currentIncidentState: {
-          name: true,
-          _id: true,
-        },
-        currentIncidentStateId: true,
-        labels: { _id: true, name: true },
-        monitors: { name: true, _id: true },
-        createdAt: true,
-        declaredAt: true,
-      },
-      props: { isRoot: true },
-    });
-
-    // Apply filters
-    incidents = await Service.filterItems({
-      items: incidents,
-      filters: data.filters,
-      filterCondition: data.filterCondition,
-      projectId: projectId,
-      recordKey: "incidentId",
-      ownerCheckOn: NotificationRuleConditionCheckOn.IncidentOwners,
-      getMonitorIds: (incident: Incident): Array<string> => {
-        return (incident.monitors || []).map((monitor: Monitor): string => {
-          return monitor._id?.toString() || "";
-        });
-      },
-      buildValues: Service.buildIncidentValues,
-    });
-
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
     /*
@@ -2027,16 +2116,147 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     const isResolvedIncidentState: (stateId: ObjectID | undefined) => boolean =
       incidentStateRules.isResolved;
 
+    // Timeline data for MTTA/MTTR/who
+    const needTimeline: boolean =
+      Service.has(items, WorkspaceNotificationSummaryItem.WhoAcknowledged) ||
+      Service.has(items, WorkspaceNotificationSummaryItem.WhoResolved) ||
+      Service.has(items, WorkspaceNotificationSummaryItem.TimeToAcknowledge) ||
+      Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve);
+    const needResources: boolean = Service.has(
+      items,
+      WorkspaceNotificationSummaryItem.ResourcesAffected,
+    );
+
+    // What only a condition reads of an incident is read only for one.
+    const checked: Set<NotificationRuleConditionCheckOn> =
+      NotificationRuleConditionUtil.getCheckOnsUsed(data.filters);
+
+    const window: WorkspaceSummaryWindowTally<Incident> =
+      new WorkspaceSummaryWindowTally<Incident>();
+    const monitorLabelIds: Map<string, Array<string>> = new Map();
+
+    await Service.forEachPageOfWindow<Incident>({
+      service: IncidentService,
+      projectId: projectId,
+      fromDate: fromDate,
+      select: {
+        _id: true,
+        title: true,
+        incidentNumber: true,
+        incidentNumberWithPrefix: true,
+        incidentSeverity: { name: true, _id: true },
+        currentIncidentState: {
+          name: true,
+          _id: true,
+        },
+        currentIncidentStateId: true,
+        createdAt: true,
+        declaredAt: true,
+        ...(checked.has(NotificationRuleConditionCheckOn.IncidentDescription)
+          ? { description: true }
+          : {}),
+        ...(checked.has(NotificationRuleConditionCheckOn.IncidentLabels)
+          ? { labels: { _id: true } }
+          : {}),
+        ...(checked.has(NotificationRuleConditionCheckOn.Monitors) ||
+        checked.has(NotificationRuleConditionCheckOn.MonitorLabels)
+          ? { monitors: { _id: true } }
+          : {}),
+      },
+      onPage: async (page: Array<Incident>): Promise<void> => {
+        // Apply filters
+        const incidents: Array<Incident> = await Service.filterItems({
+          items: page,
+          filters: data.filters,
+          filterCondition: data.filterCondition,
+          projectId: projectId,
+          recordKey: "incidentId",
+          ownerCheckOn: NotificationRuleConditionCheckOn.IncidentOwners,
+          getMonitorIds: (incident: Incident): Array<string> => {
+            return (incident.monitors || []).map((monitor: Monitor): string => {
+              return monitor._id?.toString() || "";
+            });
+          },
+          buildValues: Service.buildIncidentValues,
+          monitorLabelIds: monitorLabelIds,
+        });
+
+        let tlMap: Map<string, TimelineData> = new Map();
+
+        if (needTimeline && incidents.length > 0) {
+          const timelines: Array<IncidentStateTimeline> =
+            await IncidentStateTimelineService.findAllBy({
+              query: {
+                projectId,
+                incidentId: QueryHelper.anyOfIds(Service.getIdsOf(incidents)),
+              },
+              select: {
+                incidentId: true,
+                incidentStateId: true,
+                createdByUser: { name: true, email: true },
+                createdAt: true,
+              },
+              // The first resolve and acknowledgement come first.
+              sort: { createdAt: SortOrder.Ascending },
+              props: { isRoot: true },
+            });
+
+          tlMap = Service.toTimelineData({
+            declaredAt: new Map(
+              incidents.map((inc: Incident): [string, Date | undefined] => {
+                return [
+                  inc._id?.toString() || "",
+                  inc.declaredAt || inc.createdAt,
+                ];
+              }),
+            ),
+            rows: timelines.map((tl: IncidentStateTimeline) => {
+              return {
+                recordId: tl.incidentId?.toString() || "",
+                stateId: tl.incidentStateId,
+                createdAt: tl.createdAt,
+                createdByUser: tl.createdByUser,
+              };
+            }),
+            stateRules: incidentStateRules,
+          });
+        }
+
+        // Every resource the period's incidents are linked to, not only monitors.
+        if (needResources && incidents.length > 0) {
+          window.addResources(
+            await LinkedAffectedResources.readForIncidents({
+              service: IncidentService,
+              projectId,
+              incidentIds: incidents.map((inc: Incident): ObjectID => {
+                return inc.id!;
+              }),
+            }),
+          );
+        }
+
+        for (const incident of incidents) {
+          window.add({
+            record: incident,
+            isResolved: isResolvedIncidentState(
+              incident.currentIncidentStateId,
+            ),
+            severity: incident.incidentSeverity?.name || "Unknown",
+            state: incident.currentIncidentState?.name || "Unknown",
+            timeline: tlMap.get(incident._id?.toString() || ""),
+          });
+        }
+      },
+    });
+
     // Overview stats
     if (Service.has(items, WorkspaceNotificationSummaryItem.TotalCount)) {
-      const resolved: number = incidents.filter((i: Incident) => {
-        return isResolvedIncidentState(i.currentIncidentStateId);
-      }).length;
-      const open: number = incidents.length - resolved;
+      const resolved: number = window.resolved;
+      const open: number = window.total - resolved;
 
       blocks.push(
         Service.md(
-          mdText`${Service.bold("Total:")} ${incidents.length} incident${incidents.length !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${open}  ·  ${Service.bold("Resolved:")} ${resolved}`,
+          mdText`${Service.bold("Total:")} ${window.total} incident${window.total !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${open}  ·  ${Service.bold("Resolved:")} ${resolved}`,
         ),
       );
     }
@@ -2045,122 +2265,19 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     if (
       Service.has(items, WorkspaceNotificationSummaryItem.SeverityBreakdown)
     ) {
-      const map: Map<string, number> = new Map();
-      for (const i of incidents) {
-        const s: string = i.incidentSeverity?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [sev, count] of map) {
-          parts.push(mdText`${sev}: ${Service.bold(String(count))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By Severity:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
+      Service.pushBreakdown(blocks, "By Severity:", window.bySeverity);
     }
 
     // State breakdown
     if (Service.has(items, WorkspaceNotificationSummaryItem.StateBreakdown)) {
-      const map: Map<string, number> = new Map();
-      for (const i of incidents) {
-        const s: string = i.currentIncidentState?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [state, count] of map) {
-          parts.push(mdText`${state}: ${Service.bold(String(count))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By State:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
-    }
-
-    // Timeline data for MTTA/MTTR/who
-    const needTimeline: boolean =
-      Service.has(items, WorkspaceNotificationSummaryItem.WhoAcknowledged) ||
-      Service.has(items, WorkspaceNotificationSummaryItem.WhoResolved) ||
-      Service.has(items, WorkspaceNotificationSummaryItem.TimeToAcknowledge) ||
-      Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve);
-
-    const tlMap: Map<string, TimelineData> = new Map();
-
-    if (needTimeline && incidents.length > 0) {
-      const ids: Array<ObjectID> = incidents
-        .filter((i: Incident) => {
-          return i._id;
-        })
-        .map((i: Incident) => {
-          return new ObjectID(i._id!.toString());
-        });
-
-      const timelines: Array<IncidentStateTimeline> =
-        await IncidentStateTimelineService.findAllBy({
-          query: {
-            projectId,
-            incidentId: QueryHelper.any(ids),
-          },
-          select: {
-            incidentId: true,
-            incidentStateId: true,
-            createdByUser: { name: true, email: true },
-            createdAt: true,
-          },
-          // The first resolve and acknowledgement come first.
-          sort: { createdAt: SortOrder.Ascending },
-          props: { isRoot: true },
-        });
-
-      for (const tl of timelines) {
-        const id: string = tl.incidentId?.toString() || "";
-        if (!tlMap.has(id)) {
-          tlMap.set(id, {});
-        }
-        const td: TimelineData = tlMap.get(id)!;
-        const userName: string =
-          tl.createdByUser?.name?.toString() ||
-          tl.createdByUser?.email?.toString() ||
-          "System";
-
-        /*
-         * The first move into a state that counts as acknowledged - the
-         * acknowledged state, one placed after it, or a resolved one - is
-         * the acknowledgement, as on the incident's overview.
-         */
-        if (
-          incidentStateRules.isAcknowledged(tl.incidentStateId) &&
-          !td.ackAt
-        ) {
-          td.ackBy = userName;
-          td.ackAt = tl.createdAt;
-        }
-        if (isResolvedIncidentState(tl.incidentStateId) && !td.resolvedAt) {
-          td.resolvedBy = userName;
-          td.resolvedAt = tl.createdAt;
-        }
-      }
-
-      for (const inc of incidents) {
-        const id: string = inc._id?.toString() || "";
-        if (!tlMap.has(id)) {
-          tlMap.set(id, {});
-        }
-        tlMap.get(id)!.declaredAt = inc.declaredAt || inc.createdAt;
-      }
+      Service.pushBreakdown(blocks, "By State:", window.byState);
     }
 
     // MTTA
     if (
       Service.has(items, WorkspaceNotificationSummaryItem.TimeToAcknowledge)
     ) {
-      const { avg, count } = this.computeAvg(tlMap, "ack");
+      const { avg, count } = window.average("ack");
       blocks.push(
         Service.md(
           count > 0
@@ -2172,7 +2289,7 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
 
     // MTTR
     if (Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve)) {
-      const { avg, count } = this.computeAvg(tlMap, "resolve");
+      const { avg, count } = window.average("resolve");
       blocks.push(
         Service.md(
           count > 0
@@ -2183,47 +2300,30 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     }
 
     // Resources affected
-    if (
-      Service.has(items, WorkspaceNotificationSummaryItem.ResourcesAffected)
-    ) {
-      // Every resource the period's incidents are linked to, not only monitors.
-      const names: Array<string> = LinkedAffectedResources.getNames({
-        resources: await LinkedAffectedResources.readForIncidents({
-          service: IncidentService,
-          projectId,
-          incidentIds: incidents.map((inc: Incident): ObjectID => {
-            return inc.id!;
-          }),
-        }),
-      });
-      if (names.length > 0) {
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold(`Resources Affected (${names.length}):`)}  ${Service.joinNames(names)}`,
-          ),
-        );
-      }
+    if (needResources) {
+      Service.pushResourcesAffected(blocks, window);
     }
 
     // Detailed list
     if (Service.has(items, WorkspaceNotificationSummaryItem.ListWithLinks)) {
       blocks.push(Service.divider());
 
-      if (incidents.length === 0) {
+      if (window.total === 0) {
         blocks.push(
           Service.md(mdText`_No incidents reported in this period._`),
         );
         return;
       }
 
-      for (const inc of incidents) {
+      for (const listed of window.listed) {
+        const inc: Incident = listed.record;
         const id: string = inc._id?.toString() || "";
         const display: string =
           inc.incidentNumberWithPrefix || `#${inc.incidentNumber || ""}`;
         const linkUrl: string = URL.fromString(dashboardUrl.toString())
           .addRoute(`/${projectId.toString()}/incidents/${id}`)
           .toString();
-        const td: TimelineData | undefined = tlMap.get(id);
+        const td: TimelineData | undefined = listed.timeline;
 
         /*
          * Title line with link. The title - plain text, which anyone
@@ -2258,38 +2358,27 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
         }
 
         // Ack & resolve line
-        const ackResolve: Array<MarkdownText> = [];
-        if (
-          Service.has(items, WorkspaceNotificationSummaryItem.WhoAcknowledged)
-        ) {
-          if (td?.ackBy && td?.ackAt) {
-            ackResolve.push(
-              mdText`Ack: ${Service.bold(td.ackBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(td.declaredAt || inc.createdAt!, td.ackAt))}`,
-            );
-          } else if (td?.resolvedBy && td?.resolvedAt) {
-            // If not explicitly acknowledged but resolved, ack time = resolve time
-            ackResolve.push(
-              mdText`Ack: ${Service.bold(td.resolvedBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(td.declaredAt || inc.createdAt!, td.resolvedAt))}`,
-            );
-          } else {
-            ackResolve.push(mdText`_Not yet acknowledged_`);
-          }
-        }
-        if (Service.has(items, WorkspaceNotificationSummaryItem.WhoResolved)) {
-          if (td?.resolvedBy && td?.resolvedAt) {
-            ackResolve.push(
-              mdText`Resolved: ${Service.bold(td.resolvedBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(td.declaredAt || inc.createdAt!, td.resolvedAt))}`,
-            );
-          } else if (!isResolvedIncidentState(inc.currentIncidentStateId)) {
-            ackResolve.push(mdText`_Not yet resolved_`);
-          }
-        }
+        const ackResolve: Array<MarkdownText> = Service.getAckResolveLine({
+          items: items,
+          td: td,
+          startedAt: td?.declaredAt || inc.createdAt!,
+          isResolved: isResolvedIncidentState(inc.currentIncidentStateId),
+        });
         if (ackResolve.length > 0) {
           text = mdText`${text}\n${FeedMarkdown.join(ackResolve, "  ·  ")}`;
         }
 
         blocks.push(Service.md(text));
       }
+
+      Service.pushNotListedLine({
+        blocks: blocks,
+        notListed: window.notListed,
+        noun: "incident",
+        listUrl: URL.fromString(dashboardUrl.toString())
+          .addRoute(`/${projectId.toString()}/incidents`)
+          .toString(),
+      });
     }
   }
 
@@ -2308,54 +2397,77 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
   }): Promise<void> {
     const { blocks, items, fromDate, projectId } = data;
 
-    let episodes: Array<IncidentEpisode> =
-      await IncidentEpisodeService.findAllBy({
-        query: {
-          projectId,
-          createdAt: QueryHelper.greaterThanEqualTo(fromDate),
-        },
-        select: {
-          _id: true,
-          title: true,
-          description: true,
-          incidentSeverity: { name: true, _id: true },
-          currentIncidentState: {
-            name: true,
-            _id: true,
-          },
-          currentIncidentStateId: true,
-          labels: { _id: true, name: true },
-          createdAt: true,
-          resolvedAt: true,
-        },
-        props: { isRoot: true },
-      });
-
-    // Apply filters
-    episodes = await Service.filterItems({
-      items: episodes,
-      filters: data.filters,
-      filterCondition: data.filterCondition,
-      projectId: projectId,
-      recordKey: "incidentEpisodeId",
-      ownerCheckOn: NotificationRuleConditionCheckOn.IncidentEpisodeOwners,
-      buildValues: Service.buildIncidentEpisodeValues,
-    });
-
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
-    if (Service.has(items, WorkspaceNotificationSummaryItem.TotalCount)) {
-      // Resolved or open, by the one rule (Common/Utils/ResolvedState).
-      const isResolvedIncidentState: (
-        stateId: ObjectID | undefined,
-      ) => boolean = await Service.getIncidentResolvedRule(projectId);
+    // Resolved or open, by the one rule (Common/Utils/ResolvedState).
+    const isResolvedIncidentState:
+      | ((stateId: ObjectID | undefined) => boolean)
+      | null = Service.has(items, WorkspaceNotificationSummaryItem.TotalCount)
+      ? await Service.getIncidentResolvedRule(projectId)
+      : null;
 
-      const resolved: number = episodes.filter((e: IncidentEpisode) => {
-        return isResolvedIncidentState(e.currentIncidentStateId);
-      }).length;
+    // What only a condition reads of an episode is read only for one.
+    const checked: Set<NotificationRuleConditionCheckOn> =
+      NotificationRuleConditionUtil.getCheckOnsUsed(data.filters);
+
+    const window: WorkspaceSummaryWindowTally<IncidentEpisode> =
+      new WorkspaceSummaryWindowTally<IncidentEpisode>();
+
+    await Service.forEachPageOfWindow<IncidentEpisode>({
+      service: IncidentEpisodeService,
+      projectId: projectId,
+      fromDate: fromDate,
+      select: {
+        _id: true,
+        title: true,
+        incidentSeverity: { name: true, _id: true },
+        currentIncidentState: {
+          name: true,
+          _id: true,
+        },
+        currentIncidentStateId: true,
+        createdAt: true,
+        resolvedAt: true,
+        ...(checked.has(
+          NotificationRuleConditionCheckOn.IncidentEpisodeDescription,
+        )
+          ? { description: true }
+          : {}),
+        ...(checked.has(NotificationRuleConditionCheckOn.IncidentEpisodeLabels)
+          ? { labels: { _id: true } }
+          : {}),
+      },
+      onPage: async (page: Array<IncidentEpisode>): Promise<void> => {
+        // Apply filters
+        const episodes: Array<IncidentEpisode> = await Service.filterItems({
+          items: page,
+          filters: data.filters,
+          filterCondition: data.filterCondition,
+          projectId: projectId,
+          recordKey: "incidentEpisodeId",
+          ownerCheckOn: NotificationRuleConditionCheckOn.IncidentEpisodeOwners,
+          buildValues: Service.buildIncidentEpisodeValues,
+        });
+
+        for (const episode of episodes) {
+          window.add({
+            record: episode,
+            isResolved: isResolvedIncidentState
+              ? isResolvedIncidentState(episode.currentIncidentStateId)
+              : false,
+            severity: episode.incidentSeverity?.name || "Unknown",
+            state: episode.currentIncidentState?.name || "Unknown",
+            minutesToResolve: Service.getMinutesToResolve(episode),
+          });
+        }
+      },
+    });
+
+    if (Service.has(items, WorkspaceNotificationSummaryItem.TotalCount)) {
+      const resolved: number = window.resolved;
       blocks.push(
         Service.md(
-          mdText`${Service.bold("Total:")} ${episodes.length} episode${episodes.length !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${episodes.length - resolved}  ·  ${Service.bold("Resolved:")} ${resolved}`,
+          mdText`${Service.bold("Total:")} ${window.total} episode${window.total !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${window.total - resolved}  ·  ${Service.bold("Resolved:")} ${resolved}`,
         ),
       );
     }
@@ -2363,59 +2475,19 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     if (
       Service.has(items, WorkspaceNotificationSummaryItem.SeverityBreakdown)
     ) {
-      const map: Map<string, number> = new Map();
-      for (const e of episodes) {
-        const s: string = e.incidentSeverity?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [sev, c] of map) {
-          parts.push(mdText`${sev}: ${Service.bold(String(c))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By Severity:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
+      Service.pushBreakdown(blocks, "By Severity:", window.bySeverity);
     }
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.StateBreakdown)) {
-      const map: Map<string, number> = new Map();
-      for (const e of episodes) {
-        const s: string = e.currentIncidentState?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [state, c] of map) {
-          parts.push(mdText`${state}: ${Service.bold(String(c))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By State:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
+      Service.pushBreakdown(blocks, "By State:", window.byState);
     }
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve)) {
-      let total: number = 0;
-      let count: number = 0;
-      for (const e of episodes) {
-        if (e.resolvedAt && e.createdAt) {
-          total += OneUptimeDate.getMinutesBetweenTwoDates(
-            e.createdAt,
-            e.resolvedAt,
-          );
-          count++;
-        }
-      }
+      const { avg, count } = window.average("resolve");
       blocks.push(
         Service.md(
           count > 0
-            ? mdText`${Service.bold("MTTR (Mean Time to Resolve):")}  ${Service.bold(Service.formatDuration(Math.round(total / count)))}  _(${count} resolved)_`
+            ? mdText`${Service.bold("MTTR (Mean Time to Resolve):")}  ${Service.bold(Service.formatDuration(avg))}  _(${count} resolved)_`
             : mdText`${Service.bold("MTTR (Mean Time to Resolve):")}  _No episodes resolved_`,
         ),
       );
@@ -2424,12 +2496,13 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     if (Service.has(items, WorkspaceNotificationSummaryItem.ListWithLinks)) {
       blocks.push(Service.divider());
 
-      if (episodes.length === 0) {
+      if (window.total === 0) {
         blocks.push(Service.md(mdText`_No incident episodes in this period._`));
         return;
       }
 
-      for (const ep of episodes) {
+      for (const listed of window.listed) {
+        const ep: IncidentEpisode = listed.record;
         const id: string = ep._id?.toString() || "";
         const linkUrl: string = URL.fromString(dashboardUrl.toString())
           .addRoute(`/${projectId.toString()}/incidents/episodes/${id}`)
@@ -2463,6 +2536,15 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
         }
         blocks.push(Service.md(text));
       }
+
+      Service.pushNotListedLine({
+        blocks: blocks,
+        notListed: window.notListed,
+        noun: "incident episode",
+        listUrl: URL.fromString(dashboardUrl.toString())
+          .addRoute(`/${projectId.toString()}/incidents/episodes`)
+          .toString(),
+      });
     }
   }
 
@@ -2487,44 +2569,6 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
 
     const { blocks, items, fromDate, projectId } = data;
 
-    let alerts: Array<Alert> = await AlertService.findAllBy({
-      query: {
-        projectId,
-        createdAt: QueryHelper.greaterThanEqualTo(fromDate),
-      },
-      select: {
-        _id: true,
-        title: true,
-        description: true,
-        alertNumber: true,
-        alertNumberWithPrefix: true,
-        alertSeverity: { name: true, _id: true },
-        currentAlertState: {
-          name: true,
-          _id: true,
-        },
-        currentAlertStateId: true,
-        labels: { _id: true, name: true },
-        monitor: { name: true, _id: true },
-        createdAt: true,
-      },
-      props: { isRoot: true },
-    });
-
-    // Apply filters
-    alerts = await Service.filterItems({
-      items: alerts,
-      filters: data.filters,
-      filterCondition: data.filterCondition,
-      projectId: projectId,
-      recordKey: "alertId",
-      ownerCheckOn: NotificationRuleConditionCheckOn.AlertOwners,
-      getMonitorIds: (alert: Alert): Array<string> => {
-        return alert.monitor?._id ? [alert.monitor._id.toString()] : [];
-      },
-      buildValues: Service.buildAlertValues,
-    });
-
     const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
     /*
@@ -2536,13 +2580,136 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     const isResolvedAlertState: (stateId: ObjectID | undefined) => boolean =
       alertStateRules.isResolved;
 
+    // Timeline data
+    const needTimeline: boolean =
+      Service.has(items, WorkspaceNotificationSummaryItem.WhoAcknowledged) ||
+      Service.has(items, WorkspaceNotificationSummaryItem.WhoResolved) ||
+      Service.has(items, WorkspaceNotificationSummaryItem.TimeToAcknowledge) ||
+      Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve);
+    const needResources: boolean = Service.has(
+      items,
+      WorkspaceNotificationSummaryItem.ResourcesAffected,
+    );
+
+    // What only a condition reads of an alert is read only for one.
+    const checked: Set<NotificationRuleConditionCheckOn> =
+      NotificationRuleConditionUtil.getCheckOnsUsed(data.filters);
+
+    const window: WorkspaceSummaryWindowTally<Alert> =
+      new WorkspaceSummaryWindowTally<Alert>();
+    const monitorLabelIds: Map<string, Array<string>> = new Map();
+
+    await Service.forEachPageOfWindow<Alert>({
+      service: AlertService,
+      projectId: projectId,
+      fromDate: fromDate,
+      select: {
+        _id: true,
+        title: true,
+        alertNumber: true,
+        alertNumberWithPrefix: true,
+        alertSeverity: { name: true, _id: true },
+        currentAlertState: {
+          name: true,
+          _id: true,
+        },
+        currentAlertStateId: true,
+        createdAt: true,
+        ...(checked.has(NotificationRuleConditionCheckOn.AlertDescription)
+          ? { description: true }
+          : {}),
+        ...(checked.has(NotificationRuleConditionCheckOn.AlertLabels)
+          ? { labels: { _id: true } }
+          : {}),
+        ...(checked.has(NotificationRuleConditionCheckOn.Monitors) ||
+        checked.has(NotificationRuleConditionCheckOn.MonitorLabels)
+          ? { monitor: { _id: true } }
+          : {}),
+      },
+      onPage: async (page: Array<Alert>): Promise<void> => {
+        // Apply filters
+        const alerts: Array<Alert> = await Service.filterItems({
+          items: page,
+          filters: data.filters,
+          filterCondition: data.filterCondition,
+          projectId: projectId,
+          recordKey: "alertId",
+          ownerCheckOn: NotificationRuleConditionCheckOn.AlertOwners,
+          getMonitorIds: (alert: Alert): Array<string> => {
+            return alert.monitor?._id ? [alert.monitor._id.toString()] : [];
+          },
+          buildValues: Service.buildAlertValues,
+          monitorLabelIds: monitorLabelIds,
+        });
+
+        let tlMap: Map<string, TimelineData> = new Map();
+
+        if (needTimeline && alerts.length > 0) {
+          const timelines: Array<AlertStateTimeline> =
+            await AlertStateTimelineService.findAllBy({
+              query: {
+                projectId,
+                alertId: QueryHelper.anyOfIds(Service.getIdsOf(alerts)),
+              },
+              select: {
+                alertId: true,
+                alertStateId: true,
+                createdByUser: { name: true, email: true },
+                createdAt: true,
+              },
+              // The first resolve and acknowledgement come first.
+              sort: { createdAt: SortOrder.Ascending },
+              props: { isRoot: true },
+            });
+
+          tlMap = Service.toTimelineData({
+            declaredAt: new Map(
+              alerts.map((a: Alert): [string, Date | undefined] => {
+                return [a._id?.toString() || "", a.createdAt];
+              }),
+            ),
+            rows: timelines.map((tl: AlertStateTimeline) => {
+              return {
+                recordId: tl.alertId?.toString() || "",
+                stateId: tl.alertStateId,
+                createdAt: tl.createdAt,
+                createdByUser: tl.createdByUser,
+              };
+            }),
+            stateRules: alertStateRules,
+          });
+        }
+
+        // Every resource the period's alerts are linked to, not only monitors.
+        if (needResources && alerts.length > 0) {
+          window.addResources(
+            await LinkedAffectedResources.readForAlerts({
+              service: AlertService,
+              projectId,
+              alertIds: alerts.map((a: Alert): ObjectID => {
+                return a.id!;
+              }),
+            }),
+          );
+        }
+
+        for (const alert of alerts) {
+          window.add({
+            record: alert,
+            isResolved: isResolvedAlertState(alert.currentAlertStateId),
+            severity: alert.alertSeverity?.name || "Unknown",
+            state: alert.currentAlertState?.name || "Unknown",
+            timeline: tlMap.get(alert._id?.toString() || ""),
+          });
+        }
+      },
+    });
+
     if (Service.has(items, WorkspaceNotificationSummaryItem.TotalCount)) {
-      const resolved: number = alerts.filter((a: Alert) => {
-        return isResolvedAlertState(a.currentAlertStateId);
-      }).length;
+      const resolved: number = window.resolved;
       blocks.push(
         Service.md(
-          mdText`${Service.bold("Total:")} ${alerts.length} alert${alerts.length !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${alerts.length - resolved}  ·  ${Service.bold("Resolved:")} ${resolved}`,
+          mdText`${Service.bold("Total:")} ${window.total} alert${window.total !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${window.total - resolved}  ·  ${Service.bold("Resolved:")} ${resolved}`,
         ),
       );
     }
@@ -2550,114 +2717,17 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     if (
       Service.has(items, WorkspaceNotificationSummaryItem.SeverityBreakdown)
     ) {
-      const map: Map<string, number> = new Map();
-      for (const a of alerts) {
-        const s: string = a.alertSeverity?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [sev, c] of map) {
-          parts.push(mdText`${sev}: ${Service.bold(String(c))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By Severity:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
+      Service.pushBreakdown(blocks, "By Severity:", window.bySeverity);
     }
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.StateBreakdown)) {
-      const map: Map<string, number> = new Map();
-      for (const a of alerts) {
-        const s: string = a.currentAlertState?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [state, c] of map) {
-          parts.push(mdText`${state}: ${Service.bold(String(c))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By State:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
-    }
-
-    // Timeline data
-    const needTimeline: boolean =
-      Service.has(items, WorkspaceNotificationSummaryItem.WhoAcknowledged) ||
-      Service.has(items, WorkspaceNotificationSummaryItem.WhoResolved) ||
-      Service.has(items, WorkspaceNotificationSummaryItem.TimeToAcknowledge) ||
-      Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve);
-
-    const tlMap: Map<string, TimelineData> = new Map();
-
-    if (needTimeline && alerts.length > 0) {
-      const ids: Array<ObjectID> = alerts
-        .filter((a: Alert) => {
-          return a._id;
-        })
-        .map((a: Alert) => {
-          return new ObjectID(a._id!.toString());
-        });
-
-      const timelines: Array<AlertStateTimeline> =
-        await AlertStateTimelineService.findAllBy({
-          query: { projectId, alertId: QueryHelper.any(ids) },
-          select: {
-            alertId: true,
-            alertStateId: true,
-            createdByUser: { name: true, email: true },
-            createdAt: true,
-          },
-          // The first resolve and acknowledgement come first.
-          sort: { createdAt: SortOrder.Ascending },
-          props: { isRoot: true },
-        });
-
-      for (const tl of timelines) {
-        const id: string = tl.alertId?.toString() || "";
-        if (!tlMap.has(id)) {
-          tlMap.set(id, {});
-        }
-        const td: TimelineData = tlMap.get(id)!;
-        const userName: string =
-          tl.createdByUser?.name?.toString() ||
-          tl.createdByUser?.email?.toString() ||
-          "System";
-
-        /*
-         * The first move into a state that counts as acknowledged - the
-         * acknowledged state, one placed after it, or a resolved one - is
-         * the acknowledgement, as on the alert's overview.
-         */
-        if (alertStateRules.isAcknowledged(tl.alertStateId) && !td.ackAt) {
-          td.ackBy = userName;
-          td.ackAt = tl.createdAt;
-        }
-        if (isResolvedAlertState(tl.alertStateId) && !td.resolvedAt) {
-          td.resolvedBy = userName;
-          td.resolvedAt = tl.createdAt;
-        }
-      }
-
-      for (const a of alerts) {
-        const id: string = a._id?.toString() || "";
-        if (!tlMap.has(id)) {
-          tlMap.set(id, {});
-        }
-        tlMap.get(id)!.declaredAt = a.createdAt;
-      }
+      Service.pushBreakdown(blocks, "By State:", window.byState);
     }
 
     if (
       Service.has(items, WorkspaceNotificationSummaryItem.TimeToAcknowledge)
     ) {
-      const { avg, count } = this.computeAvg(tlMap, "ack");
+      const { avg, count } = window.average("ack");
       blocks.push(
         Service.md(
           count > 0
@@ -2668,7 +2738,7 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     }
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve)) {
-      const { avg, count } = this.computeAvg(tlMap, "resolve");
+      const { avg, count } = window.average("resolve");
       blocks.push(
         Service.md(
           count > 0
@@ -2678,44 +2748,27 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
       );
     }
 
-    if (
-      Service.has(items, WorkspaceNotificationSummaryItem.ResourcesAffected)
-    ) {
-      // Every resource the period's alerts are linked to, not only monitors.
-      const names: Array<string> = LinkedAffectedResources.getNames({
-        resources: await LinkedAffectedResources.readForAlerts({
-          service: AlertService,
-          projectId,
-          alertIds: alerts.map((a: Alert): ObjectID => {
-            return a.id!;
-          }),
-        }),
-      });
-      if (names.length > 0) {
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold(`Resources Affected (${names.length}):`)}  ${Service.joinNames(names)}`,
-          ),
-        );
-      }
+    if (needResources) {
+      Service.pushResourcesAffected(blocks, window);
     }
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.ListWithLinks)) {
       blocks.push(Service.divider());
 
-      if (alerts.length === 0) {
+      if (window.total === 0) {
         blocks.push(Service.md(mdText`_No alerts reported in this period._`));
         return;
       }
 
-      for (const a of alerts) {
+      for (const listed of window.listed) {
+        const a: Alert = listed.record;
         const id: string = a._id?.toString() || "";
         const display: string =
           a.alertNumberWithPrefix || `#${a.alertNumber || ""}`;
         const linkUrl: string = URL.fromString(dashboardUrl.toString())
           .addRoute(`/${projectId.toString()}/alerts/${id}`)
           .toString();
-        const td: TimelineData | undefined = tlMap.get(id);
+        const td: TimelineData | undefined = listed.timeline;
 
         // The title inside the link's text, escaped as an incident's is.
         let text: MarkdownText = mdText`${Service.bold(Service.link(linkUrl, `${display} — ${a.title || "Untitled"}`))}`;
@@ -2736,38 +2789,27 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
           text = mdText`${text}\n${FeedMarkdown.join(meta, "  ·  ")}`;
         }
 
-        const ackResolve: Array<MarkdownText> = [];
-        if (
-          Service.has(items, WorkspaceNotificationSummaryItem.WhoAcknowledged)
-        ) {
-          if (td?.ackBy && td?.ackAt) {
-            ackResolve.push(
-              mdText`Ack: ${Service.bold(td.ackBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(td.declaredAt || a.createdAt!, td.ackAt))}`,
-            );
-          } else if (td?.resolvedBy && td?.resolvedAt) {
-            // If not explicitly acknowledged but resolved, ack time = resolve time
-            ackResolve.push(
-              mdText`Ack: ${Service.bold(td.resolvedBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(td.declaredAt || a.createdAt!, td.resolvedAt))}`,
-            );
-          } else {
-            ackResolve.push(mdText`_Not yet acknowledged_`);
-          }
-        }
-        if (Service.has(items, WorkspaceNotificationSummaryItem.WhoResolved)) {
-          if (td?.resolvedBy && td?.resolvedAt) {
-            ackResolve.push(
-              mdText`Resolved: ${Service.bold(td.resolvedBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(td.declaredAt || a.createdAt!, td.resolvedAt))}`,
-            );
-          } else if (!isResolvedAlertState(a.currentAlertStateId)) {
-            ackResolve.push(mdText`_Not yet resolved_`);
-          }
-        }
+        const ackResolve: Array<MarkdownText> = Service.getAckResolveLine({
+          items: items,
+          td: td,
+          startedAt: td?.declaredAt || a.createdAt!,
+          isResolved: isResolvedAlertState(a.currentAlertStateId),
+        });
         if (ackResolve.length > 0) {
           text = mdText`${text}\n${FeedMarkdown.join(ackResolve, "  ·  ")}`;
         }
 
         blocks.push(Service.md(text));
       }
+
+      Service.pushNotListedLine({
+        blocks: blocks,
+        notListed: window.notListed,
+        noun: "alert",
+        listUrl: URL.fromString(dashboardUrl.toString())
+          .addRoute(`/${projectId.toString()}/alerts`)
+          .toString(),
+      });
     }
   }
 
@@ -2786,49 +2828,74 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
   }): Promise<void> {
     const { blocks, items, fromDate, projectId } = data;
 
-    let episodes: Array<AlertEpisode> = await AlertEpisodeService.findAllBy({
-      query: {
-        projectId,
-        createdAt: QueryHelper.greaterThanEqualTo(fromDate),
-      },
+    const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
+
+    // Resolved or open, by the one rule (Common/Utils/ResolvedState).
+    const isResolvedAlertState:
+      | ((stateId: ObjectID | undefined) => boolean)
+      | null = Service.has(items, WorkspaceNotificationSummaryItem.TotalCount)
+      ? await Service.getAlertResolvedRule(projectId)
+      : null;
+
+    // What only a condition reads of an episode is read only for one.
+    const checked: Set<NotificationRuleConditionCheckOn> =
+      NotificationRuleConditionUtil.getCheckOnsUsed(data.filters);
+
+    const window: WorkspaceSummaryWindowTally<AlertEpisode> =
+      new WorkspaceSummaryWindowTally<AlertEpisode>();
+
+    await Service.forEachPageOfWindow<AlertEpisode>({
+      service: AlertEpisodeService,
+      projectId: projectId,
+      fromDate: fromDate,
       select: {
         _id: true,
         title: true,
-        description: true,
         alertSeverity: { name: true, _id: true },
         currentAlertState: { name: true, _id: true },
         currentAlertStateId: true,
-        labels: { _id: true, name: true },
         createdAt: true,
         resolvedAt: true,
+        ...(checked.has(
+          NotificationRuleConditionCheckOn.AlertEpisodeDescription,
+        )
+          ? { description: true }
+          : {}),
+        ...(checked.has(NotificationRuleConditionCheckOn.AlertEpisodeLabels)
+          ? { labels: { _id: true } }
+          : {}),
       },
-      props: { isRoot: true },
-    });
+      onPage: async (page: Array<AlertEpisode>): Promise<void> => {
+        // Apply filters
+        const episodes: Array<AlertEpisode> = await Service.filterItems({
+          items: page,
+          filters: data.filters,
+          filterCondition: data.filterCondition,
+          projectId: projectId,
+          recordKey: "alertEpisodeId",
+          ownerCheckOn: NotificationRuleConditionCheckOn.AlertEpisodeOwners,
+          buildValues: Service.buildAlertEpisodeValues,
+        });
 
-    // Apply filters
-    episodes = await Service.filterItems({
-      items: episodes,
-      filters: data.filters,
-      filterCondition: data.filterCondition,
-      projectId: projectId,
-      recordKey: "alertEpisodeId",
-      ownerCheckOn: NotificationRuleConditionCheckOn.AlertEpisodeOwners,
-      buildValues: Service.buildAlertEpisodeValues,
+        for (const episode of episodes) {
+          window.add({
+            record: episode,
+            isResolved: isResolvedAlertState
+              ? isResolvedAlertState(episode.currentAlertStateId)
+              : false,
+            severity: episode.alertSeverity?.name || "Unknown",
+            state: episode.currentAlertState?.name || "Unknown",
+            minutesToResolve: Service.getMinutesToResolve(episode),
+          });
+        }
+      },
     });
-
-    const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.TotalCount)) {
-      // Resolved or open, by the one rule (Common/Utils/ResolvedState).
-      const isResolvedAlertState: (stateId: ObjectID | undefined) => boolean =
-        await Service.getAlertResolvedRule(projectId);
-
-      const resolved: number = episodes.filter((e: AlertEpisode) => {
-        return isResolvedAlertState(e.currentAlertStateId);
-      }).length;
+      const resolved: number = window.resolved;
       blocks.push(
         Service.md(
-          mdText`${Service.bold("Total:")} ${episodes.length} episode${episodes.length !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${episodes.length - resolved}  ·  ${Service.bold("Resolved:")} ${resolved}`,
+          mdText`${Service.bold("Total:")} ${window.total} episode${window.total !== 1 ? "s" : ""}  ·  ${Service.bold("Open:")} ${window.total - resolved}  ·  ${Service.bold("Resolved:")} ${resolved}`,
         ),
       );
     }
@@ -2836,59 +2903,19 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     if (
       Service.has(items, WorkspaceNotificationSummaryItem.SeverityBreakdown)
     ) {
-      const map: Map<string, number> = new Map();
-      for (const e of episodes) {
-        const s: string = e.alertSeverity?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [sev, c] of map) {
-          parts.push(mdText`${sev}: ${Service.bold(String(c))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By Severity:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
+      Service.pushBreakdown(blocks, "By Severity:", window.bySeverity);
     }
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.StateBreakdown)) {
-      const map: Map<string, number> = new Map();
-      for (const e of episodes) {
-        const s: string = e.currentAlertState?.name || "Unknown";
-        map.set(s, (map.get(s) || 0) + 1);
-      }
-      if (map.size > 0) {
-        const parts: Array<MarkdownText> = [];
-        for (const [state, c] of map) {
-          parts.push(mdText`${state}: ${Service.bold(String(c))}`);
-        }
-        blocks.push(
-          Service.md(
-            mdText`${Service.bold("By State:")}  ${FeedMarkdown.join(parts, "  ·  ")}`,
-          ),
-        );
-      }
+      Service.pushBreakdown(blocks, "By State:", window.byState);
     }
 
     if (Service.has(items, WorkspaceNotificationSummaryItem.TimeToResolve)) {
-      let total: number = 0;
-      let count: number = 0;
-      for (const e of episodes) {
-        if (e.resolvedAt && e.createdAt) {
-          total += OneUptimeDate.getMinutesBetweenTwoDates(
-            e.createdAt,
-            e.resolvedAt,
-          );
-          count++;
-        }
-      }
+      const { avg, count } = window.average("resolve");
       blocks.push(
         Service.md(
           count > 0
-            ? mdText`${Service.bold("MTTR (Mean Time to Resolve):")}  ${Service.bold(Service.formatDuration(Math.round(total / count)))}  _(${count} resolved)_`
+            ? mdText`${Service.bold("MTTR (Mean Time to Resolve):")}  ${Service.bold(Service.formatDuration(avg))}  _(${count} resolved)_`
             : mdText`${Service.bold("MTTR (Mean Time to Resolve):")}  _No episodes resolved_`,
         ),
       );
@@ -2897,12 +2924,13 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
     if (Service.has(items, WorkspaceNotificationSummaryItem.ListWithLinks)) {
       blocks.push(Service.divider());
 
-      if (episodes.length === 0) {
+      if (window.total === 0) {
         blocks.push(Service.md(mdText`_No alert episodes in this period._`));
         return;
       }
 
-      for (const ep of episodes) {
+      for (const listed of window.listed) {
+        const ep: AlertEpisode = listed.record;
         const id: string = ep._id?.toString() || "";
         const linkUrl: string = URL.fromString(dashboardUrl.toString())
           .addRoute(`/${projectId.toString()}/alerts/episodes/${id}`)
@@ -2932,30 +2960,148 @@ export class Service extends DatabaseService<WorkspaceNotificationSummary> {
         }
         blocks.push(Service.md(text));
       }
+
+      Service.pushNotListedLine({
+        blocks: blocks,
+        notListed: window.notListed,
+        noun: "alert episode",
+        listUrl: URL.fromString(dashboardUrl.toString())
+          .addRoute(`/${projectId.toString()}/alerts/episodes`)
+          .toString(),
+      });
     }
   }
 
   // ───────────────────────── Utilities ─────────────────────────
 
-  private computeAvg(
-    tlMap: Map<string, TimelineData>,
-    kind: "ack" | "resolve",
-  ): { avg: number; count: number } {
-    let total: number = 0;
-    let count: number = 0;
-    for (const [, td] of tlMap) {
-      // For ack: if not explicitly acknowledged but resolved, use resolve time as ack time
-      const eventTime: Date | undefined =
-        kind === "ack" ? td.ackAt || td.resolvedAt : td.resolvedAt;
-      if (eventTime && td.declaredAt) {
-        total += OneUptimeDate.getMinutesBetweenTwoDates(
-          td.declaredAt,
-          eventTime,
+  // The ids of records read with them.
+  private static getIdsOf(records: Array<BaseModel>): Array<ObjectID> {
+    return records
+      .filter((record: BaseModel): boolean => {
+        return Boolean(record._id);
+      })
+      .map((record: BaseModel): ObjectID => {
+        return new ObjectID(record._id!.toString());
+      });
+  }
+
+  // An episode's minutes from its creation to its resolution, once resolved.
+  private static getMinutesToResolve(episode: {
+    createdAt?: Date | undefined;
+    resolvedAt?: Date | undefined;
+  }): number | undefined {
+    if (!episode.resolvedAt || !episode.createdAt) {
+      return undefined;
+    }
+
+    return OneUptimeDate.getMinutesBetweenTwoDates(
+      episode.createdAt,
+      episode.resolvedAt,
+    );
+  }
+
+  // "By Severity:  Critical: **2**  ·  Minor: **1**", in the order the names were first seen.
+  private static pushBreakdown(
+    blocks: Array<WorkspaceMessageBlock>,
+    title: string,
+    counts: Map<string, number>,
+  ): void {
+    if (counts.size === 0) {
+      return;
+    }
+
+    const parts: Array<MarkdownText> = [];
+
+    for (const [name, count] of counts) {
+      parts.push(mdText`${name}: ${Service.bold(String(count))}`);
+    }
+
+    blocks.push(
+      Service.md(
+        mdText`${Service.bold(title)}  ${FeedMarkdown.join(parts, "  ·  ")}`,
+      ),
+    );
+  }
+
+  // The names of every resource the period's records are linked to.
+  private static pushResourcesAffected(
+    blocks: Array<WorkspaceMessageBlock>,
+    window: WorkspaceSummaryWindowTally<unknown>,
+  ): void {
+    const names: Array<string> = LinkedAffectedResources.getNames({
+      resources: window.getResources(),
+    });
+
+    if (names.length > 0) {
+      blocks.push(
+        Service.md(
+          mdText`${Service.bold(`Resources Affected (${names.length}):`)}  ${Service.joinNames(names)}`,
+        ),
+      );
+    }
+  }
+
+  // Who acknowledged and resolved a listed incident or alert, and how soon.
+  private static getAckResolveLine(data: {
+    items: Array<WorkspaceNotificationSummaryItem>;
+    td: TimelineData | undefined;
+    startedAt: Date;
+    isResolved: boolean;
+  }): Array<MarkdownText> {
+    const { items, td } = data;
+    const ackResolve: Array<MarkdownText> = [];
+
+    if (Service.has(items, WorkspaceNotificationSummaryItem.WhoAcknowledged)) {
+      if (td?.ackBy && td?.ackAt) {
+        ackResolve.push(
+          mdText`Ack: ${Service.bold(td.ackBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(data.startedAt, td.ackAt))}`,
         );
-        count++;
+      } else if (td?.resolvedBy && td?.resolvedAt) {
+        // If not explicitly acknowledged but resolved, ack time = resolve time
+        ackResolve.push(
+          mdText`Ack: ${Service.bold(td.resolvedBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(data.startedAt, td.resolvedAt))}`,
+        );
+      } else {
+        ackResolve.push(mdText`_Not yet acknowledged_`);
       }
     }
-    return { avg: count > 0 ? Math.round(total / count) : 0, count };
+
+    if (Service.has(items, WorkspaceNotificationSummaryItem.WhoResolved)) {
+      if (td?.resolvedBy && td?.resolvedAt) {
+        ackResolve.push(
+          mdText`Resolved: ${Service.bold(td.resolvedBy)} in ${Service.formatDuration(OneUptimeDate.getMinutesBetweenTwoDates(data.startedAt, td.resolvedAt))}`,
+        );
+      } else if (!data.isResolved) {
+        ackResolve.push(mdText`_Not yet resolved_`);
+      }
+    }
+
+    return ackResolve;
+  }
+
+  /*
+   * Under a list cut at SUMMARY_LIST_LIMIT records, how many more the
+   * period had, with a link to them in OneUptime (#12328).
+   */
+  private static pushNotListedLine(data: {
+    blocks: Array<WorkspaceMessageBlock>;
+    notListed: number;
+    // What the period had more of: "incident", "alert episode".
+    noun: string;
+    // The project's list of them on the dashboard.
+    listUrl: string;
+  }): void {
+    if (data.notListed <= 0) {
+      return;
+    }
+
+    const nouns: string = `${data.noun}${data.notListed !== 1 ? "s" : ""}`;
+
+    data.blocks.push(
+      Service.md(
+        mdText`_And ${String(data.notListed)} more ${nouns} in this period._  ${Service.link(data.listUrl, `View all ${data.noun}s`)}`,
+      ),
+    );
   }
 }
 

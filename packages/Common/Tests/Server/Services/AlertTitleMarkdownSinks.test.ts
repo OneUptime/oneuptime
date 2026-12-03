@@ -698,7 +698,7 @@ describe("Slack and Teams summaries", () => {
     alert.alertSeverity = severityNamed(HOSTILE_NAME);
     alert.currentAlertState = stateNamed(HOSTILE_NAME);
 
-    jest.spyOn(AlertService, "findAllBy").mockResolvedValue([alert] as never);
+    jest.spyOn(AlertService, "findBy").mockResolvedValue([alert] as never);
 
     const markdown: Array<string> = await summaryOf(
       WorkspaceNotificationSummaryType.Alert,
@@ -715,7 +715,7 @@ describe("Slack and Teams summaries", () => {
 
   test("an alert episode's line keeps its title inside the link", async () => {
     jest
-      .spyOn(AlertEpisodeService, "findAllBy")
+      .spyOn(AlertEpisodeService, "findBy")
       .mockResolvedValue([episodeTitled(HOSTILE_TITLE)] as never);
 
     const markdown: Array<string> = await summaryOf(
@@ -735,7 +735,7 @@ describe("Slack and Teams summaries", () => {
     alert.alertSeverity = severityNamed(HOSTILE_NAME);
     alert.currentAlertState = stateNamed(HOSTILE_NAME);
 
-    jest.spyOn(AlertService, "findAllBy").mockResolvedValue([alert] as never);
+    jest.spyOn(AlertService, "findBy").mockResolvedValue([alert] as never);
 
     const markdown: Array<string> = await summaryOf(
       WorkspaceNotificationSummaryType.Alert,
