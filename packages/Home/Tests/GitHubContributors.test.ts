@@ -8,11 +8,13 @@ import {
   CONTRIBUTORS_PER_PAGE,
   fetchGitHubContributors,
   GITHUB_CONTRIBUTORS_URL,
+  GitHubContributorsWalk,
   MAX_CONTRIBUTOR_PAGES,
 } from "../Utils/GitHubContributors";
 
 /*
- * READING THE ABOUT PAGE'S CONTRIBUTORS FROM GITHUB (Utils/GitHubContributors).
+ * READING THE ABOUT PAGE'S CONTRIBUTORS FROM GITHUB (Utils/GitHubContributors),
+ * as the hourly job does for the page (Jobs/FetchGitHubStats.ts, #12402).
  *
  * The /about route walked GitHub's contributor pages until one held fewer
  * than 30 entries. When GitHub rate limited the server it answered with an
@@ -135,8 +137,10 @@ describe("fetchGitHubContributors", () => {
         : pageOf([contributor(200), contributor(201)]);
     };
 
-    const contributors: Array<JSONObject> = await fetchGitHubContributors();
+    const { contributors, complete }: GitHubContributorsWalk =
+      await fetchGitHubContributors();
 
+    expect(complete).toBe(true);
     expect(contributors).toHaveLength(2 * CONTRIBUTORS_PER_PAGE + 2);
     expect(contributors[0]).toEqual(contributor(0));
     expect(contributors[contributors.length - 1]).toEqual(contributor(201));
@@ -154,7 +158,10 @@ describe("fetchGitHubContributors", () => {
       return rateLimited();
     };
 
-    await expect(fetchGitHubContributors()).resolves.toEqual([]);
+    await expect(fetchGitHubContributors()).resolves.toEqual({
+      contributors: [],
+      complete: false,
+    });
     expect(mockRequests).toHaveLength(1);
     expect(logger.warn).toHaveBeenCalledTimes(1);
     expect(String(jest.mocked(logger.warn).mock.calls[0]![0])).toContain(
@@ -167,9 +174,12 @@ describe("fetchGitHubContributors", () => {
       return page === 1 ? fullPage(1) : rateLimited();
     };
 
-    const contributors: Array<JSONObject> = await fetchGitHubContributors();
+    const { contributors, complete }: GitHubContributorsWalk =
+      await fetchGitHubContributors();
 
+    // What arrived, said to be only part of GitHub's list.
     expect(contributors).toHaveLength(CONTRIBUTORS_PER_PAGE);
+    expect(complete).toBe(false);
     expect(mockRequests).toHaveLength(2);
   });
 
@@ -185,9 +195,11 @@ describe("fetchGitHubContributors", () => {
         return page === 1 ? fullPage(1) : pageOf(body as Array<unknown>);
       };
 
-      const contributors: Array<JSONObject> = await fetchGitHubContributors();
+      const { contributors, complete }: GitHubContributorsWalk =
+        await fetchGitHubContributors();
 
       expect(contributors).toHaveLength(CONTRIBUTORS_PER_PAGE);
+      expect(complete).toBe(false);
       expect(mockRequests).toHaveLength(2);
     },
   );
@@ -201,7 +213,10 @@ describe("fetchGitHubContributors", () => {
       );
     };
 
-    await expect(fetchGitHubContributors()).resolves.toEqual([]);
+    await expect(fetchGitHubContributors()).resolves.toEqual({
+      contributors: [],
+      complete: false,
+    });
     expect(mockRequests).toHaveLength(1);
   });
 
@@ -212,9 +227,11 @@ describe("fetchGitHubContributors", () => {
         : new Error("Request failed to api.github.com. Connection timed out");
     };
 
-    const contributors: Array<JSONObject> = await fetchGitHubContributors();
+    const { contributors, complete }: GitHubContributorsWalk =
+      await fetchGitHubContributors();
 
     expect(contributors).toHaveLength(CONTRIBUTORS_PER_PAGE);
+    expect(complete).toBe(false);
     expect(mockRequests).toHaveLength(2);
     expect(logger.warn).toHaveBeenCalledTimes(1);
   });
@@ -224,7 +241,10 @@ describe("fetchGitHubContributors", () => {
       return new Error("Request failed to api.github.com. Host not found");
     };
 
-    await expect(fetchGitHubContributors()).resolves.toEqual([]);
+    await expect(fetchGitHubContributors()).resolves.toEqual({
+      contributors: [],
+      complete: false,
+    });
     expect(mockRequests).toHaveLength(1);
   });
 
@@ -233,8 +253,11 @@ describe("fetchGitHubContributors", () => {
       return fullPage(page);
     };
 
-    const contributors: Array<JSONObject> = await fetchGitHubContributors();
+    const { contributors, complete }: GitHubContributorsWalk =
+      await fetchGitHubContributors();
 
+    // GitHub may hold more: the walk does not say it read them all.
+    expect(complete).toBe(false);
     expect(mockRequests).toHaveLength(MAX_CONTRIBUTOR_PAGES);
     expect(contributors).toHaveLength(
       MAX_CONTRIBUTOR_PAGES * CONTRIBUTORS_PER_PAGE,
@@ -250,7 +273,10 @@ describe("fetchGitHubContributors", () => {
       return pageOf([]);
     };
 
-    await expect(fetchGitHubContributors()).resolves.toEqual([]);
+    await expect(fetchGitHubContributors()).resolves.toEqual({
+      contributors: [],
+      complete: true,
+    });
     expect(mockRequests).toHaveLength(1);
     expect(logger.warn).not.toHaveBeenCalled();
   });
@@ -260,9 +286,11 @@ describe("fetchGitHubContributors", () => {
       return page === 1 ? fullPage(1) : pageOf([]);
     };
 
-    const contributors: Array<JSONObject> = await fetchGitHubContributors();
+    const { contributors, complete }: GitHubContributorsWalk =
+      await fetchGitHubContributors();
 
     expect(contributors).toHaveLength(CONTRIBUTORS_PER_PAGE);
+    expect(complete).toBe(true);
     expect(mockRequests).toHaveLength(2);
   });
 
@@ -278,10 +306,10 @@ describe("fetchGitHubContributors", () => {
       ]);
     };
 
-    await expect(fetchGitHubContributors()).resolves.toEqual([
-      contributor(1),
-      contributor(5),
-    ]);
+    await expect(fetchGitHubContributors()).resolves.toEqual({
+      contributors: [contributor(1), contributor(5)],
+      complete: true,
+    });
   });
 
   test("asks GitHub's JSON API with a time limit on every page", async () => {
