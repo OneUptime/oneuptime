@@ -1,5 +1,5 @@
 import Queue, { QueueName } from "../../Infrastructure/Queue";
-import Redis from "../../Infrastructure/Redis";
+import JobDataRedis from "../../Infrastructure/JobDataRedis";
 import ObjectID from "../../../Types/ObjectID";
 import logger, { LogAttributes } from "../Logger";
 
@@ -64,11 +64,15 @@ export default class ActiveMonitorUsageReportJob {
 
   /*
    * Queues the project's usage report. False when the count is to be
-   * reported now instead: Valkey is not connected, or the job could not be
-   * queued. Never throws.
+   * reported now instead: the queue's Valkey is not connected, or the job
+   * could not be queued. Never throws.
+   *
+   * The queue's Valkey is the queue Valkey when it is separate, the shared
+   * one otherwise (JobDataRedis). A job added while it is down would wait
+   * for it to come back, and the monitor's create or delete with it.
    */
   public static async queue(data: { projectId: ObjectID }): Promise<boolean> {
-    if (!Redis.getClient() || !Redis.isConnected()) {
+    if (!JobDataRedis.getConnectedClient()) {
       return false;
     }
 
