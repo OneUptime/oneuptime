@@ -18,6 +18,7 @@ import {
   CloudConnectionReadSummary,
   countCloudConnectionValues,
   readCloudConnectionReadSummary,
+  sumCloudConnectionValues,
 } from "../../../Types/CloudConnection/CloudConnectionTest";
 import { LlmConnectionFailureKind } from "../../../Types/LlmObservability/LlmConnectionTest";
 import { describe, expect, test } from "@jest/globals";
@@ -351,5 +352,56 @@ describe("counting values", () => {
     expect(countCloudConnectionValues(many)).toHaveLength(
       CLOUD_CONNECTION_SUMMARY_TOP,
     );
+  });
+
+  test("from values counted already (a row per value from the database): each value's counts summed, the same order and top (#12360)", () => {
+    expect(
+      sumCloudConnectionValues([
+        { value: "us-east-1", count: 6000 },
+        { value: "eu-west-1", count: 1000 },
+        { value: "us-east-1", count: 3000 },
+        // Left out: no value, or nothing counted.
+        { value: "", count: 5 },
+        { value: "ap-south-1", count: 0 },
+        { value: "sa-east-1", count: -2 },
+        { value: "me-south-1", count: Number.NaN },
+        { value: "eu-north-1", count: 1000 },
+      ]),
+    ).toEqual([
+      { value: "us-east-1", count: 9000 },
+      { value: "eu-north-1", count: 1000 },
+      { value: "eu-west-1", count: 1000 },
+    ]);
+
+    const many: Array<{ value: string; count: number }> = [];
+    for (let index: number = 0; index < 30; index++) {
+      many.push({
+        value: `region-${String(index).padStart(2, "0")}`,
+        count: index + 1,
+      });
+    }
+
+    const top: Array<{ value: string; count: number }> =
+      sumCloudConnectionValues(many);
+
+    expect(top).toHaveLength(CLOUD_CONNECTION_SUMMARY_TOP);
+    // The most counted kept: region-29 (30) down.
+    expect(top[0]).toEqual({ value: "region-29", count: 30 });
+    expect(top[CLOUD_CONNECTION_SUMMARY_TOP - 1]).toEqual({
+      value: `region-${30 - CLOUD_CONNECTION_SUMMARY_TOP}`,
+      count: 31 - CLOUD_CONNECTION_SUMMARY_TOP,
+    });
+  });
+
+  test("a value counted once at a time sums to what counting the values gives", () => {
+    const values: Array<string> = ["b", "a", "b", "", "c", "a", "b", "d"];
+
+    expect(
+      sumCloudConnectionValues(
+        values.map((value: string): { value: string; count: number } => {
+          return { value, count: 1 };
+        }),
+      ),
+    ).toEqual(countCloudConnectionValues(values));
   });
 });
