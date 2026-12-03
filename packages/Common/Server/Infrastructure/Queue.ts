@@ -1,7 +1,13 @@
 import { AppVersion, QueueDashboardSecret } from "../EnvironmentConfig";
 import Dictionary from "../../Types/Dictionary";
 import { JSONObject } from "../../Types/JSON";
-import { Queue as BullQueue, Job, JobsOptions, RepeatableJob } from "bullmq";
+import {
+  Queue as BullQueue,
+  Job,
+  JobsOptions,
+  KeepJobs,
+  RepeatableJob,
+} from "bullmq";
 import { ExpressAdapter } from "@bull-board/express";
 import { createBullBoard } from "@bull-board/api";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
@@ -569,17 +575,60 @@ export default class Queue {
     });
   }
 
+  /*
+   * How many finished jobs a queue keeps in Valkey, and for how long. BullMQ
+   * applies it as each job finishes, to the queue's whole completed or
+   * failed set.
+   *
+   *   - High-volume telemetry queues keep 50 of each.
+   *   - The Workflow queue keeps 100 completed runs for an hour, and 100
+   *     failed ones for a day (#12155). A run's job carries what its trigger
+   *     started with (a webhook's body, a record, an email), and its
+   *     WorkflowLog row is the record people read. 500 finished runs kept
+   *     with no age limit were up to 500 such payloads, in a Valkey that
+   *     refuses every write once it is full. A day of failures is what the
+   *     startup sweep keeps of every queue's
+   *     (FAILED_JOB_STARTUP_CLEANUP_GRACE_MS).
+   *   - Every other queue keeps 500 completed and 100 failed.
+   *
+   * Read when the queue is made, so a test that renames a queue gets that
+   * queue's retention.
+   */
+  public static getFinishedJobRetention(queueName: QueueName): {
+    removeOnComplete: KeepJobs;
+    removeOnFail: KeepJobs;
+  } {
+    if (
+      queueName === QueueName.Telemetry ||
+      queueName === QueueName.MonitorIngest ||
+      queueName === QueueName.TelemetryMonitorEvaluation ||
+      queueName === QueueName.SessionReplay
+    ) {
+      return {
+        removeOnComplete: { count: 50 },
+        removeOnFail: { count: 50 },
+      };
+    }
+
+    if (queueName === QueueName.Workflow) {
+      return {
+        removeOnComplete: { age: 60 * 60, count: 100 },
+        removeOnFail: { age: 24 * 60 * 60, count: 100 },
+      };
+    }
+
+    return {
+      removeOnComplete: { count: 500 },
+      removeOnFail: { count: 100 },
+    };
+  }
+
   public static getQueue(queueName: QueueName): BullQueue {
     // check if the queue is already created
     if (this.queueDict[queueName]) {
       return this.queueDict[queueName] as BullQueue;
     }
 
-    const isHighVolumeTelemetryQueue: boolean =
-      queueName === QueueName.Telemetry ||
-      queueName === QueueName.MonitorIngest ||
-      queueName === QueueName.TelemetryMonitorEvaluation ||
-      queueName === QueueName.SessionReplay;
     const connection: ReturnType<typeof Redis.getBullMQConnection> =
       typeof Redis.getBullMQConnection === "function"
         ? Redis.getBullMQConnection()
@@ -590,9 +639,7 @@ export default class Queue {
       skipVersionCheck: true,
       // Keep BullMQ data under control to avoid Redis bloat
       defaultJobOptions: {
-        // High-volume Telemetry jobs retain fewer terminal hashes to save Valkey RAM
-        removeOnComplete: { count: isHighVolumeTelemetryQueue ? 50 : 500 },
-        removeOnFail: { count: isHighVolumeTelemetryQueue ? 50 : 100 },
+        ...this.getFinishedJobRetention(queueName),
       },
       /*
        * Cap the event stream tightly — no QueueEvents consumers listen to these
