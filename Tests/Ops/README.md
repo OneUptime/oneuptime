@@ -379,21 +379,34 @@ reader that knows where its format keeps the level, then a severity parser.
    logrus with colours, MySQL 8's `[System]`, java.util.logging's `FINEST` to
    `CONFIG`, Sidekiq 7, PHP's error log and Gitea's `[I]`.
 6. **`parse-severity-from-body`** — a level word, believed only where a level
-   sits: in the line's **preamble** (punctuation, digits, word tokens that end
-   on a structural delimiter, colour codes, and a time at the very start, read
-   with its letters: RFC 3339's `T` and `Z`, a zone such as `UTC` or `GMT`,
-   ctime's day and month, zerolog's `3:04PM`), or as the value of a **level
-   field** (`level`, `lvl`, `severity`, `levelname`, `level_name`,
-   `log.level`, hclog's `@level`, Serilog's `@l`, …). Prose is not preamble:
-   `Connection error, retrying` stops at `Connection `. The preamble branch is
-   anchored, so it beats a level field further along the line.
+   sits. First in the line's **preamble** (punctuation, digits, word tokens
+   that end on a structural delimiter, colour codes, and a time at the very
+   start, read with its letters: RFC 3339's `T` and `Z`, a zone such as `UTC`
+   or `GMT`, ctime's day and month, zerolog's `3:04PM`). Prose is not
+   preamble: `Connection error, retrying` stops at `Connection `. Then, in
+   **`parse-severity-field`**, as the value of a **level field** (`level`,
+   `lvl`, `severity`, `levelname`, `level_name`, `log.level`, hclog's
+   `@level`, Serilog's `@l`, …), the first in the line. The preamble is read
+   first, so it beats a level field further along the line.
 7. **`parse-slog-severity`** — Go's log/slog between its four names,
    `level=ERROR+4`, at its level plus 9 as OpenTelemetry's slog bridge numbers
    it; after the general read, so a line that one reads keeps that level.
 8. **`add-fallback-severity`** — a line nothing read, on stdout: INFO.
 
-A line nothing read on **stderr** has no severity at all (the router's default,
-`severity-unspecified`). stderr carries every level of a program's diagnostics
+Readers 1 to 5 are the router's routes, each anchored at the line's start or
+at its format's own field, so the router tests them cheaply. The readers of 6
+and 7 search the whole line, so no route tests them (issue #12463): the
+router's default hands a line to `parse-severity-from-body`, whose pattern
+matches every line and leaves `severity_text` empty where it finds no level,
+and a router after each of the three (`severity-preamble-read`,
+`severity-field-read`, `severity-slog-read`) sends a line it read to the
+severity parser and the rest on. Each reads a line once, where a route's test
+and then its parser read it twice.
+
+A line nothing read on **stderr** has no severity at all
+(`severity-slog-read`'s default, `remove-unread-severity`, takes away the
+empty text the readers left and ends the chain at `severity-unspecified`).
+stderr carries every level of a program's diagnostics
 (klog, zap's production config, logrus, hclog, Python's logging and PostgreSQL
 write everything there), so it says nothing about a line's level. It used to be
 ERROR, which is issue #10972: hclog behind a time ending in `Z`, hclog's JSON
@@ -407,9 +420,12 @@ The chain is YAML duplicated in four configs, and nothing compiles it; `otelcol
 validate` only proves each operator is well-formed. So the suite holds it to:
 
 - **Structure.** Every operator, in order; the router's routes in their order,
-  with `severity-unspecified` as the default and the stdout route as the only
-  one that reads the stream; every reader converging on the severity parser,
-  the cleanup and then the noop. No operator computes a level from the stream.
+  with `parse-severity-from-body` as the default; each whole-line reader's
+  pattern matching every line, and the router after it sending what it read to
+  the severity parser and the rest to the next reader; the stdout route as the
+  only one that reads the stream; every reader converging on the severity
+  parser, the cleanup and then the noop. No operator computes a level from the
+  stream.
 - **Escaping.** A route's regex lives inside an expr-lang string literal
   (`\\s`), its parser's in a bare YAML scalar (`\s`). The suite decodes the
   route's the way expr-lang does — strictly, since `\s` in a Go string literal
@@ -1300,6 +1316,18 @@ from before a fix is shown misreading the corpus. `Utils/LogSeverityBehaviour.js
 does the work, and `ContainerAgentLogSeverity.test.js` checks that its files
 land where each config reads them. It needs docker and helm; the "Ops Config
 Test" workflow runs it after `agent-event-severity-behaviour.sh`.
+
+`--throughput` (issue #12463) measures the chain instead: the corpus 200 times
+over (`THROUGHPUT_REPEATS`) in eight pod log files, through the DaemonSet's
+receiver as the chart renders it, in a container held to the DaemonSet's CPU
+limit, once with the chain and once with every line sent past the readers to
+the stdout fallback, for three rounds (`THROUGHPUT_ROUNDS`). It prints the
+median lines a second and CPU microseconds a line of each, the CPU read from
+the container's cgroup so it holds on a busy machine, and what the readers
+cost. Helm flags after it go to the render (`--set image.tag=0.96.0` measures
+the collector `--reuse-values` keeps), and with `CONFIG_ROOT` it measures
+another checkout's chain, so a change is measured before and after. No
+workflow runs it.
 
 ### `agent-restarts-increase-behaviour.sh`
 
