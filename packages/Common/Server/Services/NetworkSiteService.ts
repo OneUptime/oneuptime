@@ -59,6 +59,7 @@ import SiteStatusRollupUtil, {
 import { parseSiteHealthRollupPolicy } from "../../Types/NetworkSite/SiteHealthRollupPolicy";
 import NetworkSiteMaintenanceSuppression from "../Utils/NetworkSite/NetworkSiteMaintenanceSuppression";
 import NetworkSiteHierarchyLock from "../Utils/NetworkSite/NetworkSiteHierarchyLock";
+import JobDeadline from "../Utils/JobDeadline";
 import NetworkSiteLeafPurge, {
   LeafPurgeShape,
 } from "../Utils/NetworkSite/NetworkSiteLeafPurge";
@@ -80,6 +81,16 @@ import CreatedNotificationHold, {
 export interface SiteStatusCount {
   monitorStatusId: string | null;
   siteCount: number;
+}
+
+/*
+ * What one pass over a set of sites' rollups did
+ * (recomputeRollupsForSitesAndAncestors): how many sites it rolled up, and
+ * the sites it had not reached when its deadline passed, lowest first.
+ */
+export interface SiteRollupRun {
+  rolledUp: number;
+  notReached: Array<ObjectID>;
 }
 
 /*
@@ -3240,6 +3251,102 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * Rolls up each of the sites, and each site above them, once, the lowest
+   * first. Sites that share ancestors, such as the stores of one market,
+   * roll the shared ones up once between them, not once each as a
+   * recomputeRollupForSiteAndAncestors per site would. Each rollup reads
+   * the devices of its whole subtree, never the rollups below it, so the
+   * order is only the one a single chain is walked in.
+   *
+   * Errors are logged per site and the rest go on. The five-minute
+   * stale-rollup sweep is the backstop, as for a maintenance change.
+   *
+   * Once the deadline has passed, the sites not reached yet are returned,
+   * for a next run.
+   */
+  @CaptureSpan()
+  public async recomputeRollupsForSitesAndAncestors(data: {
+    siteIds: Array<ObjectID>;
+    deadline?: JobDeadline | undefined;
+  }): Promise<SiteRollupRun> {
+    // Each site to roll up, by id, and how deep it sits: how many sites are above it.
+    const depthBySiteId: Map<string, number> = new Map<string, number>();
+
+    for (const siteId of data.siteIds) {
+      const key: string = siteId.toString();
+
+      /*
+       * Already there as the ancestor of a site below it. That site's path
+       * holds this site's whole path, so the sites above this one are
+       * there too.
+       */
+      if (depthBySiteId.has(key)) {
+        continue;
+      }
+
+      let ancestorIds: Array<ObjectID> = [];
+
+      try {
+        ancestorIds = await this.getAncestorIds(siteId);
+      } catch (error) {
+        logger.error(
+          `NetworkSiteService.recomputeRollupsForSitesAndAncestors: could not read the sites above site ${key}, so it is rolled up without them: ${error}`,
+          {
+            siteId: key,
+          } as LogAttributes,
+        );
+      }
+
+      depthBySiteId.set(key, ancestorIds.length);
+
+      // Root first: each ancestor's index is its depth.
+      ancestorIds.forEach((ancestorId: ObjectID, depth: number): void => {
+        if (!depthBySiteId.has(ancestorId.toString())) {
+          depthBySiteId.set(ancestorId.toString(), depth);
+        }
+      });
+    }
+
+    // The deepest first; sites at one depth in the order they came.
+    const ordered: Array<string> = Array.from(depthBySiteId.entries())
+      .sort((a: [string, number], b: [string, number]): number => {
+        return b[1] - a[1];
+      })
+      .map((entry: [string, number]): string => {
+        return entry[0];
+      });
+
+    let rolledUp: number = 0;
+
+    for (let index: number = 0; index < ordered.length; index++) {
+      if (data.deadline?.hasPassed()) {
+        return {
+          rolledUp: rolledUp,
+          notReached: ordered.slice(index).map((siteId: string): ObjectID => {
+            return new ObjectID(siteId);
+          }),
+        };
+      }
+
+      const siteId: string = ordered[index]!;
+
+      try {
+        await this.recomputeRollupForSite(new ObjectID(siteId));
+        rolledUp++;
+      } catch (error) {
+        logger.error(
+          `NetworkSiteService.recomputeRollupsForSitesAndAncestors: rollup failed for site ${siteId}: ${error}`,
+          {
+            siteId: siteId,
+          } as LogAttributes,
+        );
+      }
+    }
+
+    return { rolledUp: rolledUp, notReached: [] };
+  }
+
+  /*
    * Re-rolls the chains a maintenance window just started or stopped
    * covering.
    *
@@ -3332,9 +3439,9 @@ export class Service extends ProjectReferencesService<Model> {
    * path every status change, probe-driven or manual, passes through) and
    * from MonitorService.refreshMonitorCurrentStatus when a repair moves the
    * id. Resolves which NetworkDevices these monitors report on, stamps those
-   * devices' currentMonitorStatusId, then recomputes the rollup for every
-   * affected site chain. Never throws - a rollup failure must never break a
-   * monitor status change.
+   * devices' currentMonitorStatusId, then rolls up every affected site and
+   * every site above them, each once. Never throws - a rollup failure must
+   * never break a monitor status change.
    *
    * A device is reached two ways, and both are checked:
    *
@@ -3696,8 +3803,14 @@ export class Service extends ProjectReferencesService<Model> {
         }
       }
 
-      for (const siteId of distinctSiteIds.values()) {
-        await this.recomputeRollupForSiteAndAncestors(siteId);
+      const siteIds: Array<ObjectID> = Array.from(distinctSiteIds.values());
+
+      /*
+       * Each site and each site above them once: the stores of one market
+       * share its rollup, and their region's and the root's (#12355).
+       */
+      if (siteIds.length > 0) {
+        await this.recomputeRollupsForSitesAndAncestors({ siteIds: siteIds });
       }
     } catch (error) {
       logger.error(

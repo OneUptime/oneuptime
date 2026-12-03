@@ -347,6 +347,10 @@ interface Spies {
   siteRollups: SpyInstance<
     typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
   >;
+  // How a monitor's status change rolls its sites up (#12355).
+  sitesRolledUp: SpyInstance<
+    typeof NetworkSiteService.recomputeRollupsForSitesAndAncestors
+  >;
   alertsCreated: SpyInstance<typeof AlertService.create>;
 }
 
@@ -539,6 +543,9 @@ function stubTheWorld(): Spies {
   const siteRollups: SpyInstance<
     typeof NetworkSiteService.recomputeRollupForSiteAndAncestors
   > = jest.spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors");
+  const sitesRolledUp: SpyInstance<
+    typeof NetworkSiteService.recomputeRollupsForSitesAndAncestors
+  > = jest.spyOn(NetworkSiteService, "recomputeRollupsForSitesAndAncestors");
 
   jest
     .spyOn(
@@ -688,6 +695,7 @@ function stubTheWorld(): Spies {
     devicesRead,
     statusRead,
     siteRollups,
+    sitesRolledUp,
     alertsCreated,
   };
 }
@@ -1205,7 +1213,14 @@ describe("NetworkSiteService.onMonitorStatusChanged and a monitor that is not ch
       isReachable: null,
     });
     expect(spies.statusRead).not.toHaveBeenCalled();
-    expect(spies.siteRollups).toHaveBeenCalledTimes(1);
+    expect(spies.sitesRolledUp).toHaveBeenCalledTimes(1);
+    expect(
+      spies.sitesRolledUp.mock.calls[0]![0].siteIds.map(
+        (siteId: ObjectID): string => {
+          return siteId.toString();
+        },
+      ),
+    ).toEqual([SITE_ID]);
   });
 
   it("an archived monitor's status change empties the stamp the same way", async () => {
@@ -1298,6 +1313,7 @@ describe("NetworkSiteService.onMonitorStatusChanged and a monitor that is not ch
 
     expect(spies.deviceWrites).not.toHaveBeenCalled();
     expect(spies.siteRollups).not.toHaveBeenCalled();
+    expect(spies.sitesRolledUp).not.toHaveBeenCalled();
     expect(findDevice(DEVICE_ID).currentMonitorStatusId).toBe(
       OPERATIONAL_STATUS_ID,
     );
