@@ -1433,6 +1433,43 @@ the script runs to the filter alone, first after the memory limiter in the
 render, on the receiver as the image names it, and the workflow to running the
 script.
 
+### `agent-object-trim-behaviour.sh`
+
+What the Kubernetes agent's cluster collector takes out of the Kubernetes
+objects it sends (issue #12451), in the collector the chart ships and in
+0.96.0, which an upgrade with `--reuse-values` keeps. It renders the chart,
+lifts the cluster collector's `transform/k8s-object-trim` (first in its `logs`
+pipeline after `memory_limiter`, and after the Route key's redaction on
+OpenShift) out of its ConfigMap as rendered, and feeds it the records the
+k8sobjects receiver sends: pulled objects (a Deployment applied with
+`kubectl apply`, a Pod with no annotations, a Node with annotations of its
+own, a Namespace with nothing to take out, a ClusterRole whose only annotation
+is kubectl's) and watched ones (an Event, a RoleBinding), beside bodies that
+are text where a statement looks for a map. Each object's
+`metadata.managedFields` and `kubectl.kubernetes.io/last-applied-configuration`
+annotation must go, off the body and off a watch event's `object`, and nothing
+else: the object's other annotations, a pod template's own annotations, an
+emptied annotations map and the watch event's type stay, every record comes
+out once with its attributes as they went in, and the collector logs nothing
+about the processor (a statement not guarded on the map it edits logs a
+warning for every object without one, on every pull). It needs docker and
+helm; the "Ops Config Test" workflow runs it after
+`agent-volume-series-behaviour.sh`. `Utils/KubernetesAgentObjectTrimBehaviour.js`
+builds its config and records and checks what comes out.
+
+### `KubernetesAgentObjectTrim.test.js`
+
+Holds `agent-object-trim-behaviour.sh` to its job: its records reach all four
+statements (managedFields and kubectl's annotation, on a pulled object and on
+a watched one) and every shape a statement must leave alone (no annotations,
+others only, neither part, text at every level a statement reads); what it
+expects of each is the object less those two parts and nothing else; its check
+passes that export in any key order and fails one that kept either part, took
+another annotation or an emptied map, dropped, doubled or invented a record,
+or changed its attributes. It also holds the config the script runs to the
+processor alone, early in the render's logs pipeline, on the receiver as the
+image names it, and the workflow to running the script.
+
 ### `CollectorComponentTypes.test.js`
 
 The types the Kubernetes agent's renamed collector components go by on each

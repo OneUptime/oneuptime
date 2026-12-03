@@ -284,6 +284,15 @@ jobs:
       # typed or not, an emptyDir, a hostPath, any other volume with no type,
       # and the node's, pods' and containers' own series, as they came.
       - run: bash Tests/Ops/agent-volume-series-behaviour.sh
+      # And for the Kubernetes objects themselves (issue #12451): the cluster
+      # collector's transform/k8s-object-trim as the chart renders it, on the
+      # collector the chart pins and on 0.96.0, fed the records the
+      # k8sobjects receiver sends for pulled objects and watched ones. It
+      # must take metadata.managedFields and kubectl's last-applied-
+      # configuration annotation off each, and nothing else - other
+      # annotations, a pod template's own, the watch event's type, a body
+      # that is not an object - send every record once, and log nothing.
+      - run: bash Tests/Ops/agent-object-trim-behaviour.sh
       # And for container CPU: the Docker, Podman and Docker Swarm agents
       # build container.cpu.utilization from container.cpu.usage.total
       # (copy, cumulative_to_delta, delta_to_rate, scale to percent of one

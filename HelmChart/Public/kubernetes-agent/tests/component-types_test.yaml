@@ -100,7 +100,7 @@ tests:
           pattern: '(?m)^  otlp_http:$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        - k8s_attributes$'
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - k8s_attributes$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: '(?s)(?:.*?\n      exporters:\n        - otlp_http\n){3}'

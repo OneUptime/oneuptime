@@ -699,6 +699,29 @@ data:
               - set(body["spec"]["tls"]["key"], "REDACTED") where IsMap(body) and body["kind"] == "Route" and body["spec"]["tls"]["key"] != nil
       {{- end }}
 
+      # Two parts of a Kubernetes object nothing in OneUptime reads, often a
+      # third or more of its JSON: metadata.managedFields (which client set
+      # which field, one tree per client) and the
+      # kubectl.kubernetes.io/last-applied-configuration annotation (a second
+      # copy of the manifest a client-side `kubectl apply` was given). They
+      # are dropped here, before the record is enriched, batched and sent,
+      # and stored as a log and in the inventory. OneUptime's YAML tab hides
+      # managedFields, and its GitOps checks read both from the cluster, live.
+      #
+      # A pulled object is the record's body; a watched one (an Event) is the
+      # body's `object`. Each statement checks that the map it edits is
+      # there, so an object without annotations is left alone, not logged as
+      # an error on every pull.
+      transform/k8s-object-trim:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              - delete_key(body["metadata"], "managedFields") where IsMap(body) and IsMap(body["metadata"])
+              - delete_key(body["metadata"]["annotations"], "kubectl.kubernetes.io/last-applied-configuration") where IsMap(body) and IsMap(body["metadata"]) and IsMap(body["metadata"]["annotations"])
+              - delete_key(body["object"]["metadata"], "managedFields") where IsMap(body) and IsMap(body["object"]) and IsMap(body["object"]["metadata"])
+              - delete_key(body["object"]["metadata"]["annotations"], "kubectl.kubernetes.io/last-applied-configuration") where IsMap(body) and IsMap(body["object"]) and IsMap(body["object"]["metadata"]) and IsMap(body["object"]["metadata"]["annotations"])
+
       # The k8sobjects receiver emits LogRecords without a severity, so
       # Kubernetes events and resource snapshots arrive at OneUptime with
       # severity_number=0 and render as "Unspecified" on the Logs page.
@@ -1062,6 +1085,8 @@ data:
             # First, so no other processor holds a Route's key.
             - transform/openshift-route-tls
             {{- end }}
+            # Before the rest, so none of them carries what it drops.
+            - transform/k8s-object-trim
             - {{ $k8sAttributes }}
             - resource
             {{- if eq (include "kubernetes-agent.openshift" .) "true" }}
