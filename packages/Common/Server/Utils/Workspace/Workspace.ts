@@ -76,8 +76,22 @@ export default class WorkspaceUtil {
     mentionsByWorkspaceType?:
       | Partial<Record<WorkspaceType, Array<WorkspacePayloadMention>>>
       | undefined;
+    /*
+     * The workspaces the message is said for - those it is posted in - in
+     * the order of every workspace. Left out, every workspace. The
+     * author's name is looked up in each one said for: who they are there,
+     * or their OneUptime name.
+     */
+    workspaceTypes?: Array<WorkspaceType> | undefined;
   }): Promise<Array<MessageBlocksByWorkspaceType>> {
-    const workspaceTypes: Array<WorkspaceType> = this.getAllWorkspaceTypes();
+    const workspaceTypes: Array<WorkspaceType> =
+      this.getAllWorkspaceTypes().filter(
+        (workspaceType: WorkspaceType): boolean => {
+          return (
+            !data.workspaceTypes || data.workspaceTypes.includes(workspaceType)
+          );
+        },
+      );
 
     const messageBlocksByWorkspaceType: Array<MessageBlocksByWorkspaceType> =
       [];
