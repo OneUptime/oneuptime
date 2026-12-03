@@ -77,7 +77,7 @@ Put the tag on every page, with your key and your application's identifier:
 Open one of your pages and click around for a few seconds. Within a minute or so, the session is on the application's **Session Replay** page, marked **Recording now**. If it is not, the application's **Health** page says why: see [Recording health](#recording-health).
 :::
 
-The script at `/v1/recorder.js` is a small loader. It checks Do Not Track, fetches your application's policy, and only then loads `/latest/recorder.js`. The policy and the recorder are both served `no-store`, so a change to either reaches the next page load without waiting out a browser cache.
+The script at `/v1/recorder.js` is a small loader. It checks Do Not Track, fetches your application's policy, and only then loads the recorder build the policy names; each build has an address of its own, which the browser keeps. When your page does not name its visitor (no `data-oneuptime-user-ref` or `userRef`), the browser keeps the policy too, for up to a minute, so a change to it reaches new page loads within two minutes. A page that names its visitor fetches the policy on every load, and a page that is already recording keeps the policy it started with.
 
 ### Script tag attributes
 

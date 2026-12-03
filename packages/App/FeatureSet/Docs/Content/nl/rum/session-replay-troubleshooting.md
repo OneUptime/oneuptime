@@ -192,7 +192,7 @@ Elke regel draagt een stabiele `code`. Zoek de jouwe hier op.
 | code | wat het betekent |
 | --- | --- |
 | `artifact-requested` | De nieuwste recorderbundel wordt geïnjecteerd. De `url` is de exacte. |
-| `artifact-load-failed` | Niet geladen. In volgorde van waarschijnlijkheid: een `script-src` van de CSP die je OneUptime-origin niet toestaat, een SRI-mismatch (een proxy die de bundel herschrijft) of een 404 omdat deze deployment de recorder niet heeft gebouwd. |
+| `artifact-load-failed` | Niet geladen. In volgorde van waarschijnlijkheid: een `script-src` van de CSP die je OneUptime-origin niet toestaat, een SRI-mismatch (een proxy die de bundel herschrijft) of een 404 omdat deze deployment de recorder niet heeft gebouwd. Vlak na een upgrade van OneUptime kan het ook de vorige build zijn, genoemd door een beleid dat de browser bewaarde: de loader haalt het beleid dan nog één keer op en laadt de build die het noemt, dus er volgt een tweede `artifact-requested`. |
 | `artifact-url-invalid` | Het beleid noemde niet precies `latest` in kleine letters, dus er is geen URL opgebouwd. Een gemanipuleerd of via een proxy gewijzigd configuratieantwoord. |
 | `artifact-api-missing` | De bundel is geladen maar heeft `window.OneUptimeReplay` niet gepubliceerd — een ander script op de pagina heeft hem overschreven. |
 | `bootstrap` | Het recorderartefact start op. |

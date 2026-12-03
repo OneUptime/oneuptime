@@ -192,7 +192,7 @@ Ogni riga porta un `code` stabile. Cerca qui il tuo.
 | code | cosa significa |
 | --- | --- |
 | `artifact-requested` | Si sta iniettando l'ultimo bundle del registratore. La `url` è quella esatta. |
-| `artifact-load-failed` | Non si è caricato. In ordine di probabilità: uno `script-src` della CSP che non consente la tua origine OneUptime, una mancata corrispondenza SRI (un proxy che riscrive il bundle) o un 404 perché questo deployment non ha compilato il registratore. |
+| `artifact-load-failed` | Non si è caricato. In ordine di probabilità: uno `script-src` della CSP che non consente la tua origine OneUptime, una mancata corrispondenza SRI (un proxy che riscrive il bundle) o un 404 perché questo deployment non ha compilato il registratore. Subito dopo un aggiornamento di OneUptime può anche essere la build precedente, indicata da una policy che il browser ha conservato: il loader recupera allora la policy ancora una volta e carica la build che indica, quindi segue un secondo `artifact-requested`. |
 | `artifact-url-invalid` | La policy non indicava esattamente `latest` in minuscolo, quindi non è stato costruito alcun URL. Una risposta di configurazione manomessa o passata da un proxy. |
 | `artifact-api-missing` | Il bundle si è caricato ma non ha pubblicato `window.OneUptimeReplay` — un altro script della pagina lo ha sovrascritto. |
 | `bootstrap` | L'artefatto del registratore si sta avviando. |

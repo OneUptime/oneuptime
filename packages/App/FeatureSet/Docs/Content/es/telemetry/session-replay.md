@@ -77,7 +77,7 @@ Pon la etiqueta en cada página, con tu clave y el identificador de tu aplicaci�
 Abre una de tus páginas y haz clic aquí y allá durante unos segundos. En más o menos un minuto, la sesión aparece en la página **Reproducción de sesiones** de la aplicación, marcada como **Grabando ahora**. Si no aparece, la página **Salud** de la aplicación dice por qué: consulta [Estado de la grabación](#estado-de-la-grabación).
 :::
 
-El script en `/v1/recorder.js` es un pequeño cargador. Comprueba Do Not Track, obtiene la política de tu aplicación y solo entonces carga `/latest/recorder.js`. La política y el grabador se sirven con `no-store`, así que un cambio en cualquiera de los dos llega a la siguiente carga de página sin esperar a que caduque una caché del navegador.
+El script en `/v1/recorder.js` es un pequeño cargador. Comprueba Do Not Track, obtiene la política de tu aplicación y solo entonces carga la compilación del grabador que nombra la política; cada compilación tiene su propia dirección, que el navegador guarda. Cuando tu página no nombra a su visitante (sin `data-oneuptime-user-ref` ni `userRef`), el navegador también guarda la política hasta un minuto, así que un cambio en ella llega a las nuevas cargas de página en dos minutos como máximo. Una página que nombra a su visitante obtiene la política en cada carga, y una página que ya está grabando conserva la política con la que empezó.
 
 ### Atributos de la etiqueta script
 

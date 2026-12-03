@@ -192,7 +192,7 @@ Hver linje bærer en stabil `code`. Slå din op her.
 | code | hvad det betyder |
 | --- | --- |
 | `artifact-requested` | Den nyeste optagerpakke bliver indsat. `url` er den præcise. |
-| `artifact-load-failed` | Den blev ikke indlæst. I rækkefølge efter sandsynlighed: en `script-src` i CSP'en, der ikke tillader din OneUptime-oprindelse, en SRI-uoverensstemmelse (en proxy, der omskriver pakken) eller en 404, fordi dette deployment ikke byggede optageren. |
+| `artifact-load-failed` | Den blev ikke indlæst. I rækkefølge efter sandsynlighed: en `script-src` i CSP'en, der ikke tillader din OneUptime-oprindelse, en SRI-uoverensstemmelse (en proxy, der omskriver pakken) eller en 404, fordi dette deployment ikke byggede optageren. Lige efter en opgradering af OneUptime kan det også være den forrige version af optageren, angivet af en politik, som browseren har gemt: loaderen henter så politikken én gang til og indlæser den version, den angiver, så der følger endnu en `artifact-requested`. |
 | `artifact-url-invalid` | Politikken nævnte ikke præcis `latest` med små bogstaver, så der blev ikke bygget nogen URL. Et manipuleret eller proxy-ændret konfigurationssvar. |
 | `artifact-api-missing` | Pakken blev indlæst, men publicerede ikke `window.OneUptimeReplay` — et andet script på siden overskrev den. |
 | `bootstrap` | Optagerens artefakt starter op. |

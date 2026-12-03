@@ -192,7 +192,7 @@ Varje rad bär en stabil `code`. Slå upp din här.
 | code | vad det betyder |
 | --- | --- |
 | `artifact-requested` | Det senaste inspelarpaketet injiceras. `url` är den exakta. |
-| `artifact-load-failed` | Det laddades inte. I ordning efter sannolikhet: en `script-src` i CSP:n som inte tillåter ditt OneUptime-ursprung, en SRI-avvikelse (en proxy som skriver om paketet) eller en 404 eftersom den här driftsättningen inte byggde inspelaren. |
+| `artifact-load-failed` | Det laddades inte. I ordning efter sannolikhet: en `script-src` i CSP:n som inte tillåter ditt OneUptime-ursprung, en SRI-avvikelse (en proxy som skriver om paketet) eller en 404 eftersom den här driftsättningen inte byggde inspelaren. Direkt efter en uppgradering av OneUptime kan det också vara den förra versionen, angiven av en policy som webbläsaren sparat: laddaren hämtar då policyn en gång till och laddar versionen den anger, så en andra `artifact-requested` följer. |
 | `artifact-url-invalid` | Policyn nämnde inte exakt `latest` med gemener, så ingen URL byggdes. Ett manipulerat eller proxyändrat konfigurationssvar. |
 | `artifact-api-missing` | Paketet laddades men publicerade inte `window.OneUptimeReplay` — ett annat skript på sidan skrev över det. |
 | `bootstrap` | Inspelarens artefakt startar. |

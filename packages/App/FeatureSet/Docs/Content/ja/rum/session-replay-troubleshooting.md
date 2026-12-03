@@ -192,7 +192,7 @@ Network タブにすぐ `POST /telemetry/session-replay/v1/chunk` が、コン�
 | コード | 意味 |
 | --- | --- |
 | `artifact-requested` | 最新のレコーダーバンドルを挿入しています。 `url` が正確な URL です。 |
-| `artifact-load-failed` | 読み込まれませんでした。可能性の高い順に、OneUptime のオリジンを許可していない CSP の `script-src`、SRI の不一致 (バンドルを書き換えるプロキシ)、またはこのデプロイメントがレコーダーをビルドしていないための 404 です。 |
+| `artifact-load-failed` | 読み込まれませんでした。可能性の高い順に、OneUptime のオリジンを許可していない CSP の `script-src`、SRI の不一致 (バンドルを書き換えるプロキシ)、またはこのデプロイメントがレコーダーをビルドしていないための 404 です。 OneUptime のアップグレード直後は、ブラウザーが保持していたポリシーが指定する、アップグレード前のビルドの場合もあります。その場合ローダーはポリシーをもう一度取得し、そのポリシーが指定するビルドを読み込むため、もう一つの `artifact-requested` が続きます。 |
 | `artifact-url-invalid` | ポリシーが小文字の `latest` を正確に指定しなかったため、URL が組み立てられませんでした。改ざんされた、またはプロキシに変更された設定の応答です。 |
 | `artifact-api-missing` | バンドルは読み込まれましたが、 `window.OneUptimeReplay` を公開しませんでした。ページ上の別のスクリプトが上書きしています。 |
 | `bootstrap` | レコーダーのアーティファクトが起動しています。 |

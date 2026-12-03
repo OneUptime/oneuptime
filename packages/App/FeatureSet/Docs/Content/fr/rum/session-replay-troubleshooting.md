@@ -192,7 +192,7 @@ Chaque ligne porte un `code` stable. Cherchez le vôtre ici.
 | code | signification |
 | --- | --- |
 | `artifact-requested` | Le dernier bundle de l'enregistreur est en cours d'injection. L'`url` est l'URL exacte. |
-| `artifact-load-failed` | Il ne s'est pas chargé. Par ordre de probabilité : un `script-src` de CSP qui n'autorise pas votre origine OneUptime, une non-concordance SRI (un proxy qui réécrit le bundle), ou une 404 parce que ce déploiement n'a pas construit l'enregistreur. |
+| `artifact-load-failed` | Il ne s'est pas chargé. Par ordre de probabilité : un `script-src` de CSP qui n'autorise pas votre origine OneUptime, une non-concordance SRI (un proxy qui réécrit le bundle), ou une 404 parce que ce déploiement n'a pas construit l'enregistreur. Juste après une mise à niveau de OneUptime, ce peut aussi être la version précédente, nommée par une politique que le navigateur a conservée : le chargeur récupère alors la politique une fois de plus et charge la version qu'elle nomme, si bien qu'un second `artifact-requested` suit. |
 | `artifact-url-invalid` | La politique ne nommait pas exactement `latest` en minuscules, donc aucune URL n'a été construite. Une réponse de configuration altérée ou passée par un proxy. |
 | `artifact-api-missing` | Le bundle s'est chargé mais n'a pas publié `window.OneUptimeReplay` — un autre script de la page l'a écrasé. |
 | `bootstrap` | L'artefact de l'enregistreur démarre. |

@@ -192,7 +192,7 @@ OneUptimeReplay.captureSession("installation test");
 | 代碼 | 意義 |
 | --- | --- |
 | `artifact-requested` | 正在注入最新的錄製器套件。 `url` 是確切的位址。 |
-| `artifact-load-failed` | 它沒有載入。依可能性排序：CSP 中的 `script-src` 不允許你的 OneUptime 來源、SRI 不符（有 Proxy 改寫了套件），或者因為此部署沒有建置錄製器而傳回 404。 |
+| `artifact-load-failed` | 它沒有載入。依可能性排序：CSP 中的 `script-src` 不允許你的 OneUptime 來源、SRI 不符（有 Proxy 改寫了套件），或者因為此部署沒有建置錄製器而傳回 404。 OneUptime 升級後不久，也可能是瀏覽器保留的策略所指定的升級前建置版本：此時載入器會再取得一次策略並載入其指定的建置版本，因此隨後會再出現一筆 `artifact-requested` 。 |
 | `artifact-url-invalid` | 策略沒有準確寫出小寫的 `latest` ，因此沒有組出 URL。這是遭竄改或被 Proxy 修改過的設定回應。 |
 | `artifact-api-missing` | 套件已載入，但沒有發佈 `window.OneUptimeReplay` — 頁面上的另一個指令碼覆寫了它。 |
 | `bootstrap` | 錄製器成品正在啟動。 |

@@ -192,7 +192,7 @@ Cada línea lleva un `code` estable. Busca el tuyo aquí.
 | code | qué significa |
 | --- | --- |
 | `artifact-requested` | Se está inyectando el último paquete del grabador. La `url` es la exacta. |
-| `artifact-load-failed` | No se cargó. Por orden de probabilidad: un `script-src` de la CSP que no permite tu origen de OneUptime, un desajuste de SRI (un proxy que reescribe el paquete) o un 404 porque este despliegue no compiló el grabador. |
+| `artifact-load-failed` | No se cargó. Por orden de probabilidad: un `script-src` de la CSP que no permite tu origen de OneUptime, un desajuste de SRI (un proxy que reescribe el paquete) o un 404 porque este despliegue no compiló el grabador. Justo después de actualizar OneUptime, también puede ser la compilación anterior, nombrada por una política que el navegador guardó: el cargador obtiene entonces la política una vez más y carga la compilación que esta nombra, así que sigue un segundo `artifact-requested`. |
 | `artifact-url-invalid` | La política no nombraba exactamente `latest` en minúsculas, así que no se construyó ninguna URL. Una respuesta de configuración manipulada o pasada por un proxy. |
 | `artifact-api-missing` | El paquete se cargó pero no publicó `window.OneUptimeReplay` — otro script de la página lo sobrescribió. |
 | `bootstrap` | El artefacto del grabador está arrancando. |

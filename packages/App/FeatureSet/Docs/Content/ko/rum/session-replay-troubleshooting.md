@@ -192,7 +192,7 @@ OneUptimeReplay.captureSession("installation test");
 | 코드 | 의미 |
 | --- | --- |
 | `artifact-requested` | 최신 레코더 번들을 주입하고 있습니다. `url`이 정확한 주소입니다. |
-| `artifact-load-failed` | 로드되지 않았습니다. 가능성이 높은 순서로, OneUptime 출처를 허용하지 않는 CSP의 `script-src`, SRI 불일치(번들을 고쳐 쓰는 프록시), 또는 이 배포가 레코더를 빌드하지 않아서 생긴 404입니다. |
+| `artifact-load-failed` | 로드되지 않았습니다. 가능성이 높은 순서로, OneUptime 출처를 허용하지 않는 CSP의 `script-src`, SRI 불일치(번들을 고쳐 쓰는 프록시), 또는 이 배포가 레코더를 빌드하지 않아서 생긴 404입니다. OneUptime을 업그레이드한 직후에는 브라우저가 보관한 정책이 지정한 업그레이드 이전 빌드일 수도 있습니다. 이때 로더는 정책을 한 번 더 가져와 그 정책이 지정한 빌드를 로드하므로, `artifact-requested`가 한 번 더 이어집니다. |
 | `artifact-url-invalid` | 정책이 소문자 `latest`를 정확히 지정하지 않아 URL을 만들지 않았습니다. 변조되었거나 프록시가 바꾼 구성 응답입니다. |
 | `artifact-api-missing` | 번들은 로드되었지만 `window.OneUptimeReplay`를 공개하지 않았습니다. 페이지의 다른 스크립트가 덮어썼습니다. |
 | `bootstrap` | 레코더 아티팩트가 시작되고 있습니다. |

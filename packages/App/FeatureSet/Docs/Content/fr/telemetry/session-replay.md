@@ -77,7 +77,7 @@ Placez la balise sur chaque page, avec votre clé et l'identifiant de votre appl
 Ouvrez l'une de vos pages et cliquez çà et là pendant quelques secondes. En une minute environ, la session apparaît sur la page **Relecture de session** de l'application, marquée **Enregistrement en cours**. Sinon, la page **Santé** de l'application dit pourquoi : voir [Santé de l'enregistrement](#santé-de-lenregistrement).
 :::
 
-Le script à `/v1/recorder.js` est un petit chargeur. Il vérifie Do Not Track, récupère la politique de votre application, et ne charge qu'ensuite `/latest/recorder.js`. La politique et l'enregistreur sont tous deux servis en `no-store`, si bien qu'un changement de l'un ou de l'autre atteint le chargement de page suivant sans attendre l'expiration d'un cache du navigateur.
+Le script à `/v1/recorder.js` est un petit chargeur. Il vérifie Do Not Track, récupère la politique de votre application, et ne charge qu'ensuite la version de l'enregistreur que nomme la politique ; chaque version a sa propre adresse, que le navigateur conserve. Quand votre page ne nomme pas son visiteur (ni `data-oneuptime-user-ref` ni `userRef`), le navigateur conserve aussi la politique jusqu'à une minute, si bien qu'un changement de celle-ci atteint les nouveaux chargements de page en deux minutes au plus. Une page qui nomme son visiteur récupère la politique à chaque chargement, et une page qui enregistre déjà garde la politique avec laquelle elle a commencé.
 
 ### Attributs de la balise script
 

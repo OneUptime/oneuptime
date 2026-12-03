@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import TelemetryIngest, {
   TelemetryRequest,
 } from "Common/Server/Middleware/TelemetryIngest";
@@ -44,6 +45,11 @@ import {
   SessionReplayRecorderKind,
   parseSessionReplayRecorderKindHeader,
 } from "Common/Types/Rum/SessionReplay";
+import {
+  SESSION_REPLAY_CONFIG_NO_STORE,
+  SESSION_REPLAY_CONFIG_VARY,
+  getSessionReplayConfigCacheControl,
+} from "Common/Types/Rum/SessionReplayConfigCaching";
 import SessionReplayTargeting from "Common/Server/Utils/SessionReplay/SessionReplayTargeting";
 import SessionReplayCaptureTrigger from "Common/Types/Rum/SessionReplayCaptureTrigger";
 import SessionReplayConsentMode from "Common/Types/Rum/SessionReplayConsentMode";
@@ -240,19 +246,23 @@ function readAppIdentifier(req: ExpressRequest): string {
  * omit one and be reused across web/mobile or across installed apps by an
  * intermediary cache.
  */
-const SESSION_REPLAY_CONFIG_VARY: string = [
-  "Origin",
-  "x-oneuptime-token",
-  "x-oneuptime-service-token",
-  "x-oneuptime-ingestion-key",
-  SESSION_REPLAY_APP_IDENTIFIER_HEADER,
-  SESSION_REPLAY_USER_REF_HEADER,
-  SESSION_REPLAY_RECORDER_KIND_HEADER,
-  SESSION_REPLAY_MOBILE_APP_IDENTIFIER_HEADER,
-].join(", ");
-
 function setSessionReplayConfigVary(res: ExpressResponse): void {
   res.setHeader("Vary", SESSION_REPLAY_CONFIG_VARY);
+}
+
+/*
+ * The validator of a config answer the browser may keep: a hash of the
+ * answer itself, so any change to the policy, the recorder build or the
+ * debug switch is a new tag. Weak, because the bytes on the wire are
+ * compressed or not on the way (nginx gzips JSON and weakens a strong tag
+ * when it does), and the answer is the same either way.
+ */
+function getConfigETag(config: SessionReplayConfigResponse): string {
+  const digest: string = createHash("sha256")
+    .update(JSON.stringify(config))
+    .digest("base64url");
+
+  return `W/"${digest}"`;
 }
 
 /*
@@ -913,10 +923,13 @@ router.post(
  * This endpoint is what makes every server-side privacy control actually
  * reachable: without it, changing a masking mode or a block selector would
  * never take effect in a browser that had already loaded the recorder. It
- * also carries the `latest` artifact label and its SRI hash, and a directive
- * so a disabled application stops recording rather than merely stopping
- * ingest. Every response is no-store so neither policy nor the hash paired
- * with the mutable artifact can drift across browser cache generations.
+ * also carries the `latest` artifact label, the recorder build's content
+ * hash and SRI hash, and a directive so a disabled application stops
+ * recording rather than merely stopping ingest.
+ *
+ * no-store, except a live answer to a web page that names no visitor, which
+ * that browser may keep for a minute and revalidate by ETag: see
+ * Common/Types/Rum/SessionReplayConfigCaching for which answers, and why.
  */
 router.get(
   "/session-replay/v1/config",
@@ -995,8 +1008,10 @@ router.get(
        */
       /*
        * The published artifact label comes from the build manifest, never
-       * from an env var. Current builds advertise `latest`, whose response is
-       * deliberately mutable and never cached.
+       * from an env var. Current builds advertise `latest`, and with it the
+       * build's content hash: the loader injects recorder.<hash>.js, which
+       * never changes, and falls back to the mutable, never cached
+       * latest/recorder.js only when no hash is advertised.
        *
        * null means nothing has been built, in which case replay reports
        * itself disabled rather than advertising an artifact that is not there.
@@ -1121,9 +1136,10 @@ router.get(
        * compressed and posted just to be told no - once per page load, for
        * the rest of the day (audit finding ingest-10). Answered as a
        * complete disabled config with its own reason and a reset time. It is
-       * still no-store: policy responses and the current artifact's SRI are a
-       * single mutable snapshot. An unknown counter (Redis down) does NOT
-       * disable: the chunk gate fails closed on its own.
+       * no-store, as every answer that says stop is: the first page load
+       * after the reset must ask again, and record. An unknown counter
+       * (Redis down) does NOT disable: the chunk gate fails closed on its
+       * own.
        */
       const budgetPause: SessionReplayBudgetPause | null =
         await resolveBudgetPause(projectId, policy);
@@ -1260,14 +1276,38 @@ router.get(
       }
 
       /*
-       * The config and mutable `latest` artifact are one consistency unit:
-       * config carries the SRI hash for the bytes currently served there.
-       * Caching this response could pair an old hash with new bytes and make
-       * the browser reject the recorder, so every live config is no-store.
-       * This also preserves the targeting handshake: neither a stale
-       * isTargeted:false nor a stale isTargeted:true can survive a reload.
-       * Vary remains explicit for defensive intermediary behaviour.
+       * A web page that names no visitor loads the same policy page after
+       * page: its browser may keep this answer for a minute, and asks with
+       * If-None-Match after that, which an unchanged policy answers with a
+       * 304 and no body. Everything else stays no-store (set above): an
+       * identified or targeted fetch, so the targeting handshake survives a
+       * reload; and an answer naming the mutable `latest` URL rather than a
+       * content hash, whose SRI hash a kept answer could pair with newer
+       * bytes. The liveness stamp above has already been taken either way.
        */
+      const cacheControl: string = getSessionReplayConfigCacheControl({
+        recorderKind: recorderKind,
+        hasUserRef: Boolean(
+          headerValueToString(req.headers[SESSION_REPLAY_USER_REF_HEADER]),
+        ),
+        enabled: config.enabled,
+        directive: config.directive,
+        isTargeted: config.isTargeted === true,
+        recorderArtifactHash: recorderArtifactHash,
+      });
+
+      if (cacheControl !== SESSION_REPLAY_CONFIG_NO_STORE) {
+        const etag: string = getConfigETag(config);
+
+        res.setHeader("Cache-Control", cacheControl);
+        res.setHeader("ETag", etag);
+
+        if (Response.isETagMatched(req, etag)) {
+          res.status(304).end();
+          return;
+        }
+      }
+
       Response.sendJsonObjectResponse(
         req,
         res,

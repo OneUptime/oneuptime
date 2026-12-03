@@ -192,7 +192,7 @@ Every line carries a stable `code`. Look yours up here.
 | code | what it means |
 | --- | --- |
 | `artifact-requested` | The latest recorder bundle is being injected. The `url` is the exact one. |
-| `artifact-load-failed` | It did not load. In order of likelihood: a CSP `script-src` that does not allow your OneUptime origin, an SRI mismatch (a proxy rewriting the bundle), or a 404 because this deployment did not build the recorder. |
+| `artifact-load-failed` | It did not load. In order of likelihood: a CSP `script-src` that does not allow your OneUptime origin, an SRI mismatch (a proxy rewriting the bundle), or a 404 because this deployment did not build the recorder. Right after OneUptime is upgraded, it can also be the previous build, named by a policy the browser kept: the loader then fetches the policy once more and loads the build it names, so a second `artifact-requested` follows. |
 | `artifact-url-invalid` | The policy did not name exact lowercase `latest`, so no URL was built. A tampered or proxied config response. |
 | `artifact-api-missing` | The bundle loaded but did not publish `window.OneUptimeReplay` — another script on the page overwrote it. |
 | `bootstrap` | The recorder artifact is starting. |
