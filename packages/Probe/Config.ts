@@ -15,6 +15,7 @@ import PrivateNetworkMonitorPolicy, {
 } from "./Utils/PrivateNetworkMonitorPolicy";
 import {
   MAX_NODE_TIMER_DELAY_IN_MS,
+  MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK,
   MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS,
 } from "./Utils/Monitors/SyntheticRuntime/Limits";
@@ -295,6 +296,25 @@ export const PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: number =
     value: process.env["PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES"],
     defaultValue: 256 * 1024 * 1024,
     min: 64 * 1024 * 1024,
+  });
+
+/*
+ * The most screenshot bytes one synthetic check keeps, over every browser
+ * and screen size it runs (#12310). Each run gets an equal share of what the
+ * runs before it left, and keeps its latest screenshots that fit; its log
+ * names the ones it left out. The screenshots travel inline in the check's
+ * result, through the probe's memory and OneUptime's ingest and queue: a
+ * check of two browsers and three screen sizes could carry 400 MB of them,
+ * and OneUptime refused the result once it passed 50 MiB. 0 keeps none; at
+ * most MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK.
+ */
+export const PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK: number =
+  NumberUtil.parseNumberWithDefault({
+    value:
+      process.env["PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK"],
+    defaultValue: 8 * 1024 * 1024,
+    min: 0,
+    max: MAX_SYNTHETIC_MONITOR_SCREENSHOT_BYTES_PER_CHECK,
   });
 
 export const PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: boolean =

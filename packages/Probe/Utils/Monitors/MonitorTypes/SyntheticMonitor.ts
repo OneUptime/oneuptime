@@ -5,6 +5,7 @@ import {
   PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES,
   PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
   PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
+  PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK,
   PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   NO_PROXY,
 } from "../../../Config";
@@ -33,6 +34,7 @@ import ProcessRunner, {
 } from "../SyntheticRuntime/ProcessRunner";
 import { isSyntheticRuntimeFault } from "../SyntheticRuntime/SyntheticRuntimeFault";
 import { SYNTHETIC_RUNTIME_CONTROLLER_HOST } from "../SyntheticRuntime/ControllerOrigin";
+import CheckScreenshotBudget from "../SyntheticRuntime/CheckScreenshotBudget";
 import {
   MAX_SCREEN_SIZES_PER_WORKER,
   SyntheticMonitorWorkerConfig,
@@ -40,6 +42,8 @@ import {
   SyntheticMonitorWorkerProxy,
   SyntheticMonitorWorkerResult,
   SyntheticMonitorWorkerScreenSizeResult,
+  getRunScreenshotBytes,
+  getScreenshotBytes,
   isSyntheticMonitorWorkerResult,
 } from "../SyntheticRuntime/SyntheticMonitorWorkerTypes";
 
@@ -62,6 +66,8 @@ interface SyntheticMonitorAttempt {
    * the controller page, or the sandbox failed to start.
    */
   isRuntimeFault: boolean;
+  // The bytes of the attempt's screenshots (#12310).
+  screenshotBytes: number;
 }
 
 // One screen size's attempts in one browser, until it passes or stops retrying.
@@ -111,8 +117,14 @@ export default class SyntheticMonitor {
     const results: Array<SyntheticMonitorResponse> = [];
     const screenSizeTypes: Array<ScreenSizeType> =
       options.screenSizeTypes || [];
+    const browserTypes: Array<BrowserType> = options.browserTypes || [];
+    // Every browser and screen size of the check shares one budget (#12310).
+    const screenshotBudget: CheckScreenshotBudget = new CheckScreenshotBudget({
+      bytes: PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK,
+      combinations: browserTypes.length * screenSizeTypes.length,
+    });
 
-    for (const browserType of options.browserTypes || []) {
+    for (const browserType of browserTypes) {
       if (screenSizeTypes.length === 0) {
         continue;
       }
@@ -128,6 +140,7 @@ export default class SyntheticMonitor {
           screenSizeTypes: screenSizeTypes,
           retryCountOnError: options.retryCountOnError || 0,
           totpSecrets: options.totpSecrets,
+          screenshotBudget,
         });
 
       for (const [index, response] of responses.entries()) {
@@ -152,6 +165,7 @@ export default class SyntheticMonitor {
     screenSizeTypes: Array<ScreenSizeType>;
     retryCountOnError: number;
     totpSecrets?: TotpSecrets | undefined;
+    screenshotBudget: CheckScreenshotBudget;
   }): Promise<Array<SyntheticMonitorResponse>> {
     const screenSizes: Array<ScreenSizeAttempts> = options.screenSizeTypes.map(
       (screenSizeType: ScreenSizeType): ScreenSizeAttempts => {
@@ -171,6 +185,7 @@ export default class SyntheticMonitor {
             },
           ),
           totpSecrets: options.totpSecrets,
+          screenshotBudget: options.screenshotBudget,
         });
       const retrying: Array<ScreenSizeAttempts> = [];
       let retryDelayInMs: number = 0;
@@ -217,6 +232,8 @@ export default class SyntheticMonitor {
           );
 
           retrying.push(screenSize);
+          // Only the attempt the check reports keeps its screenshots.
+          options.screenshotBudget.giveBack(attempt.screenshotBytes);
           retryDelayInMs = Math.max(
             retryDelayInMs,
             attempt.isRuntimeFault
@@ -256,12 +273,17 @@ export default class SyntheticMonitor {
     );
   }
 
-  // One attempt at each screen size, in as few workers as hold them all.
+  /*
+   * One attempt at each screen size, in as few workers as hold them all.
+   * Each run is given its share of the check's screenshot budget, and what
+   * it kept is the check's from then on.
+   */
   private static async executeByBrowserAndScreenSizes(options: {
     script: string;
     browserType: BrowserType;
     screenSizeTypes: Array<ScreenSizeType>;
     totpSecrets?: TotpSecrets | undefined;
+    screenshotBudget: CheckScreenshotBudget;
   }): Promise<Array<SyntheticMonitorAttempt>> {
     const attempts: Array<SyntheticMonitorAttempt> = [];
 
@@ -270,15 +292,32 @@ export default class SyntheticMonitor {
       start < options.screenSizeTypes.length;
       start += MAX_SCREEN_SIZES_PER_WORKER
     ) {
-      attempts.push(
-        ...(await this.executeInWorker({
-          ...options,
-          screenSizeTypes: options.screenSizeTypes.slice(
-            start,
-            start + MAX_SCREEN_SIZES_PER_WORKER,
+      const screenSizeTypes: Array<ScreenSizeType> =
+        options.screenSizeTypes.slice(
+          start,
+          start + MAX_SCREEN_SIZES_PER_WORKER,
+        );
+      const runAttempts: Array<SyntheticMonitorAttempt> =
+        await this.executeInWorker({
+          script: options.script,
+          browserType: options.browserType,
+          screenSizeTypes,
+          totpSecrets: options.totpSecrets,
+          maxScreenshotBytes: options.screenshotBudget.getAllowance(
+            screenSizeTypes.length,
           ),
-        })),
-      );
+        });
+
+      options.screenshotBudget.take({
+        bytes: runAttempts.reduce(
+          (total: number, attempt: SyntheticMonitorAttempt): number => {
+            return total + attempt.screenshotBytes;
+          },
+          0,
+        ),
+        combinations: screenSizeTypes.length,
+      });
+      attempts.push(...runAttempts);
     }
 
     return attempts;
@@ -289,6 +328,8 @@ export default class SyntheticMonitor {
     browserType: BrowserType;
     screenSizeTypes: Array<ScreenSizeType>;
     totpSecrets?: TotpSecrets | undefined;
+    // What the run may keep of its screenshots, at all its screen sizes.
+    maxScreenshotBytes: number;
   }): Promise<Array<SyntheticMonitorAttempt>> {
     /*
      * Started before the try so a failed run is timed too. A runtime fault
@@ -332,6 +373,7 @@ export default class SyntheticMonitor {
           privateNetworkHint: PROBE_PRIVATE_NETWORK_HINT,
         },
         args: {},
+        maxScreenshotBytes: options.maxScreenshotBytes,
       };
 
       // Only a script that references one-time code secrets is handed any.
@@ -358,6 +400,14 @@ export default class SyntheticMonitor {
       if (!this.answersFor(result, options.screenSizeTypes)) {
         throw new Error(
           "Synthetic worker answered for other screen sizes than the ones it was asked to run.",
+        );
+      }
+
+      if (
+        getRunScreenshotBytes(result.screenSizes) > options.maxScreenshotBytes
+      ) {
+        throw new Error(
+          "Synthetic worker kept more screenshot bytes than its share of the check's screenshot budget.",
         );
       }
     } catch (err: unknown) {
@@ -500,7 +550,11 @@ export default class SyntheticMonitor {
       scriptResult.scriptError = execution.scriptError;
     }
 
-    return { response: scriptResult, isRuntimeFault: false };
+    return {
+      response: scriptResult,
+      isRuntimeFault: false,
+      screenshotBytes: getScreenshotBytes(execution.screenshots),
+    };
   }
 
   /*
@@ -552,6 +606,7 @@ export default class SyntheticMonitor {
             screenSizeType,
           },
           isRuntimeFault,
+          screenshotBytes: 0,
         };
       },
     );

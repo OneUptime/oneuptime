@@ -9,6 +9,7 @@ import {
   PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
   PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES,
   PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES,
+  PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK,
   PROBE_SYNTHETIC_MONITOR_MEMORY_BUDGET,
   PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS,
   PROBE_MONITOR_RETRY_LIMIT,
@@ -89,7 +90,7 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     });
 
     logger.info(
-      `Probe Service - Monitoring workers: ${PROBE_MONITORING_WORKERS}, Monitor fetch limit: ${PROBE_MONITOR_FETCH_LIMIT}, Network device poll concurrency: ${PROBE_NETWORK_DEVICE_POLL_CONCURRENCY}, Synthetic concurrency: ${PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY}, Synthetic process-tree memory limit: ${PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES} bytes, Synthetic per-run disk limit: ${PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES} bytes, Script timeout: ${PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms / ${PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms, Retry limit: ${PROBE_MONITOR_RETRY_LIMIT}`,
+      `Probe Service - Monitoring workers: ${PROBE_MONITORING_WORKERS}, Monitor fetch limit: ${PROBE_MONITOR_FETCH_LIMIT}, Network device poll concurrency: ${PROBE_NETWORK_DEVICE_POLL_CONCURRENCY}, Synthetic concurrency: ${PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY}, Synthetic process-tree memory limit: ${PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES} bytes, Synthetic per-run disk limit: ${PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES} bytes, Synthetic screenshots per check: ${PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK} bytes, Script timeout: ${PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms / ${PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms, Retry limit: ${PROBE_MONITOR_RETRY_LIMIT}`,
     );
     const invertedBatchingWarning: string | null =
       getInvertedMonitorBatchingWarning({

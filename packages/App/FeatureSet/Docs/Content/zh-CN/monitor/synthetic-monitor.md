@@ -158,6 +158,8 @@ return {
 
 运行超时时，探测器还会为脚本仍然打开的每个页面截一张图，让你看到它停在了哪里。第一个页面的截图名为 `timed-out-page`，其他页面按打开顺序依次为 `timed-out-page-2`、`timed-out-page-3` 等。监视器摘要将它们显示为“脚本超时时的页面”和“脚本超时时的页面 2”，事件或警报的描述也可以像显示其他截图一样显示它们。它们计入上面的限制，排在脚本自己的截图之后。
 
+为了让检查结果能送达 OneUptime，一次检查的所有运行加起来最多保留 8 MiB 的截图：每次运行从之前的运行剩下的部分中分到同等的一份，并保留放得下的最新截图。舍弃了截图的运行会在它的日志中列出这些截图的名称。
+
 检查的截图保存在监视器自身的日志中，而不保存在事件或警报的日志中，也不保存在监视器的状态变化中：那里保存检查的其余内容，每个省略了截图的运行都会注明这一点（`areScreenshotsOmitted`）。此前已保存在那里的截图，会在升级后由每小时运行一次的作业逐批清除，直到一张不剩。
 
 > [!NOTE]
@@ -276,6 +278,7 @@ return {
 | 脚本超时 | 60 秒。超时的 Worker 及其所有浏览器子进程都会被终止。 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | 一次运行整个进程树的内存 | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | 可写的浏览器存储 | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| 一次检查在所有浏览器和屏幕尺寸上保留的截图 | 8 MiB，最多 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | 一个探测器上同时进行的运行 | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | 每次执行的页面数 | 8 | — |
 

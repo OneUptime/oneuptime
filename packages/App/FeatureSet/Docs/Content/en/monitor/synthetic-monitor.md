@@ -158,6 +158,8 @@ A run keeps up to 20 screenshots, each up to 10 MB and 50 MB in all. A screensho
 
 When a run runs out of time, the probe also takes a screenshot of each page the script still has open, so you can see where it stopped. The first page's screenshot is named `timed-out-page`, and the others `timed-out-page-2`, `timed-out-page-3` and so on, in the order the pages were opened. The monitor's summary shows them as "Page when the script timed out" and "Page 2 when the script timed out", and an incident's or alert's description can show them like any other screenshot. They count toward the limits above, after the script's own screenshots.
 
+A check keeps at most 8 MiB of screenshots across all its runs, so that its result reaches OneUptime: each run gets an equal share of what the runs before it left, and keeps the latest of its screenshots that fit. A run that leaves screenshots out names them in its log.
+
 A check's screenshots are kept in the monitor's own logs, not in an incident's or an alert's logs or in a monitor's status changes: those keep the rest of the check, and each run whose screenshots were left out says so (`areScreenshotsOmitted`). Screenshots stored there before are cleared by an hourly job after the upgrade, a little at a time, until none are left.
 
 > [!NOTE]
@@ -276,6 +278,7 @@ The script runs in a browser worker, not in Node.js, and cannot open its own net
 | Script timeout | 60 seconds. Timed-out workers and all browser descendants are terminated. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Memory for a run's whole process tree | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Writable browser storage | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Screenshots a check keeps, across its browsers and screen sizes | 8 MiB, at most 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Runs at the same time on one probe | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Pages per execution | 8 | — |
 

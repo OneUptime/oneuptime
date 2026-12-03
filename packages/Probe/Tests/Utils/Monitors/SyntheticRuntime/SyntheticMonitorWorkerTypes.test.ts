@@ -6,6 +6,8 @@ import {
   SyntheticMonitorWorkerConfig,
   SyntheticMonitorWorkerExecution,
   SyntheticMonitorWorkerScreenSizeResult,
+  getRunScreenshotBytes,
+  getScreenshotBytes,
   isSyntheticMonitorWorkerConfig,
   isSyntheticMonitorWorkerExecution,
   isSyntheticMonitorWorkerResult,
@@ -729,5 +731,91 @@ describe("SyntheticMonitorWorkerTypes", () => {
         },
       );
     });
+  });
+});
+
+/*
+ * #12310: the supervisor gives each run its share of the check's screenshot
+ * budget (maxScreenshotBytes), and holds the run's answer to it.
+ */
+describe("a run's screenshot allowance", () => {
+  test.each([0, 1, 4 * 1024 * 1024, MAX_RUN_SCREENSHOT_BYTES])(
+    "is a whole number of bytes, from none up to what one run kept: %d",
+    (maxScreenshotBytes: number) => {
+      expect(
+        isSyntheticMonitorWorkerConfig({
+          ...validConfig(),
+          maxScreenshotBytes,
+        }),
+      ).toBe(true);
+    },
+  );
+
+  test("may be left out: the run keeps at most what one run kept", () => {
+    const config: SyntheticMonitorWorkerConfig = validConfig();
+    expect(config.maxScreenshotBytes).toBeUndefined();
+    expect(isSyntheticMonitorWorkerConfig(config)).toBe(true);
+  });
+
+  test.each([
+    { label: "below zero", value: -1 },
+    { label: "a fraction", value: 1.5 },
+    { label: "more than one run kept", value: MAX_RUN_SCREENSHOT_BYTES + 1 },
+    { label: "not a number", value: "8388608" },
+    { label: "NaN", value: Number.NaN },
+    { label: "infinite", value: Number.POSITIVE_INFINITY },
+    { label: "null", value: null },
+  ])("refuses one $label", ({ value }: { label: string; value: unknown }) => {
+    expect(
+      isSyntheticMonitorWorkerConfig({
+        ...validConfig(),
+        maxScreenshotBytes: value,
+      }),
+    ).toBe(false);
+  });
+
+  test.each([
+    { label: "no padding", bytes: 3 },
+    { label: "two padding characters", bytes: 4 },
+    { label: "one padding character", bytes: 5 },
+    { label: "nothing", bytes: 0 },
+  ])(
+    "counts a screenshot's bytes from its base64, ending in $label",
+    ({ bytes }: { label: string; bytes: number }) => {
+      expect(
+        getScreenshotBytes({ page: Buffer.alloc(bytes, 7).toString("base64") }),
+      ).toBe(bytes);
+    },
+  );
+
+  test("counts a run's screenshots at every screen size, and none at one that failed", () => {
+    expect(
+      getRunScreenshotBytes([
+        {
+          ...ranAt(ScreenSizeType.Desktop),
+          execution: {
+            ...validResult(),
+            screenshots: {
+              a: Buffer.alloc(10).toString("base64"),
+              b: Buffer.alloc(11).toString("base64"),
+            },
+          },
+        },
+        {
+          screenSizeType: ScreenSizeType.Mobile,
+          elapsedInMs: 0,
+          failure: {
+            message: "Target page, context or browser has been closed",
+          },
+        },
+        {
+          ...ranAt(ScreenSizeType.Tablet),
+          execution: {
+            ...validResult(),
+            screenshots: { c: Buffer.alloc(12).toString("base64") },
+          },
+        },
+      ]),
+    ).toBe(33);
   });
 });

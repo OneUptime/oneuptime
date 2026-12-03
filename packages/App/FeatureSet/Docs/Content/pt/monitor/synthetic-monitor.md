@@ -158,6 +158,8 @@ Uma execução mantém até 20 capturas de tela, cada uma com até 10 MB e 50 MB
 
 Quando uma execução esgota o tempo, a sonda também tira uma captura de tela de cada página que o script ainda tem aberta, para que você veja onde ele parou. A captura da primeira página se chama `timed-out-page`, e as das outras `timed-out-page-2`, `timed-out-page-3` e assim por diante, na ordem em que as páginas foram abertas. O resumo do monitor as mostra como “Página quando o tempo limite do script esgotou” e “Página 2 quando o tempo limite do script esgotou”, e a descrição de um incidente ou alerta pode mostrá-las como qualquer outra captura. Elas contam nos limites acima, depois das capturas do próprio script.
 
+Uma verificação mantém no máximo 8 MiB de capturas de tela somando todas as suas execuções, para que seu resultado chegue ao OneUptime: cada execução recebe uma parte igual do que as execuções anteriores deixaram e mantém as mais recentes de suas capturas que cabem nela. Uma execução que deixa capturas de fora cita os nomes delas no seu log.
+
 As capturas de tela de uma verificação ficam nos registros do próprio monitor, não nos registros de um incidente ou de um alerta nem nas mudanças de status de um monitor: esses guardam o resto da verificação, e cada execução cujas capturas foram omitidas indica isso (`areScreenshotsOmitted`). Depois da atualização, uma tarefa que roda a cada hora apaga aos poucos as capturas já guardadas ali, até não restar nenhuma.
 
 > [!NOTE]
@@ -276,6 +278,7 @@ O script roda em um worker de navegador, não no Node.js, e não pode abrir cone
 | Tempo limite do script | 60 segundos. Workers que estouram o tempo e todos os descendentes do navegador são encerrados. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Memória de toda a árvore de processos de uma execução | 1,5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Armazenamento gravável do navegador | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Capturas de tela que uma verificação mantém, em todos os seus navegadores e tamanhos de tela | 8 MiB, no máximo 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Execuções simultâneas em uma sonda | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Páginas por execução | 8 | — |
 

@@ -158,6 +158,8 @@ Une exécution conserve jusqu'à 20 captures d'écran, chacune jusqu'à 10 Mo et
 
 Quand une exécution dépasse son temps, la sonde prend aussi une capture d'écran de chaque page que le script a encore ouverte, pour que vous voyiez où il s'est arrêté. La capture de la première page s'appelle `timed-out-page`, et celles des autres `timed-out-page-2`, `timed-out-page-3` et ainsi de suite, dans l'ordre où les pages ont été ouvertes. Le résumé du moniteur les affiche sous les noms « Page lorsque le script a expiré » et « Page 2 lorsque le script a expiré », et la description d'un incident ou d'une alerte peut les afficher comme toute autre capture. Elles comptent dans les limites ci-dessus, après les captures du script lui-même.
 
+Une vérification conserve au plus 8 Mio de captures d'écran sur l'ensemble de ses exécutions, pour que son résultat parvienne à OneUptime : chaque exécution reçoit une part égale de ce que les exécutions précédentes ont laissé, et conserve les plus récentes de ses captures qui y tiennent. Une exécution qui en laisse de côté les nomme dans son journal.
+
 Les captures d'écran d'une vérification sont conservées dans les journaux du moniteur lui-même, pas dans les journaux d'un incident ou d'une alerte, ni dans les changements de statut d'un moniteur : ceux-ci conservent le reste de la vérification, et chaque exécution dont les captures ont été omises l'indique (`areScreenshotsOmitted`). Les captures déjà enregistrées à ces endroits sont effacées après la mise à jour par une tâche qui s'exécute toutes les heures, petit à petit, jusqu'à ce qu'il n'en reste plus.
 
 > [!NOTE]
@@ -276,6 +278,7 @@ Le script s'exécute dans un worker de navigateur, pas dans Node.js, et ne peut 
 | Délai du script | 60 secondes. Les workers qui expirent et tous les descendants du navigateur sont arrêtés. | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | Mémoire pour toute l'arborescence de processus d'une exécution | 1,5 Gio | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | Stockage inscriptible du navigateur | 256 Mio | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| Captures d'écran qu'une vérification conserve, sur l'ensemble de ses navigateurs et tailles d'écran | 8 Mio, au plus 24 Mio | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | Exécutions simultanées sur une sonde | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | Pages par exécution | 8 | — |
 

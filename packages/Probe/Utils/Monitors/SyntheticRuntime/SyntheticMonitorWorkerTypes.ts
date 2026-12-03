@@ -47,12 +47,12 @@ const MAX_PRIVATE_NETWORK_HINT_LENGTH: number = 2_000;
 export const MAX_SCREEN_SIZES_PER_WORKER: number = 3;
 
 /*
- * What a run keeps of its screenshots, at all its screen sizes together:
+ * The most a run keeps of its screenshots, at all its screen sizes together:
  * what a run kept when it ran at one screen size. The worker holds them,
  * encoded, until it replies, so a run of three screen sizes never holds more
- * of them than a run did before. A check whose screenshots this ever trims
- * could not have been delivered whole anyway: the App server takes at most
- * 50 MiB for a check's result, every browser and screen size included.
+ * of them than a run did before. The supervisor gives each run a smaller
+ * allowance (maxScreenshotBytes): its share of the check's screenshot budget
+ * (#12310). This bounds a worker that does not keep to it.
  */
 export const MAX_RUN_SCREENSHOT_BYTES: number = MAX_TOTAL_SCREENSHOT_BYTES;
 
@@ -114,6 +114,14 @@ export interface SyntheticMonitorWorkerConfig {
    * the codes made from them.
    */
   totpSecrets?: TotpSecrets | undefined;
+  /*
+   * The most screenshot bytes the run keeps, at all its screen sizes
+   * together: its share of the check's screenshot budget (#12310,
+   * CheckScreenshotBudget). Each screen size gets an equal share of what the
+   * sizes before it left, and keeps its latest screenshots that fit.
+   * Absent: MAX_RUN_SCREENSHOT_BYTES.
+   */
+  maxScreenshotBytes?: number | undefined;
 }
 
 // What the script reported at one screen size.
@@ -247,6 +255,7 @@ export function isSyntheticMonitorWorkerConfig(
       "egressPolicy",
       "args",
       "totpSecrets",
+      "maxScreenshotBytes",
     ])
   ) {
     return false;
@@ -256,6 +265,7 @@ export function isSyntheticMonitorWorkerConfig(
   const egressPolicy: unknown = value["egressPolicy"];
   const args: unknown = value["args"];
   const totpSecrets: unknown = value["totpSecrets"];
+  const maxScreenshotBytes: unknown = value["maxScreenshotBytes"];
   return (
     typeof value["code"] === "string" &&
     Buffer.byteLength(value["code"], "utf8") <= MAX_WORKER_SCRIPT_BYTES &&
@@ -274,7 +284,11 @@ export function isSyntheticMonitorWorkerConfig(
     (egressPolicy === undefined || isMonitorEgressPolicy(egressPolicy)) &&
     (args === undefined ||
       (isRecord(args) && byteLengthOfJson(args) <= MAX_RPC_RESULT_BYTES)) &&
-    (totpSecrets === undefined || isWorkerTotpSecrets(totpSecrets))
+    (totpSecrets === undefined || isWorkerTotpSecrets(totpSecrets)) &&
+    (maxScreenshotBytes === undefined ||
+      (Number.isSafeInteger(maxScreenshotBytes) &&
+        Number(maxScreenshotBytes) >= 0 &&
+        Number(maxScreenshotBytes) <= MAX_RUN_SCREENSHOT_BYTES))
   );
 }
 
@@ -292,30 +306,39 @@ export function isSyntheticMonitorWorkerResult(
     screenSizes.length >= 1 &&
     screenSizes.length <= MAX_SCREEN_SIZES_PER_WORKER &&
     screenSizes.every(isScreenSizeResult) &&
-    screenshotBytesOf(screenSizes) <= MAX_RUN_SCREENSHOT_BYTES
+    getRunScreenshotBytes(screenSizes) <= MAX_RUN_SCREENSHOT_BYTES
   );
 }
 
-/*
- * The screenshots' bytes at all of a run's screen sizes, from their base64
- * length: isScreenSizeResult has already checked every one is canonical.
- */
-function screenshotBytesOf(
+// The screenshots' bytes at all of a run's screen sizes.
+export function getRunScreenshotBytes(
   screenSizes: Array<SyntheticMonitorWorkerScreenSizeResult>,
 ): number {
   let bytes: number = 0;
 
   for (const screenSize of screenSizes) {
-    for (const encoded of Object.values(
-      screenSize.execution?.screenshots || {},
-    )) {
-      const padding: number = encoded.endsWith("==")
-        ? 2
-        : encoded.endsWith("=")
-          ? 1
-          : 0;
-      bytes += (encoded.length / 4) * 3 - padding;
-    }
+    bytes += getScreenshotBytes(screenSize.execution?.screenshots || {});
+  }
+
+  return bytes;
+}
+
+/*
+ * The bytes of base64-encoded screenshots, from their length: a run's
+ * result validator has already checked every one is canonical base64.
+ */
+export function getScreenshotBytes(
+  screenshots: Record<string, string>,
+): number {
+  let bytes: number = 0;
+
+  for (const encoded of Object.values(screenshots)) {
+    const padding: number = encoded.endsWith("==")
+      ? 2
+      : encoded.endsWith("=")
+        ? 1
+        : 0;
+    bytes += (encoded.length / 4) * 3 - padding;
   }
 
   return bytes;

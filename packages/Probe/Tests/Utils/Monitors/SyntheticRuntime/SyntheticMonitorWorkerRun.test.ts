@@ -5,7 +5,10 @@ import { performance } from "perf_hooks";
 import { Browser, BrowserContext, Page } from "playwright";
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
-import SyntheticMonitorWorkerRun from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerRun";
+import SyntheticMonitorWorkerRun, {
+  describeScreenshotsNotKept,
+  selectScreenshotsToKeep,
+} from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerRun";
 import SyntheticBrowser, {
   SyntheticBrowserPage,
   SyntheticBrowserSession,
@@ -27,6 +30,7 @@ import {
   MAX_RUN_SCREENSHOT_BYTES,
   SyntheticMonitorWorkerConfig,
   SyntheticMonitorWorkerResult,
+  getRunScreenshotBytes,
   isSyntheticMonitorWorkerResult,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerTypes";
 
@@ -493,9 +497,18 @@ describe("SyntheticMonitorWorkerRun", () => {
    * the run holds all its sizes together to the same (#12309), so a worker
    * never holds more of them, encoded, than a worker did before.
    */
+  /*
+   * #12310: a run keeps at most what the supervisor gave it
+   * (maxScreenshotBytes), its share of the check's screenshot budget. Each
+   * screen size gets an equal share of what the sizes before it left, and
+   * keeps its latest screenshots that fit.
+   */
   describe("screenshots", () => {
-    // One buffer, shared by every screenshot that is this large.
-    const largest: Buffer = Buffer.alloc(MAX_SCREENSHOT_BYTES, 7);
+    const KIB: number = 1024;
+
+    function shot(kib: number, fill: number = 7): Buffer {
+      return Buffer.alloc(kib * KIB, fill);
+    }
 
     function screenshotsAt(
       screenshots: Partial<Record<ScreenSizeType, Record<string, Buffer>>>,
@@ -518,6 +531,17 @@ describe("SyntheticMonitorWorkerRun", () => {
       );
     }
 
+    function withAllowance(
+      screenSizeTypes: Array<ScreenSizeType>,
+      maxScreenshotBytes: number | undefined,
+    ): SyntheticMonitorWorkerConfig {
+      const config: SyntheticMonitorWorkerConfig = configFor(screenSizeTypes);
+      if (maxScreenshotBytes !== undefined) {
+        config.maxScreenshotBytes = maxScreenshotBytes;
+      }
+      return config;
+    }
+
     function namesKept(result: SyntheticMonitorWorkerResult): unknown {
       return result.screenSizes.map(
         (
@@ -528,85 +552,191 @@ describe("SyntheticMonitorWorkerRun", () => {
       );
     }
 
-    test("keeps every screenshot while the run's screen sizes together stay within what one run kept", async () => {
-      expect(MAX_RUN_SCREENSHOT_BYTES).toBe(5 * MAX_SCREENSHOT_BYTES);
+    function logsOf(result: SyntheticMonitorWorkerResult): unknown {
+      return result.screenSizes.map(
+        (
+          screenSize: SyntheticMonitorWorkerResult["screenSizes"][number],
+        ): Array<string> | undefined => {
+          return screenSize.execution?.logMessages;
+        },
+      );
+    }
+
+    const ALL: Array<ScreenSizeType> = [
+      ScreenSizeType.Desktop,
+      ScreenSizeType.Mobile,
+      ScreenSizeType.Tablet,
+    ];
+
+    test("keeps every screenshot that fits each screen size's share, encoded as it was taken", async () => {
       screenshotsAt({
-        [ScreenSizeType.Desktop]: { d1: largest, d2: largest },
-        [ScreenSizeType.Mobile]: { m1: largest, m2: largest },
-        [ScreenSizeType.Tablet]: { t1: largest },
+        [ScreenSizeType.Desktop]: { d1: shot(100), d2: shot(100) },
+        [ScreenSizeType.Mobile]: { m1: shot(300) },
+        [ScreenSizeType.Tablet]: { t1: shot(1, 9) },
       });
 
       const result: SyntheticMonitorWorkerResult =
         await SyntheticMonitorWorkerRun.execute({
-          config: configFor([
-            ScreenSizeType.Desktop,
-            ScreenSizeType.Mobile,
-            ScreenSizeType.Tablet,
-          ]),
+          config: withAllowance(ALL, 900 * KIB),
         });
 
-      expect(namesKept(result)).toEqual([["d1", "d2"], ["m1", "m2"], ["t1"]]);
+      expect(namesKept(result)).toEqual([["d1", "d2"], ["m1"], ["t1"]]);
       expect(result.screenSizes[2]?.execution?.screenshots["t1"]).toBe(
-        largest.toString("base64"),
+        shot(1, 9).toString("base64"),
       );
-      expect(
-        result.screenSizes.map(
-          (
-            screenSize: SyntheticMonitorWorkerResult["screenSizes"][number],
-          ): Array<string> | undefined => {
-            return screenSize.execution?.logMessages;
-          },
-        ),
-      ).toEqual([["ran at Desktop"], ["ran at Mobile"], ["ran at Tablet"]]);
+      expect(logsOf(result)).toEqual([
+        ["ran at Desktop"],
+        ["ran at Mobile"],
+        ["ran at Tablet"],
+      ]);
       expect(isSyntheticMonitorWorkerResult(result)).toBe(true);
     });
 
-    test("leaves out a screenshot past that, says so in its screen size's log, and still keeps a later one that fits", async () => {
-      const half: Buffer = largest.subarray(0, MAX_SCREENSHOT_BYTES / 2);
+    test("gives each screen size an equal share of what the run may keep, and keeps the latest screenshots that fit it", async () => {
+      // 900 KiB for three sizes: 300 KiB each, when each uses all of its own.
       screenshotsAt({
         [ScreenSizeType.Desktop]: {
-          d1: largest,
-          d2: largest,
-          d3: largest,
-          d4: largest,
-          d5: half,
+          first: shot(100),
+          second: shot(100),
+          third: shot(150),
+          last: shot(150),
         },
         [ScreenSizeType.Mobile]: {
-          "full page": largest,
-          header: Buffer.from("a small screenshot"),
+          first: shot(300),
+          last: shot(300),
         },
-        [ScreenSizeType.Tablet]: { footer: half },
+        [ScreenSizeType.Tablet]: {
+          small: shot(50),
+          "too large": shot(301),
+          last: shot(200),
+        },
       });
 
       const result: SyntheticMonitorWorkerResult =
         await SyntheticMonitorWorkerRun.execute({
-          config: configFor([
-            ScreenSizeType.Desktop,
-            ScreenSizeType.Mobile,
-            ScreenSizeType.Tablet,
-          ]),
+          config: withAllowance(ALL, 900 * KIB),
         });
 
+      /*
+       * Desktop: last and third (300 KiB). Mobile: last. Tablet: last, then
+       * "too large" does not fit, and the earlier small one still does.
+       */
       expect(namesKept(result)).toEqual([
-        ["d1", "d2", "d3", "d4", "d5"],
-        ["header"],
-        [],
+        ["third", "last"],
+        ["last"],
+        ["small", "last"],
       ]);
-      expect(result.screenSizes[0]?.execution?.logMessages).toEqual([
-        "ran at Desktop",
+      expect(getRunScreenshotBytes(result.screenSizes)).toBe(850 * KIB);
+      expect(logsOf(result)).toEqual([
+        [
+          "ran at Desktop",
+          describeScreenshotsNotKept({
+            notKept: ["first", "second"],
+            share: 300 * KIB,
+          }),
+        ],
+        [
+          "ran at Mobile",
+          describeScreenshotsNotKept({ notKept: ["first"], share: 300 * KIB }),
+        ],
+        [
+          "ran at Tablet",
+          describeScreenshotsNotKept({
+            notKept: ["too large"],
+            share: 300 * KIB,
+          }),
+        ],
       ]);
-      expect(result.screenSizes[1]?.execution?.logMessages).toEqual([
-        "ran at Mobile",
-        'Screenshot(s) not kept: "full page". This check\'s screenshots in this browser already reached the 50 MB the probe keeps.',
-      ]);
-      expect(result.screenSizes[2]?.execution?.logMessages).toEqual([
-        "ran at Tablet",
-        'Screenshot(s) not kept: "footer". This check\'s screenshots in this browser already reached the 50 MB the probe keeps.',
-      ]);
+      expect(result.screenSizes[0]?.execution?.logMessages[1]).toBe(
+        'Screenshot(s) not kept: "first", "second". This browser and screen size\'s share of the check\'s screenshot budget (PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK) was 0.29 MiB, and the latest screenshots that fit in it were kept.',
+      );
       // The rest of each screen size's answer is untouched.
       expect(result.screenSizes[1]?.execution?.returnValue).toEqual({
         data: "Mobile",
       });
+      expect(isSyntheticMonitorWorkerResult(result)).toBe(true);
+    });
+
+    test("leaves what a screen size did not use to the sizes after it", async () => {
+      screenshotsAt({
+        [ScreenSizeType.Desktop]: {},
+        [ScreenSizeType.Mobile]: { m1: shot(400), m2: shot(50) },
+        [ScreenSizeType.Tablet]: { t1: shot(450) },
+      });
+
+      const result: SyntheticMonitorWorkerResult =
+        await SyntheticMonitorWorkerRun.execute({
+          config: withAllowance(ALL, 900 * KIB),
+        });
+
+      // Mobile's share is half of 900 KiB; Tablet's, the 450 KiB left.
+      expect(namesKept(result)).toEqual([[], ["m1", "m2"], ["t1"]]);
+      expect(getRunScreenshotBytes(result.screenSizes)).toBe(900 * KIB);
+    });
+
+    test("leaves a screen size's share to the others when it does not run there", async () => {
+      executeSpy.mockImplementation(
+        async (
+          options: WorkerControllerOptions,
+        ): Promise<SandboxExecutionResult> => {
+          if (options.screenSizeType === ScreenSizeType.Desktop) {
+            throw new Error("Target page, context or browser has been closed");
+          }
+          return {
+            ...executionAt(options.screenSizeType),
+            screenshots: { s1: shot(200), s2: shot(200) },
+          };
+        },
+      );
+
+      const result: SyntheticMonitorWorkerResult =
+        await SyntheticMonitorWorkerRun.execute({
+          config: withAllowance(ALL, 900 * KIB),
+        });
+
+      expect(result.screenSizes[0]?.failure?.message).toBe(
+        "Target page, context or browser has been closed",
+      );
+      // Mobile: 450 KiB of the 900; Tablet: what Mobile left, 500 KiB.
+      expect(namesKept(result)).toEqual([[], ["s1", "s2"], ["s1", "s2"]]);
+    });
+
+    test("keeps none when the run may keep none, and says so", async () => {
+      screenshotsAt({
+        [ScreenSizeType.Desktop]: { page: shot(1) },
+      });
+
+      const result: SyntheticMonitorWorkerResult =
+        await SyntheticMonitorWorkerRun.execute({
+          config: withAllowance([ScreenSizeType.Desktop], 0),
+        });
+
+      expect(namesKept(result)).toEqual([[]]);
+      expect(result.screenSizes[0]?.execution?.logMessages).toEqual([
+        "ran at Desktop",
+        'Screenshot(s) not kept: "page". The check had no screenshot budget left for this browser and screen size (PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK).',
+      ]);
+    });
+
+    test("keeps at most what one run kept when the supervisor gives it no allowance", async () => {
+      const largest: Buffer = Buffer.alloc(MAX_SCREENSHOT_BYTES, 7);
+      expect(MAX_RUN_SCREENSHOT_BYTES).toBe(5 * MAX_SCREENSHOT_BYTES);
+      screenshotsAt({
+        [ScreenSizeType.Desktop]: { d1: largest, d2: largest },
+        [ScreenSizeType.Mobile]: { m1: largest, m2: largest },
+        [ScreenSizeType.Tablet]: { t1: largest, t2: largest },
+      });
+
+      const result: SyntheticMonitorWorkerResult =
+        await SyntheticMonitorWorkerRun.execute({
+          config: withAllowance(ALL, undefined),
+        });
+
+      expect(getRunScreenshotBytes(result.screenSizes)).toBeLessThanOrEqual(
+        MAX_RUN_SCREENSHOT_BYTES,
+      );
+      // Desktop's share is a third of 50 MB; Mobile and Tablet share the rest.
+      expect(namesKept(result)).toEqual([["d2"], ["m1", "m2"], ["t1", "t2"]]);
       expect(isSyntheticMonitorWorkerResult(result)).toBe(true);
     });
 
@@ -622,15 +752,8 @@ describe("SyntheticMonitorWorkerRun", () => {
       ];
       screenshotsAt(
         {
-          [ScreenSizeType.Desktop]: {
-            d1: largest,
-            d2: largest,
-            d3: largest,
-            d4: largest,
-            d5: largest,
-          },
-          [ScreenSizeType.Mobile]: { late: Buffer.from("one byte too many") },
-          [ScreenSizeType.Tablet]: { later: Buffer.from("and another") },
+          [ScreenSizeType.Mobile]: { late: shot(400) },
+          [ScreenSizeType.Tablet]: { later: shot(400) },
         },
         {
           [ScreenSizeType.Mobile]: fullByCount,
@@ -640,57 +763,92 @@ describe("SyntheticMonitorWorkerRun", () => {
 
       const result: SyntheticMonitorWorkerResult =
         await SyntheticMonitorWorkerRun.execute({
-          config: configFor([
-            ScreenSizeType.Desktop,
-            ScreenSizeType.Mobile,
-            ScreenSizeType.Tablet,
-          ]),
+          config: withAllowance(
+            [ScreenSizeType.Mobile, ScreenSizeType.Tablet],
+            300 * KIB,
+          ),
         });
 
-      expect(namesKept(result)).toEqual([
-        ["d1", "d2", "d3", "d4", "d5"],
-        [],
-        [],
-      ]);
-      expect(result.screenSizes[1]?.execution?.logMessages).toEqual(
+      expect(namesKept(result)).toEqual([[], []]);
+      expect(result.screenSizes[0]?.execution?.logMessages).toEqual(
         fullByCount,
       );
-      expect(result.screenSizes[2]?.execution?.logMessages).toEqual(
+      expect(result.screenSizes[1]?.execution?.logMessages).toEqual(
         fullByBytes,
       );
       expect(isSyntheticMonitorWorkerResult(result)).toBe(true);
     });
 
-    test("counts only what a run keeps: a screen size that failed keeps nothing", async () => {
-      executeSpy.mockImplementation(
-        async (
-          options: WorkerControllerOptions,
-        ): Promise<SandboxExecutionResult> => {
-          if (options.screenSizeType === ScreenSizeType.Desktop) {
-            throw new Error("Target page, context or browser has been closed");
-          }
-          return {
-            ...executionAt(options.screenSizeType),
-            screenshots: {
-              s1: largest,
-              s2: largest,
-              s3: largest,
-              s4: largest,
-              s5: largest,
-            },
-          };
-        },
-      );
+    /*
+     * The issue's case: a script that takes 20 screenshots of 10 MB at each
+     * screen size. A run may keep no more than its allowance, however large
+     * each screenshot is.
+     */
+    test("keeps a run within its allowance when its script takes 20 screenshots of 10 MB at each screen size", async () => {
+      const largest: Buffer = Buffer.alloc(MAX_SCREENSHOT_BYTES, 7);
+      const twenty: Record<string, Buffer> = {};
+      for (let index: number = 1; index <= 20; index++) {
+        twenty[`shot-${index}`] = largest;
+      }
+      screenshotsAt({
+        [ScreenSizeType.Desktop]: twenty,
+        [ScreenSizeType.Mobile]: twenty,
+        [ScreenSizeType.Tablet]: twenty,
+      });
 
+      // Half of the default 8 MiB: this browser's run of a 2x3 check.
+      const allowance: number = 4 * 1024 * 1024;
       const result: SyntheticMonitorWorkerResult =
         await SyntheticMonitorWorkerRun.execute({
-          config: configFor([ScreenSizeType.Desktop, ScreenSizeType.Mobile]),
+          config: withAllowance(ALL, allowance),
         });
 
-      expect(result.screenSizes[0]?.failure?.message).toBe(
-        "Target page, context or browser has been closed",
-      );
-      expect(namesKept(result)).toEqual([[], ["s1", "s2", "s3", "s4", "s5"]]);
+      expect(getRunScreenshotBytes(result.screenSizes)).toBe(0);
+      for (const screenSize of result.screenSizes) {
+        expect(screenSize.execution?.logMessages[1]).toContain(
+          '"shot-1", "shot-2"',
+        );
+      }
+      expect(isSyntheticMonitorWorkerResult(result)).toBe(true);
+    });
+  });
+
+  describe("selectScreenshotsToKeep", () => {
+    function sized(bytes: Array<number>): Record<string, Buffer> {
+      const screenshots: Record<string, Buffer> = {};
+      bytes.forEach((size: number, index: number): void => {
+        screenshots[`s${index + 1}`] = Buffer.alloc(size);
+      });
+      return screenshots;
+    }
+
+    test("keeps the latest that fit, in the order they were taken", () => {
+      expect(
+        selectScreenshotsToKeep({ screenshots: sized([4, 3, 2, 1]), share: 6 }),
+      ).toEqual({ kept: ["s2", "s3", "s4"], notKept: ["s1"], keptBytes: 6 });
+    });
+
+    test("passes over one too large for what is left, and keeps an earlier one that fits", () => {
+      expect(
+        selectScreenshotsToKeep({ screenshots: sized([2, 9, 5]), share: 8 }),
+      ).toEqual({ kept: ["s1", "s3"], notKept: ["s2"], keptBytes: 7 });
+    });
+
+    test("keeps one that fills the share exactly", () => {
+      expect(
+        selectScreenshotsToKeep({ screenshots: sized([5]), share: 5 }),
+      ).toEqual({ kept: ["s1"], notKept: [], keptBytes: 5 });
+    });
+
+    test("keeps none with no share, and has nothing to say of no screenshots", () => {
+      expect(
+        selectScreenshotsToKeep({ screenshots: sized([1, 1]), share: 0 }),
+      ).toEqual({ kept: [], notKept: ["s1", "s2"], keptBytes: 0 });
+      expect(selectScreenshotsToKeep({ screenshots: {}, share: 10 })).toEqual({
+        kept: [],
+        notKept: [],
+        keptBytes: 0,
+      });
     });
   });
 

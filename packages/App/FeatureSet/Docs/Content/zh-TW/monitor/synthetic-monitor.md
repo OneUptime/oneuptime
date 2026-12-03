@@ -158,6 +158,8 @@ return {
 
 執行逾時時，探測器還會為指令碼仍然開啟的每個頁面擷取一張螢幕截圖，讓你看到它停在哪裡。第一個頁面的螢幕截圖名為 `timed-out-page`，其他頁面依開啟順序依次為 `timed-out-page-2`、`timed-out-page-3` 等。監測器摘要將它們顯示為「指令碼逾時時的頁面」和「指令碼逾時時的頁面 2」，事件或警示的描述也可以像顯示其他螢幕截圖一樣顯示它們。它們計入上面的上限，排在指令碼自己的螢幕截圖之後。
 
+為了讓檢查結果能送達 OneUptime，一次檢查的所有執行加起來最多保留 8 MiB 的螢幕截圖：每次執行從先前的執行剩下的部分中分到同等的一份，並保留放得下的最新螢幕截圖。捨棄了螢幕截圖的執行會在它的日誌中列出這些螢幕截圖的名稱。
+
 檢查的螢幕截圖保存在監測器本身的日誌中，而不保存在事件或警示的日誌中，也不保存在監測器的狀態變化中：那裡保存檢查的其餘內容，每個省略了螢幕截圖的執行都會註明這一點（`areScreenshotsOmitted`）。先前已保存在那裡的螢幕截圖，會在升級後由每小時執行一次的工作逐批清除，直到一張不剩。
 
 > [!NOTE]
@@ -276,6 +278,7 @@ return {
 | 指令碼逾時 | 60 秒。逾時的 Worker 及其所有瀏覽器子程序都會被終止。 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` |
 | 一次執行整個程序樹的記憶體 | 1.5 GiB | `PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES` |
 | 可寫入的瀏覽器儲存空間 | 256 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES` |
+| 一次檢查在所有瀏覽器和螢幕尺寸上保留的螢幕截圖 | 8 MiB，最多 24 MiB | `PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK` |
 | 一個探測器上同時進行的執行 | 4 | `PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY` |
 | 每次執行的頁面數 | 8 | — |
 

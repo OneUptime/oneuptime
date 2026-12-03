@@ -43,8 +43,74 @@ import { describeWorkerFailure } from "./WorkerProtocol";
  * worker dying - fails them all.
  */
 
+/*
+ * What the run may still keep of its screenshots, and how many of its screen
+ * sizes are still to run (#12310).
+ */
 interface ScreenshotBudget {
   bytesLeft: number;
+  screenSizesLeft: number;
+}
+
+/*
+ * The screenshots a screen size keeps, out of `share` bytes: the latest that
+ * fit, so a run that fails keeps the screenshots nearest its failure. A
+ * screenshot too large for what is left is passed over, and an earlier one
+ * that fits may still be kept. In the order the script took them.
+ */
+export function selectScreenshotsToKeep(data: {
+  screenshots: Record<string, Buffer>;
+  share: number;
+}): { kept: Array<string>; notKept: Array<string>; keptBytes: number } {
+  const names: Array<string> = Object.keys(data.screenshots);
+  const keep: Set<string> = new Set<string>();
+  let keptBytes: number = 0;
+
+  for (let index: number = names.length - 1; index >= 0; index--) {
+    const name: string = names[index]!;
+    const bytes: number = data.screenshots[name]!.byteLength;
+
+    if (keptBytes + bytes <= data.share) {
+      keep.add(name);
+      keptBytes += bytes;
+    }
+  }
+
+  return {
+    kept: names.filter((name: string): boolean => {
+      return keep.has(name);
+    }),
+    notKept: names.filter((name: string): boolean => {
+      return !keep.has(name);
+    }),
+    keptBytes,
+  };
+}
+
+/*
+ * The note a screen size's log gets when it kept fewer screenshots than its
+ * script took.
+ */
+export function describeScreenshotsNotKept(data: {
+  notKept: Array<string>;
+  share: number;
+}): string {
+  const names: string = data.notKept
+    .map((name: string): string => {
+      return JSON.stringify(name);
+    })
+    .join(", ");
+
+  if (data.share < 1) {
+    return `Screenshot(s) not kept: ${names}. The check had no screenshot budget left for this browser and screen size (PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK).`;
+  }
+
+  return `Screenshot(s) not kept: ${names}. This browser and screen size's share of the check's screenshot budget (PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK) was ${formatMiB(data.share)}, and the latest screenshots that fit in it were kept.`;
+}
+
+// 1398101 -> "1.33 MiB".
+function formatMiB(bytes: number): string {
+  return `${Number((bytes / (1024 * 1024)).toFixed(2))} MiB`;
 }
 
 export interface SyntheticMonitorWorkerRunOptions {
@@ -72,7 +138,8 @@ export default class SyntheticMonitorWorkerRun {
 
     const screenSizes: Array<SyntheticMonitorWorkerScreenSizeResult> = [];
     const screenshotBudget: ScreenshotBudget = {
-      bytesLeft: MAX_RUN_SCREENSHOT_BYTES,
+      bytesLeft: config.maxScreenshotBytes ?? MAX_RUN_SCREENSHOT_BYTES,
+      screenSizesLeft: config.screenSizes.length,
     };
 
     for (const [index, screenSize] of config.screenSizes.entries()) {
@@ -170,6 +237,12 @@ export default class SyntheticMonitorWorkerRun {
       outcome = { failure: describeWorkerFailure(error) };
     }
 
+    /*
+     * A screen size that kept less than its share, or that did not run,
+     * leaves the rest to the sizes after it.
+     */
+    data.screenshotBudget.screenSizesLeft -= 1;
+
     if (opened && data.closeContext) {
       await SyntheticBrowser.closePage({
         browserContext: opened.browserContext,
@@ -189,26 +262,39 @@ export default class SyntheticMonitorWorkerRun {
   }): SyntheticMonitorWorkerExecution {
     const execution: SandboxExecutionResult = data.execution;
     const screenshots: Record<string, string> = {};
-    const notKept: Array<string> = [];
+    /*
+     * This screen size's share: an equal part of what the run may still
+     * keep, among the sizes still to run, itself included.
+     */
+    const share: number = Math.floor(
+      data.screenshotBudget.bytesLeft /
+        Math.max(1, data.screenshotBudget.screenSizesLeft),
+    );
+    const selection: {
+      kept: Array<string>;
+      notKept: Array<string>;
+      keptBytes: number;
+    } = selectScreenshotsToKeep({
+      screenshots: execution.screenshots,
+      share,
+    });
+
+    data.screenshotBudget.bytesLeft -= selection.keptBytes;
 
     /*
      * Encoded as soon as the screen size is done, so the run holds each
      * screenshot once, in the form it replies with.
      */
-    for (const [name, screenshot] of Object.entries(execution.screenshots)) {
-      if (screenshot.byteLength > data.screenshotBudget.bytesLeft) {
-        notKept.push(name);
-        continue;
-      }
-      data.screenshotBudget.bytesLeft -= screenshot.byteLength;
-      screenshots[name] = screenshot.toString("base64");
+    for (const name of selection.kept) {
+      screenshots[name] = execution.screenshots[name]!.toString("base64");
     }
 
     const result: SyntheticMonitorWorkerExecution = {
       returnValue: execution.returnValue,
       logMessages: this.withScreenshotsNotKeptNote({
         logMessages: execution.logMessages,
-        notKept,
+        notKept: selection.notKept,
+        share,
       }),
       capturedMetrics: execution.capturedMetrics,
       screenshots,
@@ -229,17 +315,16 @@ export default class SyntheticMonitorWorkerRun {
   private static withScreenshotsNotKeptNote(data: {
     logMessages: Array<string>;
     notKept: Array<string>;
+    share: number;
   }): Array<string> {
     if (data.notKept.length === 0) {
       return data.logMessages;
     }
 
-    const names: string = data.notKept
-      .map((name: string): string => {
-        return JSON.stringify(name);
-      })
-      .join(", ");
-    const note: string = `Screenshot(s) not kept: ${names}. This check's screenshots in this browser already reached the ${MAX_RUN_SCREENSHOT_BYTES / 1_000_000} MB the probe keeps.`;
+    const note: string = describeScreenshotsNotKept({
+      notKept: data.notKept,
+      share: data.share,
+    });
     const logBytes: number = data.logMessages.reduce(
       (total: number, message: string): number => {
         return total + Buffer.byteLength(message, "utf8");
