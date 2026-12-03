@@ -103,6 +103,10 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "rolling 30-day workflow run count per project for plan quota caching",
   "packages/Common/Server/Services/RunnerJobService.ts":
     "pending job sequence counter per runner or project scope for idle-poll wakeup hints",
+  "packages/Common/Server/Utils/AI/AiDailyUsageCounter.ts":
+    "a project's AI tokens and billed cents per UTC day, and its incident and alert lanes' tokens, for its daily AI limits (#12384): what its AI used, never who asked",
+  "packages/Common/Server/Services/PayAsYouGoBillingService.ts":
+    "the generation of a project's shared answer to whether it may incur usage charges, moved on when its payment setup changes: a project's, never a client's",
   "packages/Common/Server/Utils/Telemetry/ProbeReadAgentData.ts":
     "datapoints left out per probe-read resource and day when reporting partial reads",
   "packages/Common/Server/Utils/TelemetryUsage/TelemetryUsageIngestTracker.ts":
