@@ -195,6 +195,7 @@ async function move(data: {
 
 let statesRead: MockFunction;
 let monitorUpdateOneById: MockFunction;
+let monitorUpdateBy: MockFunction;
 let changeMonitorStatus: MockFunction;
 let releaseMonitors: MockFunction;
 let timeline: Array<ScheduledMaintenanceStateTimeline> = [];
@@ -311,6 +312,17 @@ beforeEach(() => {
     .spyOn(MonitorService, "updateOneById")
     .mockImplementation(monitorUpdateOneById as never);
 
+  // The start stops the probing of the event's monitors in one write (#12190).
+  monitorUpdateBy = getJestMockFunction();
+  monitorUpdateBy.mockImplementation((async (updateBy: {
+    query: Dictionary<unknown>;
+  }): Promise<number> => {
+    return idsOfQuery(updateBy.query["_id"]).length;
+  }) as never);
+  jest
+    .spyOn(MonitorService, "updateBy")
+    .mockImplementation(monitorUpdateBy as never);
+
   changeMonitorStatus = getJestMockFunction();
   changeMonitorStatus.mockResolvedValue(undefined as never);
   jest
@@ -322,20 +334,54 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-// The monitors whose probing the transition stopped.
+/*
+ * The monitors a write of many names: QueryHelper's uuid[] operator, a
+ * TypeORM Raw carrying them as its one named parameter.
+ */
+function idsOfQuery(queryValue: unknown): Array<string> {
+  const parameters: Record<string, unknown> | undefined = (
+    queryValue as { objectLiteralParameters?: Record<string, unknown> }
+  )?.objectLiteralParameters;
+
+  const values: Array<unknown> | undefined = Object.values(
+    parameters || {},
+  ).find((parameter: unknown): boolean => {
+    return Array.isArray(parameter);
+  }) as Array<unknown> | undefined;
+
+  return (values || []).map((value: unknown): string => {
+    return String(value);
+  });
+}
+
+function stopsTheProbing(call: Array<unknown>): boolean {
+  return (
+    (call[0] as { data: Dictionary<unknown> }).data[
+      "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
+    ] === true
+  );
+}
+
+/*
+ * The monitors whose probing the transition stopped: those of the one write
+ * that stops them all (#12190), and any stopped on their own.
+ */
 function pausedMonitors(): Array<string> {
-  return monitorUpdateOneById.mock.calls
-    .filter((call: Array<unknown>): boolean => {
-      return (
-        (call[0] as { data: Dictionary<unknown> }).data[
-          "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
-        ] === true
+  const together: Array<string> = monitorUpdateBy.mock.calls
+    .filter(stopsTheProbing)
+    .flatMap((call: Array<unknown>): Array<string> => {
+      return idsOfQuery(
+        (call[0] as { query: Dictionary<unknown> }).query["_id"],
       );
-    })
+    });
+
+  const onTheirOwn: Array<string> = monitorUpdateOneById.mock.calls
+    .filter(stopsTheProbing)
     .map((call: Array<unknown>): string => {
       return String((call[0] as { id: ObjectID }).id);
-    })
-    .sort();
+    });
+
+  return [...together, ...onTheirOwn].sort();
 }
 
 function expectStarted(): void {
@@ -361,9 +407,12 @@ describe("the move into a state of the project's own placed after Ongoing", () =
   test("the probing stops before the status changes, as at the start in Ongoing", async () => {
     await move({ from: "scheduled", into: "verifying" });
 
-    expect(
-      Math.max(...monitorUpdateOneById.mock.invocationCallOrder),
-    ).toBeLessThan(changeMonitorStatus.mock.invocationCallOrder[0]!);
+    // One write stops them all, none on its own (#12190).
+    expect(monitorUpdateBy).toHaveBeenCalledTimes(1);
+    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(monitorUpdateBy.mock.invocationCallOrder[0]!).toBeLessThan(
+      changeMonitorStatus.mock.invocationCallOrder[0]!,
+    );
   });
 
   test("from a state of the project's own before Ongoing, is the start too", async () => {

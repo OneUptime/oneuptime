@@ -84,6 +84,13 @@ const STATE_KIND_SELECT: Select<ScheduledMaintenanceState> = {
  */
 const TIMELINE_REPLAY_BATCH_SIZE: number = 100;
 
+/*
+ * How many monitors one write puts in maintenance
+ * (disableActiveMonitoringForMonitors, #12190): one UPDATE for the monitors
+ * of all but the largest events.
+ */
+export const MONITORS_PAUSED_PER_WRITE: number = 1000;
+
 export class Service extends ProjectReferencesService<ScheduledMaintenanceStateTimeline> {
   public constructor() {
     super(ScheduledMaintenanceStateTimeline);
@@ -774,17 +781,14 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
         scheduledMaintenanceEvent.monitors &&
         scheduledMaintenanceEvent.monitors.length > 0
       ) {
-        for (const monitor of scheduledMaintenanceEvent.monitors) {
-          await MonitorService.updateOneById({
-            id: monitor.id!,
-            data: {
-              disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true, /// This will stop active monitoring.
+        // Every monitor of the event stops being probed at once (#12190).
+        await this.disableActiveMonitoringForMonitors(
+          scheduledMaintenanceEvent.monitors.flatMap(
+            (monitor: Monitor): Array<ObjectID> => {
+              return monitor.id ? [monitor.id] : [];
             },
-            props: {
-              isRoot: true,
-            },
-          });
-        }
+          ),
+        );
 
         await this.applyMonitorStatusWhenStarting({
           scheduledMaintenanceEvent: scheduledMaintenanceEvent,
@@ -1412,6 +1416,65 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
         logAttributes,
       );
       logger.error(err, logAttributes);
+    }
+  }
+
+  /*
+   * Stops probing the monitors an event holds: every monitor of the event
+   * when it starts, and the monitors an edit attaches to an event in
+   * progress (ScheduledMaintenanceService.holdMonitorsAttachedToEvent).
+   *
+   * One set-based write for all of them (#12190), at most
+   * MONITORS_PAUSED_PER_WRITE monitors per write. It writes the same column
+   * as each monitor's own write did, and Monitor's update hooks run once for
+   * all of them. The flag was written one monitor at a time, each a full
+   * update with its audit entry, so a window over 1,000 monitors paused
+   * them over minutes: some were already paused while the others still
+   * alerted.
+   *
+   * A monitor listed twice is written once. A monitor deleted meanwhile is
+   * not written, as before.
+   */
+  @CaptureSpan()
+  public async disableActiveMonitoringForMonitors(
+    monitorIds: Array<ObjectID>,
+  ): Promise<void> {
+    const uniqueMonitorIds: Array<ObjectID> = [];
+    const listed: Set<string> = new Set<string>();
+
+    for (const monitorId of monitorIds) {
+      const key: string = monitorId.toString().toLowerCase();
+
+      if (!listed.has(key)) {
+        listed.add(key);
+        uniqueMonitorIds.push(monitorId);
+      }
+    }
+
+    for (
+      let start: number = 0;
+      start < uniqueMonitorIds.length;
+      start += MONITORS_PAUSED_PER_WRITE
+    ) {
+      const chunk: Array<ObjectID> = uniqueMonitorIds.slice(
+        start,
+        start + MONITORS_PAUSED_PER_WRITE,
+      );
+
+      await MonitorService.updateBy({
+        query: {
+          // One uuid[] parameter, not one parameter a monitor.
+          _id: QueryHelper.anyOfIds(chunk),
+        },
+        data: {
+          disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true, /// This will stop active monitoring.
+        },
+        limit: chunk.length,
+        skip: 0,
+        props: {
+          isRoot: true,
+        },
+      });
     }
   }
 
