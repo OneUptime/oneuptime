@@ -711,6 +711,9 @@ const WorkersFeatureSet: FeatureSet = {
        * Deployments WITHOUT a dedicated migrate Job leave the flag at its default
        * (true) and keep the original behavior: every boot reconciles the schema
        * (idempotent CREATE ... IF NOT EXISTS + drift checks) and runs migrations.
+       * A boot of an unchanged schema sends no ON CLUSTER DDL: the CREATE goes
+       * out only for a table some host lacks, and the drift checks only read
+       * until they find something to add (#12138).
        *
        * createTables() + createMaterializedViews() are awaited BEFORE the
        * fire-and-forget data migrations so migration ALTERs against model-owned
