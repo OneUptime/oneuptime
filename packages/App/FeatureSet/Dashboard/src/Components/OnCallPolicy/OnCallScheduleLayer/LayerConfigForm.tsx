@@ -12,11 +12,14 @@ import {
   isWeeklyInterval,
 } from "./LayerRotationUtil";
 import { cloneScheduleLayer } from "./LayersDraft";
+import LayerHolidaysField from "../HolidayCalendar/LayerHolidaysField";
+import { HolidayCalendarChoice } from "../HolidayCalendar/UseHolidayCalendars";
 import RestrictionTimesFieldElement, {
   getDayOfWeekMenuOptions,
   getShownTimezone,
 } from "./RestrictionTimesFieldElement";
 import OneUptimeDate from "Common/Types/Date";
+import ObjectID from "Common/Types/ObjectID";
 import DayOfWeek from "Common/Types/Day/DayOfWeek";
 import Recurring from "Common/Types/Events/Recurring";
 import { JSONObject } from "Common/Types/JSON";
@@ -74,6 +77,11 @@ export interface ComponentProps {
   focusesNameOnOpen?: boolean | undefined;
   disabled?: boolean | undefined;
   validationErrors?: LayerConfigValidationErrors | undefined;
+  /*
+   * The project's holiday calendars, for the layer's Holidays menu (#12639);
+   * null while they are read. Left out, the menu is not shown.
+   */
+  holidayCalendars?: Array<HolidayCalendarChoice> | null | undefined;
 }
 
 /*
@@ -582,6 +590,20 @@ const LayerConfigForm: FunctionComponent<ComponentProps> = (
             />
           </div>
         </div>
+
+        {props.holidayCalendars !== undefined && (
+          <LayerHolidaysField
+            calendars={props.holidayCalendars}
+            value={layer.holidayCalendarId}
+            disabled={props.disabled}
+            onChange={(holidayCalendarId: ObjectID | null) => {
+              emitChange((draft: OnCallDutyPolicyScheduleLayer) => {
+                draft.holidayCalendarId = (holidayCalendarId ||
+                  undefined) as ObjectID;
+              });
+            }}
+          />
+        )}
       </div>
 
       {/* Folded More fields: Description & Effective from */}
