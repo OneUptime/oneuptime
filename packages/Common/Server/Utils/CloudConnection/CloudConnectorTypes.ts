@@ -637,6 +637,14 @@ export interface CloudChange {
    */
   grantsAccess?: boolean | undefined;
   /*
+   * AWS only, for a DynamoDB UpdateTable: whether it changed what Data
+   * Security reads of the table - its key, deletion protection, replicas
+   * or stream - (true), or only what auto scaling and pipelines change all
+   * day, its throughput, billing mode or indexes (false). A yes or no,
+   * never the settings; undefined when the record does not say (#12357).
+   */
+  changesPosture?: boolean | undefined;
+  /*
    * What it changed, as the cloud names it: an ARN, an ARM id, a full
    * resource name, or a plain id with its type ("sg-0abc", AWS::EC2::SecurityGroup).
    */

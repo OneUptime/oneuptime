@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "آخرین لاگ {{time}} رسید.",
   "Refresh Interval (Minutes)": "فاصله تازه‌سازی (دقیقه)",
   "Resource Version": "نسخه منبع",
-  "Snapshot Written At": "زمان نوشتن اسنپ‌شات"
+  "Snapshot Written At": "زمان نوشتن اسنپ‌شات",
+  "Requests Made": "درخواست‌های ارسال‌شده"
 }

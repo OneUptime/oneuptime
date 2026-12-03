@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "最近一条日志于 {{time}} 到达。",
   "Refresh Interval (Minutes)": "刷新间隔（分钟）",
   "Resource Version": "资源版本",
-  "Snapshot Written At": "快照写入时间"
+  "Snapshot Written At": "快照写入时间",
+  "Requests Made": "已发送的请求"
 }

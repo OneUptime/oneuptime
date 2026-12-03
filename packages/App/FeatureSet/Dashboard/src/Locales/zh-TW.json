@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "最近一筆日誌於 {{time}} 抵達。",
   "Refresh Interval (Minutes)": "重新整理間隔（分鐘）",
   "Resource Version": "資源版本",
-  "Snapshot Written At": "快照寫入時間"
+  "Snapshot Written At": "快照寫入時間",
+  "Requests Made": "已傳送的請求"
 }

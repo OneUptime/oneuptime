@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "Den senaste loggen kom {{time}}.",
   "Refresh Interval (Minutes)": "Uppdateringsintervall (minuter)",
   "Resource Version": "Resursversion",
-  "Snapshot Written At": "Ögonblicksbild skriven den"
+  "Snapshot Written At": "Ögonblicksbild skriven den",
+  "Requests Made": "Skickade begäranden"
 }

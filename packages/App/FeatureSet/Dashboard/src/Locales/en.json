@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "The last log came {{time}}.",
   "Refresh Interval (Minutes)": "Refresh Interval (Minutes)",
   "Resource Version": "Resource Version",
-  "Snapshot Written At": "Snapshot Written At"
+  "Snapshot Written At": "Snapshot Written At",
+  "Requests Made": "Requests Made"
 }

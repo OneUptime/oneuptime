@@ -1290,6 +1290,7 @@ import { AddRunbookExecutionStuckAfter1809188701570 } from "./1809188701570-AddR
 import { AddRunbookExecutionStuckAfterIndex1809188701571 } from "./1809188701571-AddRunbookExecutionStuckAfterIndex";
 import { AddKubernetesInventoryResourceVersions1809188710000 } from "./1809188710000-AddKubernetesInventoryResourceVersions";
 import { AddSecurityEventConnectionRunInFlightIndex1809188720000 } from "./1809188720000-AddSecurityEventConnectionRunInFlightIndex";
+import { AddDataSecurityScanRequestsMade1809188730000 } from "./1809188730000-AddDataSecurityScanRequestsMade";
 
 export default [
   InitialMigration,
@@ -2584,4 +2585,5 @@ export default [
   AddRunbookExecutionStuckAfterIndex1809188701571,
   AddKubernetesInventoryResourceVersions1809188710000,
   AddSecurityEventConnectionRunInFlightIndex1809188720000,
+  AddDataSecurityScanRequestsMade1809188730000,
 ];

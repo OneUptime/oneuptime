@@ -26,6 +26,7 @@ import { AddDataSecurityNamesAndAddressesModel1809187540373 } from "../../../../
 import { AddDataStoreFindingAiScrubRules1809187570752 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187570752-AddDataStoreFindingAiScrubRules";
 import { AddDataSecurityIssueCodeFixTask1809187580367 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187580367-AddDataSecurityIssueCodeFixTask";
 import { AddDataStoreFindingIsFoundByContext1809187821502 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809187821502-AddDataStoreFindingIsFoundByContext";
+import { AddDataSecurityScanRequestsMade1809188730000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188730000-AddDataSecurityScanRequestsMade";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DataSecurityCheckSetting from "../../../../Models/DatabaseModels/DataSecurityCheckSetting";
@@ -328,6 +329,12 @@ const ADDED_LATER: ReadonlyArray<[string, string, MigrationClass]> = [
     "DataStoreFinding",
     "isFoundByContext",
     AddDataStoreFindingIsFoundByContext1809187821502,
+  ],
+  // How many requests a configuration read sent the cloud's APIs (#12357).
+  [
+    "DataSecurityScan",
+    "requestsMade",
+    AddDataSecurityScanRequestsMade1809188730000,
   ],
 ];
 

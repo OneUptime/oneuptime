@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "आख़िरी लॉग {{time}} आया।",
   "Refresh Interval (Minutes)": "रिफ्रेश अंतराल (मिनट)",
   "Resource Version": "संसाधन संस्करण",
-  "Snapshot Written At": "स्नैपशॉट लिखे जाने का समय"
+  "Snapshot Written At": "स्नैपशॉट लिखे जाने का समय",
+  "Requests Made": "भेजे गए अनुरोध"
 }

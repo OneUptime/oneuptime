@@ -110,6 +110,7 @@ export const ChangeEventAttribute: {
   readonly CloudActor: string;
   readonly CloudEventId: string;
   readonly CloudGrantsAccess: string;
+  readonly CloudChangesPosture: string;
   readonly CloudAccountRecordId: string;
   readonly MadeBy: string;
   readonly ApprovedBy: string;
@@ -178,6 +179,16 @@ export const ChangeEventAttribute: {
    * (#10428).
    */
   CloudGrantsAccess: "oneuptime.cloud.grants_access",
+  /*
+   * For a DynamoDB UpdateTable: "true" when it changed what Data Security
+   * reads of the table - its key, deletion protection, replicas or stream
+   * - and "false" when it changed only its throughput, billing mode or
+   * indexes, as auto scaling does all day; Data Security reads the account
+   * again only after the first (DataSecurityRunner.dueConnections). A yes
+   * or no, never the settings; absent when the record does not say, and
+   * from every other change (#12357).
+   */
+  CloudChangesPosture: "oneuptime.cloud.changes_posture",
   // The CloudAccount row the change belongs to.
   CloudAccountRecordId: "oneuptime.cloud_account.id",
   /*

@@ -1,8 +1,10 @@
+import CloudAccount from "../../../Models/DatabaseModels/CloudAccount";
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
 import DataStore from "../../../Models/DatabaseModels/DataStore";
 import DataSecurityCustomDataType from "../../../Models/DatabaseModels/DataSecurityCustomDataType";
 import DataSecurityScan from "../../../Models/DatabaseModels/DataSecurityScan";
 import DataSecuritySetting from "../../../Models/DatabaseModels/DataSecuritySetting";
+import CloudAccountService from "../../Services/CloudAccountService";
 import CloudConnectionService from "../../Services/CloudConnectionService";
 import DataStoreFindingService from "../../Services/DataStoreFindingService";
 import DataStoreService from "../../Services/DataStoreService";
@@ -12,7 +14,14 @@ import DataSecuritySettingService from "../../Services/DataSecuritySettingServic
 import ChangeEventService from "../../Services/ChangeEventService";
 import { EncryptionSecret, IsBillingEnabled } from "../../EnvironmentConfig";
 import { SubscriptionStatusUtil } from "../../../Types/Billing/SubscriptionStatus";
-import { CloudConnectionSettings } from "../CloudConnection/CloudConnectorTypes";
+import {
+  CloudConnectionSettings,
+  CloudConnectorTransport,
+} from "../CloudConnection/CloudConnectorTypes";
+import DataSourceHttpFetch, {
+  DataSourceHttpRequest,
+  DataSourceHttpResponse,
+} from "../DataSource/HttpFetch";
 import {
   readAwsDataSecurity,
   createAwsObjectStoreReader,
@@ -155,6 +164,11 @@ import {
   UnplacedField,
 } from "../../../Utils/DataSecurity/UnplacedFields";
 import DataTypeProving from "./DataTypeProving";
+import {
+  ChangeEventAttribute,
+  ChangeEventSource,
+  ChangeEventStatus,
+} from "../../../Utils/Telemetry/ChangeEventFields";
 import { ResponseJSON } from "@clickhouse/client";
 
 /*
@@ -178,6 +192,27 @@ export const DATA_SECURITY_TURN_TIME_LIMIT_IN_MS: number = 8 * 60 * 1000;
 
 // How often a connection's configuration is read when nothing changed.
 export const CONFIGURATION_READ_INTERVAL_IN_HOURS: number = 24;
+
+/*
+ * The least time between a connection's last read and the next one a
+ * change makes due (#12357). A change to one of its accounts' stores makes
+ * the read due once the last read is this old; one seen sooner waits for
+ * it, and is read then, as every change after the last read counts. An
+ * account whose pipelines change its buckets and databases all day is
+ * read every 3 hours at most, not every hour.
+ */
+export const POSTURE_CHANGE_READ_INTERVAL_IN_HOURS: number = 3;
+
+// The most accounts one look at the change log reads changes of.
+export const MAX_CHANGED_ACCOUNTS_READ: number = 10000;
+
+/*
+ * When each connection's last configuration read since $2 started: a row
+ * per connection, however many reads the day holds. The day's reads were
+ * listed whole and cut at LIMIT_MAX, in no order, and a connection whose
+ * reads fell past the cut looked unread, and was read again (#12357).
+ */
+export const LAST_CONFIGURATION_READS_STATEMENT: string = `SELECT "cloudConnectionId", MAX("startedAt") AS "lastReadAt" FROM "DataSecurityScan" WHERE "kind" = $1 AND "startedAt" >= $2 AND "cloudConnectionId" IS NOT NULL AND "deletedAt" IS NULL GROUP BY "cloudConnectionId"`;
 
 // The most containers of one Azure storage account one scan samples.
 const MAX_CONTAINERS_PER_ACCOUNT: number = 10;
@@ -232,6 +267,102 @@ export const POSTURE_CHANGING_OPERATIONS: ReadonlyArray<string> = [
   "redshift:ModifyCluster",
   "es:UpdateDomainConfig",
 ];
+
+// One account's newest change that makes a read due (buildPostureChangesStatement).
+export interface AccountPostureChange {
+  projectId: string;
+  provider: string;
+  accountId: string;
+  changedAt: Date;
+}
+
+/*
+ * The accounts whose stores changed since `since` in a way that makes a
+ * data-security read due (#12357): a row per project, cloud and account,
+ * with its newest such change. A change counts when the cloud's own
+ * activity log recorded it, it is one of POSTURE_CHANGING_OPERATIONS and
+ * it did not fail - a refused call changes nothing - and a DynamoDB
+ * UpdateTable only when it changed what a read reads of the table
+ * (oneuptime.cloud.changes_posture is not "false"): auto scaling calls it
+ * all day to move throughput. The change log is the project's first sort
+ * key and time its second, so this reads one day of it.
+ */
+export function buildPostureChangesStatement(since: Date): Statement {
+  const text: (value: string) => { type: TableColumnType; value: string } = (
+    value: string,
+  ) => {
+    return { type: TableColumnType.Text, value };
+  };
+
+  const statement: Statement = SQL`SELECT projectId, attributes[${text(
+    ChangeEventAttribute.CloudProvider,
+  )}] AS cloudProvider, attributes[${text(
+    ChangeEventAttribute.CloudAccountId,
+  )}] AS cloudAccountId, toUnixTimestamp64Milli(max(time)) AS changedAtInMs FROM `;
+  statement.append(
+    `${getClickhouseDatabaseName()}.${AnalyticsTableName.ChangeEvent}`,
+  );
+  statement.append(
+    SQL` WHERE time >= ${{
+      type: TableColumnType.DateTime64,
+      value: since,
+    }} AND attributes[${text(ChangeEventAttribute.Source)}] = ${text(
+      ChangeEventSource.Cloud,
+    )} AND attributes[${text(ChangeEventAttribute.CloudOperation)}] IN (${{
+      type: TableColumnType.Text,
+      value: new Includes([...POSTURE_CHANGING_OPERATIONS]),
+    }}) AND attributes[${text(ChangeEventAttribute.Status)}] != ${text(
+      ChangeEventStatus.Failed,
+    )} AND attributes[${text(
+      ChangeEventAttribute.CloudChangesPosture,
+    )}] != ${text("false")} AND retentionDate >= now() GROUP BY projectId, cloudProvider, cloudAccountId LIMIT ${{
+      type: TableColumnType.Number,
+      value: MAX_CHANGED_ACCOUNTS_READ,
+    }}`,
+  );
+  statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+
+  return statement;
+}
+
+// A transport that counts what it sends (countRequests).
+export interface CountedTransport {
+  transport: CloudConnectorTransport;
+  count: () => number;
+}
+
+/*
+ * A transport that counts the requests it hands on, answered or not: what
+ * a configuration read cost the cloud account, kept on its scan
+ * (DataSecurityScan.requestsMade, #12357). Every reader sends every call
+ * through the transport it is given, its sign-in included.
+ */
+export function countRequests(send: CloudConnectorTransport): CountedTransport {
+  let sent: number = 0;
+
+  return {
+    transport: (
+      request: DataSourceHttpRequest,
+    ): Promise<DataSourceHttpResponse> => {
+      sent++;
+      return send(request);
+    },
+    count: (): number => {
+      return sent;
+    },
+  };
+}
+
+// The key an account is known by across the change log and CloudAccount.
+function accountKeyOf(data: {
+  projectId: string;
+  provider: string;
+  accountId: string;
+}): string {
+  return [data.projectId, data.provider, data.accountId.trim()]
+    .join("|")
+    .toLowerCase();
+}
 
 // What the connection's setup granted Data Security: off until someone opts in.
 export function getConnectionDataSecurityLevel(
@@ -690,65 +821,70 @@ export default class DataSecurityRunner {
 
   /*
    * Connections whose data-security read is due: on for configuration or
-   * content, enabled, and not read for a day - or changed since, by a
-   * cloud audit event that touches a store's exposure.
+   * content, enabled, and either not read for a day, or changed since
+   * their last read - by a cloud audit event that touches a store's
+   * exposure, in one of the connection's own accounts - when that read is
+   * POSTURE_CHANGE_READ_INTERVAL_IN_HOURS old (#12357). Each change counts
+   * once the read before it is old enough, so a change seen sooner is read
+   * then. A change is the connection's that reads its account
+   * (CloudAccount.cloudConnectionId); one in an account no data-security
+   * connection reads is every data-security connection's of its project
+   * and cloud, as every change of a project was before. When the change
+   * log cannot be read, connections are judged by their last read alone.
    */
   public static async dueConnections(): Promise<
     Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }>
   > {
-    const connections: Array<CloudConnection> =
+    const now: Date = OneUptimeDate.getCurrentDate();
+    const connections: Array<CloudConnection> = (
       await CloudConnectionService.findBy({
         query: { isEnabled: true },
-        select: { _id: true, projectId: true, config: true },
+        select: { _id: true, projectId: true, provider: true, config: true },
         skip: 0,
         limit: 5000,
         props: { isRoot: true },
-      });
-    const due: Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }> = [];
-    const since: Date = OneUptimeDate.addRemoveHours(
-      OneUptimeDate.getCurrentDate(),
-      -CONFIGURATION_READ_INTERVAL_IN_HOURS,
-    );
-    const changedProjects: Set<string> = await this.projectsWithPostureChanges(
-      OneUptimeDate.addRemoveHours(OneUptimeDate.getCurrentDate(), -1),
-    );
+      })
+    ).filter((connection: CloudConnection): boolean => {
+      return Boolean(
+        connection.id &&
+          connection.projectId &&
+          getConnectionDataSecurityLevel(connection.config) !== "off",
+      );
+    });
 
-    // The connections read in the last day, in one query.
-    const recentReads: Array<DataSecurityScan> =
-      await DataSecurityScanService.findBy({
-        query: {
-          kind: DataSecurityScanKind.Configuration,
-          startedAt: QueryHelper.greaterThanEqualTo(since),
-        },
-        select: { cloudConnectionId: true },
-        skip: 0,
-        limit: LIMIT_MAX,
-        props: { isRoot: true },
-      });
-    const readRecently: Set<string> = new Set();
-
-    for (const read of recentReads) {
-      if (read.cloudConnectionId) {
-        readRecently.add(read.cloudConnectionId.toString());
-      }
+    if (connections.length === 0) {
+      return [];
     }
 
+    const since: Date = OneUptimeDate.addRemoveHours(
+      now,
+      -CONFIGURATION_READ_INTERVAL_IN_HOURS,
+    );
+    const lastReadAt: Map<string, Date> = await this.lastReadsSince(since);
+    const changedAt: Map<string, Date> = await this.postureChangesByConnection({
+      connections,
+      since,
+    });
+    const settledAt: number = OneUptimeDate.addRemoveHours(
+      now,
+      -POSTURE_CHANGE_READ_INTERVAL_IN_HOURS,
+    ).getTime();
+    const due: Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }> = [];
+
     for (const connection of connections) {
-      if (
-        !connection.id ||
-        !connection.projectId ||
-        getConnectionDataSecurityLevel(connection.config) === "off"
-      ) {
-        continue;
-      }
+      const id: string = connection.id!.toString();
+      const readAt: Date | undefined = lastReadAt.get(id);
+      const changed: Date | undefined = changedAt.get(id);
 
       if (
-        !readRecently.has(connection.id.toString()) ||
-        changedProjects.has(connection.projectId.toString())
+        !readAt ||
+        (changed &&
+          changed.getTime() > readAt.getTime() &&
+          readAt.getTime() <= settledAt)
       ) {
         due.push({
-          projectId: connection.projectId,
-          cloudConnectionId: connection.id,
+          projectId: connection.projectId!,
+          cloudConnectionId: connection.id!,
         });
       }
     }
@@ -756,39 +892,188 @@ export default class DataSecurityRunner {
     return due;
   }
 
-  private static async projectsWithPostureChanges(
-    since: Date,
-  ): Promise<Set<string>> {
-    try {
-      const statement: Statement = SQL`SELECT DISTINCT projectId FROM `;
-      statement.append(
-        `${getClickhouseDatabaseName()}.${AnalyticsTableName.ChangeEvent}`,
-      );
-      statement.append(
-        SQL` WHERE time >= ${{
-          type: TableColumnType.Date,
-          value: since,
-        }} AND attributes['oneuptime.change.source'] = 'cloud' AND attributes['oneuptime.cloud.operation'] IN (${{
-          type: TableColumnType.Text,
-          value: new Includes([...POSTURE_CHANGING_OPERATIONS]),
-        }}) AND retentionDate >= now() LIMIT 10000`,
-      );
-      statement.append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+  // When each connection's last configuration read since `since` started, in one statement.
+  private static async lastReadsSince(since: Date): Promise<Map<string, Date>> {
+    const rows: Array<{
+      cloudConnectionId: string | null;
+      lastReadAt: Date | string | null;
+    }> = await DataSecurityScanService.getRepository().manager.query(
+      LAST_CONFIGURATION_READS_STATEMENT,
+      [DataSecurityScanKind.Configuration, since],
+    );
+    const lastReadAt: Map<string, Date> = new Map();
 
-      const result: Results = await ChangeEventService.executeQuery(statement);
+    for (const row of rows) {
+      const readAt: Date | null = row.lastReadAt
+        ? new Date(row.lastReadAt)
+        : null;
+
+      if (!row.cloudConnectionId || !readAt || Number.isNaN(readAt.getTime())) {
+        continue;
+      }
+
+      lastReadAt.set(String(row.cloudConnectionId), readAt);
+    }
+
+    return lastReadAt;
+  }
+
+  /*
+   * The newest change since `since` that makes each connection's read due,
+   * by connection id: each account's newest change goes to the connection
+   * that reads the account, or, when no data-security connection does, to
+   * every one of its project and cloud. Empty when the change log cannot
+   * be read.
+   */
+  private static async postureChangesByConnection(data: {
+    connections: Array<CloudConnection>;
+    since: Date;
+  }): Promise<Map<string, Date>> {
+    const changedAt: Map<string, Date> = new Map();
+    const changes: Array<AccountPostureChange> =
+      await this.postureChangesByAccount(data.since);
+
+    if (changes.length === 0) {
+      return changedAt;
+    }
+
+    const readers: Map<string, string> = await this.accountReaders(changes);
+    const byId: Map<string, CloudConnection> = new Map();
+
+    for (const connection of data.connections) {
+      byId.set(connection.id!.toString(), connection);
+    }
+
+    for (const change of changes) {
+      const reader: CloudConnection | undefined = byId.get(
+        readers.get(accountKeyOf(change)) || "",
+      );
+      const targets: Array<CloudConnection> = reader
+        ? [reader]
+        : data.connections.filter((connection: CloudConnection): boolean => {
+            return (
+              connection.projectId!.toString().toLowerCase() ===
+                change.projectId.toLowerCase() &&
+              String(connection.provider || "").toLowerCase() ===
+                change.provider.toLowerCase()
+            );
+          });
+
+      for (const target of targets) {
+        const id: string = target.id!.toString();
+        const known: Date | undefined = changedAt.get(id);
+
+        if (!known || change.changedAt.getTime() > known.getTime()) {
+          changedAt.set(id, change.changedAt);
+        }
+      }
+    }
+
+    return changedAt;
+  }
+
+  /*
+   * Each account's newest change since `since` that makes its reader's
+   * read due (buildPostureChangesStatement); none when the change log
+   * cannot be read.
+   */
+  private static async postureChangesByAccount(
+    since: Date,
+  ): Promise<Array<AccountPostureChange>> {
+    try {
+      const result: Results = await ChangeEventService.executeQuery(
+        buildPostureChangesStatement(since),
+      );
       const response: ResponseJSON<JSONObject> =
         await result.json<JSONObject>();
+      const changes: Array<AccountPostureChange> = [];
 
-      return new Set(
-        ((response.data || []) as Array<JSONObject>).map((row: JSONObject) => {
-          return String(row["projectId"] || "");
-        }),
-      );
+      for (const row of (response.data || []) as Array<JSONObject>) {
+        const projectId: string = String(row["projectId"] || "");
+        const changedAt: Date = new Date(Number(row["changedAtInMs"]));
+
+        if (!projectId || Number.isNaN(changedAt.getTime())) {
+          continue;
+        }
+
+        changes.push({
+          projectId,
+          provider: String(row["cloudProvider"] || ""),
+          accountId: String(row["cloudAccountId"] || ""),
+          changedAt,
+        });
+      }
+
+      return changes;
     } catch (error) {
       logger.error("DataSecurity: could not read cloud changes:");
       logger.error(error);
-      return new Set();
+      return [];
     }
+  }
+
+  /*
+   * The connection that reads each account the changes name
+   * (CloudAccount.cloudConnectionId), by accountKeyOf. An account no
+   * connection reads, or one the change log names in other letters, is
+   * not in it.
+   */
+  private static async accountReaders(
+    changes: Array<AccountPostureChange>,
+  ): Promise<Map<string, string>> {
+    const readers: Map<string, string> = new Map();
+    const accountIds: Array<string> = Array.from(
+      new Set(
+        changes
+          .map((change: AccountPostureChange): string => {
+            return change.accountId.trim();
+          })
+          .filter(Boolean),
+      ),
+    );
+
+    if (accountIds.length === 0) {
+      return readers;
+    }
+
+    const accounts: Array<CloudAccount> = await CloudAccountService.findBy({
+      query: {
+        projectId: QueryHelper.any(
+          Array.from(
+            new Set(
+              changes.map((change: AccountPostureChange): string => {
+                return change.projectId;
+              }),
+            ),
+          ),
+        ),
+        accountId: QueryHelper.any(accountIds),
+      },
+      select: {
+        projectId: true,
+        provider: true,
+        accountId: true,
+        cloudConnectionId: true,
+      },
+      skip: 0,
+      limit: LIMIT_MAX,
+      props: { isRoot: true },
+    });
+
+    for (const account of accounts) {
+      if (account.projectId && account.accountId && account.cloudConnectionId) {
+        readers.set(
+          accountKeyOf({
+            projectId: account.projectId.toString(),
+            provider: account.provider || "",
+            accountId: account.accountId,
+          }),
+          account.cloudConnectionId.toString(),
+        );
+      }
+    }
+
+    return readers;
   }
 
   // Reads one connection's stores' configuration and access, and records it.
@@ -819,6 +1104,11 @@ export default class DataSecurityRunner {
       return;
     }
 
+    // Every request the read sends its cloud, counted for its scan (#12357).
+    const requests: CountedTransport = countRequests(
+      DataSourceHttpFetch.fetch.bind(DataSourceHttpFetch),
+    );
+
     try {
       const settings: CloudConnectionSettings =
         await CloudConnectionService.getConnectorSettings(connection);
@@ -835,6 +1125,7 @@ export default class DataSecurityRunner {
           projectId,
           connectionId: cloudConnectionId,
           connectedAccountIds: accounts,
+          transport: requests.transport,
         });
       } else if (connection.provider === CloudProvider.Azure) {
         provider = DataStoreProvider.Azure;
@@ -842,6 +1133,7 @@ export default class DataSecurityRunner {
           projectId: projectId.toString(),
           connectionId: cloudConnectionId.toString(),
           connectedSubscriptionIds: accounts,
+          transport: requests.transport,
         });
       } else {
         provider = DataStoreProvider.Gcp;
@@ -849,6 +1141,7 @@ export default class DataSecurityRunner {
           projectId: projectId.toString(),
           connectionId: cloudConnectionId.toString(),
           connectedProjectIds: accounts,
+          transport: requests.transport,
         });
       }
 
@@ -870,6 +1163,7 @@ export default class DataSecurityRunner {
       scan.finishedAt = OneUptimeDate.getCurrentDate();
       scan.durationInMs = scan.finishedAt.getTime() - startedAt.getTime();
       scan.storesRead = recorded;
+      scan.requestsMade = requests.count();
       scan.findingsFound = 0;
       scan.readLog = result.stores
         .slice(0, 200)
@@ -894,6 +1188,7 @@ export default class DataSecurityRunner {
         startedAt,
         errorMessage:
           error instanceof Error ? error.message : "The read failed.",
+        requestsMade: requests.count(),
       });
     }
   }

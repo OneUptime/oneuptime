@@ -247,6 +247,8 @@ export default class DataSecurityFindingWriter {
     startedAt: Date;
     errorMessage: string;
     status?: DataSecurityScanStatus | undefined;
+    // What a configuration read sent the cloud before it failed (#12357).
+    requestsMade?: number | undefined;
   }): Promise<void> {
     const now: Date = OneUptimeDate.getCurrentDate();
     const scan: DataSecurityScan = new DataSecurityScan();
@@ -270,6 +272,10 @@ export default class DataSecurityFindingWriter {
     scan.finishedAt = now;
     scan.durationInMs = Math.max(0, now.getTime() - data.startedAt.getTime());
     scan.errorMessage = data.errorMessage.slice(0, 500);
+
+    if (data.requestsMade !== undefined) {
+      scan.requestsMade = data.requestsMade;
+    }
 
     try {
       await DataSecurityScanService.create({

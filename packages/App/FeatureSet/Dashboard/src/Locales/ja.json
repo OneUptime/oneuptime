@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "最後のログは {{time}} に届きました。",
   "Refresh Interval (Minutes)": "更新間隔（分）",
   "Resource Version": "リソースバージョン",
-  "Snapshot Written At": "スナップショットの書き込み日時"
+  "Snapshot Written At": "スナップショットの書き込み日時",
+  "Requests Made": "送信したリクエスト"
 }

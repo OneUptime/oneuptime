@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "마지막 로그는 {{time}}에 도착했습니다.",
   "Refresh Interval (Minutes)": "새로 고침 간격(분)",
   "Resource Version": "리소스 버전",
-  "Snapshot Written At": "스냅샷 기록 시각"
+  "Snapshot Written At": "스냅샷 기록 시각",
+  "Requests Made": "보낸 요청"
 }

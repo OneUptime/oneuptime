@@ -71430,5 +71430,6 @@
   "The last log came {{time}}.": "Последний журнал пришёл {{time}}.",
   "Refresh Interval (Minutes)": "Интервал обновления (минуты)",
   "Resource Version": "Версия ресурса",
-  "Snapshot Written At": "Время записи снимка"
+  "Snapshot Written At": "Время записи снимка",
+  "Requests Made": "Отправлено запросов"
 }
