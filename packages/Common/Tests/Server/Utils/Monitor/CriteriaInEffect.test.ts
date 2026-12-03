@@ -205,6 +205,43 @@ describe("CriteriaInEffect", () => {
     });
 
     /*
+     * One evaluation opens at most so many records for a criteria's series,
+     * and one more that stands for the rest (MonitorSeriesRollup, #12327):
+     * the criteria is in effect for each series that one stands for, as if
+     * it had its own - its own fingerprint is no series'.
+     */
+    test("is in effect for each series a record standing for many stands for", async () => {
+      const inEffect: CriteriaInEffect = new CriteriaInEffect({
+        monitor: monitorWithStatus(OFFLINE_STATUS),
+        readOpenRecords: reading([
+          {
+            createdCriteriaId: FIRING_ID,
+            seriesFingerprint: "series-rollup:0001",
+            rolledUpSeriesFingerprints: ["series-c", "series-d"],
+          },
+        ]),
+      });
+
+      for (const series of ["series-c", "series-d"]) {
+        expect(
+          await inEffect.isInEffect({
+            criteriaInstance: firing,
+            seriesFingerprint: series,
+          }),
+        ).toBe(true);
+      }
+
+      for (const series of ["series-e", undefined]) {
+        expect(
+          await inEffect.isInEffect({
+            criteriaInstance: firing,
+            seriesFingerprint: series,
+          }),
+        ).toBe(false);
+      }
+    });
+
+    /*
      * The leak this refuses: a grouped monitor is offline because series A
      * is firing, and series B - brand new, one reading - would pass for
      * "in effect" off the monitor's status and page at once.
@@ -388,7 +425,12 @@ describe("CriteriaInEffect", () => {
           const alert: Alert = new Alert();
           alert.createdCriteriaId = FIRING_ID;
           alert.seriesFingerprint = "series-a";
-          return [alert];
+          // One standing for the series past those an evaluation opens at once.
+          const rollup: Alert = new Alert();
+          rollup.createdCriteriaId = FIRING_ID;
+          rollup.seriesFingerprint = "series-rollup:0001";
+          rollup.rolledUpSeriesFingerprints = ["series-c"];
+          return [alert, rollup];
         });
       jest
         .spyOn(IncidentService, "findBy")
@@ -430,6 +472,12 @@ describe("CriteriaInEffect", () => {
           seriesFingerprint: "series-b",
         }),
       ).toBe(false);
+      expect(
+        await inEffect.isInEffect({
+          criteriaInstance: firing,
+          seriesFingerprint: "series-c",
+        }),
+      ).toBe(true);
 
       expect(alertQueries).toHaveLength(1);
       expect(incidentQueries).toHaveLength(1);
@@ -449,6 +497,7 @@ describe("CriteriaInEffect", () => {
         _id: true,
         createdCriteriaId: true,
         seriesFingerprint: true,
+        rolledUpSeriesFingerprints: true,
       });
       expect(alertQueries[0]!["props"]).toEqual({ isRoot: true });
 
@@ -467,6 +516,7 @@ describe("CriteriaInEffect", () => {
         _id: true,
         createdCriteriaId: true,
         seriesFingerprint: true,
+        rolledUpSeriesFingerprints: true,
       });
 
       expect(AlertStateService.getUnresolvedAlertStateIds).toHaveBeenCalledWith(

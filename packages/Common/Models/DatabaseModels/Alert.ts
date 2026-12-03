@@ -2461,6 +2461,41 @@ export default class Alert extends BaseModel {
   })
   public seriesLabels?: JSONObject = undefined;
 
+  /*
+   * The series this alert stands for, when it stands for many: those an
+   * evaluation found breaching past the alerts it opens for a criteria at
+   * once (MonitorSeriesRollup, #12327). Each of them counts as having this
+   * alert open, and the alert resolves once none of them breaches. Written
+   * by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlert,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    isDefaultValueColumn: false,
+    title: "Rolled Up Series Fingerprints",
+    description:
+      "When this alert stands for many series of a grouped monitor - those an evaluation found breaching past the alerts it opens for a criteria at once - the fingerprints of those series. It resolves once none of them breaches.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public rolledUpSeriesFingerprints?: Array<string> = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [

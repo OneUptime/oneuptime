@@ -3196,6 +3196,41 @@ export default class Incident extends BaseModel {
   })
   public seriesLabels?: JSONObject = undefined;
 
+  /*
+   * The series this incident stands for, when it stands for many: those an
+   * evaluation found breaching past the incidents it opens for a criteria at
+   * once (MonitorSeriesRollup, #12327). Each of them counts as having this
+   * incident open, and the incident resolves once none of them breaches.
+   * Written by OneUptime only.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.IncidentAdmin,
+      Permission.IncidentMember,
+      Permission.IncidentViewer,
+      Permission.ReadProjectIncident,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.JSON,
+    required: false,
+    isDefaultValueColumn: false,
+    title: "Rolled Up Series Fingerprints",
+    description:
+      "When this incident stands for many series of a grouped monitor - those an evaluation found breaching past the incidents it opens for a criteria at once - the fingerprints of those series. It resolves once none of them breaches.",
+  })
+  @Column({
+    type: ColumnType.JSON,
+    nullable: true,
+  })
+  public rolledUpSeriesFingerprints?: Array<string> = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [
