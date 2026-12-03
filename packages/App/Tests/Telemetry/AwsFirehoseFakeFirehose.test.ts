@@ -79,7 +79,9 @@ import {
 } from "Common/Server/Utils/Express";
 import { isCloudStreamPath } from "Common/Server/Utils/StartServer";
 import LlmConnectionPullRunner from "Common/Server/Utils/LlmObservability/LlmConnectionPullRunner";
+import logger from "Common/Server/Utils/Logger";
 import TelemetryUtil from "Common/Server/Utils/Telemetry/Telemetry";
+import TelemetryIngestShedding from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import TelemetryIngestionKeyRateLimiter, {
   TelemetryIngestionKeyLimitOutcome,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyRateLimiter";
@@ -98,6 +100,11 @@ import {
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  TelemetryIngestionBudgetRefusal,
+  TelemetryIngestionBudgetRefusalKind,
+  TelemetryIngestionBudgetScope,
+} from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import AwsFirehoseAPI from "../../FeatureSet/Telemetry/API/AwsFirehose";
 import LogsQueueService from "../../FeatureSet/Telemetry/Services/Queue/LogsQueueService";
 import MetricsQueueService from "../../FeatureSet/Telemetry/Services/Queue/MetricsQueueService";
@@ -149,6 +156,9 @@ import {
  *     their cloud resource and account - the key metrics as the gauges the
  *     connection's read writes, each resource's own aggregate once;
  *   - a delivery Firehose sends again after it was taken is not taken twice;
+ *   - while OneUptime catches up on a project, its deliveries are told 429
+ *     with when to come back, before they are read, and one holding
+ *     records of a signal it is catching up on before any is queued;
  *   - limits: the body as sent - a length declared past it answered before
  *     the body comes, a body sent without one let go of as it grows past
  *     it - what it decompresses to, deliveries a minute.
@@ -2328,5 +2338,245 @@ describe("what a delivery queues (#12283)", () => {
     for (const job of queuedJobs) {
       expectQueuedAsPlainJson(job);
     }
+  });
+});
+
+describe("while OneUptime catches up on a project (#12291)", () => {
+  // The signals refused for each project, as TelemetryIngestShedding decides them.
+  let refused: Map<string, Set<string>>;
+
+  const refusalOf: (signal: string) => TelemetryIngestionBudgetRefusal = (
+    signal: string,
+  ): TelemetryIngestionBudgetRefusal => {
+    return {
+      kind: TelemetryIngestionBudgetRefusalKind.QueueBacklogged,
+      scope: TelemetryIngestionBudgetScope.Project,
+      signal: signal as TelemetryIngestionBudgetRefusal["signal"],
+      message: `OneUptime has not yet stored the ${signal} this project already sent. Retry in 30 seconds.`,
+      retryAfterSeconds: 30,
+      resetsAt: new Date("2026-12-03T10:00:30Z"),
+    };
+  };
+
+  const refuse: (projectId: ObjectID, signals: Array<string>) => void = (
+    projectId: ObjectID,
+    signals: Array<string>,
+  ): void => {
+    refused.set(projectId.toString(), new Set(signals));
+  };
+
+  // What was asked of TelemetryIngestShedding, in order.
+  const asked: () => Array<{ projectId: string; signal: unknown }> = (): Array<{
+    projectId: string;
+    signal: unknown;
+  }> => {
+    return (TelemetryIngestShedding.getRefusal as jest.Mock).mock.calls.map(
+      (call: Array<unknown>): { projectId: string; signal: unknown } => {
+        const question: { projectId: ObjectID; signal: unknown } = call[0] as {
+          projectId: ObjectID;
+          signal: unknown;
+        };
+        return {
+          projectId: question.projectId.toString(),
+          signal: question.signal,
+        };
+      },
+    );
+  };
+
+  const metricRecords: () => Array<Buffer> = (): Array<Buffer> => {
+    return [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])];
+  };
+
+  const logRecords: () => Array<Buffer> = (): Array<Buffer> => {
+    return [
+      cloudWatchLogsRecord(
+        cloudWatchLogsDocument({
+          logGroup: "/aws/lambda/checkout",
+          logStream: "2026/11/04/[$LATEST]0123456789abcdef0123456789abcdef",
+          events: LAMBDA_EVENTS,
+        }),
+      ),
+    ];
+  };
+
+  beforeEach(() => {
+    refused = new Map();
+
+    jest
+      .spyOn(TelemetryIngestShedding, "getRefusal")
+      .mockImplementation(((question: {
+        projectId: ObjectID;
+        signal: string;
+      }): TelemetryIngestionBudgetRefusal | null => {
+        return refused.get(question.projectId.toString())?.has(question.signal)
+          ? refusalOf(question.signal)
+          : null;
+      }) as never);
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+  });
+
+  test("a metric stream's delivery is told 429, with when to come back, before its body comes", async () => {
+    refuse(PROJECT_A, [ProductType.Metrics]);
+    const requestId: string = nextRequestId();
+
+    const reply: FirehoseReply = await sendFirehoseDelivery({
+      port,
+      path: "/telemetry/aws-firehose/v1/metrics",
+      accessKey: KEY_A,
+      requestId,
+      sourceArn: METRICS_FIREHOSE_ARN,
+      body: firehoseEnvelope({ requestId, records: metricRecords() }),
+      // The body is held back: answered without it, or not at all.
+      declaredLength: 64 * 1024,
+    });
+
+    expectFirehoseAnswer(reply, {
+      status: 429,
+      requestId,
+      errorMessage: refusalOf(ProductType.Metrics).message,
+    });
+    expect(reply.headers["retry-after"]).toBe("30");
+    expect(metricJobs).toHaveLength(0);
+
+    // Asked about the key's project, and the signal of the path it came to.
+    expect(asked()).toEqual([
+      { projectId: PROJECT_A.toString(), signal: ProductType.Metrics },
+    ]);
+
+    // Logged once where it is decided, not once a delivery.
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    // OneUptime catching up is not the connection's doing: no refusal noted on it.
+    await settle();
+    expect(summaries.get(CONNECTION_A.toString())?.lastRefusal).toBeUndefined();
+  });
+
+  test("log subscriptions' deliveries are asked about logs; a metric stream's go on", async () => {
+    refuse(PROJECT_A, [ProductType.Logs]);
+
+    const logs: FirehoseReply = await deliver({
+      path: "/telemetry/aws-firehose/v1/logs",
+      sourceArn: LOGS_FIREHOSE_ARN,
+      records: logRecords(),
+    });
+
+    expectFirehoseAnswer(logs, {
+      status: 429,
+      errorMessage: refusalOf(ProductType.Logs).message,
+    });
+    expect(logs.headers["retry-after"]).toBe("30");
+    expect(logJobs).toHaveLength(0);
+
+    const metrics: FirehoseReply = await deliver({ records: metricRecords() });
+
+    expectFirehoseAnswer(metrics, { status: 200 });
+    expect(metricJobs).toHaveLength(1);
+
+    /*
+     * The logs delivery, at the door; the metrics one at the door, then
+     * for what it held, before it was queued.
+     */
+    expect(
+      asked().map((question: { signal: unknown }): unknown => {
+        return question.signal;
+      }),
+    ).toEqual([ProductType.Logs, ProductType.Metrics, ProductType.Metrics]);
+  });
+
+  test("another project's deliveries are taken meanwhile", async () => {
+    refuse(PROJECT_A, [ProductType.Metrics, ProductType.Logs]);
+
+    const reply: FirehoseReply = await deliver({
+      key: KEY_B,
+      records: metricRecords(),
+    });
+
+    expectFirehoseAnswer(reply, { status: 200 });
+    expect(
+      metricJobs.map((job: { projectId: string }) => {
+        return job.projectId;
+      }),
+    ).toEqual([PROJECT_B.toString()]);
+  });
+
+  test("a delivery holding records of a refused signal is refused whole, before any is queued; sent again once caught up, it is taken once", async () => {
+    refuse(PROJECT_A, [ProductType.Logs]);
+    const requestId: string = nextRequestId();
+    // Records are read for what they are, whatever the path: a metric and a log.
+    const records: Array<Buffer> = [...metricRecords(), ...logRecords()];
+
+    const first: FirehoseReply = await deliver({ requestId, records });
+
+    expectFirehoseAnswer(first, {
+      status: 429,
+      requestId,
+      errorMessage: refusalOf(ProductType.Logs).message,
+    });
+    expect(first.headers["retry-after"]).toBe("30");
+    expect(metricJobs).toHaveLength(0);
+    expect(logJobs).toHaveLength(0);
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    refused.clear();
+
+    const again: FirehoseReply = await deliver({ requestId, records });
+
+    expectFirehoseAnswer(again, { status: 200, requestId });
+    expect(metricJobs).toHaveLength(1);
+    expect(logJobs).toHaveLength(1);
+
+    // Taken: sent once more, it is not queued again.
+    const once: FirehoseReply = await deliver({ requestId, records });
+
+    expectFirehoseAnswer(once, { status: 200, requestId });
+    expect(metricJobs).toHaveLength(1);
+    expect(logJobs).toHaveLength(1);
+  });
+
+  test("a delivery taken before and sent again while its project is refused is still answered 200, and not queued again", async () => {
+    const requestId: string = nextRequestId();
+
+    expectFirehoseAnswer(
+      await deliver({ requestId, records: metricRecords() }),
+      { status: 200, requestId },
+    );
+    expect(metricJobs).toHaveLength(1);
+
+    refuse(PROJECT_A, [ProductType.Metrics]);
+
+    const again: FirehoseReply = await deliver({
+      requestId,
+      records: metricRecords(),
+    });
+
+    expectFirehoseAnswer(again, { status: 200, requestId });
+    expect(metricJobs).toHaveLength(1);
+  });
+
+  test("its jobs are marked as asked about, so the queue does not ask again", async () => {
+    const reply: FirehoseReply = await deliver({
+      records: [...metricRecords(), ...logRecords()],
+    });
+
+    expectFirehoseAnswer(reply, { status: 200 });
+    expect(queuedJobs).toHaveLength(2);
+
+    for (const job of queuedJobs) {
+      expect((job as JSONObject)["telemetryIngestShedDecided"]).toBe(true);
+    }
+  });
+
+  test("a queue that cannot take it is still 503, as before", async () => {
+    queueFails = true;
+
+    const reply: FirehoseReply = await deliver({ records: metricRecords() });
+
+    expectFirehoseAnswer(reply, {
+      status: 503,
+      errorMessage: STREAM_QUEUE_UNAVAILABLE_MESSAGE,
+    });
+    expect(reply.headers["retry-after"]).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalled();
   });
 });

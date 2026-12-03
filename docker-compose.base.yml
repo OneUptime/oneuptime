@@ -1084,10 +1084,12 @@ services:
     stop_grace_period: 30s
     networks:
       - oneuptime
-    # The ingress proxies a high volume of short-lived upstream connections to a
-    # single backend. Widen the ephemeral source-port range and allow TIME_WAIT
-    # reuse so the gateway never exhausts local ports — otherwise nginx starts
-    # returning "connect() ... (99: Address not available)" 502s for every route.
+    # nginx reuses its connections to the app (NGINX_UPSTREAM_KEEPALIVE below).
+    # With that turned off, it opens a connection for every request it proxies,
+    # and each one it closes stays in TIME_WAIT for a minute. A wider ephemeral
+    # source-port range and TIME_WAIT reuse keep it from running out of local
+    # ports, when nginx would answer every route with a 502 ("connect() ...
+    # (99: Address not available)"). They stay on as a backstop either way.
     # These are per-container (network-namespace) sysctls; no privileged mode.
     sysctls:
       net.ipv4.ip_local_port_range: "1024 65535"
@@ -1127,6 +1129,14 @@ services:
       NGINX_EDGE_RATE_LIMIT: ${NGINX_EDGE_RATE_LIMIT:-false}
       NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND: ${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND:-60}
       NGINX_EDGE_RATE_LIMIT_BURST: ${NGINX_EDGE_RATE_LIMIT_BURST:-120}
+      # nginx keeps its connections to the app open and sends the next request
+      # on one of them, rather than open a connection for every request: up
+      # to 16 idle ones in each worker for the app's API, and as many for
+      # telemetry. It looks the app's address up again every 30 seconds, so
+      # it follows the app to a new address when its container is recreated.
+      # false in config.env opens a connection for every request instead.
+      NGINX_UPSTREAM_KEEPALIVE: ${NGINX_UPSTREAM_KEEPALIVE:-true}
+      NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: ${NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS:-16}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_INGRESS}
       # The App applies the schema migrations at boot. The ingress's Node
       # sidecar connects to Postgres too, and applied them as well: on a first

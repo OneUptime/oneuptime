@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-Istio의 경우 모든 `istio-proxy` 사이드카의 Envoy 통계(포트 `15090`)를, Linkerd의 경우 모든 `linkerd-proxy`의 관리 포트를 읽습니다. 어느 메시의 컨트롤 플레인도 스크레이프되지 않습니다. istiod(**Pilot** 카드)와 Linkerd의 identity, destination, proxy-injector 구성 요소(**컨트롤 플레인** 카드)는 자체 관리 포트에서 메트릭을 제공하므로, 해당 카드는 차트 대신 그 사실을 알려 줍니다.
+Istio의 경우 모든 `istio-proxy` 사이드카의 Envoy 통계(포트 `15090`)를, Linkerd의 경우 모든 `linkerd-proxy`의 관리 포트를 읽습니다. 어느 메시의 컨트롤 플레인도 스크레이프되지 않습니다. istiod(**Pilot** 카드)와 Linkerd의 identity, destination, proxy-injector 구성 요소(**컨트롤 플레인** 카드)는 자체 관리 포트에서 메트릭을 제공하므로, 해당 카드는 차트 대신 그 사실을 알려 줍니다. 각 사이드카에서는 그 페이지가 차트로 그리는 메트릭과 백분위수용 요청 지연 시간 버킷만 30초마다 유지합니다. 사이드카 하나가 수백 개의 시리즈를 제공하고, 메시의 모든 파드에 사이드카가 있기 때문입니다. 더 유지하려면 그 이름을 `serviceMesh.istio.metricsAllowlist` 또는 `serviceMesh.linkerd.metricsAllowlist`에 추가하고, 모두 유지하려면 목록을 `[]`로 설정하세요.
 
 ### 에이전트가 수집하지 않는 메트릭
 

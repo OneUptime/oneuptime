@@ -168,7 +168,7 @@ OneUptime beantwortet jede Zustellung so, wie Firehose es erwartet:
 | `402` | Das Projekt kann nicht für Telemetrie abgerechnet werden | Sendet sie bis zu eine Stunde lang erneut |
 | `403` | Die Verbindung ist ausgeschaltet, oder das Projekt kann keine Telemetrie annehmen | Sendet sie bis zu eine Stunde lang erneut |
 | `413` | Die Anfrage ist größer als 4 MiB oder wird entpackt größer als 32 MiB | Bewahrt sie im Bucket auf |
-| `429` | Die Streams der Verbindung haben mehr als 600 Zustellungen in einer Minute gesendet | Sendet sie später erneut |
+| `429` | Die Streams der Verbindung haben mehr als 600 Zustellungen in einer Minute gesendet, oder OneUptime speichert noch zuvor gesendete Telemetrie | Sendet sie später erneut |
 
 ## Fehlerbehebung
 

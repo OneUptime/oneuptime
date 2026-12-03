@@ -33,6 +33,10 @@ import {
   clampLogErrorPattern,
 } from "../Utils/Telemetry/LogErrorPatternSql";
 import LogNumericAttributeSql from "../Utils/Telemetry/LogNumericAttributeSql";
+import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsService,
+} from "../Utils/Telemetry/PrimaryEntityTypeCondition";
 import { buildTelemetryFilterCondition } from "../Utils/Telemetry/TelemetryFilterQuerySql";
 import {
   readTelemetryFilterQuery,
@@ -757,24 +761,17 @@ export class LogAggregationService {
     );
 
     if (isResourceFacet) {
-      statement.append(
-        SQL` AND primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: resourceServiceType as string,
-        }}`,
-      );
+      // Written so idx_service_type skips the granules of other types (#12641).
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIs(resourceServiceType!));
     } else if (request.facetKey === "primaryEntityId") {
       /*
        * Constrain the canonical Services facet to rows that actually
        * belong to a Service. NULL / empty primaryEntityType covers legacy
        * rows ingested before the discriminator existed.
        */
-      statement.append(
-        SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: ServiceType.OpenTelemetry as string,
-        }})`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
       statement.append(
         SQL` AND has(attributeKeys, ${{

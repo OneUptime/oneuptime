@@ -3406,6 +3406,17 @@ describe(`${SERVER}`, () => {
     );
     expect(cpu).toContain("return cpuTimeSharesBetween(*previous, *current)");
     expect(procs).toContain('cmdline = ""');
+    /*
+     * The agent reports the processes using the most CPU, then resident
+     * memory, up to its cap, not every process the host runs.
+     */
+    expect(procs).toContain("var maxReportedProcesses = 100\n");
+    expect(procs).toContain(
+      "if ranked[i].cpuPercent != ranked[j].cpuPercent {\n\t\t\t\treturn ranked[i].cpuPercent > ranked[j].cpuPercent",
+    );
+    expect(page).toContain(
+      "| Processes | Up to 100 processes, the ones using the most CPU, then memory: name, PID,",
+    );
     expect(page).toContain(
       "| Disks | For each mounted disk, except read-only images (snaps, ISOs) and `/dev`: mount path, device, file system, total, used and free space, usage % as `df` counts it,",
     );

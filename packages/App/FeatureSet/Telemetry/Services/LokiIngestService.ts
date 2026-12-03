@@ -42,7 +42,10 @@ import CompatibleIngestService from "./CompatibleIngestService";
  *     one that holds more than LOKI_PUSH_MAX_ELEMENTS streams, entries,
  *     labels and structured metadata (or, in JSON, more than
  *     COMPATIBLE_JSON_MAX_VALUES values) - counted before it is decoded;
- *   - 503 when the queue cannot take it.
+ *   - 503 when the queue cannot take it;
+ *   - 429 with a Retry-After while OneUptime catches up
+ *     (TelemetryIngestShedding): before the body is read, by the guard, or
+ *     before anything is queued, as the guard answers it (#12291).
  *
  * Promtail, Alloy and Vector drop a batch answered 400 or 413 and log why
  * (Alloy counts a 413 as batch_too_large), and retry a 429 or a 5xx;
@@ -127,6 +130,17 @@ export default class LokiIngestService {
 
       res.status(204).end();
     } catch (error) {
+      if (
+        CompatibleIngestFailureMapper.answerShed({
+          error: error,
+          req: req,
+          res: res,
+          surface: TelemetryIngestSurface.Loki,
+        })
+      ) {
+        return;
+      }
+
       const failure: CompatibleIngestFailure | null =
         CompatibleIngestFailureMapper.fromError(error, [LokiPushError]);
 

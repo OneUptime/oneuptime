@@ -1628,10 +1628,17 @@ describe("criteria", () => {
       "**Exceptions spike** compares the window with the same hours of the weeks before, not with a fixed number.",
     );
 
-    // The history is the monitor's own query, so its filters are not a superset.
+    /*
+     * The history is the monitor's own query, so its filters are not a
+     * superset, the exceptions it leaves out left out too (#12264).
+     */
     expect(
-      readSource("Common/Server/Utils/Monitor/ExceptionLearnedBaseline.ts"),
-    ).toContain("ExceptionInstanceService.countPerWindow({");
+      oneLine(
+        readSource("Common/Server/Utils/Monitor/ExceptionLearnedBaseline.ts"),
+      ),
+    ).toContain(
+      "await ExceptionMonitorExclusion.countKeptPerWindow({ countQuery: { ...data.countQuery, time: new InBetween(week.start, week.end), }, excluded: data.excluded || NO_EXCLUDED_EXCEPTIONS,",
+    );
     expect(EXCEPTIONS).toContain(
       "History is read with the monitor's own filters",
     );
@@ -2470,9 +2477,18 @@ describe("the Exceptions monitor", () => {
       readSource("Common/Server/Utils/Monitor/ExceptionMonitorMeasures.ts"),
     );
 
-    // Over the check's own window, its end left out (#11334).
+    /*
+     * Over the check's own window, its end left out (#11334): the window's
+     * occurrences per fingerprint, the count's own read (#12264).
+     */
     expect(reader).toContain(
-      "MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config) ? ExceptionMonitorMeasureReader.readOccurrenceFingerprints({ countQuery: data.countQuery, window, })",
+      "MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config) ? getWindowCounts().then(",
+    );
+    expect(reader).toContain(
+      "windowCounts = ExceptionInstanceService.countByFingerprint({ query: { ...data.countQuery, time: window },",
+    );
+    expect(reader).toContain(
+      "return ExceptionMonitorMeasureReader.toGroupFingerprints( counts, excluded, );",
     );
     /*
      * The window is the check's own (getWindow), which an incident's or
@@ -2484,7 +2500,6 @@ describe("the Exceptions monitor", () => {
     expect(reader).toContain(
       "return TelemetryCheckWindow.ofSeconds( ExceptionMonitorMeasureReader.getWindowSeconds(data.config), data.evaluateUntil, );",
     );
-    expect(reader).toContain("groupBy: { fingerprint: true },");
     expect(reader).toContain(
       "query.fingerprint = new Includes(data.fingerprints);",
     );
@@ -2511,14 +2526,28 @@ describe("the Exceptions monitor", () => {
     expect(MonitorStepExceptionMonitorUtil.fromJSON({}).includeResolved).toBe(
       false,
     );
-    expect(TELEMETRY_JOB).toContain(
-      "const excludeResolved: boolean = !exceptionMonitorConfig.includeResolved;",
+    /*
+     * The check leaves them out of its count in-process, never with a list
+     * sent to ClickHouse (#12264).
+     */
+    const exclusion: string = oneLine(
+      readSource("Common/Server/Utils/Monitor/ExceptionMonitorExclusion.ts"),
+    );
+
+    expect(exclusion).toContain(
+      "const resolved: boolean = !data.config.includeResolved;",
+    );
+    expect(exclusion).toContain(
+      "const archived: boolean = !data.config.includeArchived;",
     );
     expect(TELEMETRY_JOB).toContain(
-      "const excludeArchived: boolean = !exceptionMonitorConfig.includeArchived;",
+      "const excluded: ExcludedExceptions = await ExceptionMonitorExclusion.read({ projectId: data.projectId, config: exceptionMonitorConfig, });",
     );
     expect(TELEMETRY_JOB).toContain(
-      "countQuery.fingerprint = new IncludesNone(excludedFingerprints);",
+      "const exceptionCount: number = ExceptionMonitorExclusion.countKept( windowCounts, excluded, );",
+    );
+    expect(TELEMETRY_JOB).not.toContain(
+      "new IncludesNone(excludedFingerprints)",
     );
 
     for (const title of [

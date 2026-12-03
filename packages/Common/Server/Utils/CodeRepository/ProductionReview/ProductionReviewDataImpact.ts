@@ -39,6 +39,7 @@ import {
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../../AnalyticsDatabase/QuerySettingsHelper";
 import { getClickhouseDatabaseName } from "../../AnalyticsDatabase/ClusterConfig";
+import { primaryEntityTypeIs } from "../../Telemetry/PrimaryEntityTypeCondition";
 import { CodeHostChangedFile } from "../CodeHost/CodeHostTypes";
 import DataTableDashboards, {
   TableDashboard,
@@ -1260,10 +1261,12 @@ export function buildColumnQueryStatement(data: {
     SQL` WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: data.projectId,
-    }} AND primaryEntityType = ${{
-      type: TableColumnType.Text,
-      value: ServiceType.OpenTelemetry,
-    }} AND kind = ${{
+    }} AND `,
+  );
+  // Written so idx_service_type skips the granules of other types (#12641).
+  statement.append(primaryEntityTypeIs(ServiceType.OpenTelemetry));
+  statement.append(
+    SQL` AND kind = ${{
       type: TableColumnType.Text,
       value: SpanKind.Client,
     }} AND startTime >= ${{

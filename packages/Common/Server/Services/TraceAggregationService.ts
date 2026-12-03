@@ -23,6 +23,10 @@ import {
   getExceptionSpanScopeFingerprints,
 } from "../../Types/Telemetry/ExceptionSpanScope";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsService,
+} from "../Utils/Telemetry/PrimaryEntityTypeCondition";
 import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
 import { DbJSONResponse, Results } from "./AnalyticsDatabaseService";
 import logger from "../Utils/Logger";
@@ -1363,19 +1367,12 @@ export class TraceAggregationService {
     );
 
     if (isResourceFacet) {
-      statement.append(
-        SQL` AND primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: resourceServiceType as string,
-        }}`,
-      );
+      // Written so idx_service_type skips the granules of other types (#12641).
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIs(resourceServiceType!));
     } else if (request.facetKey === "primaryEntityId") {
-      statement.append(
-        SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: ServiceType.OpenTelemetry as string,
-        }})`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
       statement.append(
         SQL` AND has(attributeKeys, ${{
@@ -2762,12 +2759,9 @@ export class TraceAggregationService {
         TraceAggregationService.RESOURCE_FACET_KEYS.get(key);
 
       if (resourceType !== undefined) {
-        statement.append(
-          SQL` AND primaryEntityType = ${{
-            type: TableColumnType.Text,
-            value: resourceType as string,
-          }}`,
-        );
+        // Written so idx_service_type skips the granules of other types (#12641).
+        statement.append(" AND ");
+        statement.append(primaryEntityTypeIs(resourceType));
         continue;
       }
 
@@ -2778,12 +2772,8 @@ export class TraceAggregationService {
          * reuse the primaryEntityId slot, disambiguated by
          * primaryEntityType).
          */
-        statement.append(
-          SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-            type: TableColumnType.Text,
-            value: ServiceType.OpenTelemetry as string,
-          }})`,
-        );
+        statement.append(" AND ");
+        statement.append(primaryEntityTypeIsService());
         continue;
       }
 

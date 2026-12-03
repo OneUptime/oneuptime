@@ -19,6 +19,7 @@ import {
   SPLUNK_HEC_RAW_PATHS,
   isCompatibleIngestPath,
 } from "../../../Types/Telemetry/CompatibleIngest";
+import { isIngestRequestPath } from "../../../Server/Utils/IngestRequestPath";
 
 /*
  * The compatible endpoints read their own bodies - snappy protobuf,
@@ -135,14 +136,27 @@ describe("isCompatibleIngestPath", () => {
       "utf8",
     );
 
+    /*
+     * StartServer asks IngestRequestPath, which lists every route that reads
+     * its own body, the compatible endpoints among them (#12167).
+     */
     expect(
-      startServer.match(/isCompatibleIngestPath\(req\.path\)/g) || [],
+      startServer.match(/isIngestRequestPath\(req\.path\)/g) || [],
     ).toHaveLength(1);
     expect(startServer).toMatch(
-      /isCompatibleIngestPath\(req\.path\)[\s\S]*?\[BODY_PARSER_BYPASSED\]\s*=\s*true/,
+      /isIngestRequestPath\(req\.path\)[\s\S]*?\[BODY_PARSER_BYPASSED\]\s*=\s*true/,
     );
     expect(startServer).toMatch(
       /\[BODY_PARSER_BYPASSED\]\)\s*\{\s*next\(\);\s*\}\s*else\s*\{[\s\S]*?AppBodyParsers\.readForm\(/,
     );
+
+    for (const own of ownPaths) {
+      for (const requestPath of [own, `/telemetry${own}`]) {
+        expect({
+          requestPath,
+          bypassed: isIngestRequestPath(requestPath),
+        }).toEqual({ requestPath, bypassed: true });
+      }
+    }
   });
 });

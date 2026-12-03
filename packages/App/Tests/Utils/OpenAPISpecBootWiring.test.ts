@@ -8,10 +8,13 @@ import ts from "typescript";
  * The OpenAPI spec the App serves at GET /api/openapi/spec.
  *
  * Building it walks every model for seven to ten seconds of CPU, and the
- * document is 33 MB of objects. So the App builds it in a thread of its own
- * (OpenAPISpecThread, #12168), a few seconds after the pod is ready, and
- * keeps only its gzipped JSON (OpenAPIUtil.getOpenAPISpecResponse, about
- * 1 MB): on the event loop, the build held every request of the pod.
+ * document is 33 MB of objects. So the App image builds the whole spec
+ * when the image is built, and the App reads it a few seconds after the pod
+ * is ready (OpenAPISpecPrebuilt, #12497). From the sources, the App builds
+ * it in a thread of its own (OpenAPISpecThread, #12168), as it builds a
+ * ?group= spec. Either way it keeps only the gzipped JSON
+ * (OpenAPIUtil.getOpenAPISpecResponse, about 1 MB): on the event loop, the
+ * build held every request of the pod.
  * generateOpenAPISpec and buildOpenAPISpecResponse build it where they are
  * called, and generateOpenAPISpec keeps the document, for scripts and
  * tests: a server that called either would hold its event loop for the
@@ -142,15 +145,32 @@ function methodOf(filePath: string, name: string): string {
   return found || "";
 }
 
-describe("the spec the route serves is built in its thread, never on the event loop", () => {
-  test.each(["getOpenAPISpecResponse", "getScopedOpenAPISpecResponse"])(
-    "OpenAPIUtil.%s builds in the thread",
-    (name: string) => {
+/*
+ * The whole spec is read from the file the image built (OpenAPISpecPrebuilt,
+ * #12497) or, where there is none, built in the thread, as a ?group= spec
+ * always is.
+ */
+describe("the spec the route serves is read from the image or built in its thread, never on the event loop", () => {
+  test.each([
+    ["getOpenAPISpecResponse", /\bOpenAPIUtil\.readOrBuildWholeSpec\(/],
+    [
+      "getScopedOpenAPISpecResponse",
+      /\b(OpenAPIUtil\.buildInThread|OpenAPIUtil\.getOpenAPISpecResponse)\(/,
+    ],
+    [
+      "readOrBuildWholeSpec",
+      /\bOpenAPIUtil\.readPrebuiltSpec\([\s\S]*\bOpenAPIUtil\.buildInThread\(|\bOpenAPIUtil\.buildInThread\([\s\S]*\bOpenAPIUtil\.readPrebuiltSpec\(/,
+    ],
+    [
+      "readPrebuiltSpec",
+      /\breadPrebuiltOpenAPISpec\([\s\S]*\bOpenAPIUtil\.buildInThread\(/,
+    ],
+  ])(
+    "OpenAPIUtil.%s reads the image's spec or builds in the thread",
+    (name: string, reaches: RegExp) => {
       const method: string = methodOf(OPENAPI_UTIL, name);
 
-      expect(method).toMatch(
-        /\b(OpenAPIUtil\.buildInThread|OpenAPIUtil\.getOpenAPISpecResponse)\(/,
-      );
+      expect(method).toMatch(reaches);
       for (const builder of [
         "buildOpenAPISpec(",
         "buildOpenAPISpecResponse(",
@@ -229,21 +249,38 @@ describe("no server code keeps the OpenAPI document", () => {
     expect(callers).toEqual([]);
   });
 
-  test("and none builds the spec where it runs: only the spec's thread does (OpenAPISpecWorker.cjs)", () => {
+  /*
+   * Only two places build it: the spec's thread (OpenAPISpecWorker.cjs), and
+   * the script the image build runs once to build the whole spec (#12497).
+   * No running server runs that script.
+   */
+  test("and none builds the spec where it runs: only the spec's thread does (OpenAPISpecWorker.cjs), and the image's build", () => {
     const callers: Array<string> = [];
     let read: number = 0;
     for (const file of filesOfTheServer()) {
       read++;
       if (
         file !== OPENAPI_UTIL &&
-        callsAny(file, [".buildOpenAPISpec(", ".buildOpenAPISpecResponse("])
+        callsAny(file, [
+          ".buildOpenAPISpec(",
+          ".buildOpenAPISpecResponse(",
+          ".buildPrebuiltOpenAPISpec(",
+        ])
       ) {
         callers.push(path.relative(REPO_ROOT, file));
       }
     }
 
     expect(read).toBeGreaterThan(1000);
-    expect(callers).toEqual([]);
+    expect(callers).toEqual([
+      path.join(
+        "packages",
+        "Common",
+        "Server",
+        "Utils",
+        "OpenAPISpecPrebuild.ts",
+      ),
+    ]);
   });
 
   test("the scan sees a call, and not a comment that names it", () => {

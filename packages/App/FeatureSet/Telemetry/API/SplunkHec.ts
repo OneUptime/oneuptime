@@ -1,5 +1,8 @@
-import TelemetryIngest from "Common/Server/Middleware/TelemetryIngest";
+import TelemetryIngest, {
+  TelemetryIngestRouteOptions,
+} from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
+import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import Express, {
   ExpressRequest,
@@ -41,6 +44,22 @@ const ingestMetrics: RequestHandler = ingestMetricsMiddleware(
   TelemetryIngestSurface.SplunkHec,
 );
 
+/*
+ * While OneUptime catches up (TelemetryIngestShedding, #12291): a batch is
+ * refused before its body is read when every signal it may carry is - an
+ * /event batch logs and metric events, a /raw one lines of logs - and
+ * answered as Splunk answers a HEC that cannot take more: 503 "Server is
+ * busy", which HEC clients send again, with a Retry-After.
+ */
+const EVENTS: TelemetryIngestRouteOptions = {
+  sheddingSignals: [ProductType.Logs, ProductType.Metrics],
+  answerShed: SplunkHecIngestService.answerShed,
+};
+const RAW: TelemetryIngestRouteOptions = {
+  sheddingSignals: [ProductType.Logs],
+  answerShed: SplunkHecIngestService.answerShed,
+};
+
 const ingestEvents: RequestHandler = (
   req: ExpressRequest,
   res: ExpressResponse,
@@ -63,7 +82,11 @@ router.post(
   ingestMetrics,
   credentials,
   SplunkHecIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.SplunkHec),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.SplunkHec,
+    undefined,
+    EVENTS,
+  ),
   ingestEvents,
 );
 
@@ -73,7 +96,11 @@ router.post(
   ingestMetrics,
   credentials,
   SplunkHecIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.SplunkHec),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.SplunkHec,
+    undefined,
+    EVENTS,
+  ),
   ingestEvents,
 );
 
@@ -83,7 +110,11 @@ router.post(
   ingestMetrics,
   credentials,
   SplunkHecIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.SplunkHec),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.SplunkHec,
+    undefined,
+    EVENTS,
+  ),
   ingestEvents,
 );
 
@@ -93,7 +124,7 @@ router.post(
   ingestMetrics,
   credentials,
   SplunkHecIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.SplunkHec),
+  TelemetryIngest.forSurface(TelemetryIngestSurface.SplunkHec, undefined, RAW),
   ingestRaw,
 );
 

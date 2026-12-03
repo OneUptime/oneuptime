@@ -5207,7 +5207,10 @@ describe("SessionReplayReadService statements", () => {
 
       const instances: Statement = statementOf(exceptionQuerySpy);
       expect(instances.query).toContain("AND primaryEntityId = ");
-      expect(instances.query).toContain("AND primaryEntityType = ");
+      // Written so idx_service_type can skip (#12641).
+      expect(instances.query).toMatch(
+        /AND assumeNotNull\(primaryEntityType\) = \{p\d+:String\}/,
+      );
       expect(boundValues(instances)).toContain(primaryEntityId.toString());
       expect(boundValues(instances)).toContain(ServiceType.RealUserMonitor);
 
@@ -5257,9 +5260,11 @@ describe("SessionReplayReadService statements", () => {
 
       const instances: Statement = statementOf(exceptionQuerySpy);
       expect(instances.query).toContain("AND primaryEntityId = ");
-      expect(instances.query).toContain(
-        "ifNull(primaryEntityType, '') = '' OR primaryEntityType = ",
+      // OpenTelemetry, '' or NULL, written so idx_service_type can skip (#12641).
+      expect(instances.query).toMatch(
+        /AND assumeNotNull\(primaryEntityType\) IN \('', \{p\d+:String\}\)/,
       );
+      expect(instances.query).not.toContain("isNotNull(primaryEntityType)");
       expect(boundValues(instances)).toContain(ServiceType.OpenTelemetry);
 
       const headers: Statement = statementOf(headerQuerySpy);
@@ -5300,7 +5305,7 @@ describe("SessionReplayReadService statements", () => {
 
       const instances: Statement = statementOf(exceptionQuerySpy);
       expect(instances.query).toContain("AND primaryEntityId = ");
-      expect(instances.query).not.toContain("AND primaryEntityType = ");
+      expect(instances.query).not.toContain("primaryEntityType");
 
       const headers: Statement = statementOf(headerQuerySpy);
       expect(headers.query).not.toContain("hasAny(exceptionFingerprints");

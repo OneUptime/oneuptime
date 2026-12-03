@@ -134,6 +134,7 @@ import NetworkDeviceAutoImportRuleEngineService, {
   AUTO_IMPORT_SWEEP_LOCK_NAMESPACE,
   AUTO_IMPORT_SWEEP_LOCK_TIMEOUT_MS,
   ExistingHostnamesByProjectId,
+  ExistingMonitorsByProjectId,
   ImportAttemptBudgetsByProjectId,
   MAX_CONSECUTIVE_MONITOR_CREATE_FAILURES,
   MAX_DEVICE_RENAMES_PER_SCAN_PASS,
@@ -141,6 +142,7 @@ import NetworkDeviceAutoImportRuleEngineService, {
   MAX_MONITORS_PER_AUTO_IMPORT_RUN,
   MAX_RESULT_AGE_IN_HOURS,
   MAX_SCANS_PER_AUTO_IMPORT_RULE_RUN,
+  MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE,
   RUN_IMPORTED_DEVICE_LOOKUP_CHUNK_SIZE,
 } from "../../../Server/Services/NetworkDeviceAutoImportRuleEngineService";
 import NetworkDeviceAutoImportRuleService from "../../../Server/Services/NetworkDeviceAutoImportRuleService";
@@ -165,6 +167,8 @@ import * as DiscoveredDeviceBuilder from "../../../Utils/NetworkDiscovery/Discov
 import BadDataException from "../../../Types/Exception/BadDataException";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import LIMIT_MAX from "../../../Types/Database/LimitMax";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import PositiveNumber from "../../../Types/PositiveNumber";
 import OneUptimeDate from "../../../Types/Date";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
@@ -430,17 +434,87 @@ function provisionedMonitor(callIndex: number): Monitor {
 
 /*
  * The monitors a project has, as each read asks for them (issue #10990):
- * the project's snapshot of its Network Device monitors, the ones made for
- * a device (autoProvisionedNetworkDeviceId), the ones tied to it
- * (networkDeviceId), and the ones read by id - the monitors watching it,
- * whose ids MonitorNetworkDevice lists. Each answers only for the device it
- * names, as the database would.
+ * the ones made for the scan's devices, as a pass reads them before its
+ * hosts (primed, #12376), and, as a device's own read before a create asks,
+ * the ones made for the device (autoProvisionedNetworkDeviceId), the ones
+ * tied to it (networkDeviceId), and the ones read by id - the monitors
+ * watching it, whose ids MonitorNetworkDevice lists. Each answers only for
+ * the devices it names, as the database would. Kept apart so a test can say
+ * a monitor was made between the two reads.
  */
 interface ProjectMonitors {
-  snapshot?: Array<Monitor>;
+  primed?: Array<Monitor>;
   madeFor?: Array<Monitor>;
   tiedTo?: Array<Monitor>;
   watching?: Array<Monitor>;
+}
+
+/*
+ * The list behind a QueryHelper.any() filter - a scan's devices, as the
+ * read of the monitors made for them names them - or null for a filter on
+ * one value, as a device's own read names its device.
+ */
+function idsMatchedBy(filter: unknown): Array<string> | null {
+  const parameters: Record<string, unknown> | undefined = (
+    filter as { _objectLiteralParameters?: Record<string, unknown> }
+  )?._objectLiteralParameters;
+  const values: unknown = parameters ? Object.values(parameters)[0] : null;
+
+  if (!Array.isArray(values)) {
+    return null;
+  }
+
+  return values.map((id: unknown): string => {
+    return String(id).toLowerCase();
+  });
+}
+
+// The value behind a QueryHelper.greaterThan() filter: where a page starts.
+function valueAbove(filter: unknown): string | null {
+  const parameters: Record<string, unknown> | undefined = (
+    filter as { _objectLiteralParameters?: Record<string, unknown> }
+  )?._objectLiteralParameters;
+
+  return parameters ? String(Object.values(parameters)[0]) : null;
+}
+
+// The reads of the monitors made for a scan's devices, in the order made.
+function primeReads(): Array<{
+  query: Record<string, unknown>;
+  select: Record<string, unknown>;
+  sort: Record<string, unknown>;
+  limit: number;
+  skip: number;
+}> {
+  return monitorFindByMock.mock.calls
+    .map((call: Array<any>) => {
+      return call[0];
+    })
+    .filter((read: { query: Record<string, unknown> }): boolean => {
+      return (
+        idsMatchedBy(read.query["autoProvisionedNetworkDeviceId"]) !== null
+      );
+    });
+}
+
+// The devices each of those reads named.
+function devicesPrimed(): Array<Array<string>> {
+  return primeReads().map(
+    (read: { query: Record<string, unknown> }): Array<string> => {
+      return idsMatchedBy(read.query["autoProvisionedNetworkDeviceId"])!;
+    },
+  );
+}
+
+/*
+ * The reads of one device's own monitors made for it, before a create
+ * (DeviceMonitorDuplicateCheck) - one per device asked.
+ */
+function ownMonitorReads(): number {
+  return monitorFindByMock.mock.calls.filter((call: Array<any>): boolean => {
+    const filter: unknown = call[0].query["autoProvisionedNetworkDeviceId"];
+    return Boolean(filter) && idsMatchedBy(filter) === null;
+  }).length;
 }
 
 // Whether a monitor's steps name the device, as MonitorNetworkDevice records.
@@ -481,6 +555,19 @@ function answerMonitorReads(monitors: ProjectMonitors): void {
     }): Promise<Array<Monitor>> => {
       const query: Record<string, unknown> = data.query;
 
+      const scanDeviceIds: Array<string> | null = idsMatchedBy(
+        query["autoProvisionedNetworkDeviceId"],
+      );
+
+      if (scanDeviceIds) {
+        return (monitors.primed || []).filter((monitor: Monitor): boolean => {
+          return scanDeviceIds.includes(
+            monitor.autoProvisionedNetworkDeviceId?.toString().toLowerCase() ||
+              "",
+          );
+        });
+      }
+
       if (query["autoProvisionedNetworkDeviceId"]) {
         const deviceId: string = String(
           query["autoProvisionedNetworkDeviceId"],
@@ -507,7 +594,7 @@ function answerMonitorReads(monitors: ProjectMonitors): void {
         });
       }
 
-      return monitors.snapshot || [];
+      return [];
     },
   );
 }
@@ -1124,7 +1211,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         makeScan({ discoveredDevices: [makeHost()] }),
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      answerMonitorReads({ snapshot: [handMade], watching: [handMade] });
+      answerMonitorReads({ primed: [handMade], watching: [handMade] });
       ruleFindByMock.mockResolvedValue([
         makeRule({ monitorTemplateId: TEMPLATE_ID }),
       ]);
@@ -1165,7 +1252,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
       answerMonitorReads({
-        snapshot: [fromTheTemplate],
+        primed: [fromTheTemplate],
         watching: [fromTheTemplate],
       });
       ruleFindByMock.mockResolvedValue([
@@ -1345,8 +1432,8 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
      * better template, or unlinked it, and the rule must never make the old
      * template's monitor for the device again - nor fight the person's
      * choice by putting it back. The monitor keeps the template it was
-     * created from (Monitor.createdFromMonitorTemplateId), which the
-     * snapshot and the shared duplicate rule read.
+     * created from (Monitor.createdFromMonitorTemplateId), which the read
+     * of the scan's devices' monitors and the shared duplicate rule read.
      */
     function movedMonitor(data: {
       deviceId: ObjectID;
@@ -1399,8 +1486,12 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         monitorsFailed: 0,
       });
       expect(monitorCreateMock).not.toHaveBeenCalled();
-      // Settled by the project's snapshot: no read of the device's own.
+      /*
+       * Settled by the read of the scan's devices' monitors: no read of the
+       * device's own.
+       */
       expect(monitorFindByMock).toHaveBeenCalledTimes(1);
+      expect(ownMonitorReads()).toBe(0);
     });
 
     it("never puts back a monitor a person unlinked from the rule's template (#11266)", async () => {
@@ -1430,21 +1521,21 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       expect(monitorCreateMock).not.toHaveBeenCalled();
     });
 
-    it("finds the moved monitor among the device's own when the snapshot does not settle it, on a dry run too", async () => {
+    it("finds the moved monitor among the device's own when the read before the hosts did not see it, on a dry run too", async () => {
       const existingDevice: NetworkDevice = makeExistingDevice();
       const moved: Monitor = movedMonitor({
         deviceId: existingDevice.id!,
         linkedTo: BETTER_TEMPLATE_ID,
         createdFrom: TEMPLATE_ID,
       });
-      // A person moved it to watch another device as well: no snapshot key.
-      moved.monitorSteps = makeMonitorSteps(
-        "99999999-9999-4999-8999-999999999999",
-      );
 
       mockRunNowScans([makeScan({ discoveredDevices: [makeHost()] })]);
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      answerMonitorReads({ madeFor: [moved] });
+      /*
+       * Made for the device after the run read the scan's devices'
+       * monitors: only the device's own read before a create sees it.
+       */
+      answerMonitorReads({ primed: [], madeFor: [moved] });
       ruleFindOneByMock.mockResolvedValue(
         makeRule({ monitorTemplateId: TEMPLATE_ID }),
       );
@@ -1680,11 +1771,12 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
     });
 
     /*
-     * The project's snapshot is read once per sweep; a monitor a person made
-     * from the template after it is seen all the same, because the device's
-     * own monitors are read right before anything is made for it.
+     * The monitors made for a scan's devices are read once per sweep, before
+     * its hosts; a monitor a person made from the template - made for no
+     * device, so never among them - is seen all the same, because the
+     * device's own monitors are read right before anything is made for it.
      */
-    it("sees a monitor from the template a person made after the project's snapshot", async () => {
+    it("sees a monitor from the template a person made, which is made for no device", async () => {
       const existingDevice: NetworkDevice = makeExistingDevice();
       const madeLater: Monitor = makeDeviceMonitor({
         deviceId: existingDevice.id!,
@@ -1695,8 +1787,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         makeScan({ discoveredDevices: [makeHost()] }),
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      // Not in the snapshot: made after it was read.
-      answerMonitorReads({ snapshot: [], watching: [madeLater] });
+      answerMonitorReads({ primed: [madeLater], watching: [madeLater] });
       ruleFindByMock.mockResolvedValue([
         makeRule({ monitorTemplateId: TEMPLATE_ID }),
       ]);
@@ -1744,10 +1835,11 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
       /*
-       * In the project's snapshot, and not yet among the device's own
-       * monitors when they were read: another writer made it in between.
+       * Neither among the scan's devices' monitors nor among the device's
+       * own when they were read: another writer made it after both, and a
+       * person has pointed it at another device since.
        */
-      answerMonitorReads({ snapshot: [driftedMonitor] });
+      answerMonitorReads({});
       monitorCreateMock.mockRejectedValue(new Error("duplicate key"));
       monitorFindOneByMock.mockResolvedValue(driftedMonitor);
       ruleFindByMock.mockResolvedValue([
@@ -1820,7 +1912,7 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
       answerMonitorReads({
-        snapshot: [orphanedMonitor],
+        primed: [orphanedMonitor],
         madeFor: [orphanedMonitor],
         watching: [orphanedMonitor],
       });
@@ -1852,8 +1944,8 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
         makeScan({ discoveredDevices: [makeHost()] }),
       );
       deviceFindByMock.mockResolvedValue([existingDevice]);
-      // A sweep's snapshot of another project, or one read before it was made.
-      answerMonitorReads({ snapshot: [], madeFor: [fromTheTemplate] });
+      // Made after the read of the scan's devices' monitors.
+      answerMonitorReads({ primed: [], madeFor: [fromTheTemplate] });
       ruleFindByMock.mockResolvedValue([
         makeRule({ monitorTemplateId: TEMPLATE_ID }),
       ]);
@@ -2619,8 +2711,13 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
       monitorsFailed: 0,
       isTruncated: true,
     });
-    // One project snapshot only; the host's own monitors are never read.
+    /*
+     * Only the monitors made for the scan's one device, read before its
+     * hosts; the host's own monitors are never read.
+     */
     expect(monitorFindByMock).toHaveBeenCalledTimes(1);
+    expect(devicesPrimed()).toEqual([[makeExistingDevice().id!.toString()]]);
+    expect(ownMonitorReads()).toBe(0);
     expect(monitorsWatchingMock).not.toHaveBeenCalled();
     expect(monitorCreateMock).not.toHaveBeenCalled();
     expect(scanUpdateMock).not.toHaveBeenCalled();
@@ -3696,8 +3793,9 @@ describe("a capped run reports the remainder (issue #3642)", () => {
 
     /*
      * Monitors accumulate across the two runs the way the database would:
-     * the second run's project-wide snapshot sees what the first created,
-     * and its provenance keys are what make the resume idempotent.
+     * the second run's read of the scan's devices' monitors sees what the
+     * first created, and their provenance keys are what make the resume
+     * idempotent.
      */
     const provisioned: Array<Monitor> = [];
     monitorCreateMock.mockImplementation(
@@ -3710,8 +3808,20 @@ describe("a capped run reports the remainder (issue #3642)", () => {
     monitorFindByMock.mockImplementation(
       (data: { query: Record<string, unknown> }): Promise<Array<Monitor>> => {
         const madeFor: unknown = data.query["autoProvisionedNetworkDeviceId"];
+        const scanDeviceIds: Array<string> | null = idsMatchedBy(madeFor);
 
-        // A device's own read names the device; the snapshot names none.
+        // The read before the hosts names the scan's devices.
+        if (scanDeviceIds) {
+          return Promise.resolve(
+            provisioned.filter((monitor: Monitor): boolean => {
+              return scanDeviceIds.includes(
+                monitor.autoProvisionedNetworkDeviceId!.toString(),
+              );
+            }),
+          );
+        }
+
+        // A device's own read names the device.
         if (madeFor) {
           return Promise.resolve(
             provisioned.filter((monitor: Monitor): boolean => {
@@ -3723,11 +3833,8 @@ describe("a capped run reports the remainder (issue #3642)", () => {
           );
         }
 
-        if (data.query["networkDeviceId"] || data.query["_id"]) {
-          return Promise.resolve([]);
-        }
-
-        return Promise.resolve(provisioned);
+        // None tied to a device or watching one.
+        return Promise.resolve([]);
       },
     );
 
@@ -3747,6 +3854,7 @@ describe("a capped run reports the remainder (issue #3642)", () => {
       isTruncated: true,
     });
 
+    monitorFindByMock.mockClear();
     mockRunNowScans([scan]);
     const secondRun: AutoImportRuleRunResult = await runRule(false);
 
@@ -3756,6 +3864,21 @@ describe("a capped run reports the remainder (issue #3642)", () => {
       monitorsPendingCreation: 0,
       isTruncated: false,
     });
+
+    /*
+     * The 500 the first run made are settled by one read of the scan's 909
+     * devices, in two lists; only the 409 still missing theirs are asked
+     * about their own monitors before a create.
+     */
+    expect(
+      devicesPrimed().map((deviceIds: Array<string>): number => {
+        return deviceIds.length;
+      }),
+    ).toEqual([
+      MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE,
+      909 - MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE,
+    ]);
+    expect(ownMonitorReads()).toBe(909 - MAX_MONITORS_PER_AUTO_IMPORT_RUN);
 
     // Every router ends up monitored exactly once.
     expect(provisioned).toHaveLength(909);
@@ -3856,14 +3979,17 @@ describe("a capped run reports the remainder (issue #3642)", () => {
     await processScan();
 
     /*
-     * One project-wide snapshot plus one read of each attempted device's own
-     * monitors (DeviceMonitorDuplicateCheck: the ones made for it and the
-     * ones tied to it, two indexed reads, and the ones watching it, one
-     * lookup) — and none for the 100 it merely counted.
+     * One read of the monitors made for the scan's 600 devices, in lists of
+     * MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE, plus one read of each attempted
+     * device's own monitors (DeviceMonitorDuplicateCheck: the ones made for
+     * it and the ones tied to it, two indexed reads, and the ones watching
+     * it, one lookup) — and none for the 100 it merely counted.
      */
     expect(monitorFindByMock).toHaveBeenCalledTimes(
-      1 + 2 * MAX_MONITORS_PER_AUTO_IMPORT_RUN,
+      Math.ceil(600 / MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE) +
+        2 * MAX_MONITORS_PER_AUTO_IMPORT_RUN,
     );
+    expect(ownMonitorReads()).toBe(MAX_MONITORS_PER_AUTO_IMPORT_RUN);
     expect(monitorsWatchingMock).toHaveBeenCalledTimes(
       MAX_MONITORS_PER_AUTO_IMPORT_RUN,
     );
@@ -3949,6 +4075,436 @@ describe("a capped run reports the remainder (issue #3642)", () => {
 
     // No marker, and no hosts written back (issue #9906): no write at all.
     expect(scanUpdateMock).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * WHICH MONITORS A PASS READS BEFORE ITS HOSTS (#12376).
+ *
+ * A pass whose rules can give a host a monitor settles the (device,
+ * template) pairs that have theirs already from the monitors made for the
+ * devices at the scan's addresses: read once a sweep, by those devices'
+ * ids, and never a monitor's steps. It used to read every Network Device
+ * monitor of the project, steps and all, paged by OFFSET, on every pass -
+ * every minute while one of the project's scans was sweeping - to answer
+ * that question for the few hosts the scan found.
+ */
+describe("the monitors a pass reads before its hosts (#12376)", () => {
+  const FIRST_DEVICE_ID: string = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1";
+  const SECOND_DEVICE_ID: string = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2";
+  const THIRD_DEVICE_ID: string = "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3";
+
+  function deviceAt(address: string, id: string): NetworkDevice {
+    return makeExistingDevice({
+      id: new ObjectID(id),
+      hostname: address,
+      name: `switch-${address}`,
+    });
+  }
+
+  function hostAt(address: string): DiscoveredNetworkDevice {
+    return makeHost({ ipAddress: address, sysName: `switch-${address}` });
+  }
+
+  // The template's monitor an import made for the device, watching it.
+  function madeFor(device: NetworkDevice): Monitor {
+    return makeDeviceMonitor({
+      deviceId: device.id!,
+      monitorTemplateId: TEMPLATE_ID,
+      madeForDeviceId: device.id!,
+    });
+  }
+
+  // Scans of one project in one sweep share what they have read.
+  function startSweep(): (
+    hosts: Array<DiscoveredNetworkDevice>,
+  ) => Promise<AutoImportRuleRunResult | null> {
+    const existingHostnamesByProjectId: ExistingHostnamesByProjectId =
+      new Map();
+    const existingMonitorsByProjectId: ExistingMonitorsByProjectId = new Map();
+
+    return (
+      hosts: Array<DiscoveredNetworkDevice>,
+    ): Promise<AutoImportRuleRunResult | null> => {
+      scanFindOneByMock.mockResolvedValue(
+        makeScan({ discoveredDevices: hosts }),
+      );
+
+      return NetworkDeviceAutoImportRuleEngineService.processCompletedScan({
+        scanId: SCAN_ID,
+        existingHostnamesByProjectId: existingHostnamesByProjectId,
+        existingMonitorsByProjectId: existingMonitorsByProjectId,
+      });
+    };
+  }
+
+  beforeEach(() => {
+    ruleFindByMock.mockResolvedValue([
+      makeRule({ monitorTemplateId: TEMPLATE_ID }),
+    ]);
+    monitorTemplateFindByMock.mockResolvedValue([makeTemplate()]);
+  });
+
+  it("reads only the monitors made for the devices at the scan's addresses, by their ids, and none of their steps", async () => {
+    const first: NetworkDevice = deviceAt("10.0.0.5", FIRST_DEVICE_ID);
+    const second: NetworkDevice = deviceAt("10.0.0.6", SECOND_DEVICE_ID);
+    const third: NetworkDevice = deviceAt("10.0.0.7", THIRD_DEVICE_ID);
+
+    deviceFindByMock.mockResolvedValue([first, second, third]);
+    answerMonitorReads({ primed: [madeFor(first)] });
+
+    const result: AutoImportRuleRunResult | null = await startSweep()([
+      hostAt("10.0.0.5"),
+      hostAt("10.0.0.6"),
+      hostAt("10.0.0.7"),
+      // No device at this one yet: the pass creates it.
+      hostAt("10.0.0.8"),
+    ]);
+
+    expect(result).toMatchObject({
+      devicesCreated: 1,
+      monitorsCreated: 3,
+      monitorsSkippedAlreadyExisting: 1,
+      monitorsFailed: 0,
+    });
+
+    // One read, of the three devices the scan found: none of the project's others.
+    expect(devicesPrimed()).toEqual([
+      [FIRST_DEVICE_ID, SECOND_DEVICE_ID, THIRD_DEVICE_ID],
+    ]);
+
+    const read: {
+      query: Record<string, unknown>;
+      select: Record<string, unknown>;
+      sort: Record<string, unknown>;
+      limit: number;
+      skip: number;
+    } = primeReads()[0]!;
+
+    expect(read.query["projectId"]).toEqual(PROJECT_ID);
+    // Of any kind: a Ping template's monitor settles its device as well.
+    expect(read.query).not.toHaveProperty("monitorType");
+    expect(read.select).toEqual({
+      _id: true,
+      monitorTemplateId: true,
+      createdFromMonitorTemplateId: true,
+      autoProvisionedNetworkDeviceId: true,
+    });
+    expect(read.sort).toEqual({ _id: SortOrder.Ascending });
+    expect(read.skip).toBe(0);
+    expect(read.limit).toBe(LIMIT_MAX);
+
+    // Every read of monitors in the pass names the devices it is about.
+    for (const call of monitorFindByMock.mock.calls) {
+      const query: Record<string, unknown> = (
+        call[0] as { query: Record<string, unknown> }
+      ).query;
+
+      expect(
+        Boolean(
+          query["autoProvisionedNetworkDeviceId"] ||
+            query["networkDeviceId"] ||
+            query["_id"],
+        ),
+      ).toBe(true);
+    }
+
+    /*
+     * The first device is settled without a read of its own; the second, the
+     * third and the new one are each asked before their monitor is made.
+     */
+    expect(ownMonitorReads()).toBe(3);
+  });
+
+  /*
+   * A person pointed the monitor an import made for the device at another
+   * device. The device's own read before a create counts it as the
+   * device's monitor from the template all the same - it is made for the
+   * device - so the pass settles the pair from it without that read.
+   */
+  it("settles a pair from a monitor made for the device whatever its steps watch now, as the device's own read would, without that read", async () => {
+    const device: NetworkDevice = makeExistingDevice();
+    const repointed: Monitor = makeDeviceMonitor({
+      deviceId: new ObjectID("cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+      monitorTemplateId: TEMPLATE_ID,
+      madeForDeviceId: device.id!,
+    });
+
+    deviceFindByMock.mockResolvedValue([device]);
+    answerMonitorReads({ primed: [repointed], madeFor: [repointed] });
+
+    const settled: AutoImportRuleRunResult | null = await startSweep()([
+      makeHost(),
+    ]);
+
+    expect(settled).toMatchObject({
+      monitorsCreated: 0,
+      monitorsSkippedAlreadyExisting: 1,
+      monitorsFailed: 0,
+    });
+    expect(ownMonitorReads()).toBe(0);
+    expect(monitorsWatchingMock).not.toHaveBeenCalled();
+
+    // Had the read before the hosts missed it, the device's own read agrees.
+    monitorFindByMock.mockClear();
+    answerMonitorReads({ primed: [], madeFor: [repointed] });
+
+    const asked: AutoImportRuleRunResult | null = await startSweep()([
+      makeHost(),
+    ]);
+
+    expect(asked).toMatchObject({
+      monitorsCreated: 0,
+      monitorsSkippedAlreadyExisting: 1,
+      monitorsFailed: 0,
+    });
+    expect(ownMonitorReads()).toBe(1);
+    expect(monitorCreateMock).not.toHaveBeenCalled();
+  });
+
+  it("reads a device's monitors once a sweep: a later scan of its address reads only the devices it adds", async () => {
+    const first: NetworkDevice = deviceAt("10.0.0.5", FIRST_DEVICE_ID);
+    const second: NetworkDevice = deviceAt("10.0.0.6", SECOND_DEVICE_ID);
+
+    deviceFindByMock.mockResolvedValue([first, second]);
+    answerMonitorReads({ primed: [madeFor(first), madeFor(second)] });
+
+    const sweep: (
+      hosts: Array<DiscoveredNetworkDevice>,
+    ) => Promise<AutoImportRuleRunResult | null> = startSweep();
+
+    await sweep([hostAt("10.0.0.5")]);
+    // An overlapping subnet's scan from the same probe.
+    await sweep([hostAt("10.0.0.5"), hostAt("10.0.0.6")]);
+    await sweep([hostAt("10.0.0.6"), hostAt("10.0.0.5")]);
+
+    expect(devicesPrimed()).toEqual([[FIRST_DEVICE_ID], [SECOND_DEVICE_ID]]);
+    // Every pass settled both from what the sweep read.
+    expect(ownMonitorReads()).toBe(0);
+    expect(monitorCreateMock).not.toHaveBeenCalled();
+  });
+
+  it("never reads the monitors of a device the sweep created, when a later scan finds it", async () => {
+    answerMonitorReads({});
+
+    const sweep: (
+      hosts: Array<DiscoveredNetworkDevice>,
+    ) => Promise<AutoImportRuleRunResult | null> = startSweep();
+
+    const made: AutoImportRuleRunResult | null = await sweep([
+      hostAt("10.0.0.9"),
+    ]);
+    const again: AutoImportRuleRunResult | null = await sweep([
+      hostAt("10.0.0.9"),
+    ]);
+
+    expect(made).toMatchObject({ devicesCreated: 1, monitorsCreated: 1 });
+    // The device and the monitor the sweep made, found without a read.
+    expect(again).toMatchObject({
+      devicesCreated: 0,
+      hostsSkippedAlreadyRegistered: 1,
+      monitorsCreated: 0,
+      monitorsSkippedAlreadyExisting: 1,
+    });
+    expect(devicesPrimed()).toEqual([]);
+    expect(createMock).toHaveBeenCalledTimes(1);
+    expect(monitorCreateMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("never reads the monitors of a device a dry run only pretended to create", async () => {
+    answerMonitorReads({});
+    ruleFindOneByMock.mockResolvedValue(
+      makeRule({ monitorTemplateId: TEMPLATE_ID }),
+    );
+    ruleFindByMock.mockResolvedValue([]);
+    mockRunNowScans([
+      makeScan({ discoveredDevices: [hostAt("10.0.0.9")] }),
+      makeScan({ discoveredDevices: [hostAt("10.0.0.9")] }),
+    ]);
+
+    const result: AutoImportRuleRunResult = await runRule(true);
+
+    expect(result).toMatchObject({
+      isDryRun: true,
+      monitorsWouldCreate: 1,
+    });
+    expect(devicesPrimed()).toEqual([]);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it("has Run Now read the monitors of each scan's devices once, and none of the project's others", async () => {
+    const first: NetworkDevice = deviceAt("10.0.0.5", FIRST_DEVICE_ID);
+    const second: NetworkDevice = deviceAt("10.0.0.6", SECOND_DEVICE_ID);
+
+    deviceFindByMock.mockResolvedValue([first, second]);
+    answerMonitorReads({ primed: [madeFor(first)] });
+    ruleFindOneByMock.mockResolvedValue(
+      makeRule({ monitorTemplateId: TEMPLATE_ID }),
+    );
+    ruleFindByMock.mockResolvedValue([]);
+    mockRunNowScans([
+      makeScan({ discoveredDevices: [hostAt("10.0.0.5")] }),
+      makeScan({
+        discoveredDevices: [hostAt("10.0.0.5"), hostAt("10.0.0.6")],
+      }),
+    ]);
+
+    const result: AutoImportRuleRunResult = await runRule(false);
+
+    expect(devicesPrimed()).toEqual([[FIRST_DEVICE_ID], [SECOND_DEVICE_ID]]);
+    // Only the second device is missing its monitor, and only it is asked.
+    expect(result.monitorsCreated).toBe(1);
+    expect(
+      provisionedMonitor(0).autoProvisionedNetworkDeviceId?.toString(),
+    ).toBe(SECOND_DEVICE_ID);
+    expect(ownMonitorReads()).toBe(1);
+  });
+
+  it("names at most MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE devices a read, and pages past a full page of monitors by id", async () => {
+    const hosts: Array<DiscoveredNetworkDevice> = Array.from(
+      { length: MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE + 1 },
+      (_value: unknown, index: number): DiscoveredNetworkDevice => {
+        return hostAt(`10.6.${Math.floor(index / 256)}.${index % 256}`);
+      },
+    );
+    const devices: Array<NetworkDevice> = hosts.map(
+      (host: DiscoveredNetworkDevice): NetworkDevice => {
+        return deviceAt(host.ipAddress, ObjectID.generate().toString());
+      },
+    );
+    const otherTemplateId: ObjectID = new ObjectID(
+      "dededede-dede-4ded-8ded-dededededede",
+    );
+
+    /*
+     * The first list's devices have a full page of monitors from another
+     * template; the rule's template's monitor of the first device is the
+     * one after it, on the next page.
+     */
+    const fullPage: Array<Monitor> = Array.from(
+      { length: LIMIT_MAX },
+      (_value: unknown, index: number): Monitor => {
+        return {
+          id: new ObjectID(
+            `00000000-0000-4000-8000-${index.toString(16).padStart(12, "0")}`,
+          ),
+          monitorTemplateId: otherTemplateId,
+          autoProvisionedNetworkDeviceId:
+            devices[index % MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE]!.id,
+        } as unknown as Monitor;
+      },
+    );
+    const onTheNextPage: Monitor = {
+      id: new ObjectID("ffffffff-0000-4000-8000-000000000001"),
+      monitorTemplateId: TEMPLATE_ID,
+      autoProvisionedNetworkDeviceId: devices[0]!.id,
+    } as unknown as Monitor;
+    const lastOfFullPage: string = fullPage[LIMIT_MAX - 1]!.id!.toString();
+
+    ruleFindByMock.mockResolvedValue([
+      makeRule({ ipMatchTarget: "10.0.0.0/8", monitorTemplateId: TEMPLATE_ID }),
+    ]);
+    deviceFindByMock.mockResolvedValue(devices);
+    monitorFindByMock.mockImplementation(
+      async (data: {
+        query: Record<string, unknown>;
+      }): Promise<Array<Monitor>> => {
+        const deviceIds: Array<string> | null = idsMatchedBy(
+          data.query["autoProvisionedNetworkDeviceId"],
+        );
+
+        if (!deviceIds || !deviceIds.includes(devices[0]!.id!.toString())) {
+          return [];
+        }
+
+        const after: string | null = valueAbove(data.query["_id"]);
+
+        if (!after) {
+          return fullPage;
+        }
+
+        return after === lastOfFullPage ? [onTheNextPage] : [];
+      },
+    );
+
+    const result: AutoImportRuleRunResult | null = await startSweep()(hosts);
+
+    const reads: Array<{ query: Record<string, unknown> }> = primeReads();
+
+    expect(
+      devicesPrimed().map((deviceIds: Array<string>): number => {
+        return deviceIds.length;
+      }),
+    ).toEqual([
+      MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE,
+      MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE,
+      1,
+    ]);
+    expect(reads[0]!.query["_id"]).toBeUndefined();
+    // The second page starts after the first one's last monitor.
+    expect(valueAbove(reads[1]!.query["_id"])).toBe(lastOfFullPage);
+    // A new list starts at its beginning.
+    expect(reads[2]!.query["_id"]).toBeUndefined();
+
+    // The pair on the second page settled its device: no second monitor.
+    expect(result).toMatchObject({
+      monitorsSkippedAlreadyExisting: 1,
+      monitorsCreated: MONITORS_MADE_FOR_DEVICES_CHUNK_SIZE,
+    });
+    expect(
+      monitorCreateMock.mock.calls.some((call: Array<any>): boolean => {
+        return (
+          call[0].data.autoProvisionedNetworkDeviceId.toString() ===
+          devices[0]!.id!.toString()
+        );
+      }),
+    ).toBe(false);
+  });
+
+  it("leaves the devices of a read that failed to the next scan of the sweep", async () => {
+    const first: NetworkDevice = deviceAt("10.0.0.5", FIRST_DEVICE_ID);
+
+    deviceFindByMock.mockResolvedValue([first]);
+    answerMonitorReads({ primed: [madeFor(first)] });
+    monitorFindByMock.mockRejectedValueOnce(new Error("connection reset"));
+
+    const sweep: (
+      hosts: Array<DiscoveredNetworkDevice>,
+    ) => Promise<AutoImportRuleRunResult | null> = startSweep();
+
+    await expect(sweep([hostAt("10.0.0.5")])).rejects.toThrow(
+      "connection reset",
+    );
+
+    const next: AutoImportRuleRunResult | null = await sweep([
+      hostAt("10.0.0.5"),
+    ]);
+
+    expect(devicesPrimed()).toEqual([[FIRST_DEVICE_ID], [FIRST_DEVICE_ID]]);
+    expect(next).toMatchObject({
+      monitorsCreated: 0,
+      monitorsSkippedAlreadyExisting: 1,
+    });
+  });
+
+  it("reads no monitors when no rule gives a host one, an exclusion rule's template included", async () => {
+    deviceFindByMock.mockResolvedValue([deviceAt("10.0.0.5", FIRST_DEVICE_ID)]);
+    ruleFindByMock.mockResolvedValue([
+      makeRule(),
+      makeRule({
+        id: ObjectID.generate(),
+        isExclusion: true,
+        ipMatchTarget: "10.9.0.0/16",
+        monitorTemplateId: TEMPLATE_ID,
+      }),
+    ]);
+
+    const result: AutoImportRuleRunResult | null = await startSweep()([
+      hostAt("10.0.0.5"),
+    ]);
+
+    expect(result).toMatchObject({ hostsSkippedAlreadyRegistered: 1 });
+    expect(monitorFindByMock).not.toHaveBeenCalled();
   });
 });
 

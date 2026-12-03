@@ -155,7 +155,9 @@ describe("trace-linked dependency SQL", () => {
 
   test("is project scoped, service scoped and bounded", () => {
     expect(sql).toContain(`projectId = '${PROJECT_ID}'`);
-    expect(sql).toContain("primaryEntityType = 'OpenTelemetry'");
+    // Written so idx_service_type can skip (#12641).
+    expect(sql).toContain("assumeNotNull(primaryEntityType) = 'OpenTelemetry'");
+    expect(sql).not.toMatch(/(?<!\()primaryEntityType = /);
     expect(sql).toContain("LIMIT 1234");
     expect(sql).toContain("LIMIT 77");
     expect(sql).toContain("max_execution_time = 60");

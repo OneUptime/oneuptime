@@ -389,9 +389,11 @@ export function isValkeyOverMemoryLimit(data: {
 
 /*
  * Thrown by the enqueue for a batch refused here: a TooManyRequests, so a
- * route that lets it through answers 429. The ingest routes that catch an
- * enqueue failure answer their retryable 503, which an exporter retries the
- * same way.
+ * route that lets it through answers 429. The ingest routes that catch it
+ * answer as they answer a request refused before its body is read - 429
+ * with a Retry-After, or their protocol's own retryable answer, as Splunk
+ * HEC's "Server is busy" - and log nothing of it (#12291): the flood is
+ * logged once, where it is decided.
  */
 export class TelemetryIngestShedError extends TooManyRequestsException {
   public readonly refusal: TelemetryIngestionBudgetRefusal;

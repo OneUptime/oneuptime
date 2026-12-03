@@ -1039,9 +1039,9 @@ describe("the pages' ceilings", () => {
 
       return source.slice(start, end);
     };
-    // Its last note, so the ceiling below it is the one it set.
+    // Its note, and the notes after it, down to the ceiling.
     const NOTE: RegExp =
-      /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\), OneUptime's (wordmark an image file of its own|wordmark and mark image files of their own), not base64 inside a script \(#12421\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The (?:page|header) loads [^\n]+, and no ceiling counts an image\. The ceiling lowered to about 2% above it\.\n\s*$/;
+      /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\), OneUptime's (wordmark an image file of its own|wordmark and mark image files of their own), not base64 inside a script \(#12421\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The (?:page|header) loads [^\n]+, and no ceiling counts an image\. The ceiling lowered to about 2% above it\.\n((?:[ \t]*\/\/ [^\n]*\n)*)\s*$/;
     // The pages whose frontends draw ProductLogo, and what each draws.
     const DRAWN: Record<string, string> = {
       Accounts: "wordmark an image file of its own",
@@ -1074,11 +1074,49 @@ describe("the pages' ceilings", () => {
       expect(bytes(note![3]!)).toBeGreaterThan(
         page.frontend === "Dashboard" ? 9.5 * 1024 : 7 * 1024,
       );
-      // Lowered to about 2% above what it measured, in whole KiB.
-      expect([page.page, page.ceiling]).toEqual([
+      const twoPercentAbove: number =
+        Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024;
+      // A later change's note between it and the ceiling, which took more off (#12418).
+      const isLoweredSince: boolean = note![4]!.trim().length > 0;
+
+      // Lowered to about 2% above what it measured, in whole KiB, or lower since.
+      expect([page.page, page.ceiling <= twoPercentAbove]).toEqual([
         page.page,
-        Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024,
+        true,
       ]);
+      if (!isLoweredSince) {
+        expect([page.page, page.ceiling]).toEqual([page.page, twoPercentAbove]);
+      }
+    }
+  });
+
+  test("each says beside it what writing its scripts in ES2020 as the source is took off it, its ceiling lowered with it (#12418)", () => {
+    const notes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\), its scripts written in ES2020 as the source is, not rewritten for ES2017 \(#12418\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling lowered to about 2% above it\.\n((?:\s*\/\/ [^\n]*\n)*)\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    ];
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    // Every page: every frontend is built for the one target.
+    expect(notes).toHaveLength(Budgets.PAGES.length);
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+      // A later change's note between it and the ceiling, which took more off.
+      const isLoweredSince: boolean = note[3]!.trim().length > 0;
+
+      expect(bytes(note[2]!)).toBeGreaterThan(5 * 1024);
+      // About 2% above what it measured, in whole KiB, or lower since.
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      if (!isLoweredSince) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
     }
   });
 

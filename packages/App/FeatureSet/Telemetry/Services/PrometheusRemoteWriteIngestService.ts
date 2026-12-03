@@ -7,6 +7,7 @@ import {
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import TelemetryIngestionKeyLastUsed from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyLastUsed";
+import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import { drainCloudStreamBody } from "../Utils/CloudStreamBody";
@@ -46,7 +47,10 @@ import CompatibleIngestService from "./CompatibleIngestService";
  *     PROMETHEUS_REMOTE_WRITE_MAX_ELEMENTS series, labels and samples;
  *   - 415 for a proto or a content coding this endpoint does not read, with
  *     Accept and Accept-Encoding saying what it does (2.0);
- *   - 503 when the queue cannot take it (a sender retries).
+ *   - 503 when the queue cannot take it (a sender retries), and with a
+ *     Retry-After when it was refused while OneUptime catches up
+ *     (TelemetryIngestShedding, #12291) - not a 429, which Prometheus
+ *     drops unless queue_config's retry_on_http_429 is set.
  *
  * The key's own refusals come from the TelemetryIngest guard before the
  * body is read: 401 for a missing or unknown key, 403 for a used-up daily
@@ -159,6 +163,19 @@ export default class PrometheusRemoteWriteIngestService {
 
       res.status(204).end();
     } catch (error) {
+      if (error instanceof TelemetryIngestShedError) {
+        if (!res.headersSent && error.refusal.retryAfterSeconds) {
+          res.setHeader("Retry-After", String(error.refusal.retryAfterSeconds));
+        }
+
+        PrometheusRemoteWriteIngestService.answer(
+          res,
+          503,
+          error.refusal.message,
+        );
+        return;
+      }
+
       const failure: CompatibleIngestFailure | null =
         CompatibleIngestFailureMapper.fromError(error, [
           PrometheusRemoteWriteError,

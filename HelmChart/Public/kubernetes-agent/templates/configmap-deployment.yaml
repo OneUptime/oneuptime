@@ -325,6 +325,15 @@ data:
                 - source_labels: [__meta_kubernetes_pod_name]
                   action: replace
                   target_label: pod_name
+              # Each sidecar serves hundreds of series (every Envoy
+              # statistic, a series per latency bound for each pair of
+              # workloads): only serviceMesh.istio.metricsAllowlist is kept.
+              {{- with .Values.serviceMesh.istio.metricsAllowlist }}
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: "^({{ join "|" . }})$"
+                  action: keep
+              {{- end }}
             {{- end }}
             {{- if and .Values.serviceMesh.enabled (eq .Values.serviceMesh.provider "linkerd") }}
             - job_name: linkerd-proxy
@@ -347,6 +356,14 @@ data:
                 - source_labels: [__meta_kubernetes_pod_name]
                   action: replace
                   target_label: pod_name
+              # Only serviceMesh.linkerd.metricsAllowlist is kept of each
+              # proxy's series.
+              {{- with .Values.serviceMesh.linkerd.metricsAllowlist }}
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: "^({{ join "|" . }})$"
+                  action: keep
+              {{- end }}
             {{- end }}
             {{- if .Values.csi.enabled }}
             # CSI (storage driver) metrics. Most drivers expose a
@@ -379,6 +396,14 @@ data:
                 - source_labels: [__meta_kubernetes_pod_container_name]
                   action: replace
                   target_label: container_name
+              # Only csi.metricsAllowlist is kept: by default the metrics
+              # whose names say csi_, not the Go runtime's and the process's.
+              {{- with .Values.csi.metricsAllowlist }}
+              metric_relabel_configs:
+                - source_labels: [__name__]
+                  regex: "^({{ join "|" . }})$"
+                  action: keep
+              {{- end }}
             {{- end }}
             {{- if .Values.kubeStateMetrics.enabled }}
             # Cluster-state metrics from kube-state-metrics (KSM).

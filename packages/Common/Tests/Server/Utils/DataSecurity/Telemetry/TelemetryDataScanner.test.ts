@@ -4581,10 +4581,10 @@ describe("each table's owners, listed in one read of its window (#12254)", () =>
     };
 
     expect(settings(traces)).toBe(
-      "SELECT primaryEntityId AS ownerId, count() AS records FROM oneuptime.SpanItemV3 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime64(9)} AND startTime <= {p2:DateTime64(9)} AND retentionDate >= now() AND (primaryEntityType = '' OR primaryEntityType = {p3:String}) AND isLlmSpan = 0 AND lower(primaryEntityId) NOT IN ({p4:Array(String)}) GROUP BY primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT {p5:Int32}",
+      "SELECT primaryEntityId AS ownerId, count() AS records FROM oneuptime.SpanItemV3 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime64(9)} AND startTime <= {p2:DateTime64(9)} AND retentionDate >= now() AND (assumeNotNull(primaryEntityType) IN ('', {p3:String}) AND isNotNull(primaryEntityType)) AND isLlmSpan = 0 AND lower(primaryEntityId) NOT IN ({p4:Array(String)}) GROUP BY primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT {p5:Int32}",
     );
     expect(settings(rumLogs)).toBe(
-      "SELECT primaryEntityId AS ownerId, count() AS records FROM oneuptime.LogItemV3 WHERE projectId = {p0:String} AND time >= {p1:DateTime64(9)} AND time <= {p2:DateTime64(9)} AND retentionDate >= now() AND primaryEntityType = {p3:String} GROUP BY primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT {p4:Int32}",
+      "SELECT primaryEntityId AS ownerId, count() AS records FROM oneuptime.LogItemV3 WHERE projectId = {p0:String} AND time >= {p1:DateTime64(9)} AND time <= {p2:DateTime64(9)} AND retentionDate >= now() AND assumeNotNull(primaryEntityType) = {p3:String} GROUP BY primaryEntityId ORDER BY records DESC, ownerId ASC LIMIT {p4:Int32}",
     );
     expect(settings(sessions)).toBe(
       "SELECT rumApplicationId AS ownerId, uniq(sessionId) AS records FROM oneuptime.RumSessionV1 WHERE projectId = {p0:String} AND startTime >= {p1:DateTime64(9)} AND startTime <= {p2:DateTime64(9)} AND retentionDate >= now() GROUP BY rumApplicationId ORDER BY records DESC, ownerId ASC LIMIT {p3:Int32}",

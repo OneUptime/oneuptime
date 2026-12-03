@@ -65,7 +65,9 @@ const SURFACE_SIGNALS: Partial<
    * (logs and metric events), Datadog (logs and metrics) and Sentry
    * (traces and logs) are not here: a request to one may carry several,
    * so each part is counted against its own signal's budget as it is
-   * queued (CompatibleIngestService), never against another's here.
+   * queued (CompatibleIngestService), never against another's here. While
+   * OneUptime catches up, each of their routes is refused by the signals
+   * it names itself (TelemetryIngestRouteOptions, #12291).
    */
   [TelemetryIngestSurface.PrometheusRemoteWrite]: ProductType.Metrics,
   [TelemetryIngestSurface.Loki]: ProductType.Logs,
