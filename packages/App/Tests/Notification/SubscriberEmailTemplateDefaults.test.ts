@@ -16,7 +16,15 @@ import { escapeRegExp } from "Common/Utils/RegExpEscape";
  * the report follows its separate production path through real Handlebars.
  */
 jest.mock("Common/Server/Services/DatabaseService", () => {
-  return { __esModule: true, default: class DatabaseServiceMock {} };
+  return {
+    __esModule: true,
+    // Answers the hooks a service's constructor calls, so any service can load.
+    default: class DatabaseServiceMock {
+      public hardDeleteItemsOlderThanInDays(): void {}
+      public keepRowsOnDeleteByQuery(): void {}
+      public setDoNotAllowDelete(): void {}
+    },
+  };
 });
 jest.mock(
   "Common/Models/DatabaseModels/StatusPageSubscriberNotificationTemplate",

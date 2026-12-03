@@ -468,7 +468,21 @@ receivers:
     start_at: end
 
   windowseventlog/security:
-    channel: Security
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+        </Query>
+      </QueryList>
     start_at: end
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
@@ -807,13 +821,12 @@ Beaucoup de parcs de Mac se contentent très bien des métriques de l'hôte et d
 
 ### Journaux d'événements Windows
 
-La configuration Windows ci-dessus s'abonne aux canaux `System`, `Application` et `Security`. Pour limiter le canal `Security`, très volumineux, à certains ID d'événement :
+La configuration Windows ci-dessus s'abonne aux canaux `System` et `Application`. Du canal `Security`, elle ne lit, avec une `query`, que les événements que lit [Événements de sécurité](/docs/telemetry/security-events) : les connexions, les processus lancés, les modifications des comptes, des groupes, des services, des tâches planifiées et de la stratégie d'audit, et l'effacement du journal. Les ouvertures de session réseau et de service, les fermetures de session et les tickets Kerberos, l'essentiel du journal d'un contrôleur de domaine ou d'un serveur de fichiers, restent donc dehors. Pour lire tout le canal, mettez `channel: Security` à la place de la `query` : le récepteur accepte l'un ou l'autre, pas les deux.
 
 ```yaml
 windowseventlog/security:
   channel: Security
   start_at: end
-  query: "*[System[(EventID=4625 or EventID=4740)]]"
 ```
 
 Pour lire un autre canal (tout ce qui se trouve sous *Event Viewer → Applications and Services Logs*), utilisez son nom exact :

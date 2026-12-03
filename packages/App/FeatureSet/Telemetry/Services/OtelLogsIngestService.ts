@@ -104,8 +104,6 @@ import {
   CompiledScrubRule,
   withOwnPhoneAndSsnPatterns,
 } from "Common/Server/Utils/Telemetry/ScrubEngine/CompiledScrubRule";
-import KubernetesResourceService from "Common/Server/Services/KubernetesResourceService";
-import KubernetesContainerService from "Common/Server/Services/KubernetesContainerService";
 import DockerResourceService, {
   ParsedDockerResource,
 } from "Common/Server/Services/DockerResourceService";
@@ -120,9 +118,8 @@ import {
   extractInventoryResource,
   ExtractedInventoryRecord,
   INVENTORIED_RESOURCE_TYPES,
-  ParsedKubernetesResource,
-  ParsedKubernetesContainerRow,
 } from "Common/Types/Kubernetes/KubernetesInventoryExtractor";
+import KubernetesInventoryBatch from "../Utils/KubernetesInventoryBatch";
 import {
   extractDockerInventoryResource,
   ExtractedDockerInventoryRecord,
@@ -453,24 +450,13 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       let totalLogsProcessed: number = 0;
 
       /*
-       * Buffer for k8s object snapshots flushed to the KubernetesResource
-       * inventory table once per batch, keyed by clusterId. Populated only
-       * when a log record carries the k8sobjects attribute set; otherwise
-       * zero cost.
+       * The k8s object snapshots of the batch, by cluster: written to the
+       * KubernetesResource and KubernetesContainer inventory once per batch.
+       * Populated only when a log record carries the k8sobjects attribute
+       * set; otherwise zero cost.
        */
-      const k8sInventoryBuffer: Map<
-        string,
-        Array<ParsedKubernetesResource>
-      > = new Map();
-
-      /*
-       * Parallel buffer for the per-container snapshot rows expanded
-       * out of each Pod record. Empty for non-Pod kinds.
-       */
-      const k8sContainerBuffer: Map<
-        string,
-        Array<ParsedKubernetesContainerRow>
-      > = new Map();
+      const k8sInventory: KubernetesInventoryBatch =
+        new KubernetesInventoryBatch();
 
       /*
        * Docker inventory buffer keyed by docker host ID. Populated only
@@ -1263,28 +1249,10 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                             lastSeenAt: inventorySeenAt,
                           });
                         if (parsed) {
-                          const key: string = kubernetesClusterId.toString();
-                          let bucket:
-                            | Array<ParsedKubernetesResource>
-                            | undefined = k8sInventoryBuffer.get(key);
-                          if (!bucket) {
-                            bucket = [];
-                            k8sInventoryBuffer.set(key, bucket);
-                          }
-                          bucket.push(parsed.resource);
-
-                          if (parsed.containers.length > 0) {
-                            let cbucket:
-                              | Array<ParsedKubernetesContainerRow>
-                              | undefined = k8sContainerBuffer.get(key);
-                            if (!cbucket) {
-                              cbucket = [];
-                              k8sContainerBuffer.set(key, cbucket);
-                            }
-                            for (const c of parsed.containers) {
-                              cbucket.push(c);
-                            }
-                          }
+                          k8sInventory.add({
+                            kubernetesClusterId: kubernetesClusterId,
+                            record: parsed,
+                          });
                         }
                       } catch (invErr) {
                         // Inventory parsing must never fail log ingest.
@@ -1789,62 +1757,26 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
       }
 
       /*
-       * Flush the k8s inventory buffer — one upsert per cluster. Failures
-       * must not affect log ingest; they're logged and swallowed.
-       */
-      if (k8sInventoryBuffer.size > 0) {
-        for (const [clusterIdStr, resources] of k8sInventoryBuffer.entries()) {
-          if (resources.length === 0) {
-            continue;
-          }
-          try {
-            await this.writeForDiscoveredResource({
-              kind: DiscoveredResourceKinds.KubernetesCluster,
-              id: clusterIdStr,
-              write: async (kubernetesClusterId: ObjectID): Promise<void> => {
-                await KubernetesResourceService.bulkUpsert({
-                  projectId,
-                  kubernetesClusterId,
-                  resources,
-                });
-              },
-            });
-          } catch (invErr) {
-            logger.error(
-              `Error upserting KubernetesResource inventory for cluster ${clusterIdStr}: ${invErr instanceof Error ? invErr.message : String(invErr)}`,
-            );
-          }
-        }
-      }
-
-      /*
-       * Flush container rows after the parent KubernetesResource flush
-       * so the cleanup worker's foreign-key-style invariant ("a
+       * Write the k8s inventory, cluster by cluster: the objects, then
+       * what was deleted, then the containers of the pods - after their
+       * pods, so the cleanup worker's foreign-key-style invariant ("a
        * container row's parent Pod row exists") holds at any moment.
+       * Failures must not affect log ingest; they're logged and swallowed.
        */
-      if (k8sContainerBuffer.size > 0) {
-        for (const [clusterIdStr, containers] of k8sContainerBuffer.entries()) {
-          if (containers.length === 0) {
-            continue;
-          }
-          try {
-            await this.writeForDiscoveredResource({
+      if (!k8sInventory.isEmpty()) {
+        await k8sInventory.flush({
+          projectId,
+          write: (
+            clusterIdStr: string,
+            write: (kubernetesClusterId: ObjectID) => Promise<void>,
+          ): Promise<string> => {
+            return this.writeForDiscoveredResource({
               kind: DiscoveredResourceKinds.KubernetesCluster,
               id: clusterIdStr,
-              write: async (kubernetesClusterId: ObjectID): Promise<void> => {
-                await KubernetesContainerService.bulkUpsert({
-                  projectId,
-                  kubernetesClusterId,
-                  containers,
-                });
-              },
+              write,
             });
-          } catch (invErr) {
-            logger.error(
-              `Error upserting KubernetesContainer inventory for cluster ${clusterIdStr}: ${invErr instanceof Error ? invErr.message : String(invErr)}`,
-            );
-          }
-        }
+          },
+        });
       }
 
       if (dockerInventoryBuffer.size > 0) {

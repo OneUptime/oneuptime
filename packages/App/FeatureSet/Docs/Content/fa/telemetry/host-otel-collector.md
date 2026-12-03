@@ -468,7 +468,21 @@ receivers:
     start_at: end
 
   windowseventlog/security:
-    channel: Security
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+        </Query>
+      </QueryList>
     start_at: end
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
@@ -807,13 +821,12 @@ receivers:
 
 ### لاگ‌های رویداد Windows
 
-پیکربندی Windows بالا در کانال‌های `System`، `Application` و `Security` مشترک می‌شود. برای محدود کردن کانال پرحجم `Security` به چند شناسه رویداد:
+پیکربندی Windows بالا در کانال‌های `System` و `Application` مشترک می‌شود. از کانال `Security` با یک `query` فقط رویدادهایی را می‌خواند که [رویدادهای امنیتی](/docs/telemetry/security-events) می‌خواند: ورودها، فرایندهای آغازشده، تغییر حساب‌ها، گروه‌ها، سرویس‌ها، کارهای زمان‌بندی‌شده و سیاست ممیزی، و پاک شدن لاگ. به این ترتیب ورودهای شبکه‌ای و سرویسی، خروج‌ها و بلیت‌های Kerberos بیرون می‌مانند، که بیشتر لاگ یک کنترل‌کننده دامنه یا یک سرور فایل‌اند. برای خواندن کل کانال، `channel: Security` را به جای `query` بگذارید: گیرنده یکی از این دو را می‌پذیرد، نه هر دو را.
 
 ```yaml
 windowseventlog/security:
   channel: Security
   start_at: end
-  query: "*[System[(EventID=4625 or EventID=4740)]]"
 ```
 
 برای خواندن کانالی دیگر (هر چیزی زیر *Event Viewer → Applications and Services Logs*)، نام دقیقش را به کار ببرید:

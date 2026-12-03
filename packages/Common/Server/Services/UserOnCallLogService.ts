@@ -1,6 +1,6 @@
 import CreateBy from "../Types/Database/CreateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
-import DatabaseService from "./DatabaseService";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import IncidentService from "./IncidentService";
 import OnCallDutyPolicyExecutionLogTimelineService from "./OnCallDutyPolicyExecutionLogTimelineService";
 import OnCallNotificationAlertingService from "./OnCallNotificationAlertingService";
@@ -175,12 +175,14 @@ export class Service extends DatabaseService<Model> {
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+  }
 
-    // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
-    this.hardDeleteItemsOlderThanServerLogRetention(
-      LogRetentionKind.RunLogs,
-      "createdAt",
-    );
+  // A self-hosted server keeps them as long as its admin sets for run logs (#12202).
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.RunLogs,
+      columnName: "createdAt",
+    };
   }
 
   /**

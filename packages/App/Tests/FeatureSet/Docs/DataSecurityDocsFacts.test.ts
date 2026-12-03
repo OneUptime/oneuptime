@@ -3292,8 +3292,14 @@ describe("Data Security Compliance", () => {
     expect(stores[0]?.[2]).toBe(
       "Your project's [telemetry retention](/docs/telemetry/data-retention), read whenever the record is, so a change shows at once",
     );
-    expect(flows).toMatch(
-      /toDateTime\(ingestedAt\) \+ INTERVAL \$\{NETWORK_FLOW_RETENTION_IN_DAYS\} DAY DELETE/,
+    /*
+     * The flow table's TTL counts those days from when a flow arrived, then
+     * deletes it at the first midnight after (#12224).
+     */
+    expect(new NetworkFlow().ttlExpression).toMatch(
+      new RegExp(
+        `^toStartOfDay\\(toDateTime\\(ingestedAt\\) \\+ INTERVAL ${NETWORK_FLOW_RETENTION_IN_DAYS} DAY \\+ .*\\) \\+ INTERVAL 1 DAY DELETE$`,
+      ),
     );
     expect(stores[1]?.[2]).toBe(
       `${NETWORK_FLOW_RETENTION_IN_DAYS} days after a flow arrives`,

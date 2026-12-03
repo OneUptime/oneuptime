@@ -137,8 +137,9 @@ describe("the product's pages", () => {
   test("App.tsx mounts the route group, lazily, before Cloud's", () => {
     const app: string = readCode("App.tsx");
 
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(app).toContain(
-      'const AppPlatformsRoutes: LazyRoutes = lazy(() => { return import("./Routes/AppPlatformsRoutes"); });',
+      'const AppPlatformsRoutes: LazyRoutes = lazy(() => { return withLocaleArea("./Routes/AppPlatformsRoutes", () => { return import("./Routes/AppPlatformsRoutes"); }); });',
     );
 
     const routes: Array<RouteAttributes> = pageRoutesIn(

@@ -207,8 +207,9 @@ describe("the product's mount", () => {
 
     const app: string = dense("App.tsx");
 
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(app).toContain(
-      'constFormsRoutes:LazyRoutes=lazy(()=>{returnimport("./Routes/FormsRoutes");});',
+      'constFormsRoutes:LazyRoutes=lazy(()=>{returnwithLocaleArea("./Routes/FormsRoutes",()=>{returnimport("./Routes/FormsRoutes");});});',
     );
     expect(
       routesAt(

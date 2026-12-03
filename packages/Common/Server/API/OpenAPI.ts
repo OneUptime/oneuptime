@@ -7,7 +7,6 @@ import Express, {
 import Response from "../Utils/Response";
 import BadDataException from "../../Types/Exception/BadDataException";
 import TooManyRequestsException from "../../Types/Exception/TooManyRequestsException";
-import { JSONObject } from "../../Types/JSON";
 import OpenAPIUtil, { OpenAPISpecResponse } from "../Utils/OpenAPI";
 import { OpenAPISpecBusyError } from "../Utils/OpenAPISpecThread";
 import {
@@ -15,13 +14,24 @@ import {
   OpenApiSpecGroupDefinition,
   parseOpenApiSpecGroups,
 } from "../../Utils/ApiResourceCategories";
-import { promisify } from "util";
-import zlib from "zlib";
-
-const gunzip: (buffer: Buffer) => Promise<Buffer> = promisify(zlib.gunzip);
 
 // When to ask again, in seconds, when the spec's thread has too much to build.
 export const OPENAPI_SPEC_BUSY_RETRY_AFTER_IN_SECONDS: number = 10;
+
+/*
+ * The spec is JSON only: ?output-type=csv, which list requests take, is
+ * refused here with a 400 (#12496).
+ *
+ * It used to be taken, as by every JSON response: the route gunzipped the
+ * 24 MB JSON, then parsed it and turned it into a 26 MB CSV on the event
+ * loop, 0.4 to 0.8 s of it at every request, for anyone (the route needs no
+ * sign-in). That CSV was of no use as one: its 7 columns are the spec's
+ * top-level keys, and each cell the JSON of one, quotes doubled
+ * ("components" alone 18 MB), where a spreadsheet's cell holds 32,767
+ * characters (Excel) or 50,000 (Google Sheets).
+ */
+export const OPENAPI_SPEC_CSV_REFUSAL: string =
+  "The OpenAPI specification is served as JSON only. Ask for it without ?output-type=csv.";
 
 export interface StatusAPIOptions {
   readyCheck: () => Promise<void>;
@@ -39,6 +49,16 @@ export default class OpenAPI {
       "/openapi/spec",
       async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
         try {
+          // Before anything is built or read (OPENAPI_SPEC_CSV_REFUSAL).
+          if (req.query["output-type"] === "csv") {
+            return Response.sendErrorResponse(
+              req,
+              res,
+              new BadDataException(OPENAPI_SPEC_CSV_REFUSAL),
+              { isClientRefusal: true },
+            );
+          }
+
           const rawGroupQuery: unknown = req.query["group"];
           const groupParam: string = Array.isArray(rawGroupQuery)
             ? rawGroupQuery.map(String).join(",")
@@ -75,17 +95,6 @@ export default class OpenAPI {
              * kept gzipped (OpenAPIUtil.getOpenAPISpecResponse).
              */
             spec = await OpenAPIUtil.getOpenAPISpecResponse();
-          }
-
-          // ?output-type=csv, which every JSON response takes: the document as CSV.
-          if (req.query["output-type"] === "csv") {
-            return Response.sendJsonObjectResponse(
-              req,
-              res,
-              JSON.parse(
-                (await gunzip(spec.gzip)).toString("utf8"),
-              ) as JSONObject,
-            );
           }
 
           return Response.sendGzippedJsonResponse(req, res, spec);

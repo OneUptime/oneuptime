@@ -48,7 +48,8 @@
  * Boot schema-sync does not reconcile TTL: RoundTtlToDayOnMixedRetentionTables,
  * UnpinDayPartitionsFromLongestRetention and
  * UnpinMonthPartitionsFromLongestRetention apply these to the tables an
- * existing install already has.
+ * existing install already has, and RoundTtlToDayOnNetworkTrafficTables
+ * the fixed-retention TTL at the end of this file to the network tables.
  */
 export const RETENTION_TTL_ROUNDED_UP_TO_DAY: string =
   "toStartOfDay(retentionDate) + INTERVAL 1 DAY DELETE";
@@ -89,3 +90,57 @@ export function retentionTtlRoundedUpToEventDay(
 // The raw tables partitioned on `time`: logs, metrics, exceptions and more.
 export const RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY: string =
   retentionTtlRoundedUpToEventDay("time");
+
+/*
+ * The same rounding for the network tables, which keep every row a fixed
+ * number of days instead of a retention stamped on it: a flow from when it
+ * arrived (`ingestedAt`, the server's clock, so that a device with a wrong
+ * clock cannot make its flows expire early), the traffic a controller
+ * reported from the start of its window. Kept to the second
+ * (`toDateTime(<keptFrom>) + INTERVAL <days> DAY DELETE`), a day's rows
+ * expired across a whole day, and ClickHouse rewrote the day's partition
+ * every merge_with_ttl_timeout while they did: six or seven times a day on
+ * the flow table, whose rows are the highest-volume in the product
+ * (#12224). Rounded up to the next midnight, the rows received on one day
+ * expire together, and a part holding only those is dropped whole.
+ *
+ * `partitionedOn` is the time the table is partitioned on. Where the rows
+ * are kept from another one - flows partition on when they started - a row
+ * stamped ahead of the clock that received it lands in a later day's
+ * partition than the day it was received, and is shifted by how far ahead
+ * it is, at most a day, to expire with that partition: as
+ * retentionTtlRoundedUpToEventDay does, and for the same reason. A late row
+ * is left alone, since lining it up would delete it before its days are up:
+ * a part holding flows that arrived the day after the rest of its partition
+ * costs one merge at the first midnight, which writes only them.
+ *
+ * toDateTime() keeps the TTL a DateTime, which ClickHouse 24 requires: it
+ * refuses a DateTime64 TTL (NetworkFlow says more).
+ */
+export function fixedRetentionTtlRoundedUpToDay(data: {
+  keptFrom: string;
+  days: number;
+  partitionedOn: string;
+}): string {
+  for (const column of [data.keptFrom, data.partitionedOn]) {
+    if (!COLUMN_NAME.test(column)) {
+      throw new Error(
+        `fixedRetentionTtlRoundedUpToDay: "${column}" is not a column name`,
+      );
+    }
+  }
+
+  if (!Number.isInteger(data.days) || data.days < 1) {
+    throw new Error(
+      `fixedRetentionTtlRoundedUpToDay: ${data.days} is not a whole number of days`,
+    );
+  }
+
+  const expiresAt: string = `toDateTime(${data.keptFrom}) + INTERVAL ${data.days} DAY`;
+
+  if (data.partitionedOn === data.keptFrom) {
+    return `toStartOfDay(${expiresAt}) + INTERVAL 1 DAY DELETE`;
+  }
+
+  return `toStartOfDay(${expiresAt} + toIntervalSecond(least(greatest(dateDiff('second', ${data.keptFrom}, ${data.partitionedOn}), 0), 86400))) + INTERVAL 1 DAY DELETE`;
+}

@@ -3,6 +3,7 @@ import NetworkDeviceOwnerRuleEngineService from "../../../Server/Services/Networ
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import NetworkSiteAssignmentRuleService from "../../../Server/Services/NetworkSiteAssignmentRuleService";
 import NetworkSiteService from "../../../Server/Services/NetworkSiteService";
+import NetworkSiteRollupQueue from "../../../Server/Utils/NetworkSite/NetworkSiteRollupQueue";
 import NetworkDevice from "../../../Models/DatabaseModels/NetworkDevice";
 import NetworkSiteAssignmentRule from "../../../Models/DatabaseModels/NetworkSiteAssignmentRule";
 import ObjectID from "../../../Types/ObjectID";
@@ -75,6 +76,30 @@ function fakeDevice(overrides: Record<string, unknown>): NetworkDevice {
     projectId: PROJECT_ID,
     ...overrides,
   } as unknown as NetworkDevice;
+}
+
+/*
+ * A device's sites are rolled up by its project's rollup job, which every
+ * change asks for (NetworkSiteService.requestRollupsForSitesAndAncestors,
+ * #12526): this stands in for the job's queue, which takes every mark.
+ */
+function stubRollupQueue(): jest.SpyInstance {
+  return jest
+    .spyOn(NetworkSiteRollupQueue, "markDue")
+    .mockResolvedValue(true as never);
+}
+
+// The ids of the sites marked due, in the device's project, sorted.
+function markedSiteIds(markDue: jest.SpyInstance): Array<string> {
+  return markDue.mock.calls
+    .flatMap((call: Array<any>): Array<string> => {
+      expect(call[0].projectId.toString()).toBe(PROJECT_ID.toString());
+
+      return call[0].siteIds.map((siteId: ObjectID): string => {
+        return siteId.toString();
+      });
+    })
+    .sort();
 }
 
 function fakeRule(data: {
@@ -348,9 +373,11 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
   }
 
   it("recomputes both the old and the new site chain on a siteId change", async () => {
-    const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = stubRollupQueue();
+    const inlineRollups: jest.SpyInstance = jest.spyOn(
+      NetworkSiteService,
+      "recomputeRollupsForSitesAndAncestors",
+    );
 
     await (NetworkDeviceService as any).onUpdateSuccess(
       makeOnUpdate({
@@ -360,20 +387,16 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
       [DEVICE_ID],
     );
 
-    const rollupIds: Array<string> = rollupSpy.mock.calls.map(
-      (call: Array<any>) => {
-        return call[0].toString();
-      },
-    );
-    expect(rollupIds.sort()).toEqual(
+    // Marked due once, together, for the project's rollup job (#12526).
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markedSiteIds(markDue)).toEqual(
       [SITE_A_ID.toString(), SITE_B_ID.toString()].sort(),
     );
+    expect(inlineRollups).not.toHaveBeenCalled();
   });
 
   it("recomputes only once when a device moves within the same site", async () => {
-    const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = stubRollupQueue();
 
     await (NetworkDeviceService as any).onUpdateSuccess(
       makeOnUpdate({
@@ -383,13 +406,11 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
       [DEVICE_ID],
     );
 
-    expect(rollupSpy).toHaveBeenCalledTimes(1);
+    expect(markedSiteIds(markDue)).toEqual([SITE_A_ID.toString()]);
   });
 
   it("recomputes the old site when a device is un-assigned (siteId null)", async () => {
-    const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = stubRollupQueue();
 
     await (NetworkDeviceService as any).onUpdateSuccess(
       makeOnUpdate({
@@ -399,8 +420,7 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
       [DEVICE_ID],
     );
 
-    expect(rollupSpy).toHaveBeenCalledTimes(1);
-    expect(rollupSpy.mock.calls[0]![0].toString()).toBe(SITE_A_ID.toString());
+    expect(markedSiteIds(markDue)).toEqual([SITE_A_ID.toString()]);
   });
 
   it("re-evaluates assignment rules when the hostname changes", async () => {
@@ -584,9 +604,7 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
    * re-evaluation branch, which promptly overwrote the user's choice.
    */
   it("treats the dashboard's `site` relation key as a site change", async () => {
-    const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = stubRollupQueue();
     const applyRulesSpy: jest.SpyInstance = jest.spyOn(
       NetworkDeviceService,
       "applySiteAssignmentRulesToDevice",
@@ -604,21 +622,14 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
       [DEVICE_ID],
     );
 
-    const rollupIds: Array<string> = rollupSpy.mock.calls.map(
-      (call: Array<any>) => {
-        return call[0].toString();
-      },
-    );
-    expect(rollupIds.sort()).toEqual(
+    expect(markedSiteIds(markDue)).toEqual(
       [SITE_A_ID.toString(), SITE_B_ID.toString()].sort(),
     );
     expect(applyRulesSpy).not.toHaveBeenCalled();
   });
 
   it("recomputes the old site when the `site` relation is cleared", async () => {
-    const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = stubRollupQueue();
 
     await (NetworkDeviceService as any).onUpdateSuccess(
       makeOnUpdate({
@@ -628,14 +639,13 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
       [DEVICE_ID],
     );
 
-    expect(rollupSpy).toHaveBeenCalledTimes(1);
-    expect(rollupSpy.mock.calls[0]![0].toString()).toBe(SITE_A_ID.toString());
+    expect(markedSiteIds(markDue)).toEqual([SITE_A_ID.toString()]);
   });
 
   it("does nothing for updates that touch neither the site nor an identity column", async () => {
     const rollupSpy: jest.SpyInstance = jest.spyOn(
       NetworkSiteService,
-      "recomputeRollupForSiteAndAncestors",
+      "requestRollupsForSitesAndAncestors",
     );
     const applyRulesSpy: jest.SpyInstance = jest.spyOn(
       NetworkDeviceService,
@@ -653,7 +663,7 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
 
   it("NEVER throws - a rollup failure is logged, not propagated", async () => {
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockRejectedValue(new Error("rollup exploded"));
 
     await expect(
@@ -936,7 +946,7 @@ describe("NetworkDeviceService site tenancy guard", () => {
   it("onUpdateSuccess recomputes nothing when the scoped update matched no rows", async () => {
     const rollupSpy: jest.SpyInstance = jest.spyOn(
       NetworkSiteService,
-      "recomputeRollupForSiteAndAncestors",
+      "requestRollupsForSitesAndAncestors",
     );
 
     await (NetworkDeviceService as any).onUpdateSuccess(
@@ -1006,9 +1016,7 @@ describe("NetworkDeviceService.onCreateSuccess (rule chain)", () => {
     jest
       .spyOn(NetworkDeviceOwnerRuleEngineService, "applyRulesToNetworkDevice")
       .mockResolvedValue(undefined as never);
-    const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = stubRollupQueue();
     const applyRulesSpy: jest.SpyInstance = jest.spyOn(
       NetworkDeviceService,
       "applySiteAssignmentRulesToDevice",
@@ -1020,8 +1028,8 @@ describe("NetworkDeviceService.onCreateSuccess (rule chain)", () => {
     );
     await flushDetachedChain();
 
-    expect(rollupSpy).toHaveBeenCalledTimes(1);
-    expect(rollupSpy.mock.calls[0]![0].toString()).toBe(SITE_A_ID.toString());
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markedSiteIds(markDue)).toEqual([SITE_A_ID.toString()]);
     expect(applyRulesSpy).not.toHaveBeenCalled();
   });
 
@@ -1037,9 +1045,7 @@ describe("NetworkDeviceService.onCreateSuccess (rule chain)", () => {
     jest
       .spyOn(NetworkDeviceOwnerRuleEngineService, "applyRulesToNetworkDevice")
       .mockResolvedValue(undefined as never);
-    const rollupSpy: jest.SpyInstance = jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
-      .mockResolvedValue(undefined as never);
+    const markDue: jest.SpyInstance = stubRollupQueue();
     const applyRulesSpy: jest.SpyInstance = jest.spyOn(
       NetworkDeviceService,
       "applySiteAssignmentRulesToDevice",
@@ -1051,8 +1057,8 @@ describe("NetworkDeviceService.onCreateSuccess (rule chain)", () => {
     );
     await flushDetachedChain();
 
-    expect(rollupSpy).toHaveBeenCalledTimes(1);
-    expect(rollupSpy.mock.calls[0]![0].toString()).toBe(SITE_A_ID.toString());
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markedSiteIds(markDue)).toEqual([SITE_A_ID.toString()]);
     expect(applyRulesSpy).not.toHaveBeenCalled();
   });
 

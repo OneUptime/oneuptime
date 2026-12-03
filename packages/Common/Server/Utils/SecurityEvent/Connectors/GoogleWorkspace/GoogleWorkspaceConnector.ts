@@ -61,20 +61,29 @@ import GoogleWorkspaceClient, {
  *
  * The Reports API lists activities by WHEN THEY HAPPENED, newest first:
  * there is no time Google made an activity readable to list by, and it
- * documents its logs arriving minutes to hours late. So the catalog gives
- * the connection a two hour cursor overlap - each poll reads the two hours
- * before its last window again and the id dedupe drops what it has - and
- * a bound that stops a read names no resume point (the poller narrows the
- * next window from the same start instead).
+ * documents its logs arriving minutes to hours late, by application ("Data
+ * retention and lag times"). So a bound that stops a read names no resume
+ * point (the poller narrows the next window from the same start instead),
+ * and what is late is read again, each log as far back as Google documents
+ * it late (#12365):
  *
- * Google documents every log the connection reads as readable within
- * minutes, but OAuth token activity, which can take a few hours - past the
- * overlap. So once every GOOGLE_WORKSPACE_LATE_SWEEP_EVERY_HOURS hours a
- * poll also sweeps the day before its window for the applications Google
- * documents that late (GOOGLE_WORKSPACE_LATE_APPLICATIONS), with a budget
- * of its own; the id dedupe drops what was imported before. A sweep is an
- * addition: one a bound or a failure stops is a warning, never a window
- * left unread.
+ *  - sign-ins, admin, SAML and Drive are readable within a couple of
+ *    minutes: the catalog's five minute cursor overlap reads them again;
+ *  - account security takes tens of minutes, and is few: each poll reads
+ *    it from GOOGLE_WORKSPACE_LOOK_BACK_IN_MINUTES before the cursor;
+ *  - anything up to two hours late, OAuth tokens' "couple of hours"
+ *    included, is read again once an hour by the poller's late sweep (the
+ *    catalog's lateSweep), within what the window's read left of the
+ *    fetch's budget;
+ *  - OAuth token activity can take a few hours: once every
+ *    GOOGLE_WORKSPACE_LATE_SWEEP_EVERY_HOURS hours a poll also sweeps the
+ *    day before its window for the applications Google documents that late
+ *    (GOOGLE_WORKSPACE_LATE_APPLICATIONS), with a budget of its own.
+ *
+ * The id dedupe drops what was imported before. A sweep is an addition:
+ * one a bound or a failure stops is a warning, never a window left unread.
+ * The two hour overlap the first two replace re-read 25 times what a five
+ * minute poll imports.
  *
  * Each application is read with a page budget of its own, so a busy one
  * (sign-ins, Drive) cannot starve the others. Drive is read only for the
@@ -127,6 +136,18 @@ export const GOOGLE_WORKSPACE_LATE_APPLICATIONS: ReadonlyArray<GoogleWorkspaceAp
 export const GOOGLE_WORKSPACE_LATE_SWEEP_EVERY_HOURS: number = 6;
 export const GOOGLE_WORKSPACE_LATE_SWEEP_LOOK_BACK_HOURS: number = 24;
 export const GOOGLE_WORKSPACE_LATE_SWEEP_PAGES: number = 5;
+
+/*
+ * How far before the saved cursor a poll reads an application Google
+ * documents as readable later than the catalog's overlap, where that is
+ * few enough records to read on every poll: account security activity,
+ * "tens of minutes" late (#12365). The rest wait for the late sweeps.
+ */
+export const GOOGLE_WORKSPACE_LOOK_BACK_IN_MINUTES: Partial<
+  Record<GoogleWorkspaceApplication, number>
+> = {
+  [GoogleWorkspaceApplication.UserAccounts]: 60,
+};
 
 const HOUR_IN_MS: number = 60 * 60 * 1000;
 
@@ -295,6 +316,45 @@ export default class GoogleWorkspaceConnector
       ),
       endTime: new Date(startMs),
     };
+  }
+
+  /*
+   * The stretch a poll lists an application over: the window, from further
+   * back for an application read so (GOOGLE_WORKSPACE_LOOK_BACK_IN_MINUTES)
+   * - that far before where the previous poll stopped (the window's start
+   * plus the catalog's overlap). Only for a scheduled poll that is not a
+   * first poll's day-long look back: a preview or a backfill reads the
+   * range a person picked, and a late sweep reads its stretch as it is.
+   */
+  public static getListingWindow(data: {
+    application: GoogleWorkspaceApplication;
+    window: ConnectorFetchWindow;
+    purpose?: string | undefined;
+  }): ConnectorFetchWindow {
+    const lookBackInMinutes: number | undefined =
+      GOOGLE_WORKSPACE_LOOK_BACK_IN_MINUTES[data.application];
+    const startMs: number = data.window.startTime.getTime();
+
+    if (
+      !lookBackInMinutes ||
+      (data.purpose || "poll") !== "poll" ||
+      data.window.endTime.getTime() - startMs >= DAY_IN_MS
+    ) {
+      return data.window;
+    }
+
+    const overlapMs: number =
+      (getSecurityEventConnectorDefinition(
+        SecurityEventConnectorProvider.GoogleWorkspace,
+      )?.cursorOverlapInMinutes || 0) *
+      60 *
+      1000;
+    const lookBackStartMs: number =
+      startMs + overlapMs - lookBackInMinutes * 60 * 1000;
+
+    return lookBackStartMs < startMs
+      ? { startTime: new Date(lookBackStartMs), endTime: data.window.endTime }
+      : data.window;
   }
 
   private transport: ConnectorTransport;
@@ -862,7 +922,11 @@ export default class GoogleWorkspaceConnector
           client,
           run,
           read,
-          window,
+          window: GoogleWorkspaceConnector.getListingWindow({
+            application: read.application,
+            window,
+            purpose: options.purpose,
+          }),
           ...budgetFor(read),
         });
       }

@@ -581,7 +581,7 @@ describe("MetricService.aggregateWindowByAttributes", () => {
       aggregationTypes: [AggregationType.Max, "Median" as AggregationType],
       fields: {},
       keys: KEYS,
-      message: "Invalid aggregationType: Median",
+      message: 'cannot make the aggregation "Median"',
     },
     {
       name: "a metric the mutable table holds",

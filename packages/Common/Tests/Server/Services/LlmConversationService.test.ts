@@ -9,11 +9,15 @@ import ObjectID from "../../../Types/ObjectID";
 import { JSONObject } from "../../../Types/JSON";
 import {
   LLM_CONVERSATION_MAX_CALLS,
+  LlmConversationKey,
   LlmConversationKeyKind,
+  LlmConversationKeyUtil,
   LlmConversationListItem,
   LlmConversationSort,
   LlmConversationSummary,
 } from "../../../Types/Telemetry/LlmConversationApi";
+import Text from "../../../Types/Text";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { LlmAnswerIssue } from "../../../Types/Telemetry/LlmAnswerIssue";
 import { LlmCallKind } from "../../../Types/Telemetry/LlmCallKind";
 import { LLM_USAGE_HIDDEN_GROUP_KEY } from "../../../Types/Telemetry/LlmUsageApi";
@@ -362,11 +366,172 @@ describe("the calls statement (one conversation)", () => {
     );
 
     expect(statement.query).toContain(
-      "AND lower(traceId) = {p3:String} AND llmConversationId = ''",
+      "AND traceId = {p3:String} AND llmConversationId = ''",
     );
     expect(statement.query_params["p3"]).toBe(
       "0af7651916cd43dd8448eb211c80319c",
     );
+  });
+
+  /*
+   * #12261: lower(traceId) hid the column from idx_trace_id, so a request
+   * read the trace id of every AI call in its window, up to 30 days.
+   */
+  test("a request compares its trace id as stored, so idx_trace_id can skip granules", () => {
+    const statement: Statement = LlmConversationService.buildCallsStatement(
+      detailQuery({
+        key: {
+          kind: LlmConversationKeyKind.Request,
+          value: "0af7651916cd43dd8448eb211c80319c",
+        },
+      }),
+    );
+    const where: string = statement.query.slice(
+      statement.query.indexOf(" WHERE "),
+      statement.query.indexOf(" ORDER BY "),
+    );
+
+    expect(where).not.toMatch(/lower\s*\(/i);
+    expect(where).not.toMatch(/upper\s*\(/i);
+    expect(where.match(/\btraceId\b/g)).toEqual(["traceId"]);
+  });
+
+  test("a request's statement is otherwise the one it was", () => {
+    const statement: Statement = LlmConversationService.buildCallsStatement(
+      detailQuery({
+        key: {
+          kind: LlmConversationKeyKind.Request,
+          value: "0af7651916cd43dd8448eb211c80319c",
+        },
+        serviceIds: [SERVICE_A],
+        excludedServiceIds: [SERVICE_B],
+      }),
+    );
+
+    const sql: string = statement.query.replace(/\{p\d+:[^}]+\}/g, "{p}");
+
+    expect(sql.slice(0, sql.indexOf(" SETTINGS "))).toBe(
+      "SELECT spanId, traceId, parentSpanId, name, " +
+        "intDiv(startTimeUnixNano, 1000000) AS startMs, " +
+        "intDiv(endTimeUnixNano, 1000000) AS endMs, " +
+        "statusCode, statusMessage, llmCallKind, llmOperation, " +
+        "llmRequestModel, llmResponseModel, llmSystem, llmAgentName, llmToolName, " +
+        "llmInputTokens, llmOutputTokens, llmCost, llmIssues, " +
+        "llmUserEmail, llmUserId, primaryEntityId, attributes, events " +
+        "FROM SpanItemV3 WHERE projectId = {p} AND isLlmSpan = 1 " +
+        "AND startTime >= {p} AND startTime <= {p} AND retentionDate >= now()" +
+        " AND primaryEntityId IN ({p}) AND primaryEntityId NOT IN ({p})" +
+        " AND traceId = {p} AND llmConversationId = ''" +
+        " ORDER BY startTimeUnixNano ASC LIMIT {p}",
+    );
+    expect(sql).toContain(" SETTINGS max_execution_time = 45, ");
+  });
+
+  test("a conversation's statement compares no trace id", () => {
+    const statement: Statement =
+      LlmConversationService.buildCallsStatement(detailQuery());
+    const where: string = statement.query.slice(
+      statement.query.indexOf(" WHERE "),
+      statement.query.indexOf(" ORDER BY "),
+    );
+
+    expect(where).not.toMatch(/\btraceId\b/);
+    expect(where).toContain("AND llmConversationId = {p");
+  });
+
+  /*
+   * Why comparing as stored reads the same calls lower(traceId) read: no
+   * trace id ingest stores is upper-case where a request key could find
+   * it. Trace ingest stores the id it was sent through
+   * Text.convertOtlpIdToHex, and a request key holds 32 lower-case hex
+   * characters (decode admits no other).
+   */
+  describe("no stored trace id differs from its lower case where a request key could find it", () => {
+    function keyFinding(stored: string): LlmConversationKey | null {
+      return LlmConversationKeyUtil.decode(`t:${stored.toLowerCase()}`);
+    }
+
+    test("an id sent as hex, in any case, is stored lower-case", () => {
+      for (const sent of [
+        "0AF7651916CD43DD8448EB211C80319C",
+        "0aF7651916Cd43dD8448eB211c80319C",
+        "0af7651916cd43dd8448eb211c80319c",
+      ]) {
+        const stored: string = Text.convertOtlpIdToHex(sent);
+
+        expect(stored).toBe("0af7651916cd43dd8448eb211c80319c");
+        expect(keyFinding(stored)?.value).toBe(stored);
+      }
+    });
+
+    test("an id sent as base64 (OTLP/protobuf) is stored as lower-case hex", () => {
+      const sent: string = Buffer.from(
+        "0af7651916cd43dd8448eb211c80319c",
+        "hex",
+      ).toString("base64");
+      const stored: string = Text.convertOtlpIdToHex(sent);
+
+      expect(stored).toBe("0af7651916cd43dd8448eb211c80319c");
+      expect(keyFinding(stored)?.value).toBe(stored);
+    });
+
+    test("an id that is neither is stored as sent, and no request key finds it", () => {
+      for (const sent of [
+        "not-a-trace-id",
+        "0AF7651916CD43DD8448EB211C80319C-",
+        "0AF7651916CD43DD8448EB211C80319G",
+        "0AF7651916CD43DD 8448EB211C80319C",
+      ]) {
+        const stored: string = Text.convertOtlpIdToHex(sent);
+
+        expect(keyFinding(stored)).toBeNull();
+      }
+    });
+
+    test("of 20,000 ids drawn in every form ingest is sent, none a key finds is stored other than lower-case", () => {
+      const random: SeededRandom = seededRandom(12261);
+      const alphabets: Array<string> = [
+        "0123456789abcdef",
+        "0123456789ABCDEF",
+        "0123456789abcdefABCDEF",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=",
+        "0123456789abcdefABCDEFxyzXYZ-=. ",
+      ];
+      const lengths: Array<number> = [0, 8, 12, 16, 22, 24, 31, 32, 33, 44, 48];
+      let found: number = 0;
+
+      for (let draw: number = 0; draw < 20000; draw++) {
+        const alphabet: string = alphabets[random(alphabets.length)]!;
+        const length: number = lengths[random(lengths.length)]!;
+        let sent: string = "";
+
+        for (let place: number = 0; place < length; place++) {
+          sent += alphabet[random(alphabet.length)];
+        }
+
+        // Every fourth id is a 16-byte trace id in OTLP/protobuf's base64.
+        if (draw % 4 === 0) {
+          const bytes: Buffer = Buffer.alloc(16);
+
+          for (let place: number = 0; place < 16; place++) {
+            bytes[place] = random(256);
+          }
+
+          sent = bytes.toString("base64");
+        }
+
+        const stored: string = Text.convertOtlpIdToHex(sent);
+
+        if (keyFinding(stored)) {
+          found++;
+          expect(stored).toBe(stored.toLowerCase());
+        }
+      }
+
+      // The draws reach the ids a key finds, many times over.
+      expect(found).toBeGreaterThan(5000);
+    });
   });
 
   test("the scope applies to a single conversation too", () => {

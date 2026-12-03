@@ -4,6 +4,7 @@ import SaltedAES, {
 import Encryption from "../../../Server/Utils/Encryption";
 import { EncryptionSecret } from "../../../Server/EnvironmentConfig";
 import { ENCRYPTED_VALUE_PREFIX } from "../../../Types/Database/EncryptedValue";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import CryptoJS from "crypto-js";
 import { SpyInstance } from "jest-mock";
@@ -196,20 +197,8 @@ function expectCryptoJsAnswer(text: string, secret: string): void {
   }).toEqual({ text, answer: expected });
 }
 
-// A small seeded generator, so a failure reproduces.
-function seededRandom(seed: number): () => number {
-  let state: number = seed >>> 0;
-
-  return (): number => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed: number = state;
-    mixed = Math.imul(mixed ^ (mixed >>> 15), mixed | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function pick<T>(random: () => number, items: Array<T>): T {
+// The draws below are seeded (Tests/Helpers/SeededRandom), so a failure reproduces.
+function pick<T>(random: SeededRandom, items: Array<T>): T {
   return items[Math.floor(random() * items.length)]!;
 }
 
@@ -235,7 +224,7 @@ const AWKWARD_CHARACTERS: Array<string> = [
   "/",
 ];
 
-function randomText(random: () => number, maxLength: number): string {
+function randomText(random: SeededRandom, maxLength: number): string {
   const length: number = 1 + Math.floor(random() * maxLength);
   let text: string = "";
 
@@ -269,7 +258,7 @@ const BASE64_ALPHABET: string =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 // A value as something between its writer and its reader might have changed it.
-function mutate(random: () => number, text: string): string {
+function mutate(random: SeededRandom, text: string): string {
   const at: number = Math.floor(random() * (text.length + 1));
 
   switch (Math.floor(random() * 7)) {
@@ -366,7 +355,7 @@ describe("SaltedAES reads and writes what crypto-js did (#12170)", () => {
   });
 
   test("reads what crypto-js writes, and crypto-js reads what it writes, over random UTF-8", () => {
-    const random: () => number = seededRandom(12170);
+    const random: SeededRandom = seededRandom(12170);
 
     for (let round: number = 0; round < 1500; round++) {
       const text: string = randomText(random, round % 100 === 0 ? 3000 : 80);
@@ -381,7 +370,7 @@ describe("SaltedAES reads and writes what crypto-js did (#12170)", () => {
   });
 
   test("answers every value under another secret exactly as crypto-js does", () => {
-    const random: () => number = seededRandom(5170);
+    const random: SeededRandom = seededRandom(5170);
     const answers: Set<string> = new Set();
 
     for (let round: number = 0; round < 3000; round++) {
@@ -427,7 +416,7 @@ describe("SaltedAES reads and writes what crypto-js did (#12170)", () => {
       "c3a9", // "é"
       "f48fbfbf", // U+10FFFF
     ];
-    const random: () => number = seededRandom(8);
+    const random: SeededRandom = seededRandom(8);
 
     for (let round: number = 0; round < 1000; round++) {
       const length: number = 1 + Math.floor(random() * 24);
@@ -501,7 +490,7 @@ describe("SaltedAES reads and writes what crypto-js did (#12170)", () => {
     }
 
     // And crypto-js's answer, whatever it was, for any change to a value.
-    const random: () => number = seededRandom(64);
+    const random: SeededRandom = seededRandom(64);
 
     for (let round: number = 0; round < 3000; round++) {
       let text: string = pick(random, CRYPTO_JS_FIXTURES).ciphertext;

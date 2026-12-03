@@ -638,3 +638,202 @@ describe("RealtimeAudience.getReadableIds", () => {
     expect(readable.get(keyOf(user))!.size).toBe(0);
   });
 });
+
+/*
+ * An answer kept with the reader (#12169): a postmortem's room asks about
+ * its incident at every delivery, up to 25 times a second, so each
+ * person's answer is read once while their reader lives - 30 seconds, or
+ * until their permissions change - and only an answer a read gave is kept.
+ */
+describe("RealtimeAudience.getReadableIds, kept with the reader", () => {
+  const user: string = "c3333333-3333-4333-8333-33333333333c";
+
+  let reads: Array<Array<string>>;
+  let access: RealtimeReadAccess;
+
+  const ask: (
+    modelIds: Array<string>,
+    rememberAs?: string,
+    deadlineMs?: number,
+  ) => Promise<Array<string>> = async (
+    modelIds: Array<string>,
+    rememberAs: string = "test-read",
+    deadlineMs?: number,
+  ): Promise<Array<string>> => {
+    const readable: Map<
+      string,
+      Set<string>
+    > = await RealtimeAudience.getReadableIds({
+      tenantId: PROJECT,
+      access: access,
+      readers: [identity(user)],
+      modelIds: modelIds,
+      deadlineMs: deadlineMs,
+      rememberAs: rememberAs,
+    });
+
+    return Array.from(readable.get(keyOf(user)) || []).sort();
+  };
+
+  beforeEach(() => {
+    RealtimeReaders.clear();
+    reads = [];
+    access = accessWith({
+      getReadableIds: async (
+        _userId: string,
+        modelIds: Array<string>,
+      ): Promise<Array<string>> => {
+        reads.push(modelIds);
+        return modelIds;
+      },
+    });
+
+    jest
+      .spyOn(RealtimeReaders, "buildProps")
+      .mockImplementation(
+        async (
+          reader: RealtimeReaderIdentity,
+          projectId: string,
+        ): Promise<DatabaseCommonInteractionProps | null> => {
+          return {
+            userId: new ObjectID(reader.userId),
+            tenantId: new ObjectID(projectId),
+          };
+        },
+      );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    RealtimeReaders.clear();
+  });
+
+  test("each person's answer is read once while their reader lives, and a kept answer takes no read slot", async () => {
+    const slots: jest.SpyInstance = jest.spyOn(
+      TopologyConcurrencyLimiter.prototype,
+      "run",
+    );
+
+    for (let delivery: number = 0; delivery < 25; delivery++) {
+      expect(await ask([RECORD_A])).toEqual([RECORD_A]);
+    }
+
+    expect(reads).toEqual([[RECORD_A]]);
+    expect(slots).toHaveBeenCalledTimes(1);
+  });
+
+  test("kept per records and per name: other records, or another name, are read", async () => {
+    await ask([RECORD_A]);
+    await ask([RECORD_B]);
+    await ask([RECORD_A], "another-read");
+    await ask([RECORD_A]);
+    await ask([RECORD_B, RECORD_A]);
+    await ask([RECORD_A, RECORD_B]);
+
+    expect(reads).toEqual([
+      [RECORD_A],
+      [RECORD_B],
+      [RECORD_A],
+      [RECORD_B, RECORD_A],
+    ]);
+  });
+
+  test("without a name, every ask reads, as before", async () => {
+    await ask([RECORD_A], "");
+    await ask([RECORD_A], "");
+
+    expect(reads).toHaveLength(2);
+  });
+
+  test("an answer that failed, was refused, or found the read queue full is not kept: the next ask reads again", async () => {
+    const failures: Array<Error> = [
+      new Error("The database went away."),
+      new NotAuthorizedException("Not allowed."),
+    ];
+
+    access = accessWith({
+      getReadableIds: async (
+        _userId: string,
+        modelIds: Array<string>,
+      ): Promise<Array<string>> => {
+        reads.push(modelIds);
+
+        const failure: Error | undefined = failures.shift();
+
+        if (failure) {
+          throw failure;
+        }
+
+        return modelIds;
+      },
+    });
+
+    for (const level of ["debug", "warn", "error"] as const) {
+      jest.spyOn(logger, level).mockImplementation((() => {
+        return undefined;
+      }) as never);
+    }
+
+    expect(await ask([RECORD_A])).toEqual([]);
+    expect(await ask([RECORD_A])).toEqual([]);
+
+    jest
+      .spyOn(TopologyConcurrencyLimiter.prototype, "run")
+      .mockRejectedValueOnce(new TooManyRequestsException("Busy") as never);
+
+    expect(await ask([RECORD_A])).toEqual([]);
+
+    // Answered at last, and from then on kept.
+    expect(await ask([RECORD_A])).toEqual([RECORD_A]);
+    expect(await ask([RECORD_A])).toEqual([RECORD_A]);
+
+    expect(reads).toHaveLength(3);
+  });
+
+  test("a read whose slot comes only after the deadline is not made, and nothing is kept for it", async () => {
+    const realNow: number = Date.now();
+    const deadlineMs: number = realNow + 60_000;
+
+    jest
+      .spyOn(TopologyConcurrencyLimiter.prototype, "run")
+      .mockImplementationOnce(
+        async <T>(_projectId: string, work: () => Promise<T>): Promise<T> => {
+          jest.spyOn(Date, "now").mockReturnValue(deadlineMs + 1);
+          return await work();
+        },
+      );
+
+    expect(await ask([RECORD_A], "test-read", deadlineMs)).toEqual([]);
+    expect(reads).toEqual([]);
+
+    // Asked again in time, the read is made: nothing was kept for the one not made.
+    jest.spyOn(Date, "now").mockReturnValue(realNow);
+    expect(await ask([RECORD_A])).toEqual([RECORD_A]);
+    expect(reads).toEqual([[RECORD_A]]);
+  });
+
+  test("a person whose permissions change is read again: their kept answers go with their reader", async () => {
+    await ask([RECORD_A]);
+    RealtimeReaders.forgetUser(user, PROJECT);
+    await ask([RECORD_A]);
+
+    expect(reads).toHaveLength(2);
+  });
+
+  test("a reader 30 seconds old is read again", async () => {
+    const now: number = Date.now();
+    const clock: jest.SpyInstance = jest
+      .spyOn(Date, "now")
+      .mockReturnValue(now);
+
+    await ask([RECORD_A]);
+
+    clock.mockReturnValue(now + RealtimeReaders.ENTRY_TTL_IN_MS - 1);
+    await ask([RECORD_A]);
+    expect(reads).toHaveLength(1);
+
+    clock.mockReturnValue(now + RealtimeReaders.ENTRY_TTL_IN_MS + 1);
+    await ask([RECORD_A]);
+    expect(reads).toHaveLength(2);
+  });
+});

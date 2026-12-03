@@ -18,18 +18,27 @@
 # own switch: one pass installs it, the next renders the custom resources.
 #
 # Covered:
-#   1. The premise. A single-pass install with KEDA autoscaling on a cluster with
-#      no KEDA fails on the resource mapping, and applies nothing at all.
-#   2. The bootstrap pass (install on, enabled off) installs the operator and its
-#      CRDs and renders no custom resource.
+#   1. One pass. The install that brings KEDA renders the chart's ScaledObjects
+#      into a post-install hook instead of the release (keda-scaledobjects.yaml,
+#      oneuptime.keda.applyAfterInstall): its Job applies them once KEDA serves
+#      them, Helm waits for it and cleans it up, and the next upgrade takes the
+#      ScaledObjects into the release, since they carry Helm's ownership
+#      metadata. Before this the single-pass install aborted on the resource
+#      mapping and applied nothing.
+#   2. The bootstrap pass (install on, enabled off) still installs the operator
+#      and its CRDs and renders no custom resource, for anyone who scripted it.
 #   3. The second pass then renders the ScaledObject, in one pass, and leaves the
 #      operator in place -- keda.enabled alone, exactly as before the split, so
 #      this doubles as the backward-compatibility check.
 #   4. An externally managed KEDA (enabled on, install false) renders the custom
 #      resources against CRDs it does not own and installs no second operator.
 #
-# The KEDA operator's Deployments are created but never waited on, so nothing
-# here blocks on an image pull. Nothing else waits either: no --wait, no hooks.
+# Outside case 1 the KEDA operator's Deployments are created but never waited
+# on, so nothing blocks on an image pull, and there are no hooks. Case 1 runs
+# hooks, because the hook Job is what it tests: it waits for KEDA to take the
+# ScaledObjects, so it pulls KEDA's images and the kubectl image. The chart's
+# only other hook, the migrate Job, is one only with migrate.hook: true, which
+# ships false.
 
 # shellcheck source=../lib/harness.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)/harness.sh"
@@ -51,6 +60,19 @@ HELM_ARGS=(
     --namespace "$NAMESPACE"
     --no-hooks
     --disable-openapi-validation
+    --set worker.enabled=true
+    --set worker.keda.enabled=true
+)
+
+# Case 1's: the same, with hooks. The timeout is long because the hook Job's
+# kubectl image is pulled after every other image of the release: kubelet pulls
+# one at a time, and nothing here waits for the others, so a slow link spends
+# minutes on OneUptime's images first. That is also what a real first install
+# on a new node does.
+ONE_PASS_ARGS=(
+    --namespace "$NAMESPACE"
+    --disable-openapi-validation
+    --timeout 25m
     --set worker.enabled=true
     --set worker.keda.enabled=true
 )
@@ -143,22 +165,39 @@ fi
 reset_cluster
 
 echo
-echo "=== 1. the premise: one pass with KEDA autoscaling cannot bootstrap KEDA ==="
-# If this ever starts succeeding, the CRD packaging changed (the subchart moved
-# them into crds/, or the chart began shipping them itself) and the bootstrap in
-# HelmChart/Docs/Keda.md is obsolete -- delete this case and the two-phase
-# instructions together rather than making the assertion looser.
-SINGLE_PASS_OUTPUT=$(helm install "$RELEASE" "$CHART_DIR" "${HELM_ARGS[@]}" --set keda.enabled=true 2>&1) && SINGLE_PASS_RC=0 || SINGLE_PASS_RC=1
+echo "=== 1. one pass: the install brings KEDA, and its hook applies the ScaledObjects ==="
+# The bundled subchart ships its CRDs as templates, so the chart's own
+# ScaledObject cannot be mapped in the install that brings them. That install
+# renders them into a post-install hook whose Job applies them once KEDA serves
+# them; Helm waits for the Job. If this ever fails on the resource mapping again,
+# the hook stopped being chosen (oneuptime.keda.applyAfterInstall).
+if helm_ok "a single-pass install with keda.enabled succeeds on a cluster with no KEDA" \
+    helm install "$RELEASE" "$CHART_DIR" "${ONE_PASS_ARGS[@]}" --set keda.enabled=true; then
 
-if [ "$SINGLE_PASS_RC" -ne 0 ]; then
-    pass "a single-pass install with keda.enabled fails on a cluster with no KEDA"
-else
-    fail "a single-pass install with keda.enabled unexpectedly succeeded"
+    assert_eq "the KEDA CRDs are registered" "6" "$(keda_crd_count)"
+    assert_eq "the operator's three Deployments are installed" "3" "$(keda_operator_deployments)"
+    assert_present "the hook created the worker ScaledObject" "$(scaledobject_names)" "scaledobject.keda.sh/${RELEASE}-worker-scaledobject"
+    assert_present "the hook created the TriggerAuthentication" \
+        "$(kubectl -n "$NAMESPACE" get triggerauthentications.keda.sh -o name 2>/dev/null || true)" \
+        "triggerauthentication.keda.sh/${RELEASE}-worker-trigger-auth"
+    # hook-succeeded: Helm deletes the hook's Job, ConfigMap and RBAC once it is done.
+    assert_eq "the hook Job is cleaned up" "" "$(kubectl -n "$NAMESPACE" get job "${RELEASE}-keda-apply" -o name 2>/dev/null || true)"
+    # By name: the release's KEDA CRDs carry "kind: ScaledObject" themselves.
+    assert_absent "the release itself does not hold the ScaledObject yet" "$(helm get manifest "$RELEASE" -n "$NAMESPACE" 2>/dev/null)" "name: ${RELEASE}-worker-scaledobject"
+
+    echo
+    echo "=== 1b. the next upgrade takes the ScaledObjects into the release ==="
+    # Now the API server serves keda.sh, so the ScaledObjects render in the
+    # release, and Helm adopts the live ones: they carry its ownership label and
+    # annotations. Without them this fails with "invalid ownership metadata".
+    if helm_ok "the upgrade after the one-pass install succeeds" \
+        helm upgrade "$RELEASE" "$CHART_DIR" "${ONE_PASS_ARGS[@]}" --set keda.enabled=true; then
+
+        assert_present "the release now holds the ScaledObject" "$(helm get manifest "$RELEASE" -n "$NAMESPACE" 2>/dev/null)" "name: ${RELEASE}-worker-scaledobject"
+        assert_present "the worker ScaledObject is still there" "$(scaledobject_names)" "scaledobject.keda.sh/${RELEASE}-worker-scaledobject"
+        assert_eq "no hook Job runs once KEDA is served" "" "$(kubectl -n "$NAMESPACE" get job "${RELEASE}-keda-apply" -o name 2>/dev/null || true)"
+    fi
 fi
-assert_present "it fails on the ScaledObject resource mapping" "$SINGLE_PASS_OUTPUT" 'no matches for kind "ScaledObject" in version "keda.sh/v1alpha1"'
-# Helm resolves the whole manifest before it applies any of it, so a failure here
-# is total -- this is why re-running the same command never makes progress.
-assert_eq "nothing is applied, not even the CRDs" "0" "$(keda_crd_count)"
 
 reset_cluster
 

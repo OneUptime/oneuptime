@@ -148,8 +148,12 @@ function flappingRows(
     row.monitorStatusId = status.id!;
     row.monitorStatus = status;
     row.startsAt = new Date(Date.now() - (index + 1) * 60 * 60 * 1000);
-    row.endsAt =
-      index === 0 ? undefined : new Date(Date.now() - index * 60 * 60 * 1000);
+
+    // The newest row is the one still open.
+    if (index > 0) {
+      row.endsAt = new Date(Date.now() - index * 60 * 60 * 1000);
+    }
+
     rows.push(row);
   }
 
