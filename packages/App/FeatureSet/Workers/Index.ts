@@ -628,6 +628,7 @@ import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import MarketingEventWebhook from "Common/Server/Utils/Marketing/MarketingEventWebhook";
 import AIInvestigationQueue from "Common/Server/Utils/AI/SRE/InvestigationQueue";
 import RecordCreatedFollowUpRun from "Common/Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUpRun";
+import AuditLogWriteQueue from "Common/Server/Utils/AuditLog/AuditLogWriteQueue";
 import { MarketingEvent } from "Common/Types/Marketing/MarketingEvent";
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import logger from "Common/Server/Utils/Logger";
@@ -639,6 +640,7 @@ import {
 } from "Common/Server/EnvironmentConfig";
 import {
   AI_INVESTIGATION_CONCURRENCY,
+  AUDIT_LOG_WRITE_CONCURRENCY,
   RECORD_CREATED_FOLLOW_UP_CONCURRENCY,
   WORKER_CONCURRENCY,
   WORKER_CRITICAL_CONCURRENCY,
@@ -875,6 +877,22 @@ const WorkersFeatureSet: FeatureSet = {
           {
             concurrency: RECORD_CREATED_FOLLOW_UP_CONCURRENCY,
             lockDuration: 2 * 60 * 1000,
+            drainDelay: 5,
+          },
+        );
+
+        /*
+         * Audit log entries (AuditLogWrite, #12230): an audited change queues
+         * its entries and returns, and these store them in ClickHouse. A job
+         * whose insert ClickHouse refuses throws, and BullMQ tries it again.
+         */
+        QueueWorker.getWorker(
+          QueueName.AuditLogWrite,
+          async (job: QueueJob): Promise<void> => {
+            await AuditLogWriteQueue.run(job);
+          },
+          {
+            concurrency: AUDIT_LOG_WRITE_CONCURRENCY,
             drainDelay: 5,
           },
         );

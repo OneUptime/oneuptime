@@ -82,6 +82,13 @@ export enum QueueName {
    * per worker and never holds up another queue's jobs.
    */
   RecordCreatedFollowUp = "RecordCreatedFollowUp",
+  /*
+   * Audit log entries (AuditLogWriteQueue, #12230): each job carries the
+   * entries an audited change recorded, for a worker to store, so the change
+   * no longer waits for ClickHouse to write them. Data-carrying, and the only
+   * copy of its entries until a worker has stored them.
+   */
+  AuditLogWrite = "AuditLogWrite",
 }
 
 export type QueueJob = Job;
@@ -618,6 +625,12 @@ export default class Queue {
    *     refuses every write once it is full. A day of failures is what the
    *     startup sweep keeps of every queue's
    *     (FAILED_JOB_STARTUP_CLEANUP_GRACE_MS).
+   *   - The audit log's queue (AuditLogWrite, #12230) keeps no completed job:
+   *     its entries are in ClickHouse, and a copy of who changed what has no
+   *     business staying in Valkey. It keeps 10,000 failed jobs: one that
+   *     failed every try (AuditLogWriteQueue.JOB_ATTEMPTS, about a day)
+   *     holds entries ClickHouse never stored, and can be retried from the
+   *     queue dashboard.
    *   - Every other queue keeps 500 completed and 100 failed.
    *
    * Read when the queue is made, so a test that renames a queue gets that
@@ -643,6 +656,13 @@ export default class Queue {
       return {
         removeOnComplete: { age: 60 * 60, count: 100 },
         removeOnFail: { age: 24 * 60 * 60, count: 100 },
+      };
+    }
+
+    if (queueName === QueueName.AuditLogWrite) {
+      return {
+        removeOnComplete: { count: 0 },
+        removeOnFail: { count: 10_000 },
       };
     }
 
