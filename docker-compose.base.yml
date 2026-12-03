@@ -508,6 +508,10 @@ services:
       # Defaults (`:-`) ensure empty values in config.env never reach ClickHouse.
       CLICKHOUSE_MAX_CONCURRENT_QUERIES: ${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}
+      # ClickHouse's memory cap in bytes, beside the ratio above (it keeps to
+      # the smaller). 0 is no cap but the ratio's. npm start sets it in
+      # config.env on a server with less than 16 GB (#12131).
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE:-0}
       CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
       CLICKHOUSE_INDEX_MARK_CACHE_SIZE: ${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}
     networks:
@@ -675,6 +679,13 @@ services:
     environment:
       <<: *common-runtime-variables
       PORT: ${APP_PORT}
+      # The most memory, in MB, the app's Node.js heap may take: the image's
+      # start script takes the smaller of this and three quarters of a
+      # container memory limit. Empty is 8096 MB with no container limit.
+      # npm start sets APP_NODE_MAX_HEAP_MB in config.env on a server with
+      # less than 16 GB, so that a busy moment has V8 collect harder rather
+      # than run the server out of memory (#12131).
+      NODE_MAX_HEAP_MB: ${APP_NODE_MAX_HEAP_MB:-}
       # How this server was installed: Server Setup in the Admin Dashboard
       # links the steps it can run, such as npm run backup. Not a setting:
       # the Helm chart's pods are told apart by Kubernetes itself.
@@ -831,6 +842,9 @@ services:
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_1_NO_PROXY:-}
       PORT: ${GLOBAL_PROBE_1_PORT}
+      # The probe's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
+      # Its synthetic monitors' browsers run beside it, outside this heap.
+      NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_1_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
       LOG_LEVEL: ${LOG_LEVEL}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
@@ -902,6 +916,7 @@ services:
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_2_HTTPS_PROXY_URL:-${GLOBAL_PROBE_2_PROXY_URL:-}}
       NO_PROXY: ${GLOBAL_PROBE_2_NO_PROXY:-}
       PORT: ${GLOBAL_PROBE_2_PORT}
+      NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_2_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT}
       LOG_LEVEL: ${LOG_LEVEL}
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_PROBE}
@@ -958,6 +973,9 @@ services:
       DISABLE_TELEMETRY: ${DISABLE_TELEMETRY_FOR_RUNNER}
       ENABLE_PROFILING: ${ENABLE_PROFILING_FOR_RUNNER}
       PORT: ${GLOBAL_RUNNER_PORT:-3877}
+      # The Runner's Node.js heap, in MB, as NODE_MAX_HEAP_MB is for the app.
+      # Its sandboxes run beside it, outside this heap.
+      NODE_MAX_HEAP_MB: ${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
       interval: 15s
@@ -1047,6 +1065,9 @@ services:
       # HelmChart/Public/oneuptime/templates/nginx.yaml) so Docker healthchecks
       # can probe /status/ready deterministically.
       PORT: "7851"
+      # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
+      # nginx itself runs beside it, outside this heap.
+      NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
       # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only

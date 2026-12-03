@@ -149,8 +149,13 @@ describe("valkey cache and queue backend", () => {
       '--maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"',
     );
     expect(service.command).toContain("--maxmemory-policy noeviction");
-    // The cap an install gets with no config.env line is the one it ships.
-    expect(readExampleEnvValue("VALKEY_MAX_MEMORY")).toBe("2gb");
+    /*
+     * config.env ships the cap empty (#12131): on a server with less than
+     * 16 GB, npm start writes one sized to the server there
+     * (Scripts/Install/MemoryBudget.js), and with more it stays empty and
+     * Valkey gets the 2gb above.
+     */
+    expect(readExampleEnvValue("VALKEY_MAX_MEMORY")).toBe("");
   });
 
   /*

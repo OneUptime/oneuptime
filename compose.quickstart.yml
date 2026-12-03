@@ -14,6 +14,17 @@
 #   STATUS_PAGE_HTTPS_PORT=443
 #   APP_TAG=release            # or enterprise-release
 #
+# On a server with less than 16 GB of memory, give each service a memory
+# ceiling of its own in the same .env, so that a busy moment in one cannot
+# run the whole server out of memory. An 8 GB server's (the repository's
+# npm start sizes these to the server and writes them into config.env):
+#   APP_NODE_MAX_HEAP_MB=1920
+#   CLICKHOUSE_MAX_SERVER_MEMORY_USAGE=2684354560
+#   VALKEY_MAX_MEMORY=448mb
+#   GLOBAL_PROBE_1_NODE_MAX_HEAP_MB=448
+#   INGRESS_NODE_MAX_HEAP_MB=384
+#   GLOBAL_RUNNER_NODE_MAX_HEAP_MB=384
+#
 # How it works:
 #   - `init-secrets` runs once on first boot, generating random 256-bit hex
 #     secrets into persisted Docker volumes (`server-secrets` and
@@ -205,6 +216,7 @@ services:
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
       CLICKHOUSE_MAX_CONCURRENT_QUERIES: ${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-10000}
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.8}
+      CLICKHOUSE_MAX_SERVER_MEMORY_USAGE: ${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE:-0}
       CLICKHOUSE_MARK_CACHE_SIZE: ${CLICKHOUSE_MARK_CACHE_SIZE:-536870912}
       CLICKHOUSE_INDEX_MARK_CACHE_SIZE: ${CLICKHOUSE_INDEX_MARK_CACHE_SIZE:-268435456}
     entrypoint:
@@ -334,6 +346,7 @@ services:
     environment:
       <<: *common-env
       PORT: ${APP_PORT:-3002}
+      NODE_MAX_HEAP_MB: ${APP_NODE_MAX_HEAP_MB:-}
       INSTALLED_WITH: docker-compose
       DISABLE_QUEUE_WORKERS: ${DISABLE_QUEUE_WORKERS:-false}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
@@ -344,6 +357,12 @@ services:
       - /bin/sh
       - -c
       - |
+        # The image's heap rule, word for word (from its start script, which
+        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
+        # it to the image's), before set -eu, as it reads files that
+        # may not be there: three quarters of a container memory limit, at
+        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
+        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
         set -eu
         export ONEUPTIME_SECRET="$$(cat /run/oneuptime-secrets/ONEUPTIME_SECRET)"
         export ENCRYPTION_SECRET="$$(cat /run/oneuptime-secrets/ENCRYPTION_SECRET)"
@@ -353,19 +372,6 @@ services:
         export REDIS_PASSWORD="$$VALKEY_PASSWORD"
         export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-secrets/REGISTER_PROBE_KEY)"
         export GLOBAL_RUNNER_KEY="$$(cat /run/oneuptime-secrets/GLOBAL_RUNNER_KEY)"
-        heap=8096
-        for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
-          limit=$$(cat "$$file" 2>/dev/null || true)
-          case "$$limit" in
-            ''|*[!0-9]*|????????????????*) ;;
-            *)
-              heap=$$((limit / 1048576 * 3 / 4))
-              [ "$$heap" -ge 256 ] || heap=256
-              [ "$$heap" -le 8096 ] || heap=8096
-              break
-              ;;
-          esac
-        done
         export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
         exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
@@ -401,6 +407,7 @@ services:
       <<: *common-env
       ONEUPTIME_HTTP_PORT: ${ONEUPTIME_HTTP_PORT:-80}
       PORT: "7851"
+      NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS:-}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS:-}
       NGINX_HTTP2: ${NGINX_HTTP2:-on}
@@ -462,6 +469,7 @@ services:
       PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
       BILLING_ENABLED: "false"
       PORT: ${GLOBAL_PROBE_1_PORT:-3874}
+      NODE_MAX_HEAP_MB: ${GLOBAL_PROBE_1_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
@@ -470,9 +478,20 @@ services:
       - /bin/sh
       - -c
       - |
+        # The image's heap rule, word for word (from its start script, which
+        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
+        # it to the image's), before set -eu, as it reads files that
+        # may not be there: three quarters of a container memory limit, at
+        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
+        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
         set -eu
         export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY)"
         export PROBE_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY)"
+        # With neither a container memory limit nor NODE_MAX_HEAP_MB, node
+        # sizes its heap to the server itself, as it did here before the rule.
+        if [ "$$found" -eq 1 ] || [ -n "$${NODE_MAX_HEAP_MB:-}" ]; then
+          export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
+        fi
         exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3874}/status/ready\" >/dev/null"]
@@ -501,6 +520,7 @@ services:
       ONEUPTIME_RUNNER_CONCURRENCY: ${GLOBAL_RUNNER_CONCURRENCY:-4}
       ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS: "false"
       PORT: ${GLOBAL_RUNNER_PORT:-3877}
+      NODE_MAX_HEAP_MB: ${GLOBAL_RUNNER_NODE_MAX_HEAP_MB:-}
       NODE_ENV: ${ENVIRONMENT:-production}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
@@ -509,8 +529,19 @@ services:
       - /bin/sh
       - -c
       - |
+        # The image's heap rule, word for word (from its start script, which
+        # this command replaces; Tests/Ops/ComposeMemoryLimits.test.js holds
+        # it to the image's), before set -eu, as it reads files that
+        # may not be there: three quarters of a container memory limit, at
+        # most NODE_MAX_HEAP_MB; without a limit, NODE_MAX_HEAP_MB or 8096 MB.
+        heap=8096; found=0; for file in "/sys/fs/cgroup$$(sed -n 's/^0:://p' /proc/self/cgroup 2>/dev/null)/memory.max" /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do limit=$$(cat "$$file" 2>/dev/null); case $$limit in ''|*[!0-9]*|????????????????*) ;; *) found=1; heap=$$((limit / 1048576 * 3 / 4)); [ $$heap -ge 256 ] || heap=256; case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) [ $$heap -le 8096 ] || heap=8096 ;; *) max_heap=$$NODE_MAX_HEAP_MB; [ $$max_heap -ge 256 ] || max_heap=256; [ $$heap -le $$max_heap ] || heap=$$max_heap ;; esac; break ;; esac; done; if [ $$found -eq 0 ]; then case $${NODE_MAX_HEAP_MB:-} in ''|*[!0-9]*|????????*) ;; *) heap=$$NODE_MAX_HEAP_MB; [ $$heap -ge 256 ] || heap=256 ;; esac; fi;
         set -eu
         export ONEUPTIME_RUNNER_KEY="$$(cat /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY)"
+        # With neither a container memory limit nor NODE_MAX_HEAP_MB, node
+        # sizes its heap to the server itself, as it did here before the rule.
+        if [ "$$found" -eq 1 ] || [ -n "$${NODE_MAX_HEAP_MB:-}" ]; then
+          export NODE_OPTIONS="--max-old-space-size=$${heap}$${NODE_OPTIONS:+ $$NODE_OPTIONS}"
+        fi
         exec node --no-node-snapshot --require Common/Server/Utils/TsNode/PrecompiledSourceMaps.js Index.js
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
@@ -648,6 +679,7 @@ configs:
       <?xml version="1.0"?>
       <clickhouse>
           <max_concurrent_queries from_env="CLICKHOUSE_MAX_CONCURRENT_QUERIES" replace="1">10000</max_concurrent_queries>
+          <max_server_memory_usage from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE" replace="1">0</max_server_memory_usage>
           <max_server_memory_usage_to_ram_ratio from_env="CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO" replace="1">0.8</max_server_memory_usage_to_ram_ratio>
           <uncompressed_cache_size>0</uncompressed_cache_size>
           <mark_cache_size from_env="CLICKHOUSE_MARK_CACHE_SIZE" replace="1">536870912</mark_cache_size>

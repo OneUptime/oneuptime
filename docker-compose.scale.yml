@@ -128,6 +128,10 @@ services:
       replicas: ${WORKER_REPLICAS:-2}
     environment:
       PORT: ${WORKER_PORT:-3002}
+      # Its own heap ceiling, in MB, rather than the app's
+      # (APP_NODE_MAX_HEAP_MB), which it would take from the app it extends.
+      # Empty: three quarters of a container limit, or 8096 MB.
+      NODE_MAX_HEAP_MB: ${WORKER_NODE_MAX_HEAP_MB:-}
       DISABLE_QUEUE_WORKERS: "false"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
@@ -157,6 +161,8 @@ services:
       replicas: ${TELEMETRY_WRITER_REPLICAS:-2}
     environment:
       PORT: ${TELEMETRY_WRITER_PORT:-3002}
+      # Its own heap ceiling, in MB, as the worker's above.
+      NODE_MAX_HEAP_MB: ${TELEMETRY_WRITER_NODE_MAX_HEAP_MB:-}
       DISABLE_QUEUE_WORKERS: "true"
       RECEIVES_INGRESS_TRAFFIC: "false"
       RUN_DATABASE_MIGRATIONS_ON_BOOT: "false"
