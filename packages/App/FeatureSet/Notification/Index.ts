@@ -15,6 +15,7 @@ import PhoneNumberAPI from "./API/PhoneNumber";
 import IncomingCallAPI from "./API/IncomingCall";
 import SubscriberNotificationPreviewAPI from "./API/SubscriberNotificationPreview";
 import MailService from "./Services/MailService";
+import NotificationRoutesInProcess from "./Utils/NotificationRoutesInProcess";
 import "./Utils/Handlebars";
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, { ExpressApplication } from "Common/Server/Utils/Express";
@@ -115,6 +116,15 @@ const NotificationFeatureSet: FeatureSet = {
       BroadcastEmailAPI,
     );
     app.use(["/api/admin/email"], BroadcastEmailAPI);
+
+    /*
+     * Every email, SMS, call, WhatsApp and Telegram message and outgoing
+     * webhook this process's own workers send is handed to the route above
+     * that sends it, without a request: an HTTP request per message only
+     * came back into this same code (NotificationRoutesInProcess, #12335).
+     * A process that does not serve this API posts to it, as before.
+     */
+    NotificationRoutesInProcess.serve();
   },
 };
 
