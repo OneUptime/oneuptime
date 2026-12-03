@@ -8,11 +8,12 @@
  * (npm run analyze: NODE_ENV=production, which also writes esbuild's
  * metafile), follows the frontend's entry and the page's own chunk through
  * every chunk they import statically (a lazily loaded chunk waits for a
- * visit), and gzips each file as Nginx serves it (gzip_comp_level 5,
- * packages/Nginx/default.conf.template). Each page's line says how much is
- * left under its ceiling. A page over its ceiling fails the run, naming the
- * packages and folders that weigh the most in it, and one with less than 1%
- * of it left warns (WARNING_HEADROOM_SHARE).
+ * visit), adds what the page's <head> loads before it can draw - the
+ * frontend's Tailwind stylesheet (headAssets) - and gzips each file as
+ * Nginx serves it (gzip_comp_level 5, packages/Nginx/default.conf.template).
+ * Each page's line says how much is left under its ceiling. A page over its
+ * ceiling fails the run, naming the packages and folders that weigh the most
+ * in it, and one with less than 1% of it left warns (WARNING_HEADROOM_SHARE).
  *
  * It builds every other frontend of the shared esbuild config too - the
  * Dashboard and the Admin Dashboard - and reads each build for a package it
@@ -39,6 +40,7 @@ const fs = require("fs");
 const path = require("path");
 const zlib = require("zlib");
 const { packagesFromSeveralInstalls } = require("../UI/esbuild-single-copy.js");
+const { STYLESHEET_FILE_PATTERN } = require("../UI/esbuild-tailwind.js");
 
 const FEATURE_SETS = path.resolve(__dirname, "..", "..", "App", "FeatureSet");
 
@@ -77,6 +79,27 @@ const WARNING_HEADROOM_SHARE = 0.01;
 const KIB = 1024;
 
 /*
+ * Tailwind's runtime and the reading direction it is configured with
+ * (Common/UI/esbuild-config.js copies both beside every frontend): what each
+ * page's <head> loaded, and the browser ran, before the page could draw,
+ * until its frontend's build compiled the stylesheet its pages link in
+ * their place (#12407). A line names it beside the stylesheet; a frontend
+ * whose build wrote none is counted with it, as its pages load it then.
+ */
+const TAILWIND_RUNTIME_FILES = [
+  path.resolve(
+    __dirname,
+    "..",
+    "Server",
+    "Static",
+    "Vendor",
+    "tailwind",
+    "tailwind-3.4.5.js",
+  ),
+  path.resolve(__dirname, "..", "UI", "Styles", "TailwindReadingDirection.js"),
+];
+
+/*
  * The pages, each with its frontend, the chunk its route loads and its
  * ceiling in gzip bytes. Each ceiling was set about 2% above the page's size
  * on the date beside it, built as the Compile workflow builds it: a fresh
@@ -98,7 +121,8 @@ const PAGES = [
     // 2026-11-11: 773,606 bytes, hashing with crypto-js's SHA-256 alone, and loading the rules that set code apart in Arabic and Persian sentences only for those languages.
     // 2026-11-16: 727,932 bytes (783,588 on main that day, 4.8 KiB under 770 KiB), reading JSON and the Monitor model without every monitor type (#8821), and loading a rule's condition builder only for a rule's form (#7615).
     // 2026-11-23: 751,547 bytes, and the ceiling raised to about 2% above it. Since 17.1.0 (740,372 bytes) the form it draws asks the User model's lists which fields to draw and whether anybody may send it, and every model's lists are read with the product levels (#10289), with the product tables those read (5.4 KiB); the permissions they name, the levels' own among them (2.9 KiB); every date is written from OneUptime's time zone data, in the reader's language (1.6 KiB); any request may meet the refusal that waits for "confirm it's you" (#10155, 1.1 KiB); and the form's API client adds or takes off a list's single entries (0.9 KiB) and reads through a relation only what its reader may (0.5 KiB). The captcha loads only while the server asks for one (6.8 KiB), and the tables of no product not at all (1 KiB).
-    ceiling: 750 * KIB,
+    // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
+    ceiling: 770 * KIB,
   },
   {
     frontend: "Accounts",
@@ -112,7 +136,8 @@ const PAGES = [
     // 2026-11-11: 775,116 bytes, hashing with crypto-js's SHA-256 alone, and loading the rules that set code apart in Arabic and Persian sentences only for those languages.
     // 2026-11-16: 725,918 bytes (787,368 on main that day, 1.1 KiB under 770 KiB), reading JSON without every monitor type (#8821), loading a rule's condition builder only for a rule's form, and reading billing and the daily check-in from the page's configuration rather than the server's (#7615).
     // 2026-11-30: 744,902 bytes (727.4 KiB), and the ceiling raised to ~2% above it. Already at 724.5 KiB (0.5 KiB under 725 KiB) on main; moving i18next 23.16.8 -> 27.2.10 and react-i18next 15.7.4 -> 18.0.3 for GHSA-6jcc-5g8w-32mx (#10871) added ~2.9 KiB gzipped across every frontend.
-    ceiling: 745 * KIB,
+    // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
+    ceiling: 765 * KIB,
   },
   {
     frontend: "StatusPage",
@@ -125,7 +150,8 @@ const PAGES = [
     // 2026-11-04: 967,395 bytes, loading code, Markdown and file fields only for a form that has one (#5619).
     // 2026-11-16: 927,460 bytes (982,809 on main that day, 0.2 KiB under 960 KiB), reading JSON and the Monitor model without every monitor type (#8821), and loading a rule's condition builder only for a rule's form (#7615).
     // 2026-11-20: 952,251 bytes, and the ceiling raised to about 2% above it. Since 17.0.0 (946,666 bytes) the page loads tzdata 2026f (moment-timezone 0.6.6, #9999), which every time it shows is converted with - 1.1 KiB, enough alone to take it over 925 KiB; the models its pages read, and those they name, grown with the features since (a Kubernetes node's disk, new settings of monitors, projects and teams, and their permissions: 2.6 KiB); and the layer every tooltip is drawn on (#9769), the words for a name a project already has (#9674) and the Android mark (1.8 KiB).
-    ceiling: 950 * KIB,
+    // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the status page build compiles, 26,508 bytes (25.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). A page whose own header, footer or JavaScript is served loads the runtime still, as it did. The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
+    ceiling: 977 * KIB,
   },
   {
     frontend: "PublicDashboard",
@@ -140,6 +166,7 @@ const PAGES = [
     // 2026-11-16: 1,455,800 bytes (1,503,403 on main that day), reading JSON and the Monitor model without every monitor type (#8821), and loading a rule's condition builder only for a rule's form (#7615).
     // 2026-11-18: 1,315,342 bytes (1,443,146 on main that day), bundling one copy of recharts where Common's charts and the Dashboard's widgets each brought their own (#9335).
     // 2026-11-23: 1,377,224 bytes, and the ceiling raised to about 2% above it. Since 17.1.0 (1,329,669 bytes) its widgets draw more of their charts: a value axis stepped so no two ticks read alike, a PromQL query read as written (#6796), a retired cloud metric's query moved onto its successor, a Data Source widget's queries read in one place (about 12 KiB); the models they read have the product levels their lists are read with (#10289, 4.8 KiB), the permissions those name (2.8 KiB) and their resources' new fields (about 3 KiB); a dashboard that asks its visitors to sign in (#10250) words its sign-in pages in each of the 18 languages the page has every word of from its first render (Common/UI/Utils/VisitorLanguage: 6.4 KiB); every date is written from OneUptime's time zone data; and any request may meet the "confirm it's you" refusal (#10155, 1.1 KiB). The sign-in pages themselves load only when one is drawn (1.6 KiB), and the tables of no product not at all (1 KiB).
+    // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the public dashboard build compiles, 25,481 bytes (24.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling has room for it: 877.5 KiB with it that day.
     ceiling: 1375 * KIB,
   },
 ];
@@ -246,23 +273,82 @@ function heaviest(metafile, outputs, count = HEAVIEST_NAMED) {
 }
 
 /*
- * One page's first load: its outputs, their gzip bytes, and the ceiling's
- * verdict. readOutput reads a built file by its metafile path.
+ * What a frontend's pages load in <head> before they can draw, beside their
+ * scripts, from the names of the files its build wrote (#12407): the
+ * Tailwind stylesheet - the one file its pages link there, which the
+ * browser waits for - named with the runtime it stands in for; or, where
+ * the build wrote none (or two, which no build leaves), the runtime, which
+ * the frontend's pages then load, as the server finds a stylesheet
+ * (App/FeatureSet/Frontend/FrontendTailwindStylesheet.ts). Each gzipped.
+ * readBuilt reads a file the build wrote; readRuntime one of
+ * TAILWIND_RUNTIME_FILES.
  */
-function measurePage(metafile, page, readOutput) {
+function headAssets(
+  builtFiles,
+  readBuilt,
+  readRuntime = (file) => {
+    return fs.readFileSync(file);
+  },
+) {
+  const runtime = TAILWIND_RUNTIME_FILES.map((file, index) => {
+    return {
+      // As the pages ask for them (Common/UI/esbuild-config.js).
+      name: index === 0 ? path.basename(file) : "tailwind-reading-direction.js",
+      bytes: gzipBytes(readRuntime(file)),
+    };
+  });
+  const stylesheets = builtFiles.filter((name) => {
+    return STYLESHEET_FILE_PATTERN.test(name);
+  });
+
+  if (stylesheets.length !== 1) {
+    return { assets: runtime, inPlaceOf: null };
+  }
+
+  return {
+    assets: [
+      { name: stylesheets[0], bytes: gzipBytes(readBuilt(stylesheets[0])) },
+    ],
+    inPlaceOf: {
+      name: "Tailwind's runtime",
+      bytes: runtime.reduce((sum, asset) => {
+        return sum + asset.bytes;
+      }, 0),
+    },
+  };
+}
+
+/*
+ * One page's first load: its outputs, their gzip bytes with what its <head>
+ * loads (headAssets), and the ceiling's verdict. readOutput reads a built
+ * file by its metafile path.
+ */
+function measurePage(
+  metafile,
+  page,
+  readOutput,
+  head = { assets: [], inPlaceOf: null },
+) {
   const outputs = firstLoadOutputs(metafile, [
     outputFor(metafile, ENTRY),
     outputFor(metafile, page.route),
   ]);
-  const bytes = outputs.reduce((sum, file) => {
+  const scriptBytes = outputs.reduce((sum, file) => {
     return sum + gzipBytes(readOutput(file));
   }, 0);
+  const headBytes = head.assets.reduce((sum, asset) => {
+    return sum + asset.bytes;
+  }, 0);
+  const bytes = scriptBytes + headBytes;
 
   const over = bytes > page.ceiling;
 
   return {
     ...page,
     outputs,
+    head,
+    scriptBytes,
+    headBytes,
     bytes,
     over,
     // What is left under the ceiling: below zero when over it.
@@ -277,8 +363,32 @@ function kib(bytes) {
   return `${(bytes / KIB).toFixed(1)} KiB`;
 }
 
+/*
+ * What a page's <head> adds to its line: " and its <head>'s
+ * tailwind-0123456789AB.css (18.1 KiB, in place of Tailwind's runtime's
+ * 132.7 KiB)" - nothing for a page measured without one.
+ */
+function describeHead(result) {
+  const head = result.head || { assets: [], inPlaceOf: null };
+
+  if (head.assets.length === 0) {
+    return "";
+  }
+
+  const names = head.assets
+    .map((asset) => {
+      return asset.name;
+    })
+    .join(" and ");
+  const inPlaceOf = head.inPlaceOf
+    ? `, in place of ${head.inPlaceOf.name}'s ${kib(head.inPlaceOf.bytes)}`
+    : ": its frontend's build wrote no Tailwind stylesheet";
+
+  return ` and its <head>'s ${names} (${kib(result.headBytes)}${inPlaceOf})`;
+}
+
 function describe(result) {
-  const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} gzipped in ${result.outputs.length} files, ceiling ${kib(result.ceiling)}`;
+  const line = `${result.frontend} ${result.page}: ${kib(result.bytes)} gzipped in ${result.outputs.length} files${describeHead(result)}, ceiling ${kib(result.ceiling)}`;
 
   if (!result.over) {
     return `${line}, ${kib(result.headroom)} under it`;
@@ -472,13 +582,21 @@ function main() {
   for (const frontend of FRONTENDS) {
     const metafile = buildFrontend(frontend);
     const folder = path.join(FEATURE_SETS, frontend);
+    const head = headAssets(fs.readdirSync(path.join(folder, DIST)), (name) => {
+      return fs.readFileSync(path.join(folder, DIST, name));
+    });
 
     for (const page of PAGES) {
       if (page.frontend === frontend) {
         results.push(
-          measurePage(metafile, page, (file) => {
-            return fs.readFileSync(path.join(folder, file));
-          }),
+          measurePage(
+            metafile,
+            page,
+            (file) => {
+              return fs.readFileSync(path.join(folder, file));
+            },
+            head,
+          ),
         );
       }
     }
@@ -509,11 +627,13 @@ module.exports = {
   FRONTENDS,
   GZIP_LEVEL,
   PAGES,
+  TAILWIND_RUNTIME_FILES,
   WARNING_HEADROOM_SHARE,
   describe,
   describeSingleCopies,
   escapeAnnotation,
   firstLoadOutputs,
+  headAssets,
   heaviest,
   measurePage,
   outputFor,
