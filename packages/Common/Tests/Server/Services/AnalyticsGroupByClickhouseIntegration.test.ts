@@ -815,8 +815,7 @@ let client: ClickHouseClient;
 async function run(statement: Statement | string): Promise<unknown> {
   return client.query({
     query: statement instanceof Statement ? statement.query : statement,
-    query_params:
-      statement instanceof Statement ? statement.query_params : undefined,
+    query_params: statement instanceof Statement ? statement.query_params : {},
     format: "JSON",
   });
 }

@@ -336,8 +336,8 @@ const LOG_SPLITS: Array<Array<string>> = splitsOf(
 function stubSpanQuery(rows: {
   topList?: Array<JSONObject> | undefined;
   main: Array<JSONObject>;
-}): jest.SpiedFunction<typeof SpanService.executeQuery> {
-  return jest.spyOn(SpanService, "executeQuery").mockImplementation(((
+}): void {
+  jest.spyOn(SpanService, "executeQuery").mockImplementation(((
     statement: Statement,
   ): Promise<Results> => {
     // The chart's series cap asks for the top list first; it selects its dimension AS dim.
@@ -353,10 +353,8 @@ function stubSpanQuery(rows: {
   }) as never);
 }
 
-function stubLogQuery(
-  rows: Array<JSONObject>,
-): jest.SpiedFunction<typeof LogDatabaseService.executeQuery> {
-  return jest.spyOn(LogDatabaseService, "executeQuery").mockResolvedValue({
+function stubLogQuery(rows: Array<JSONObject>): void {
+  jest.spyOn(LogDatabaseService, "executeQuery").mockResolvedValue({
     json: (): Promise<unknown> => {
       return Promise.resolve({ data: rows });
     },
