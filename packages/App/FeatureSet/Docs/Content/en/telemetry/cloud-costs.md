@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management answers for each subscription, with the resource each cost is for, and costs nothing to read. When it cannot answer for a subscription, the account's **Costs** says why.
 
-Cost Management limits how fast a tenant's costs are read, the same for everyone who reads them: each query costs a query processing unit (QPU) for every month of data it reads, and a tenant has 12 QPU every 10 seconds, 60 a minute and 600 an hour. OneUptime reads a tenant's subscriptions one after another within two thirds of each, waits as long as Cost Management asks when it turns a query away, and goes on at the next read where it stopped. A subscription not read yet says **Queued**, with when it is read, and one that already has figures keeps them meanwhile. Its amortized cost is read at every read and its actual cost once a day, so a subscription's first read asks Cost Management twice and takes twice the query units: a large tenant's first figures take a few reads more.
+Cost Management limits how fast a tenant's costs are read, the same for everyone who reads them: each query costs a query processing unit (QPU) for every month of data it reads, and a tenant has 12 QPU every 10 seconds, 60 a minute and 600 an hour. OneUptime reads a tenant's subscriptions one after another within two thirds of each, waits as long as Cost Management asks when it turns a query away, and goes on at the next read where it stopped. A subscription not read yet says **Queued**, with when it is read, and one that already has figures keeps them meanwhile. A subscription too large for one read is read a few days at a time, the newest first, each read carrying on where the last one stopped until every day is read. Its amortized cost is read at every read and its actual cost once a day, so a subscription's first read asks Cost Management twice and takes twice the query units: a large tenant's first figures take a few reads more.
 
 The tenant's reservations and savings plans are read with **Reservations Reader** and **Savings plan Reader**, which Azure gives at the tenant's own scope, where only a Global Administrator with elevated access may grant them. The setup command tries, and says so when it may not. To grant them later, as a Global Administrator with elevated access:
 
@@ -453,7 +453,7 @@ Its cloud has no costs to give yet. On AWS, turn on Cost Explorer; on Google Clo
 :::
 
 :::details An account says Queued
-Its costs wait their turn: Azure Cost Management limits how fast a tenant's costs are read. The account says when they are read, at the connection's first read from then, and nothing needs doing. An account that already has figures keeps them meanwhile.
+Its costs wait their turn: Azure Cost Management limits how fast a tenant's costs are read. The account says when they are read, at the connection's first read from then, and nothing needs doing. An account that already has figures keeps them meanwhile. A large subscription is read a few days at a time, over a few reads, each carrying on where the last one stopped.
 :::
 
 :::details Costs per resource says Not set up

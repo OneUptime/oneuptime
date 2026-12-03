@@ -24,6 +24,16 @@ import {
  * and the most QPU any window ever held, so a test can hold the read to the
  * documented limits. Other callers of the tenant (its people's cost analysis
  * in the portal) can be made to use some of the quota too.
+ *
+ * Beside the QPU quotas, Azure limits the requests of one scope (a
+ * subscription: its "entity"), a limit Microsoft does not publish: real
+ * answers turn a subscription away after four or five queries in quick
+ * succession with "x-ms-ratelimit-microsoft.costmanagement-entity-retry-
+ * after: 37" and "x-ms-ratelimit-remaining-microsoft.costmanagement-
+ * entity-requests: DefaultQuota:0" (#12584). entityRequestsPerMinute holds
+ * each subscription to that many queries a minute, every page counted, and
+ * answerMs is how long each answer takes, on the test's clock: a large
+ * subscription's pages are not answered at once.
  */
 
 export const DOCUMENTED_QPU_QUOTAS: ReadonlyArray<{
@@ -36,6 +46,13 @@ export const DOCUMENTED_QPU_QUOTAS: ReadonlyArray<{
 ];
 
 export const FAKE_TENANT: string = "6f1d4a8b-2c3e-4d5f-8a9b-0c1d2e3f4a5b";
+
+export const ENTITY_RETRY_AFTER_HEADER: string =
+  "x-ms-ratelimit-microsoft.costmanagement-entity-retry-after";
+export const ENTITY_REQUESTS_HEADER: string =
+  "x-ms-ratelimit-remaining-microsoft.costmanagement-entity-requests";
+export const QPU_RETRY_AFTER_HEADER: string =
+  "x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after";
 
 const COLUMNS: Array<JSONObject> = [
   { name: "Cost", type: "Number" },
@@ -80,6 +97,10 @@ export interface FakeCostQuery {
   clientType: string;
   // The cost asked for: AmortizedCost, or ActualCost.
   type: string;
+  // Which page of the query it asked for: 0 for its first, else the row it starts at.
+  offset: number;
+  // The rows it was answered, when it was.
+  rows: number;
 }
 
 // A QPU for each calendar month a period's days touch, as Azure deducts it.
@@ -108,15 +129,31 @@ export class FakeAzureCostManagement {
   private othersFromMs: number = 0;
   private othersUntilMs: number = 0;
   private othersChargedUntilMs: number = 0;
+  // Each subscription's answered queries, by when: what its entity quota counts.
+  private entityAnswers: Map<string, Array<number>> = new Map();
+  private readonly entityRequestsPerMinute: number | undefined;
+  private readonly answerMs: number;
+  private readonly resourcesOf:
+    | ((subscriptionId: string) => number)
+    | undefined;
 
   public constructor(data: {
     clock: FakeClock;
     // Each subscription's rows for a day: a cost for each resource on each day.
     resourcesPerSubscription?: number | undefined;
+    // Each subscription's own count of resources, when they differ.
+    resourcesOf?: ((subscriptionId: string) => number) | undefined;
     // Rows a page holds, before nextLink.
     pageSize?: number | undefined;
+    // Queries one subscription is answered in a minute, its pages counted: none when absent.
+    entityRequestsPerMinute?: number | undefined;
+    // How long each answer takes, on the test's clock.
+    answerMs?: number | undefined;
   }) {
     this.clock = data.clock;
+    this.entityRequestsPerMinute = data.entityRequestsPerMinute;
+    this.answerMs = data.answerMs ?? 0;
+    this.resourcesOf = data.resourcesOf;
 
     const resources: number = data.resourcesPerSubscription ?? 2;
     const pageSize: number = data.pageSize ?? 5000;
@@ -266,16 +303,62 @@ export class FakeAzureCostManagement {
     return Math.ceil(waitMs / 1000);
   }
 
-  private noteWindows(): void {
+  private noteWindows(atMs: number): void {
     for (const quota of DOCUMENTED_QPU_QUOTAS) {
       this.mostQpuInWindow.set(
         quota.spanMs,
         Math.max(
           this.mostQpuInWindow.get(quota.spanMs) || 0,
-          this.usedQpu(this.clock.nowMs, quota.spanMs),
+          this.usedQpu(atMs, quota.spanMs),
         ),
       );
     }
+  }
+
+  // A subscription's queries answered in the minute up to atMs.
+  private entityAnswersInMinute(
+    subscriptionId: string,
+    atMs: number,
+  ): Array<number> {
+    return (this.entityAnswers.get(subscriptionId) || []).filter(
+      (answeredAtMs: number): boolean => {
+        return answeredAtMs > atMs - 60_000 && answeredAtMs <= atMs;
+      },
+    );
+  }
+
+  private noteEntityAnswer(subscriptionId: string, atMs: number): void {
+    const answers: Array<number> = this.entityAnswersInMinute(
+      subscriptionId,
+      atMs,
+    );
+
+    answers.push(atMs);
+    this.entityAnswers.set(subscriptionId, answers);
+  }
+
+  // Seconds until the subscription may be answered again; 0 when it may now.
+  private entityWaitSeconds(subscriptionId: string): number {
+    if (this.entityRequestsPerMinute === undefined) {
+      return 0;
+    }
+
+    const answers: Array<number> = this.entityAnswersInMinute(
+      subscriptionId,
+      this.clock.nowMs,
+    ).sort((a: number, b: number): number => {
+      return a - b;
+    });
+
+    if (answers.length < this.entityRequestsPerMinute) {
+      return 0;
+    }
+
+    // Until enough of the oldest leave the minute.
+    const freeingAtMs: number =
+      answers[answers.length - this.entityRequestsPerMinute]! + 60_000;
+
+    return Math.max(1, Math.ceil((freeingAtMs - this.clock.nowMs) / 1000));
   }
 
   private answer(data: {
@@ -294,7 +377,12 @@ export class FakeAzureCostManagement {
     const to: string = String(period["to"] || "");
     const qpu: number = qpuOfPeriod(from, to);
     const subscriptionId: string = data.url.pathname.split("/")[2]!;
+    const resources: number = this.resourcesOf
+      ? this.resourcesOf(subscriptionId)
+      : data.resources;
+    const offset: number = Number(data.url.searchParams.get("$skiptoken") || 0);
     const wait: number = this.waitSeconds(qpu);
+    const entityWait: number = this.entityWaitSeconds(subscriptionId);
     const record: FakeCostQuery = {
       atMs: this.clock.nowMs,
       scope: `/subscriptions/${subscriptionId}`,
@@ -306,9 +394,33 @@ export class FakeAzureCostManagement {
       headers: {},
       clientType: String((data.request.headers || {})["ClientType"] || ""),
       type: String(body["type"] || ""),
+      offset,
+      rows: 0,
     };
 
     this.queries.push(record);
+    // The answer takes its time: the clock is past it once it comes.
+    this.clock.advance(this.answerMs);
+
+    // The scope's own limit, said as real answers say it.
+    if (entityWait > 0) {
+      record.status = 429;
+      record.headers = {
+        [ENTITY_RETRY_AFTER_HEADER]: String(entityWait),
+        [ENTITY_REQUESTS_HEADER]: "DefaultQuota:0",
+        "x-ms-ratelimit-remaining-microsoft.costmanagement-tenant-requests":
+          "DefaultQuota:15",
+        "x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after": "0",
+      };
+
+      return {
+        status: 429,
+        body: {
+          error: { code: "429", message: "Too many requests. Please retry." },
+        },
+        headers: record.headers,
+      };
+    }
 
     if (wait > 0) {
       record.status = 429;
@@ -326,55 +438,65 @@ export class FakeAzureCostManagement {
       };
     }
 
-    this.charges.push({ atMs: this.clock.nowMs, qpu });
-    this.noteWindows();
+    this.charges.push({ atMs: record.atMs, qpu });
+    this.noteWindows(record.atMs);
+    this.noteEntityAnswer(subscriptionId, record.atMs);
 
-    const rows: Array<Array<unknown>> = [];
-    const firstDay: Date = new Date(from);
-    const lastDay: Date = new Date(to);
+    /*
+     * A cost for each resource on each day of the period, day by day: the
+     * rows of this page alone are made, so a subscription of thousands of
+     * resources is answered as fast as one of two.
+     */
+    const firstDay: number = Date.UTC(
+      new Date(from).getUTCFullYear(),
+      new Date(from).getUTCMonth(),
+      new Date(from).getUTCDate(),
+    );
+    const days: number =
+      Math.floor((new Date(to).getTime() - firstDay) / (24 * 60 * 60 * 1000)) +
+      1;
+    const totalRows: number = Math.max(0, days) * resources;
+    const page: Array<Array<unknown>> = [];
 
     for (
-      let day: Date = new Date(
-        Date.UTC(
-          firstDay.getUTCFullYear(),
-          firstDay.getUTCMonth(),
-          firstDay.getUTCDate(),
-        ),
-      );
-      day.getTime() <= lastDay.getTime();
-      day = new Date(day.getTime() + 24 * 60 * 60 * 1000)
+      let index: number = offset;
+      index < Math.min(totalRows, offset + data.pageSize);
+      index++
     ) {
-      const usageDate: number = Number(
-        day.toISOString().slice(0, 10).replace(/-/g, ""),
+      const day: Date = new Date(
+        firstDay + Math.floor(index / resources) * 24 * 60 * 60 * 1000,
       );
 
-      for (let resource: number = 0; resource < data.resources; resource++) {
-        rows.push([
-          1.25,
-          usageDate,
-          `/subscriptions/${subscriptionId}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-${resource}`,
-          "Virtual Machines",
-          "USD",
-        ]);
-      }
+      page.push([
+        1.25,
+        Number(day.toISOString().slice(0, 10).replace(/-/g, "")),
+        `/subscriptions/${subscriptionId}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm-${index % resources}`,
+        "Virtual Machines",
+        "USD",
+      ]);
     }
 
-    const offset: number = Number(data.url.searchParams.get("$skiptoken") || 0);
-    const page: Array<Array<unknown>> = rows.slice(
-      offset,
-      offset + data.pageSize,
-    );
     const next: number = offset + data.pageSize;
+    record.rows = page.length;
     record.headers = {
       "x-ms-ratelimit-microsoft.costmanagement-qpu-consumed": String(qpu),
       "x-ms-ratelimit-microsoft.costmanagement-qpu-remaining":
         DOCUMENTED_QPU_QUOTAS.map(
           (quota: { spanMs: number; limit: number }): string => {
             return `QueryQuota${quota.spanMs / 1000}s:${
-              quota.limit - this.usedQpu(this.clock.nowMs, quota.spanMs)
+              quota.limit - this.usedQpu(record.atMs, quota.spanMs)
             }`;
           },
         ).join(","),
+      ...(this.entityRequestsPerMinute !== undefined
+        ? {
+            [ENTITY_REQUESTS_HEADER]: `DefaultQuota:${Math.max(
+              0,
+              this.entityRequestsPerMinute -
+                this.entityAnswersInMinute(subscriptionId, record.atMs).length,
+            )}`,
+          }
+        : {}),
     };
 
     // Its rows as Cost Management answers them: each a list of numbers and text.
@@ -382,7 +504,7 @@ export class FakeAzureCostManagement {
       properties: {
         columns: COLUMNS,
         rows: page as unknown as JSONObject,
-        ...(next < rows.length
+        ...(next < totalRows
           ? {
               nextLink: `https://management.azure.com/subscriptions/${subscriptionId}/providers/Microsoft.CostManagement/query?api-version=2023-11-01&$skiptoken=${next}`,
             }
