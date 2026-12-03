@@ -2,7 +2,14 @@ import {
   ProbeReplicaDiagnostics,
   parseProbeReplicaDiagnostics,
 } from "Common/Types/Probe/ProbeReplicaDiagnostics";
-import { afterAll, beforeEach, describe, expect, jest, test } from "@jest/globals";
+import {
+  afterAll,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
 
 /*
  * A PROBE THAT DOCKER COMPOSE RUNS SAYS WHOSE SETTINGS IT IS SET BY

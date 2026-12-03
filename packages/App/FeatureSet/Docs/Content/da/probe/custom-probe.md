@@ -466,13 +466,13 @@ En sonde kan også komme bagud, fordi OneUptime ikke giver den dens arbejde: One
 En sonde tjekker op til `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer ad gangen, 10 med sine standardindstillinger, og beder om flere, så snart den har plads. Den beder om sine monitorer på samme tidspunkt hvert minut, og når det, der står for tur, ikke kan nås før det næste minut, beder den fra da af tidligere i minuttet, så dens monitorer stadig tjekkes hvert minut. Den kommer bagud, når flere monitorer står for tur, end den kan tjekke, for eksempel når mange af deres tjek løber, til de får timeout. Sådan indhenter den det:
 
 - Opdater sonden. En ældre sonde beder kun om sine monitorer én gang i minuttet, så den tjekker højst `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` monitorer i minuttet.
-- Lad den tjekke flere monitorer ad gangen: hæv `PROBE_MONITORING_WORKERS`, og genstart sonden. For de sonder, som en selvhostet OneUptime kører, er det `GLOBAL_PROBE_1_MONITORING_WORKERS` i `config.env` med Docker Compose eller sondens `monitoringWorkers` i Helm-chartets værdier.
+- Lad den tjekke flere monitorer ad gangen: hæv `PROBE_MONITORING_WORKERS`, og genstart sonden. For de sonder, som en selvhostet OneUptime kører, er det `GLOBAL_PROBE_1_MONITORING_WORKERS` i `config.env` med Docker Compose (`GLOBAL_PROBE_2_MONITORING_WORKERS` for sonden med navnet i `GLOBAL_PROBE_2_NAME`) eller sondens `monitoringWorkers` i Helm-chartets værdier.
 - Giv den mere CPU og hukommelse, eller kør endnu en kopi af den med samme `PROBE_ID` og samme `PROBE_KEY`: kopierne deler dens monitorer.
 
 En sonde poller op til `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` netværksenheder ad gangen, 25 med sine standardindstillinger, og beder om flere, så snart den har plads. Den kommer bagud med dem, når flere enheder står for tur, end den kan polle, for eksempel når mange af dem ikke svarer, og deres polling løber, til den får timeout. Sådan indhenter den det:
 
 - Opdater sonden. En ældre sonde beder kun om sine enheder én gang i minuttet og poller derfor højst `NETWORK_DEVICE_POLL_FETCH_LIMIT` enheder i minuttet, 250 som standard.
-- Lad den polle flere enheder ad gangen: Hæv `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, og genstart så sonden. For de sonder, en selvhostet OneUptime kører, er det `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` i `config.env` med Docker Compose eller sondens `networkDevicePollConcurrency` i Helm-chartets værdier.
+- Lad den polle flere enheder ad gangen: Hæv `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY`, og genstart så sonden. For de sonder, en selvhostet OneUptime kører, er det `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` i `config.env` med Docker Compose (`GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY` for sonden med navnet i `GLOBAL_PROBE_2_NAME`) eller sondens `networkDevicePollConcurrency` i Helm-chartets værdier.
 - Giv den mere CPU og hukommelse, eller kør endnu en kopi af den med samme `PROBE_ID` og samme `PROBE_KEY`: kopierne deler dens enheder.
 - Flyt nogle af dens enheder til en anden sonde.
 

@@ -318,6 +318,9 @@ describe("the capacity checks", () => {
       "monitoringWorkers",
       "monitorFetchLimit",
       "GLOBAL_PROBE_1_MONITORING_WORKERS",
+      "GLOBAL_PROBE_1_NAME",
+      "GLOBAL_PROBE_2_MONITORING_WORKERS",
+      "GLOBAL_PROBE_2_NAME",
     ]);
     expect(
       withoutIsolateMarks(

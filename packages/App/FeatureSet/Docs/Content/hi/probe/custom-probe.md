@@ -466,13 +466,13 @@ OneUptime सर्वर की तरफ़ भी, जिस प्रोब 
 एक प्रोब एक साथ ज़्यादा से ज़्यादा `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` मॉनिटर जाँचता है, डिफ़ॉल्ट सेटिंग्स के साथ 10, और जगह मिलते ही और माँगता है। वह हर मिनट एक ही समय पर अपने मॉनिटर माँगता है, और जब बाकी काम निपटाने में अगला मिनट लग जाए, तो उसके बाद से वह मिनट में पहले माँगता है, ताकि उसके मॉनिटर अब भी हर मिनट जाँचे जाएँ। वह तब पीछे रह जाता है जब उसकी जाँच क्षमता से ज़्यादा मॉनिटर बाकी हों, जैसे जब उनकी कई जाँचें टाइमआउट तक चलती हैं। उसे बराबरी पर लाने के लिए:
 
 - प्रोब को अपडेट करें। पुराना प्रोब अपने मॉनिटर मिनट में सिर्फ़ एक बार माँगता है, इसलिए एक मिनट में ज़्यादा से ज़्यादा `PROBE_MONITORING_WORKERS` × `PROBE_MONITOR_FETCH_LIMIT` मॉनिटर जाँचता है।
-- उसे एक साथ ज़्यादा मॉनिटर जाँचने दें: `PROBE_MONITORING_WORKERS` बढ़ाएँ, फिर प्रोब को दोबारा चालू करें। सेल्फ़-होस्टेड OneUptime जो प्रोब चलाता है, उनके लिए यह Docker Compose में `config.env` का `GLOBAL_PROBE_1_MONITORING_WORKERS` है, या Helm चार्ट की values में प्रोब का `monitoringWorkers`।
+- उसे एक साथ ज़्यादा मॉनिटर जाँचने दें: `PROBE_MONITORING_WORKERS` बढ़ाएँ, फिर प्रोब को दोबारा चालू करें। सेल्फ़-होस्टेड OneUptime जो प्रोब चलाता है, उनके लिए यह Docker Compose में `config.env` का `GLOBAL_PROBE_1_MONITORING_WORKERS` है (जिस प्रोब का नाम `GLOBAL_PROBE_2_NAME` में है, उसके लिए `GLOBAL_PROBE_2_MONITORING_WORKERS`), या Helm चार्ट की values में प्रोब का `monitoringWorkers`।
 - उसे ज़्यादा CPU और मेमोरी दें, या उसी `PROBE_ID` और `PROBE_KEY` के साथ उसकी एक और कॉपी चलाएँ: कॉपियाँ उसके मॉनिटर आपस में बाँट लेती हैं।
 
 एक प्रोब एक साथ ज़्यादा से ज़्यादा `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` नेटवर्क डिवाइस पोल करता है, डिफ़ॉल्ट सेटिंग्स के साथ 25, और जगह मिलते ही और माँगता है। वह उनमें तब पीछे रह जाता है जब उसकी पोल क्षमता से ज़्यादा डिवाइस बाकी हों, जैसे जब उनमें से कई जवाब नहीं देते और उनके पोल टाइमआउट तक चलते हैं। उसे बराबरी पर लाने के लिए:
 
 - प्रोब को अपडेट करें। पुराना प्रोब अपने डिवाइस मिनट में सिर्फ़ एक बार माँगता है, इसलिए वह मिनट में ज़्यादा से ज़्यादा `NETWORK_DEVICE_POLL_FETCH_LIMIT` डिवाइस पोल करता है, डिफ़ॉल्ट रूप से 250।
-- उसे एक साथ ज़्यादा डिवाइस पोल करने दें: `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` बढ़ाएँ, फिर प्रोब को फिर से चालू करें। सेल्फ़-होस्टेड OneUptime जो प्रोब चलाता है, उनके लिए यह Docker Compose में `config.env` का `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` है, या Helm चार्ट की वैल्यू में प्रोब का `networkDevicePollConcurrency`।
+- उसे एक साथ ज़्यादा डिवाइस पोल करने दें: `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` बढ़ाएँ, फिर प्रोब को फिर से चालू करें। सेल्फ़-होस्टेड OneUptime जो प्रोब चलाता है, उनके लिए यह Docker Compose में `config.env` का `GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY` है (जिस प्रोब का नाम `GLOBAL_PROBE_2_NAME` में है, उसके लिए `GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY`), या Helm चार्ट की वैल्यू में प्रोब का `networkDevicePollConcurrency`।
 - उसे ज़्यादा CPU और मेमोरी दें, या उसी `PROBE_ID` और `PROBE_KEY` के साथ उसकी एक और कॉपी चलाएँ: कॉपियाँ उसके डिवाइस आपस में बाँट लेती हैं।
 - उसके कुछ डिवाइस किसी दूसरे प्रोब पर ले जाएँ।
 

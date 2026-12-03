@@ -220,7 +220,10 @@ describe("a probe OneUptime cannot tell the settings of", () => {
 
   test.each([
     ["a probe's own variable", "PROBE"],
-    ["a setting, not its prefix", "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY"],
+    [
+      "a setting, not its prefix",
+      "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY",
+    ],
     ["lower case", "global_probe_2"],
     ["no number", "GLOBAL_PROBE_"],
     ["probe zero", "GLOBAL_PROBE_0"],

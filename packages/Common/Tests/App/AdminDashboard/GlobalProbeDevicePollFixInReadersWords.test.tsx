@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { FindingRow } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Health/InstallationHealthSummary";
 import InstallationHealthUtil, {
   INSTALLATION_HEALTH_ABOUT_DEVICES,
+  INSTALLATION_HEALTH_COMPOSE_PROBE_FIX,
   INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX,
   InstallationHealthAnswer,
   InstallationHealthFacts,
@@ -33,7 +34,8 @@ import { ADMIN_DASHBOARD_LANGUAGES } from "../../Helpers/TranslatedLanguages";
  * their page. When OneUptime can tell, a global probe behind on its
  * devices says how many it polls a minute, how many it needs to, and what
  * to set - in the reader's language, the counts in its plural and digits,
- * the values to type as they are typed.
+ * the values to type as they are typed. A Docker Compose probe that says
+ * whose settings it is set by is told its own: probe-2's, not probe-1's.
  */
 
 const PROBE: InstallationHealthProbeBehind = {
@@ -77,6 +79,7 @@ const CATCHING_UP: ProbeDevicePollCapacity = {
 // The finding as the Admin Dashboard reads the server's answer.
 function findingFor(
   capacity: ProbeDevicePollCapacity,
+  configEnvPrefix?: string | undefined,
 ): InstallationHealthFinding {
   const facts: InstallationHealthFacts = {
     isPostgresConnected: true,
@@ -85,7 +88,13 @@ function findingFor(
     migrations: { pending: 0, failure: null },
     clickhouseDisks: [],
     queues: [],
-    globalProbesBehind: [{ ...PROBE, capacity: capacity }],
+    globalProbesBehind: [
+      {
+        ...PROBE,
+        capacity: capacity,
+        ...(configEnvPrefix ? { configEnvPrefix: configEnvPrefix } : {}),
+      },
+    ],
     probeWorkRefusals: null,
     version: {
       current: "18.3.0",
@@ -173,9 +182,15 @@ describe("a global probe behind on its network devices, on OneUptime Health", ()
     );
   });
 
-  test("in English, on one copy: the setting by config.env or the Helm values", async () => {
+  test("in English, on one copy: the setting by the Helm values, or by the config.env of whichever Docker Compose probe it is", async () => {
     expect(await fixIn("en", findingFor(ONE_COPY))).toContain(
-      "It polls about 21 devices a minute, and needs to poll about 80 devices a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, to 120, and give it the CPU to match.",
+      "It polls about 21 devices a minute, and needs to poll about 80 devices a minute to poll each as often as set. To keep up, set the probe's networkDevicePollConcurrency in the Helm values to 120, and give it the CPU to match. On Docker Compose, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env to 120 if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY if GLOBAL_PROBE_2_NAME is.",
+    );
+  });
+
+  test("in English, on probe-2's one copy: its own setting in config.env", async () => {
+    expect(await fixIn("en", findingFor(ONE_COPY, "GLOBAL_PROBE_2"))).toContain(
+      "It polls about 21 devices a minute, and needs to poll about 80 devices a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY in config.env to 120, and give it the CPU to match.",
     );
   });
 
@@ -195,6 +210,7 @@ describe("a global probe behind on its network devices, on OneUptime Health", ()
     ["ja", FIVE_COPIES, "Helm の値でプローブの replicaCount を 5 に、"],
     // Russian: 21 in its one form, after около.
     ["ru", ONE_COPY, "Зонд опрашивает около 21 устройства в минуту"],
+    ["ru", ONE_COPY, "если GLOBAL_PROBE_1_NAME — имя зонда"],
     ["ru", FIVE_COPIES, "Зонд опрашивает около 190 устройств в минуту"],
     ["fr", CATCHING_UP, "elle rattrape donc son retard"],
   ])(
@@ -205,6 +221,32 @@ describe("a global probe behind on its network devices, on OneUptime Health", ()
       expected: string,
     ) => {
       expect(await fixIn(locale, findingFor(capacity))).toContain(expected);
+    },
+  );
+
+  test.each([
+    [
+      "de",
+      "setzen Sie GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY in config.env auf 120",
+    ],
+    [
+      "ja",
+      "config.env の GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY を 120 に設定し",
+    ],
+    [
+      "fr",
+      "réglez GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY dans config.env sur 120",
+    ],
+  ])(
+    "in %s, probe-2 is told its own setting",
+    async (locale: string, expected: string) => {
+      const fix: string = await fixIn(
+        locale,
+        findingFor(ONE_COPY, "GLOBAL_PROBE_2"),
+      );
+
+      expect(fix).toContain(expected);
+      expect(fix).not.toContain("GLOBAL_PROBE_1_");
     },
   );
 
@@ -223,6 +265,9 @@ describe("in every language the Admin Dashboard speaks", () => {
     INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.oneCopy,
     INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.copies,
     INSTALLATION_HEALTH_PROBE_DEVICE_POLL_FIX.catchingUp,
+    INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.monitorChecks,
+    INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePolls,
+    INSTALLATION_HEALTH_COMPOSE_PROBE_FIX.devicePollsOneCopy,
   ];
 
   test("English holds every sentence, and the count's one form", () => {
@@ -263,6 +308,10 @@ describe("in every language the Admin Dashboard speaks", () => {
       for (const name of [
         "networkDevicePollConcurrency",
         "GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY",
+        "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY",
+        "GLOBAL_PROBE_1_NAME",
+        "GLOBAL_PROBE_2_NAME",
+        "config.env",
         "replicaCount",
       ]) {
         expect(String(translated).includes(name)).toBe(sentence.includes(name));

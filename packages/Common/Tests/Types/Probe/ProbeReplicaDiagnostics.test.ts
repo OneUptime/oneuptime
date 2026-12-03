@@ -181,7 +181,10 @@ describe("parseProbeReplicaDiagnostics", () => {
     ["null", null],
     ["a number", 2],
     ["an empty string", ""],
-    ["a setting, not its prefix", "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY"],
+    [
+      "a setting, not its prefix",
+      "GLOBAL_PROBE_2_NETWORK_DEVICE_POLL_CONCURRENCY",
+    ],
     ["lower case", "global_probe_2"],
     ["no number", "GLOBAL_PROBE_"],
     ["probe zero", "GLOBAL_PROBE_0"],
@@ -189,11 +192,10 @@ describe("parseProbeReplicaDiagnostics", () => {
     ["words around it", "raise GLOBAL_PROBE_2 instead"],
     ["markup", "<b>GLOBAL_PROBE_2</b>"],
   ])("keeps no settings prefix for %s", (_what: string, reported: unknown) => {
-    const parsed: ProbeReplicaDiagnostics | null =
-      parseProbeReplicaDiagnostics(
-        { instanceId: "replica-1", configEnvPrefix: reported },
-        NOW,
-      );
+    const parsed: ProbeReplicaDiagnostics | null = parseProbeReplicaDiagnostics(
+      { instanceId: "replica-1", configEnvPrefix: reported },
+      NOW,
+    );
 
     expect(parsed).not.toBeNull();
     expect(parsed).not.toHaveProperty("configEnvPrefix");

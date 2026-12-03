@@ -138,6 +138,8 @@ const CONSTANT_SOURCES: Array<string> = [
 const UNDOCUMENTED_VARIABLES: Record<string, string> = {
   HOSTNAME:
     "Docker and Kubernetes set it to the container's name; the probe only puts it in the report it sends when its own checks find it offline.",
+  PROBE_CONFIG_ENV_PREFIX:
+    "OneUptime's Docker Compose files set it on the global probes they run, so OneUptime Health can name each one's own settings in config.env; a custom probe has no settings there to name.",
 };
 
 // The environment-variable sections, each with one table of settings.

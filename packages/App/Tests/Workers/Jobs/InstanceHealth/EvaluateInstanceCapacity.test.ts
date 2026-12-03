@@ -345,7 +345,7 @@ describe("a capacity check as the state machine takes it", () => {
       "Probe EU is more than 5\u00A0minutes late on 12% of its monitors: 12 of 100.",
     );
     expect(check!.remediation).toBe(
-      "Run more replicas of the probe, or let it check more monitors at once: raise its replicaCount, monitoringWorkers or monitorFetchLimit in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_MONITORING_WORKERS.",
+      "Run more replicas of the probe, or let it check more monitors at once: raise its replicaCount, monitoringWorkers or monitorFetchLimit in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_MONITORING_WORKERS if GLOBAL_PROBE_1_NAME is the probe's name, or GLOBAL_PROBE_2_MONITORING_WORKERS if GLOBAL_PROBE_2_NAME is.",
     );
   });
 
