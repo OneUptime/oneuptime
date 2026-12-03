@@ -782,6 +782,13 @@ const CATALOG: Array<Instrument> = [
     name: "oneuptime.license.sync.count",
     unit: "1",
   },
+  {
+    getter: "getConnectionReadsLeftDue",
+    factory: "getHistogram",
+    kind: "histogram",
+    name: "oneuptime.connection_read.due_unclaimed",
+    unit: "1",
+  },
 ];
 
 interface LoadedModules {

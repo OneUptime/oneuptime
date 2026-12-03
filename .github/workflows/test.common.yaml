@@ -177,6 +177,12 @@ jobs:
       # (StorageArrayCountsByKindPostgres, #11000). A schema of its own,
       # dropped after.
       RUN_POSTGRES_STORAGE_ARRAY_COUNTS_TESTS: "true"
+      # Every cloud, AI, network controller and device management connection
+      # due for a read is claimed and queued - 2,000 by one tick, in a few
+      # statements - never one twice, those never read first, and every
+      # streaming Azure connection each minute (DueConnectionReadsPostgres,
+      # #12343). A schema of its own, dropped after.
+      RUN_POSTGRES_DUE_CONNECTION_READS_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

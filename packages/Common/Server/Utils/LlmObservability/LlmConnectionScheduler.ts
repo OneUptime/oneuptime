@@ -1,22 +1,29 @@
 import LlmObservabilityConnection from "../../../Models/DatabaseModels/LlmObservabilityConnection";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { getLlmConnectionDefinition } from "../../../Types/LlmObservability/LlmConnectionCatalog";
 import ObjectID from "../../../Types/ObjectID";
-import Queue, { QueueName } from "../../Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../Infrastructure/Queue";
 import LlmObservabilityConnectionService from "../../Services/LlmObservabilityConnectionService";
-import QueryHelper from "../../Types/Database/QueryHelper";
-import logger from "../Logger";
+import DueConnectionReads, {
+  DueConnectionReadKind,
+  DueConnectionReadsTick,
+} from "../ConnectionReads/DueConnectionReads";
+import JobDeadline from "../JobDeadline";
 
 /*
  * WHEN EACH CONNECTION IS READ.
  *
- * A Workers cron asks every minute for the enabled connections whose next
+ * A Workers cron claims, every minute, the enabled connections whose next
  * read is due (nextPullAt in the past, or never set - a new connection, or
- * one whose settings just changed), claims each by moving its nextPullAt
- * one interval on, and queues one job per connection. The job id carries
- * the connection and the minute, and the queue keeps at most one job per
- * connection waiting or running (deduplication), so two ticks, two worker
- * processes or a "Read now" never read one connection twice at once.
+ * one whose settings just changed) - each one's nextPullAt moved one
+ * interval on - and queues one job per connection (DueConnectionReads: as
+ * many as are due, a batch to a statement, while the workers keep up). The
+ * job id carries the connection and the minute, and the queue keeps at most
+ * one job per connection waiting or running (deduplication), so two ticks,
+ * two worker processes or a "Read now" never read one connection twice at
+ * once.
  *
  * The job's payload is the connection's id and nothing else: settings and
  * credentials are read by the job itself, never put on the queue.
@@ -25,8 +32,6 @@ import logger from "../Logger";
 export const LLM_CONNECTION_PULL_JOB: string =
   "LlmObservability:PullConnection";
 export const LLM_CONNECTION_PULL_JOB_TIMEOUT_MS: number = 9 * 60 * 1000;
-// Connections claimed in one tick; the rest wait for the next minute.
-const MAX_CONNECTIONS_PER_TICK: number = 100;
 
 export default class LlmConnectionScheduler {
   public static jobIdOf(connectionId: ObjectID, now: Date): string {
@@ -35,73 +40,68 @@ export default class LlmConnectionScheduler {
     )}`;
   }
 
-  // Queue a read of one connection now. Its payload is the id only.
+  // The queue job that reads one connection. Its payload is the id only.
+  public static jobOf(connectionId: ObjectID, now: Date): QueueBulkJobInput {
+    return {
+      jobId: LlmConnectionScheduler.jobIdOf(connectionId, now),
+      jobName: LLM_CONNECTION_PULL_JOB,
+      data: { connectionId: connectionId.toString() },
+      options: {
+        attempts: 1,
+        deduplication: { id: `llm-connection-pull-${connectionId.toString()}` },
+      },
+    };
+  }
+
+  // Queue a read of one connection now ("Read now").
   public static async enqueue(
     connectionId: ObjectID,
     now: Date,
   ): Promise<void> {
+    const job: QueueBulkJobInput = LlmConnectionScheduler.jobOf(
+      connectionId,
+      now,
+    );
+
     await Queue.addJob(
       QueueName.Worker,
-      LlmConnectionScheduler.jobIdOf(connectionId, now),
-      LLM_CONNECTION_PULL_JOB,
-      { connectionId: connectionId.toString() },
-      {
-        attempts: 1,
-        deduplication: { id: `llm-connection-pull-${connectionId.toString()}` },
-      },
+      job.jobId,
+      job.jobName,
+      job.data,
+      job.options,
     );
   }
 
+  // The minutes between two reads of a connection: its provider's.
+  public static intervalOf(connection: LlmObservabilityConnection): number {
+    return (
+      getLlmConnectionDefinition(connection.provider)?.pullIntervalInMinutes ||
+      15
+    );
+  }
+
+  // Claims and queues every due connection the workers can take. Returns how many it queued.
   public static async enqueueDueConnections(
     now: Date = new Date(),
+    deadline?: JobDeadline | undefined,
   ): Promise<number> {
-    const due: Array<LlmObservabilityConnection> =
-      await LlmObservabilityConnectionService.findBy({
-        query: {
-          isEnabled: true,
-          nextPullAt: QueryHelper.lessThanEqualToOrNull(now),
-        },
-        select: { _id: true, provider: true },
-        sort: { nextPullAt: SortOrder.Ascending },
-        skip: 0,
-        limit: MAX_CONNECTIONS_PER_TICK,
-        props: { isRoot: true },
+    const tick: DueConnectionReadsTick<LlmObservabilityConnection> =
+      await DueConnectionReads.claimAndQueue<LlmObservabilityConnection>({
+        kind: DueConnectionReadKind.Llm,
+        label: "AI connections",
+        service: LlmObservabilityConnectionService,
+        // Never the settings or the secrets: the job reads those itself.
+        select: { provider: true },
+        intervalInMinutesOf: LlmConnectionScheduler.intervalOf,
+        jobOf: LlmConnectionScheduler.jobOf,
+        now,
+        deadline,
       });
 
-    let queued: number = 0;
-
-    for (const connection of due) {
-      if (!connection.id) {
-        continue;
-      }
-
-      const interval: number =
-        getLlmConnectionDefinition(connection.provider)
-          ?.pullIntervalInMinutes || 15;
-
-      try {
-        /*
-         * Claimed before it is queued: a tick that runs while this one is
-         * still queuing does not queue it again. The job sets the real next
-         * read when it finishes.
-         */
-        await LlmObservabilityConnectionService.updateOneById({
-          id: connection.id,
-          data: { nextPullAt: new Date(now.getTime() + interval * 60 * 1000) },
-          props: { isRoot: true, ignoreHooks: true },
-        });
-
-        await LlmConnectionScheduler.enqueue(connection.id, now);
-        queued++;
-      } catch (error) {
-        logger.error(
-          `AI connection ${connection.id.toString()} could not be queued for a read: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
+    if (tick.error) {
+      throw tick.error;
     }
 
-    return queued;
+    return tick.queued;
   }
 }

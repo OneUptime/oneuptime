@@ -5,6 +5,7 @@ import { QueueJob } from "Common/Server/Infrastructure/Queue";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import CloudConnectionPullRunner, {
   CloudConnectionPullOutcome,
@@ -75,7 +76,7 @@ RunCron(
     runOnStartup: false,
     timeoutInMS: 2 * 60 * 1000,
   },
-  async () => {
-    await CloudConnectionScheduler.enqueueDueConnections(new Date());
+  async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
+    await CloudConnectionScheduler.enqueueDueConnections(new Date(), deadline);
   },
 );

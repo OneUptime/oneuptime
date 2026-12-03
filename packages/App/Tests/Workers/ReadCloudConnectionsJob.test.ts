@@ -93,6 +93,7 @@ jest.mock("Common/Server/Utils/Logger", () => {
 });
 
 import logger from "Common/Server/Utils/Logger";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import JobDictionary from "../../FeatureSet/Workers/Utils/JobDictionary";
 import {
   importCloudMetrics,
@@ -197,6 +198,10 @@ describe("ReadCloudConnections - registration", () => {
 
     expect(mockEnqueueDueConnections).toHaveBeenCalledTimes(1);
     expect(mockEnqueueDueConnections.mock.calls[0]![0]).toBeInstanceOf(Date);
+    // Its deadline, so a long sweep stops between batches (#12343).
+    expect(mockEnqueueDueConnections.mock.calls[0]![1]).toBeInstanceOf(
+      JobDeadline,
+    );
 
     mockEnqueueDueConnections.mockRejectedValue(new Error("database down"));
 

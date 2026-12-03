@@ -2612,4 +2612,27 @@ export default class AppMetrics {
 
     return this.licenseSyncCounter;
   }
+
+  // -- Scheduled connection reads (cloud, AI, network controller, MDM) ---
+
+  private static connectionReadsLeftDue: TelemetryHistogram | null = null;
+
+  /*
+   * How many connections due for a read each scheduler tick left for the
+   * next minute (DueConnectionReads, #12343), by kind of connection and why
+   * the tick stopped: 0 when it claimed every due one, more when it stopped
+   * at the Worker queue's backlog or its deadline - those reads are late.
+   */
+  public static getConnectionReadsLeftDue(): TelemetryHistogram {
+    if (!this.connectionReadsLeftDue) {
+      this.connectionReadsLeftDue = Telemetry.getHistogram({
+        name: "oneuptime.connection_read.due_unclaimed",
+        description:
+          "Number of connections due for a scheduled read that a scheduler tick left for the next minute, partitioned by connection kind and the reason the tick stopped.",
+        unit: "1",
+      });
+    }
+
+    return this.connectionReadsLeftDue;
+  }
 }

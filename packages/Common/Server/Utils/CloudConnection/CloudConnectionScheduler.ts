@@ -1,5 +1,4 @@
 import CloudConnection from "../../../Models/DatabaseModels/CloudConnection";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import {
   CloudConnectionDefinition,
   getCloudConnectionDefinition,
@@ -7,21 +6,29 @@ import {
   READ_INTERVAL_FIELD_KEY,
 } from "../../../Types/CloudConnection/CloudConnectionCatalog";
 import ObjectID from "../../../Types/ObjectID";
-import Queue, { QueueName } from "../../Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../Infrastructure/Queue";
 import CloudConnectionService from "../../Services/CloudConnectionService";
-import QueryHelper from "../../Types/Database/QueryHelper";
-import logger from "../Logger";
+import DueConnectionReads, {
+  DueConnectionReadKind,
+  DueConnectionReadsTick,
+} from "../ConnectionReads/DueConnectionReads";
+import JobDeadline from "../JobDeadline";
 
 /*
  * WHEN EACH CLOUD CONNECTION IS READ.
  *
- * A Workers cron asks every minute for the enabled connections whose next
+ * A Workers cron claims, every minute, the enabled connections whose next
  * read is due (nextPullAt in the past, or never set - a new connection, or
- * one whose settings just changed), claims each by moving its nextPullAt
- * one interval on, and queues one job per connection. The job id carries
- * the connection and the minute, and the queue keeps at most one job per
- * connection waiting or running (deduplication), so two ticks, two worker
- * processes or a "Read now" never read one connection twice at once.
+ * one whose settings just changed) - each one's nextPullAt moved one of its
+ * intervals on - and queues one job per connection (DueConnectionReads:
+ * as many as are due, a batch to a statement, while the workers keep up).
+ * The job id carries the connection and the minute, and the queue keeps at
+ * most one job per connection waiting or running (deduplication), so two
+ * ticks, two worker processes or a "Read now" never read one connection
+ * twice at once.
  *
  * The job's payload is the connection's id and nothing else: settings and
  * credentials are read by the job itself, never put on the queue.
@@ -36,8 +43,6 @@ export const CLOUD_CONNECTION_PULL_JOB: string = "CloudConnection:Read";
  * (CloudConnectionLanes).
  */
 export const CLOUD_CONNECTION_PULL_JOB_TIMEOUT_MS: number = 9 * 60 * 1000;
-// Connections claimed in one tick; the rest wait for the next minute.
-const MAX_CONNECTIONS_PER_TICK: number = 100;
 
 export default class CloudConnectionScheduler {
   public static jobIdOf(connectionId: ObjectID, now: Date): string {
@@ -46,22 +51,37 @@ export default class CloudConnectionScheduler {
     )}`;
   }
 
-  // Queue a read of one connection now. Its payload is the id only.
-  public static async enqueue(
-    connectionId: ObjectID,
-    now: Date,
-  ): Promise<void> {
-    await Queue.addJob(
-      QueueName.Worker,
-      CloudConnectionScheduler.jobIdOf(connectionId, now),
-      CLOUD_CONNECTION_PULL_JOB,
-      { connectionId: connectionId.toString() },
-      {
+  // The queue job that reads one connection. Its payload is the id only.
+  public static jobOf(connectionId: ObjectID, now: Date): QueueBulkJobInput {
+    return {
+      jobId: CloudConnectionScheduler.jobIdOf(connectionId, now),
+      jobName: CLOUD_CONNECTION_PULL_JOB,
+      data: { connectionId: connectionId.toString() },
+      options: {
         attempts: 1,
         deduplication: {
           id: `cloud-connection-read-${connectionId.toString()}`,
         },
       },
+    };
+  }
+
+  // Queue a read of one connection now ("Read now").
+  public static async enqueue(
+    connectionId: ObjectID,
+    now: Date,
+  ): Promise<void> {
+    const job: QueueBulkJobInput = CloudConnectionScheduler.jobOf(
+      connectionId,
+      now,
+    );
+
+    await Queue.addJob(
+      QueueName.Worker,
+      job.jobId,
+      job.jobName,
+      job.data,
+      job.options,
     );
   }
 
@@ -80,53 +100,28 @@ export default class CloudConnectionScheduler {
     );
   }
 
+  // Claims and queues every due connection the workers can take. Returns how many it queued.
   public static async enqueueDueConnections(
     now: Date = new Date(),
+    deadline?: JobDeadline | undefined,
   ): Promise<number> {
-    const due: Array<CloudConnection> = await CloudConnectionService.findBy({
-      query: {
-        isEnabled: true,
-        nextPullAt: QueryHelper.lessThanEqualToOrNull(now),
-      },
-      select: { _id: true, provider: true, config: true },
-      sort: { nextPullAt: SortOrder.Ascending },
-      skip: 0,
-      limit: MAX_CONNECTIONS_PER_TICK,
-      props: { isRoot: true },
-    });
+    const tick: DueConnectionReadsTick<CloudConnection> =
+      await DueConnectionReads.claimAndQueue<CloudConnection>({
+        kind: DueConnectionReadKind.Cloud,
+        label: "Cloud connections",
+        service: CloudConnectionService,
+        // The settings, for the interval - never the credentials or the pull state.
+        select: { provider: true, config: true },
+        intervalInMinutesOf: CloudConnectionScheduler.intervalOf,
+        jobOf: CloudConnectionScheduler.jobOf,
+        now,
+        deadline,
+      });
 
-    let queued: number = 0;
-
-    for (const connection of due) {
-      if (!connection.id) {
-        continue;
-      }
-
-      const interval: number = CloudConnectionScheduler.intervalOf(connection);
-
-      try {
-        /*
-         * Claimed before it is queued: a tick that runs while this one is
-         * still queuing does not queue it again. The job sets the real next
-         * read when it finishes.
-         */
-        await CloudConnectionService.updateOneById({
-          id: connection.id,
-          data: { nextPullAt: new Date(now.getTime() + interval * 60 * 1000) },
-          props: { isRoot: true, ignoreHooks: true },
-        });
-
-        await CloudConnectionScheduler.enqueue(connection.id, now);
-        queued++;
-      } catch (error) {
-        logger.error(
-          `Cloud connection ${connection.id.toString()} could not be queued for a read: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
+    if (tick.error) {
+      throw tick.error;
     }
 
-    return queued;
+    return tick.queued;
   }
 }
