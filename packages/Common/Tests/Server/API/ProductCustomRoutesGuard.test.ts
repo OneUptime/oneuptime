@@ -364,6 +364,10 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
     products: [ProductKey.ScheduledMaintenance],
     leftAlone: {},
   },
+  "packages/Common/Server/API/HolidayCalendarAPI.ts": {
+    products: [ProductKey.OnCall],
+    leftAlone: {},
+  },
   "packages/Common/Server/API/ServiceLevelObjectiveAPI.ts": {
     products: [ProductKey.Slos],
     leftAlone: {

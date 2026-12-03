@@ -1386,6 +1386,9 @@ import ScheduledMaintenanceCalendarFeedService, {
 import ScheduledMaintenanceExternalCalendarEventService, {
   Service as ScheduledMaintenanceExternalCalendarEventServiceType,
 } from "Common/Server/Services/ScheduledMaintenanceExternalCalendarEventService";
+import HolidayService, {
+  Service as HolidayServiceType,
+} from "Common/Server/Services/HolidayService";
 import UserOnCallShiftReminderService, {
   Service as UserOnCallShiftReminderServiceType,
 } from "Common/Server/Services/UserOnCallShiftReminderService";
@@ -1954,6 +1957,7 @@ import OnCallDutyPolicyScheduleCalendarFeed from "Common/Models/DatabaseModels/O
 import ProjectOnCallCalendarFeed from "Common/Models/DatabaseModels/ProjectOnCallCalendarFeed";
 import ScheduledMaintenanceCalendarFeed from "Common/Models/DatabaseModels/ScheduledMaintenanceCalendarFeed";
 import ScheduledMaintenanceExternalCalendarEvent from "Common/Models/DatabaseModels/ScheduledMaintenanceExternalCalendarEvent";
+import Holiday from "Common/Models/DatabaseModels/Holiday";
 import UserOnCallShiftReminder from "Common/Models/DatabaseModels/UserOnCallShiftReminder";
 import UserOnCallShiftReminderLog from "Common/Models/DatabaseModels/UserOnCallShiftReminderLog";
 import UserNotificationEmailRollupItem from "Common/Models/DatabaseModels/UserNotificationEmailRollupItem";
@@ -2313,6 +2317,7 @@ import NetworkDeviceUntiedMonitorsAPI from "Common/Server/API/NetworkDeviceUntie
 import OnCallCalendarAPI from "Common/Server/API/OnCallCalendarAPI";
 import ScheduledMaintenanceCalendarAPI from "Common/Server/API/ScheduledMaintenanceCalendarAPI";
 import ScheduledMaintenanceExternalCalendarAPI from "Common/Server/API/ScheduledMaintenanceExternalCalendarAPI";
+import HolidayCalendarAPI from "Common/Server/API/HolidayCalendarAPI";
 import OnCallScheduleTimelineAPI from "Common/Server/API/OnCallScheduleTimelineAPI";
 import WorkspaceChannelLinkAPI from "Common/Server/API/WorkspaceChannelLinkAPI";
 import WorkspaceChannelMembersAPI from "Common/Server/API/WorkspaceChannelMembersAPI";
@@ -7713,6 +7718,25 @@ const BaseAPIFeatureSet: FeatureSet = {
       >(
         ScheduledMaintenanceExternalCalendarEvent,
         ScheduledMaintenanceExternalCalendarEventService,
+      ).getRouter(),
+    );
+
+    /*
+     * Holiday calendars (#12639): the days a schedule layer can be off on,
+     * and an on-call rule can leave out of its working hours - their CRUD
+     * routes and Read now (/holiday-calendar/:id/read-now) - and their
+     * holidays. The calendar's link is write-only (read [] on the column).
+     */
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new HolidayCalendarAPI().getRouter(),
+    );
+
+    app.use(
+      `/${APP_NAME.toLocaleLowerCase()}`,
+      new BaseAPI<Holiday, HolidayServiceType>(
+        Holiday,
+        HolidayService,
       ).getRouter(),
     );
 
