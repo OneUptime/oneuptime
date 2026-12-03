@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Alle kørsler af denne arbejdsgang, så længe denne server opbevarer kørselslogs.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Det ser ud til, at ingen arbejdsgang er kørt i den tid, denne server opbevarer kørselslogs.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Det ser ud til, at denne arbejdsgang ikke er kørt i den tid, denne server opbevarer kørselslogs.",
+  "Stuck After": "Fastlåst efter",
   "Logs appear here once this resource's AWS account streams its log group.": "Logge vises her, når denne ressources AWS-konto streamer dens loggruppe.",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "Logge vises her, når denne ressources Azure-abonnement streamer dens ressourcelogge.",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "Logge vises her, når denne ressources Google Cloud-projekt streamer dens logge.",

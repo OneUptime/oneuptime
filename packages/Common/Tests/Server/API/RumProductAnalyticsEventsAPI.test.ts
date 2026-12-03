@@ -6,6 +6,7 @@ import RumApplicationOwnerTeamService from "../../../Server/Services/RumApplicat
 import RumProductAnalyticsEventService from "../../../Server/Services/RumProductAnalyticsEventService";
 import RumProductAnalyticsSessionService from "../../../Server/Services/RumProductAnalyticsSessionService";
 import RumProductAnalyticsEventReadService from "../../../Server/Utils/RumProductAnalytics/RumProductAnalyticsEventReadService";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import RumApplication from "../../../Models/DatabaseModels/RumApplication";
 import Label from "../../../Models/DatabaseModels/Label";
@@ -1653,6 +1654,299 @@ describe("Product analytics event API", () => {
           { start: "2026-03-16", people: 0, returning: [0, null, null] },
         ],
       });
+    });
+  });
+
+  /*
+   * #12251: the event reads are kept in the snapped-window cache the log,
+   * trace and metric charts use, after the access check, keyed by every
+   * value the read takes. They count people and never name one, so an
+   * answer is the same for everyone allowed to read the application.
+   */
+  describe("kept in the snapped-window cache", () => {
+    let store: Map<string, JSONObject>;
+
+    const WEEK: JSONObject = {
+      startTime: "2026-03-01T00:00:00.000Z",
+      endTime: "2026-03-08T00:00:00.000Z",
+    };
+
+    beforeEach(() => {
+      store = new Map<string, JSONObject>();
+
+      jest
+        .spyOn(GlobalCache, "getJSONObject")
+        .mockImplementation(
+          async (
+            namespace: string,
+            key: string,
+          ): Promise<JSONObject | null> => {
+            return store.get(`${namespace}|${key}`) || null;
+          },
+        );
+      jest
+        .spyOn(GlobalCache, "setJSON")
+        .mockImplementation(
+          async (
+            namespace: string,
+            key: string,
+            value: JSONObject,
+          ): Promise<void> => {
+            store.set(`${namespace}|${key}`, value);
+          },
+        );
+    });
+
+    async function readsFor(uri: string, body: JSONObject): Promise<number> {
+      jest.clearAllMocks();
+
+      const result: CallResult = await callAsOwner(uri, { ...WEEK, ...body });
+
+      expect(result.thrownToNext).toBeUndefined();
+
+      return querySpy.mock.calls.length;
+    }
+
+    test.each(EVENT_ROUTES)(
+      "%s: a reload of the same page reads nothing from ClickHouse, and answers the same",
+      async (uri: string) => {
+        const first: CallResult = await callAsOwner(uri, {
+          ...minimalBody(uri),
+          ...WEEK,
+        });
+
+        expect(first.thrownToNext).toBeUndefined();
+        expect(querySpy).toHaveBeenCalled();
+
+        jest.clearAllMocks();
+
+        const second: CallResult = await callAsOwner(uri, {
+          ...minimalBody(uri),
+          ...WEEK,
+        });
+
+        expect(second.thrownToNext).toBeUndefined();
+        expect(querySpy).not.toHaveBeenCalled();
+        expect(second.jsonBody).toEqual(first.jsonBody);
+        expect(
+          Array.from(store.keys()).some((key: string): boolean => {
+            return key.startsWith(
+              `rum-product-analytics-${uri.split("/").pop()}|${projectId.toString()}:`,
+            );
+          }),
+        ).toBe(true);
+      },
+    );
+
+    test("another event, segment, zone, breakdown, step, window or period is read again", async () => {
+      const variations: Array<[string, JSONObject, JSONObject]> = [
+        [PRODUCT_ANALYTICS_EVENT_NAMES_ROUTE, {}, { kind: "custom" }],
+        [
+          PRODUCT_ANALYTICS_EVENT_TREND_ROUTE,
+          { event: SIGNED_UP },
+          { event: PRICING_PAGE },
+        ],
+        [
+          PRODUCT_ANALYTICS_EVENT_TREND_ROUTE,
+          { event: SIGNED_UP },
+          {
+            event: SIGNED_UP,
+            filters: [
+              { field: ProductAnalyticsEventField.Country, value: "DE" },
+            ],
+          },
+        ],
+        [
+          PRODUCT_ANALYTICS_EVENT_TREND_ROUTE,
+          { event: SIGNED_UP },
+          { event: SIGNED_UP, timeZone: "Europe/Berlin" },
+        ],
+        [
+          PRODUCT_ANALYTICS_EVENT_BREAKDOWN_ROUTE,
+          minimalBody(PRODUCT_ANALYTICS_EVENT_BREAKDOWN_ROUTE),
+          {
+            event: SIGNED_UP,
+            breakdown: {
+              field: ProductAnalyticsEventField.Property,
+              key: "plan",
+            },
+          },
+        ],
+        [
+          PRODUCT_ANALYTICS_EVENT_BREAKDOWN_ROUTE,
+          minimalBody(PRODUCT_ANALYTICS_EVENT_BREAKDOWN_ROUTE),
+          {
+            ...minimalBody(PRODUCT_ANALYTICS_EVENT_BREAKDOWN_ROUTE),
+            limit: 5,
+          },
+        ],
+        [
+          PRODUCT_ANALYTICS_EVENT_PROPERTIES_ROUTE,
+          { event: SIGNED_UP },
+          { event: PRICING_PAGE },
+        ],
+        [
+          PRODUCT_ANALYTICS_FUNNEL_ROUTE,
+          { steps: [SESSION_START, SIGNED_UP] },
+          { steps: [SESSION_START, PRICING_PAGE, SIGNED_UP] },
+        ],
+        [
+          PRODUCT_ANALYTICS_FUNNEL_ROUTE,
+          { steps: [SESSION_START, SIGNED_UP] },
+          {
+            steps: [SESSION_START, SIGNED_UP],
+            windowMs: PRODUCT_ANALYTICS_FUNNEL_WINDOWS_MS.find(
+              (windowMs: number): boolean => {
+                return windowMs !== DEFAULT_PRODUCT_ANALYTICS_FUNNEL_WINDOW_MS;
+              },
+            ),
+          },
+        ],
+        [
+          PRODUCT_ANALYTICS_RETENTION_ROUTE,
+          minimalBody(PRODUCT_ANALYTICS_RETENTION_ROUTE),
+          {
+            ...minimalBody(PRODUCT_ANALYTICS_RETENTION_ROUTE),
+            period: ProductAnalyticsRetentionPeriod.Day,
+          },
+        ],
+        [
+          PRODUCT_ANALYTICS_RETENTION_ROUTE,
+          minimalBody(PRODUCT_ANALYTICS_RETENTION_ROUTE),
+          { startEvent: PRICING_PAGE, returnEvent: SIGNED_UP },
+        ],
+      ];
+
+      for (const [uri, kept, other] of variations) {
+        store.clear();
+
+        expect(await readsFor(uri, kept)).toBeGreaterThan(0);
+        expect(await readsFor(uri, kept)).toBe(0);
+        expect(await readsFor(uri, other)).toBeGreaterThan(0);
+        expect(await readsFor(uri, other)).toBe(0);
+      }
+    });
+
+    test.each(EVENT_ROUTES)(
+      "%s: a reader the application refuses is refused, though its answer is kept",
+      async (uri: string) => {
+        await callAsOwner(uri, { ...minimalBody(uri), ...WEEK });
+        expect(store.size).toBeGreaterThan(0);
+
+        jest.clearAllMocks();
+
+        const outsider: Principal = buildPrincipal({
+          projectId: projectId,
+          userId: userId,
+          permissions: [Permission.ReadRumSessionReplay],
+          labelIds: [labelBId],
+        });
+
+        mockProps(outsider.databaseProps);
+        mockApplication({ id: applicationAId, labelIds: [labelAId] });
+
+        const refused: CallResult = await callRoute({
+          uri: uri,
+          request: outsider.request,
+          body: {
+            rumApplicationId: applicationAId.toString(),
+            ...minimalBody(uri),
+            ...WEEK,
+          },
+        });
+
+        expect(refused.thrownToNext).toBeInstanceOf(NotAuthorizedException);
+        expect(refused.jsonBody).toBeUndefined();
+      },
+    );
+
+    test("a retention read refused for too many periods is not kept", async () => {
+      /* The periods read answers one day more than a day table holds. */
+      const days: Array<string> = [];
+
+      for (
+        let index: number = 0;
+        index <=
+        PRODUCT_ANALYTICS_RETENTION_MAX_COHORTS[
+          ProductAnalyticsRetentionPeriod.Day
+        ];
+        index++
+      ) {
+        days.push(
+          new Date(Date.UTC(2026, 2, 1 + index)).toISOString().slice(0, 10),
+        );
+      }
+
+      querySpy.mockResolvedValue(fakeResultSet([{ paPeriods: days }]) as never);
+
+      for (let attempt: number = 0; attempt < 2; attempt++) {
+        jest.clearAllMocks();
+
+        const result: CallResult = await callAsOwner(
+          PRODUCT_ANALYTICS_RETENTION_ROUTE,
+          {
+            ...minimalBody(PRODUCT_ANALYTICS_RETENTION_ROUTE),
+            ...WEEK,
+            period: ProductAnalyticsRetentionPeriod.Day,
+          },
+        );
+
+        expect(result.thrownToNext).toBeInstanceOf(BadDataException);
+        /* Each attempt reads the periods again: the refusal was not kept. */
+        expect(querySpy).toHaveBeenCalledTimes(1);
+      }
+
+      expect(
+        Array.from(store.keys()).some((key: string): boolean => {
+          return key.startsWith("rum-product-analytics-retention|");
+        }),
+      ).toBe(false);
+    });
+
+    test("when data started is kept per application once there is one", async () => {
+      querySpy.mockImplementation((async (
+        statement: Statement,
+      ): Promise<unknown> => {
+        return fakeResultSet(
+          statement.query.includes(
+            "ORDER BY projectId, rumApplicationId, kind, name, time LIMIT 1",
+          )
+            ? [{ paFirst: 1700000000000 }]
+            : [],
+        );
+      }) as never);
+
+      const first: CallResult = await callAsOwner(
+        PRODUCT_ANALYTICS_EVENT_NAMES_ROUTE,
+        WEEK,
+      );
+
+      expect(first.jsonBody?.["dataStartedAt"]).toBe(1700000000000);
+
+      /* Another range of the same application: its start is not read again. */
+      jest.clearAllMocks();
+
+      const other: CallResult = await callAsOwner(
+        PRODUCT_ANALYTICS_EVENT_NAMES_ROUTE,
+        {
+          startTime: "2026-02-01T00:00:00.000Z",
+          endTime: "2026-02-08T00:00:00.000Z",
+        },
+      );
+
+      expect(other.jsonBody?.["dataStartedAt"]).toBe(1700000000000);
+      expect(
+        queriesOf(querySpy).some((statement: Statement): boolean => {
+          return statement.query.includes(
+            "ORDER BY projectId, rumApplicationId, kind, name, time LIMIT 1",
+          );
+        }),
+      ).toBe(false);
+      expect(
+        store.get(
+          `rum-product-analytics-event-data-started-at|${projectId.toString()}:${applicationAId.toString()}`,
+        ),
+      ).toEqual({ dataStartedAt: 1700000000000 });
     });
   });
 

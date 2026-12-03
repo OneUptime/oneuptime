@@ -24,6 +24,7 @@ import {
   ProductAnalyticsErasureFilter,
 } from "Common/Server/Utils/RumProductAnalytics/RumProductAnalyticsErasure";
 import {
+  PRODUCT_ANALYTICS_DIMENSIONS,
   ProductAnalyticsBreakdownDto,
   ProductAnalyticsDimension,
   ProductAnalyticsPeopleDto,
@@ -44,6 +45,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * ------------------------------------------------------------------
@@ -1243,6 +1245,85 @@ integration("Product analytics against ClickHouse", () => {
     expect(versions.totalUsers).toBe(4);
   });
 
+  /*
+   * #12251: a breakdown read its rows, then folded the range again for its
+   * totals. The totals are now the WITH TOTALS row of the same pass. Every
+   * dimension's must be what the second statement counted - the control
+   * below is that statement - and the Page breakdown's sessions, which
+   * count a session once per page, must not leak into its total.
+   */
+  test("every breakdown is one statement, and its totals are what the separate totals read counted", async () => {
+    const control: JSONObject | undefined = (
+      await (
+        await client.query({
+          query: `SELECT toFloat64(uniqIf(paPersonKey, paPersonKey != '')) AS paUsers, toFloat64(count()) AS paSessions FROM (SELECT if(max(identifiedUserKey) != '', concat('u:', max(identifiedUserKey)), if(max(visitorId) != '', concat('v:', max(visitorId)), '')) AS paPersonKey FROM ${database}.RumProductAnalyticsSessionV1 WHERE projectId = {projectId:String} AND rumApplicationId = {applicationId:String} AND startTime >= {start:DateTime64(9)} AND startTime <= {end:DateTime64(9)} GROUP BY sessionId, startTime)`,
+          query_params: {
+            projectId: projectId.toString(),
+            applicationId: applicationId.toString(),
+            start: OneUptimeDate.toClickhouseDateTime64(rangeStart),
+            end: OneUptimeDate.toClickhouseDateTime64(rangeEnd),
+          },
+          format: "JSON",
+        })
+      ).json<JSONObject>()
+    ).data[0];
+
+    expect(control).toEqual({ paUsers: 3, paSessions: 6 });
+
+    const reads: SpyInstance<
+      typeof RumProductAnalyticsSessionService.executeQuery
+    > = jest.spyOn(RumProductAnalyticsSessionService, "executeQuery");
+
+    try {
+      for (const dimension of PRODUCT_ANALYTICS_DIMENSIONS) {
+        reads.mockClear();
+
+        const breakdown: ProductAnalyticsBreakdownDto =
+          await RumProductAnalyticsReadService.getBreakdown({
+            ...range,
+            dimension: dimension,
+          });
+
+        expect(reads).toHaveBeenCalledTimes(1);
+        expect([
+          dimension,
+          breakdown.totalUsers,
+          breakdown.totalSessions,
+        ]).toEqual([dimension, control!["paUsers"], control!["paSessions"]]);
+
+        if (dimension === ProductAnalyticsDimension.Page) {
+          /* Four sessions saw "/" and two "/pricing": ten page visits, six sessions. */
+          expect(
+            breakdown.rows.reduce(
+              (sum: number, row: { sessions: number }): number => {
+                return sum + row.sessions;
+              },
+              0,
+            ),
+          ).toBe(10);
+        }
+      }
+    } finally {
+      reads.mockRestore();
+    }
+
+    /* A range nobody came in: no rows, and zero totals - not a missing row. */
+    const empty: ProductAnalyticsBreakdownDto =
+      await RumProductAnalyticsReadService.getBreakdown({
+        ...range,
+        rumApplicationId: new ObjectID("6600000000000000000000b9"),
+        dimension: ProductAnalyticsDimension.Page,
+      });
+
+    expect(empty).toEqual({
+      dimension: ProductAnalyticsDimension.Page,
+      rows: [],
+      hasMore: false,
+      totalUsers: 0,
+      totalSessions: 0,
+    });
+  });
+
   test("the people list holds who came, with their history", async () => {
     const active: ProductAnalyticsPeopleDto = await listPeople(
       ProductAnalyticsPeopleFilter.Active,
@@ -1722,6 +1803,155 @@ integration("Product analytics against ClickHouse", () => {
           `projectId = '${otherProjectId.toString()}'`,
         ),
       ).toBe(1);
+    });
+  });
+
+  /*
+   * #12251: when an application's data started was a count of every row it
+   * kept, 13 months of them by default, read on every summary load to
+   * print one date. It is the first row in the table's order now: read in
+   * order, ClickHouse stops within two granules of each part.
+   *
+   * Last in the suite: it writes 600,000 rows of an application of its
+   * own, with merges held off so the parts stay as written.
+   */
+  describe("when data started", () => {
+    const startedApplicationId: ObjectID = new ObjectID(
+      "66000000000000000000b251",
+    );
+    const ROWS_PER_INSERT: number = 200000;
+    const INSERTS: number = 3;
+    const GRANULE_ROWS: number = 8192;
+
+    /* The statement this read replaced, as a control. */
+    const COUNTED: string = `SELECT toFloat64(count()) AS paRows, toFloat64(toUnixTimestamp64Milli(min(startTime))) AS paFirst FROM ${database}.RumProductAnalyticsSessionV1 WHERE projectId = {projectId:String} AND rumApplicationId = {applicationId:String}`;
+
+    async function readRowsOf(queryId: string): Promise<number> {
+      await client.command({ query: "SYSTEM FLUSH LOGS" });
+
+      const rows: Array<JSONObject> = (
+        await (
+          await client.query({
+            query:
+              "SELECT read_rows AS readRows FROM system.query_log WHERE query_id = {queryId:String} AND type = 'QueryFinish'",
+            query_params: { queryId: queryId },
+            format: "JSON",
+          })
+        ).json<JSONObject>()
+      ).data;
+
+      expect(rows).toHaveLength(1);
+
+      return Number(rows[0]!["readRows"]);
+    }
+
+    test("reads two granules of each part at most, where counting read every row, and finds the same start", async () => {
+      /*
+       * Each insert spreads its rows over 21 days, a part in each monthly
+       * partition it reaches; the earliest row is the last insert's first.
+       */
+      const base: Date = at(-80, 0);
+
+      await client.command({
+        query: `SYSTEM STOP MERGES ${database}.RumProductAnalyticsSessionV1`,
+      });
+
+      try {
+        for (let insert: number = 0; insert < INSERTS; insert++) {
+          await client.command({
+            query: `INSERT INTO ${database}.RumProductAnalyticsSessionV1 (projectId, rumApplicationId, startTime, sessionId) SELECT {projectId:String}, {applicationId:String}, {base:DateTime64(9)} + toIntervalMillisecond({offset:UInt32}) + toIntervalSecond(number * 9), concat({prefix:String}, leftPad(toString(number), 30, '0')) FROM numbers({rows:UInt32})`,
+            query_params: {
+              projectId: projectId.toString(),
+              applicationId: startedApplicationId.toString(),
+              base: OneUptimeDate.toClickhouseDateTime64(base),
+              offset: INSERTS - 1 - insert,
+              prefix: `f${insert}`,
+              rows: ROWS_PER_INSERT,
+            },
+          });
+        }
+
+        /* The parts that hold this application's rows, and only those. */
+        const parts: number = await count(
+          `SELECT toUInt64(uniqExact(_part)) AS rows FROM ${database}.RumProductAnalyticsSessionV1 WHERE rumApplicationId = '${startedApplicationId.toString()}'`,
+        );
+
+        expect(parts).toBeGreaterThanOrEqual(INSERTS);
+
+        const runId: string = ObjectID.generateTimeOrdered().toString();
+        const original: typeof RumProductAnalyticsSessionService.executeQuery =
+          RumProductAnalyticsSessionService.executeQuery.bind(
+            RumProductAnalyticsSessionService,
+          );
+        const tagged: SpyInstance<
+          typeof RumProductAnalyticsSessionService.executeQuery
+        > = jest
+          .spyOn(RumProductAnalyticsSessionService, "executeQuery")
+          .mockImplementation(
+            (
+              statement: Parameters<
+                typeof RumProductAnalyticsSessionService.executeQuery
+              >[0],
+              options?: Parameters<
+                typeof RumProductAnalyticsSessionService.executeQuery
+              >[1],
+            ): ReturnType<
+              typeof RumProductAnalyticsSessionService.executeQuery
+            > => {
+              return original(statement, {
+                ...options,
+                queryId: `started-after-${runId}`,
+              });
+            },
+          );
+
+        let startedAt: number | null = null;
+
+        try {
+          startedAt = await RumProductAnalyticsReadService.getDataStartedAt({
+            projectId: projectId,
+            rumApplicationId: startedApplicationId,
+          });
+        } finally {
+          tagged.mockRestore();
+        }
+
+        const counted: JSONObject | undefined = (
+          await (
+            await client.query({
+              query: COUNTED,
+              query_params: {
+                projectId: projectId.toString(),
+                applicationId: startedApplicationId.toString(),
+              },
+              query_id: `started-before-${runId}`,
+              format: "JSON",
+            })
+          ).json<JSONObject>()
+        ).data[0];
+
+        /* The same start, and it is the earliest row written. */
+        expect(startedAt).toBe(base.getTime());
+        expect(counted?.["paFirst"]).toBe(base.getTime());
+        expect(counted?.["paRows"]).toBe(ROWS_PER_INSERT * INSERTS);
+
+        const readAfter: number = await readRowsOf(`started-after-${runId}`);
+        const readBefore: number = await readRowsOf(`started-before-${runId}`);
+
+        /*
+         * At most two granules of each of its parts: the first, and the one
+         * the read-ahead takes with it. At 19.5 million rows in 27 parts it
+         * read 393,216 rows, two granules a part.
+         */
+        expect(readBefore).toBeGreaterThanOrEqual(ROWS_PER_INSERT * INSERTS);
+        expect(readAfter).toBeGreaterThan(0);
+        expect(readAfter).toBeLessThanOrEqual(parts * 2 * GRANULE_ROWS);
+        expect(readAfter * 5).toBeLessThan(readBefore);
+      } finally {
+        await client.command({
+          query: `SYSTEM START MERGES ${database}.RumProductAnalyticsSessionV1`,
+        });
+      }
     });
   });
 });

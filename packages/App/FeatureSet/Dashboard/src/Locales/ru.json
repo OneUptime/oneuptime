@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Все запуски этого рабочего процесса, пока этот сервер хранит журналы запусков.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Похоже, ни один рабочий процесс не запускался за то время, пока этот сервер хранит журналы запусков.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Похоже, этот рабочий процесс не запускался за то время, пока этот сервер хранит журналы запусков.",
+  "Stuck After": "Застряло после",
   "Logs appear here once this resource's AWS account streams its log group.": "Журналы появятся здесь, как только аккаунт AWS этого ресурса начнёт передавать его группу журналов.",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "Журналы появятся здесь, как только подписка Azure этого ресурса начнёт передавать его журналы ресурсов.",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "Журналы появятся здесь, как только проект Google Cloud этого ресурса начнёт передавать его журналы.",

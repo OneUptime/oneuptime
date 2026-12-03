@@ -11,6 +11,7 @@ import RunbookStepExecutionStatus from "Common/Types/Runbook/RunbookStepExecutio
 import RunbookStepType from "Common/Types/Runbook/RunbookStepType";
 import { RunbookStep } from "Common/Types/Runbook/RunbookStep";
 import { RunbookStepExecutionState } from "Common/Types/Runbook/RunbookStepExecution";
+import { getStuckAfter } from "Common/Types/Runbook/RunbookExecutionDeadline";
 import {
   hasApprovalAfterStep,
   isApprovalNeededBeforeRunning,
@@ -146,12 +147,24 @@ export default class RunRunbook {
       return;
     }
 
+    /*
+     * Each write that leaves the run Running gives it its deadline
+     * (stuckAfter, #12157): the stuck-execution sweep reads only the runs
+     * past theirs.
+     */
     if (!execution.startedAt) {
+      const startedAt: Date = new Date();
+
       await RunbookExecutionService.updateColumnsByIdWithoutHooks({
         id: new ObjectID(execution._id!),
         data: {
           status: RunbookExecutionStatus.Running,
-          startedAt: new Date(),
+          startedAt,
+          stuckAfter: getStuckAfter({
+            status: RunbookExecutionStatus.Running,
+            stepExecutions,
+            writtenAt: startedAt,
+          }),
         },
       });
     } else if (execution.status !== RunbookExecutionStatus.Running) {
@@ -159,6 +172,11 @@ export default class RunRunbook {
         id: new ObjectID(execution._id!),
         data: {
           status: RunbookExecutionStatus.Running,
+          stuckAfter: getStuckAfter({
+            status: RunbookExecutionStatus.Running,
+            stepExecutions,
+            writtenAt: new Date(),
+          }),
         },
       });
     }
@@ -451,6 +469,10 @@ export default class RunRunbook {
    * audit-log write, or hook traversal per step). Terminal completion and
    * failure transitions still flow through updateOneById so
    * RunbookExecutionService.onUpdateSuccess records the finished run.
+   *
+   * Each one says when the stuck-execution sweep is to look at the run
+   * (#12157): Running, its running step's window and the grace period, or
+   * the grace period alone between steps; waiting on a person, never.
    */
   private async persistStepExecutions(
     executionId: string,
@@ -463,6 +485,11 @@ export default class RunRunbook {
         // Cast avoids TS2589 recursive JSONArray instantiation depth inside updateColumnsByIdWithoutHooks.
         stepExecutions: stepExecutions as unknown as any,
         status,
+        stuckAfter: getStuckAfter({
+          status,
+          stepExecutions,
+          writtenAt: new Date(),
+        }),
       },
     });
   }

@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "此工作流程的執行記錄，在此伺服器保留執行日誌的期間內皆可查看。",
   "Looks like no workflow ran in the time this server keeps run logs.": "看來在此伺服器保留執行日誌的期間內沒有任何工作流程執行。",
   "Looks like this workflow did not run in the time this server keeps run logs.": "此工作流程在此伺服器保留執行日誌的期間內似乎沒有執行過。",
+  "Stuck After": "卡住判定時間",
   "Logs appear here once this resource's AWS account streams its log group.": "此資源的 AWS 帳戶串流其日誌群組後，日誌就會顯示在這裡。",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "此資源的 Azure 訂用帳戶串流其資源日誌後，日誌就會顯示在這裡。",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "此資源的 Google Cloud 專案串流其日誌後，日誌就會顯示在這裡。",

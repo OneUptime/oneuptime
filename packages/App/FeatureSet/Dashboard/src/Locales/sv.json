@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Alla körningar av det här arbetsflödet, så länge den här servern sparar körningsloggar.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Det verkar inte som att något arbetsflöde har körts under den tid den här servern sparar körningsloggar.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Det verkar som att det här arbetsflödet inte har körts under den tid den här servern sparar körningsloggar.",
+  "Stuck After": "Fastnat efter",
   "Logs appear here once this resource's AWS account streams its log group.": "Loggar visas här när resursens AWS-konto strömmar dess logggrupp.",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "Loggar visas här när resursens Azure-prenumeration strömmar dess resursloggar.",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "Loggar visas här när resursens Google Cloud-projekt strömmar dess loggar.",

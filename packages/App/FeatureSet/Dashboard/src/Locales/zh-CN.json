@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "此工作流的运行记录，在此服务器保留运行日志的期间内均可查看。",
   "Looks like no workflow ran in the time this server keeps run logs.": "看起来在此服务器保留运行日志的期间内没有运行任何工作流。",
   "Looks like this workflow did not run in the time this server keeps run logs.": "此工作流在此服务器保留运行日志的期间内似乎没有运行过。",
+  "Stuck After": "卡住判定时间",
   "Logs appear here once this resource's AWS account streams its log group.": "此资源的 AWS 账户流式传输其日志组后，日志会显示在这里。",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "此资源的 Azure 订阅流式传输其资源日志后，日志会显示在这里。",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "此资源的 Google Cloud 项目流式传输其日志后，日志会显示在这里。",

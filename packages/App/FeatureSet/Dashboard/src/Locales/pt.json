@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Todas as execuções deste fluxo de trabalho, enquanto este servidor guardar os logs de execução.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Parece que nenhum fluxo de trabalho foi executado no período em que este servidor guarda os logs de execução.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Parece que este fluxo de trabalho não foi executado no período em que este servidor guarda os logs de execução.",
+  "Stuck After": "Travado após",
   "Logs appear here once this resource's AWS account streams its log group.": "Os logs aparecem aqui quando a conta AWS deste recurso transmite o grupo de logs dele.",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "Os logs aparecem aqui quando a assinatura do Azure deste recurso transmite os logs de recursos dele.",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "Os logs aparecem aqui quando o projeto do Google Cloud deste recurso transmite os logs dele.",

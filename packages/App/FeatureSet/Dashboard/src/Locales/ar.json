@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "كل عملية تشغيل لسير العمل هذا، طوال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل.",
   "Looks like no workflow ran in the time this server keeps run logs.": "يبدو أنه لم يُشغَّل أي سير عمل خلال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "يبدو أن سير العمل هذا لم يُشغَّل خلال المدة التي يحتفظ فيها هذا الخادم بسجلات التشغيل.",
+  "Stuck After": "عالق بعد",
   "Logs appear here once this resource's AWS account streams its log group.": "تظهر السجلات هنا بعد أن يبثّ حساب AWS الخاص بهذا المورد مجموعة سجلاته.",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "تظهر السجلات هنا بعد أن يبثّ اشتراك Azure الخاص بهذا المورد سجلات موارده.",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "تظهر السجلات هنا بعد أن يبثّ مشروع Google Cloud الخاص بهذا المورد سجلاته.",

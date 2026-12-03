@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Every run of this workflow, for as long as this server keeps run logs.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Looks like no workflow ran in the time this server keeps run logs.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Looks like this workflow did not run in the time this server keeps run logs.",
+  "Stuck After": "Stuck After",
   "Logs appear here once this resource's AWS account streams its log group.": "Logs appear here once this resource's AWS account streams its log group.",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "Logs appear here once this resource's Azure subscription streams its resource logs.",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "Logs appear here once this resource's Google Cloud project streams its logs.",

@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "Jede Ausführung dieses Arbeitsablaufs, so lange dieser Server Ausführungsprotokolle aufbewahrt.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Anscheinend wurde in der Zeit, in der dieser Server Ausführungsprotokolle aufbewahrt, kein Arbeitsablauf ausgeführt.",
   "Looks like this workflow did not run in the time this server keeps run logs.": "Es sieht so aus, als ob dieser Arbeitsablauf in der Zeit, in der dieser Server Ausführungsprotokolle aufbewahrt, nicht ausgeführt wurde.",
+  "Stuck After": "Festgefahren ab",
   "Logs appear here once this resource's AWS account streams its log group.": "Protokolle erscheinen hier, sobald das AWS-Konto dieser Ressource ihre Protokollgruppe streamt.",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "Protokolle erscheinen hier, sobald das Azure-Abonnement dieser Ressource ihre Ressourcenprotokolle streamt.",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "Protokolle erscheinen hier, sobald das Google Cloud-Projekt dieser Ressource seine Protokolle streamt.",

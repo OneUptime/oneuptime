@@ -71410,6 +71410,7 @@
   "Every run of this workflow, for as long as this server keeps run logs.": "このワークフローの、このサーバーが実行ログを保持している期間の実行履歴。",
   "Looks like no workflow ran in the time this server keeps run logs.": "このサーバーが実行ログを保持している期間に実行されたワークフローはないようです。",
   "Looks like this workflow did not run in the time this server keeps run logs.": "このワークフローは、このサーバーが実行ログを保持している期間に実行されていないようです。",
+  "Stuck After": "停滞判定日時",
   "Logs appear here once this resource's AWS account streams its log group.": "このリソースの AWS アカウントがロググループをストリーミングすると、ここにログが表示されます。",
   "Logs appear here once this resource's Azure subscription streams its resource logs.": "このリソースの Azure サブスクリプションがリソースログをストリーミングすると、ここにログが表示されます。",
   "Logs appear here once this resource's Google Cloud project streams its logs.": "このリソースの Google Cloud プロジェクトがログをストリーミングすると、ここにログが表示されます。",

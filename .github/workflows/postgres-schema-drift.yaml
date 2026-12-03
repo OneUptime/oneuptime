@@ -1250,6 +1250,7 @@ jobs:
           RUN_POSTGRES_PROJECT_API_KEY_TESTS: "true"
           RUN_POSTGRES_PROJECT_CREDENTIALS_TESTS: "true"
           RUN_POSTGRES_SENSITIVE_FILE_SERVED_ROLLOUT_TESTS: "true"
+          RUN_POSTGRES_STUCK_ROW_SWEEPS_TESTS: "true"
           RUN_POSTGRES_TEAMS_CHAT_IDS_TESTS: "true"
           RUN_POSTGRES_TEMPLATE_DASHBOARD_SCOPES_TESTS: "true"
           RUN_POSTGRES_WEBHOOK_SNMP_CREDENTIALS_TESTS: "true"
@@ -1257,6 +1258,9 @@ jobs:
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SENSITIVE_FILE_SERVED_ROLLOUT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          STUCK_ROW_SWEEPS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          STUCK_ROW_SWEEPS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          STUCK_ROW_SWEEPS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           TEAMS_CHAT_IDS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           TEAMS_CHAT_IDS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           TEAMS_CHAT_IDS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1292,6 +1296,7 @@ jobs:
           Tests/Workers/DataMigrations/GroupHostsDashboardChartsByHostPostgres.test.ts
           Tests/Workers/DataMigrations/AddSensitiveFileServedToRecommendedRulesPostgres.test.ts
           Tests/FeatureSet/Workflow/WorkflowRunQuotaPostgres.test.ts
+          Tests/Workers/StuckRowSweepsPostgres.test.ts
           --forceExit
 
       - name: Run shard 3 Enterprise Postgres suites
