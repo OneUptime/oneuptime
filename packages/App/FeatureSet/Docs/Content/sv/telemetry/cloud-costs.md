@@ -70,7 +70,7 @@ az role assignment create --assignee <APP_ID> --role "Cost Management Reader" --
 
 Cost Management svarar för varje prenumeration, med den resurs varje kostnad gäller, och det kostar inget att läsa. När den inte kan svara för en prenumeration säger kontots **Kostnader** varför.
 
-Cost Management begränsar hur snabbt en klientorganisations kostnader läses, lika för alla som läser dem: varje fråga kostar en frågebearbetningsenhet (QPU) för varje månad data den läser, och en klientorganisation har 12 QPU var 10:e sekund, 60 per minut och 600 per timme. OneUptime läser en klientorganisations prenumerationer en i taget inom två tredjedelar av varje kvot, väntar så länge Cost Management ber om när den avvisar en fråga och fortsätter vid nästa läsning där den slutade. En prenumeration som inte har lästs än säger **I kö** och när den läses; en som har belopp behåller dem under tiden. Dess amorterade kostnad läses vid varje läsning och dess faktiska kostnad en gång om dagen, så den första läsningen av en prenumeration frågar Cost Management två gånger och använder dubbelt så många frågeenheter: en stor klientorganisations första belopp tar några läsningar till.
+Cost Management begränsar hur snabbt en klientorganisations kostnader läses, lika för alla som läser dem: varje fråga kostar en frågebearbetningsenhet (QPU) för varje månad data den läser, och en klientorganisation har 12 QPU var 10:e sekund, 60 per minut och 600 per timme. OneUptime läser en klientorganisations prenumerationer en i taget inom två tredjedelar av varje kvot, väntar så länge Cost Management ber om när den avvisar en fråga och fortsätter vid nästa läsning där den slutade. En prenumeration som inte har lästs än säger **I kö** och när den läses; en som har belopp behåller dem under tiden. En prenumeration som är för stor för en läsning läses några dagar i taget, de senaste först, och varje läsning fortsätter där den förra slutade tills varje dag är läst. Dess amorterade kostnad läses vid varje läsning och dess faktiska kostnad en gång om dagen, så den första läsningen av en prenumeration frågar Cost Management två gånger och använder dubbelt så många frågeenheter: en stor klientorganisations första belopp tar några läsningar till.
 
 Klientorganisationens reservationer och besparingsplaner läses med **Reservations Reader** och **Savings plan Reader**, som Azure tilldelar på själva klientorganisationens nivå, där bara en global administratör med utökad åtkomst kan tilldela dem. Installationskommandot försöker, och säger till när det inte får. För att tilldela dem senare, som global administratör med utökad åtkomst:
 
@@ -453,7 +453,7 @@ Dess moln har inga kostnader att ge än. På AWS slår du på Cost Explorer; på
 :::
 
 :::details Ett konto säger I kö
-Dess kostnader väntar på sin tur: Azure Cost Management begränsar hur snabbt en klientorganisations kostnader läses. Kontot säger när de läses, vid anslutningens första läsning från då, och inget behöver göras. Ett konto som redan har belopp behåller dem under tiden.
+Dess kostnader väntar på sin tur: Azure Cost Management begränsar hur snabbt en klientorganisations kostnader läses. Kontot säger när de läses, vid anslutningens första läsning från då, och inget behöver göras. Ett konto som redan har belopp behåller dem under tiden. En stor prenumeration läses några dagar i taget under några läsningar, som var och en fortsätter där den förra slutade.
 :::
 
 :::details Kostnader per resurs säger Inte konfigurerad
