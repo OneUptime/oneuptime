@@ -98,7 +98,7 @@ import {
   pushToken,
   sendPush,
 } from "./Helpers/FakePubSub";
-import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
+import { expectQueuedAsJsonBytes } from "./Helpers/QueuedPlainJson";
 
 /*
  * A FAKE PUB/SUB PUSH AGAINST THE REAL ENDPOINT, OVER A REAL SOCKET.
@@ -465,7 +465,10 @@ beforeEach(() => {
       const request: JSONObject = job as JSONObject;
       logJobs.push({
         projectId: (request["projectId"] as ObjectID).toString(),
-        body: request["body"] as JSONObject,
+        // The job's body, read as the worker reads an OTLP/JSON export.
+        body: JSON.parse(
+          (request["body"] as unknown as Buffer).toString("utf8"),
+        ) as JSONObject,
         productType: request["productType"] as string,
       });
       queuedJobs.push(job);
@@ -1002,8 +1005,8 @@ describe("the path", () => {
   });
 });
 
-describe("what a push queues (#12283)", () => {
-  test("every kind of entry is OTLP JSON it built, stored without the binary replacer", async () => {
+describe("what a push queues (#12283, #12516)", () => {
+  test("every kind of entry is OTLP JSON it built, serialized once as it joins its batch, without the binary replacer", async () => {
     for (const entry of [
       cloudRunRequestEntry(),
       computeSyslogEntry(),
@@ -1024,7 +1027,7 @@ describe("what a push queues (#12283)", () => {
     expect(queuedJobs).toHaveLength(logJobs.length);
 
     for (const job of queuedJobs) {
-      expectQueuedAsPlainJson(job);
+      expectQueuedAsJsonBytes(job);
     }
   });
 });

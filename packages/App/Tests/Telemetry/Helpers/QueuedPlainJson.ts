@@ -27,6 +27,34 @@ export function expectQueuedAsPlainJson(job: unknown): void {
   expect(plain.length).toBeGreaterThan(40);
 }
 
+/*
+ * A job whose producer serialized its OTLP JSON itself and queued the
+ * bytes - MQTT's batches (#12280), Pub/Sub's (#12516): labelled as JSON,
+ * uncompressed, and the very text the queue wrote for the object it was
+ * handed before (#12283). That is a plain JSON.stringify, which is the
+ * replacer's text, with nothing in it to rewrite.
+ */
+export function expectQueuedAsJsonBytes(job: unknown): void {
+  const request: {
+    body?: unknown;
+    headers?: unknown;
+    bodyIsPlainJson?: unknown;
+  } = job as { body?: unknown; headers?: unknown; bodyIsPlainJson?: unknown };
+
+  expect(Buffer.isBuffer(request.body)).toBe(true);
+  expect(request.headers).toEqual({ "content-type": "application/json" });
+  expect(request.bodyIsPlainJson).toBeUndefined();
+
+  const text: string = (request.body as Buffer).toString("utf8");
+  const parsed: unknown = JSON.parse(text);
+
+  expect(text).toBe(JSON.stringify(parsed));
+  expect(text).toBe(JSON.stringify(parsed, binaryToBase64Replacer));
+
+  // A body with something in it: an empty one would prove nothing.
+  expect(text.length).toBeGreaterThan(40);
+}
+
 // A job as the queue was handed it by a producer that queues staged JSON.
 export interface StagedProfileJob {
   // The body, as stored.

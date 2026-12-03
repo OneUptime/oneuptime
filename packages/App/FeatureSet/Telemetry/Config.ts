@@ -512,3 +512,20 @@ export const MQTT_BATCH_MAX_PENDING_MIB_SETTING: BoundedIntegerSetting = {
 
 export const MQTT_BATCH_MAX_PENDING_MIB: number =
   readBoundedIntegerFromEnvironment(MQTT_BATCH_MAX_PENDING_MIB_SETTING);
+
+/*
+ * HOW MUCH OF GOOGLE CLOUD PUB/SUB'S LOG PUSHES ONE SERVER HOLDS WHILE THEY
+ * ARE QUEUED (#12516), in MiB, over every project. A push that comes while
+ * this much waits - the queue is slower than the pushes - is refused with
+ * the answer a push the queue cannot take gets (503), and Pub/Sub backs
+ * off and pushes it again. What waits never grows past this.
+ */
+export const PUBSUB_BATCH_MAX_PENDING_MIB_SETTING: BoundedIntegerSetting = {
+  envKey: "PUBSUB_BATCH_MAX_PENDING_MIB",
+  defaultValue: 64,
+  min: 1,
+  max: 4096,
+};
+
+export const PUBSUB_BATCH_MAX_PENDING_MIB: number =
+  readBoundedIntegerFromEnvironment(PUBSUB_BATCH_MAX_PENDING_MIB_SETTING);
