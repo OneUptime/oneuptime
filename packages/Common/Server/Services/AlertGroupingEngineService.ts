@@ -26,6 +26,8 @@ import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertService from "./AlertService";
 import AlertEpisodeService from "./AlertEpisodeService";
 import AlertEpisodeMemberService from "./AlertEpisodeMemberService";
+import EpisodeMembersBatch from "../Utils/Episode/EpisodeMembersBatch";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import AlertEpisodeOwnerUserService from "./AlertEpisodeOwnerUserService";
 import AlertEpisodeOwnerTeamService from "./AlertEpisodeOwnerTeamService";
 import MonitorService from "./MonitorService";
@@ -86,6 +88,14 @@ export interface GroupingResult {
  * on with none saved.
  */
 const FALLBACK_TIME_WINDOW_MINUTES: number = 60;
+
+/*
+ * How often an alert waiting for its group's lock asks Valkey for it
+ * again (#12325). redis-semaphore asks every 10 ms by default: a storm's
+ * thousand alerts of one group, waiting together, sent Valkey about
+ * 100,000 commands a second.
+ */
+const GROUPING_LOCK_RETRY_INTERVAL_MS: number = 100;
 
 /*
  * What an episode's {{alertTitle}} and {{alertDescription}} read when the
@@ -601,6 +611,18 @@ class AlertGroupingEngineServiceClass {
 
     let mutex: SemaphoreMutex | null = null;
 
+    /*
+     * The Slack and Microsoft Teams posts of the "alert added" entries
+     * written while the lock is held, sent once it is given back
+     * (FeedPostLater).
+     */
+    const postsAfterRelease: Array<() => Promise<void>> = [];
+    const postAfterRelease: FeedPostLater = (
+      post: () => Promise<void>,
+    ): void => {
+      postsAfterRelease.push(post);
+    };
+
     try {
       /*
        * Acquire mutex to prevent concurrent episode creation for the same grouping key
@@ -615,6 +637,7 @@ class AlertGroupingEngineServiceClass {
         namespace: "AlertGroupingEngine.groupAlertWithRule",
         lockTimeout: 30000, // 30 seconds - enough time to complete episode creation
         acquireTimeout: 60000, // Wait up to 60 seconds to acquire the lock
+        retryInterval: GROUPING_LOCK_RETRY_INTERVAL_MS,
       });
       logger.debug(
         `Acquired mutex for grouping key: ${mutexKey} for alert ${alert.id}`,
@@ -669,6 +692,7 @@ class AlertGroupingEngineServiceClass {
           existingEpisode.id,
           AlertEpisodeMemberAddedBy.Rule,
           rule.id!,
+          postAfterRelease,
         );
 
         // Update episode severity if alert has higher severity
@@ -748,6 +772,7 @@ class AlertGroupingEngineServiceClass {
               recentlyResolvedEpisode.id,
               AlertEpisodeMemberAddedBy.Rule,
               rule.id!,
+              postAfterRelease,
             );
 
             // Update episode severity if alert has higher severity
@@ -814,6 +839,7 @@ class AlertGroupingEngineServiceClass {
             alertsWaiting: alertsWaiting,
             episodeId: newEpisode.id,
             rule: rule,
+            postWorkspaceNotificationLater: postAfterRelease,
           });
         } else {
           // Add alert to new episode
@@ -822,6 +848,7 @@ class AlertGroupingEngineServiceClass {
             newEpisode.id,
             AlertEpisodeMemberAddedBy.Rule,
             rule.id!,
+            postAfterRelease,
           );
         }
 
@@ -858,6 +885,11 @@ class AlertGroupingEngineServiceClass {
             { projectId: alert.projectId?.toString() } as LogAttributes,
           );
         }
+      }
+
+      // Each logs its own failure, and never throws.
+      for (const post of postsAfterRelease) {
+        await post();
       }
     }
   }
@@ -1336,6 +1368,8 @@ class AlertGroupingEngineServiceClass {
     alertsWaiting: Array<Alert>;
     episodeId: ObjectID;
     rule: AlertGroupingRule;
+    // The feed entry's post, sent once the group's lock is given back.
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     const alertsWaitingOldestFirst: Array<Alert> = [
       ...data.alertsWaiting,
@@ -1352,6 +1386,7 @@ class AlertGroupingEngineServiceClass {
           data.alert.id!,
         ],
         matchedRuleId: data.rule.id!,
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
 
     const added: Set<string> = new Set<string>(
@@ -1973,6 +2008,7 @@ class AlertGroupingEngineServiceClass {
     episodeId: ObjectID,
     addedBy: AlertEpisodeMemberAddedBy,
     ruleId?: ObjectID,
+    postWorkspaceNotificationLater?: FeedPostLater | undefined,
   ): Promise<void> {
     const member: AlertEpisodeMember = new AlertEpisodeMember();
     member.projectId = alert.projectId!;
@@ -1985,14 +2021,18 @@ class AlertGroupingEngineServiceClass {
     }
 
     try {
+      /*
+       * The member's hook writes the alert's side - its episode, its
+       * "added to episode" entry - and leaves the episode's side to this
+       * add, as it does for alerts added together (EpisodeMembersBatch).
+       */
       await AlertEpisodeMemberService.create({
         data: member,
         props: {
           isRoot: true,
         },
+        miscDataProps: EpisodeMembersBatch.getMiscDataProps(),
       });
-
-      // Feed entries are created by AlertEpisodeMemberService.onCreateSuccess
     } catch (error) {
       // Check if it's a duplicate error (alert already in episode)
       if (
@@ -2019,6 +2059,23 @@ class AlertGroupingEngineServiceClass {
 
       throw error;
     }
+
+    /*
+     * The episode's side, as the member's hook wrote it for one alert
+     * added alone: its count, its last-added time and its "alert added"
+     * entry, in that order - the entry's Slack and Microsoft Teams post
+     * handed to the caller, which sends it once the group's lock is given
+     * back (FeedPostLater, #12325). Never throws.
+     */
+    await AlertEpisodeMemberService.updateEpisodeAfterAddingTogether({
+      projectId: alert.projectId!,
+      alertEpisodeId: episodeId,
+      addedAlertIds: [alert.id!],
+      addedByUserId: undefined,
+      raiseSeverity: false,
+      writeFeedItem: true,
+      postWorkspaceNotificationLater: postWorkspaceNotificationLater,
+    });
   }
 
   @CaptureSpan()
