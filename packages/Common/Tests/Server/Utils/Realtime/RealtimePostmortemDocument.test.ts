@@ -1,6 +1,8 @@
 import IO, { Socket } from "../../../../Server/Infrastructure/SocketIO";
 import Realtime from "../../../../Server/Utils/Realtime";
-import RealtimeAccessChanges from "../../../../Server/Utils/Realtime/RealtimeAccessChanges";
+import RealtimeAccessChanges, {
+  RealtimeAccessChangeKind,
+} from "../../../../Server/Utils/Realtime/RealtimeAccessChanges";
 import RealtimeJoinAccess, {
   RealtimeJoinDecision,
   RealtimeJoinRefusal,
@@ -1465,6 +1467,99 @@ describe("what leaves for a room", () => {
     await deliver([EDIT]);
 
     expect(reads.sort()).toEqual([ALICE, BOB].sort());
+  });
+
+  test("asks each person's read once while their reader lives, however often the room delivers (#12169)", async () => {
+    const reads: Array<string> = [];
+    const read: (
+      reader: RealtimeReader,
+      modelIds: Array<ObjectID>,
+    ) => Promise<Array<string>> =
+      incidentRead.getReadableIds.bind(incidentRead);
+    jest
+      .spyOn(incidentRead, "getReadableIds")
+      .mockImplementation(
+        async (
+          reader: RealtimeReader,
+          modelIds: Array<ObjectID>,
+        ): Promise<Array<string>> => {
+          reads.push(reader.props.userId!.toString());
+          return await read(reader, modelIds);
+        },
+      );
+
+    const alice: FakeServerSocket = listener(ALICE);
+    const bob: FakeServerSocket = listener(BOB);
+
+    // A second of typing: 25 deliveries.
+    for (let delivery: number = 0; delivery < 25; delivery++) {
+      await deliver([EDIT]);
+    }
+
+    expect(reads.sort()).toEqual([ALICE, BOB].sort());
+    expect(server.heardBy(alice)).toHaveLength(25);
+    expect(server.heardBy(bob)).toEqual([]);
+  });
+
+  test("someone whose read stops finding the incident hears no more of it once their reader is 30 seconds old", async () => {
+    const alice: FakeServerSocket = listener(ALICE);
+    await deliver([EDIT]);
+
+    // The incident is made private to a team Alice is not in.
+    incidentRead.readers.delete(ALICE);
+    await deliver([EDIT]);
+
+    // Her answer is kept for those 30 seconds.
+    expect(server.heardBy(alice)).toHaveLength(2);
+
+    const now: number = Date.now();
+    jest
+      .spyOn(Date, "now")
+      .mockReturnValue(now + RealtimeReaders.ENTRY_TTL_IN_MS + 1);
+    await deliver([EDIT]);
+
+    expect(server.heardBy(alice)).toHaveLength(2);
+  });
+
+  test("someone whose permissions change hears no more at once: their kept answer goes with their reader", async () => {
+    const alice: FakeServerSocket = listener(ALICE);
+    await deliver([EDIT]);
+
+    // Taken out of the team that reads the incident, as every App server is told.
+    incidentRead.readers.delete(ALICE);
+    RealtimeAccessChanges.apply({
+      kind: RealtimeAccessChangeKind.PermissionsChanged,
+      userId: ALICE,
+      projectId: TENANT_ID,
+    });
+    await deliver([EDIT]);
+
+    expect(server.heardBy(alice)).toHaveLength(1);
+  });
+
+  test("a read that fails is not kept: the next delivery asks again", async () => {
+    const alice: FakeServerSocket = listener(ALICE);
+    jest
+      .spyOn(incidentRead, "getReadableIds")
+      .mockRejectedValueOnce(new Error("The database went away.") as never);
+
+    await deliver([EDIT]);
+    expect(server.heardBy(alice)).toEqual([]);
+
+    await deliver([EDIT]);
+    expect(server.heardBy(alice)).toHaveLength(1);
+  });
+
+  test("a page that joins after the room's first delivery hears the next one", async () => {
+    listener(ALICE);
+    await deliver([EDIT]);
+
+    const later: FakeServerSocket = listener(ALICE);
+    await deliver([CURSOR]);
+
+    expect(server.heardBy(later)).toEqual([
+      { kind: PostmortemDocumentEventKind.Awareness, update: "BAUG" },
+    ]);
   });
 
   test("nothing to send, or nobody listening: nothing is sent and nobody's read asked", async () => {

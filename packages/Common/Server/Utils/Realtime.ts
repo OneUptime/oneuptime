@@ -84,6 +84,13 @@ import {
  */
 const POSTMORTEM_DOCUMENT_ROOM_TABLE: string = "IncidentPostmortemDocument";
 
+/*
+ * The name each listener's answer to "may they read this incident" is kept
+ * under with their reader, between a postmortem room's deliveries (#12169).
+ */
+export const POSTMORTEM_DOCUMENT_READ_REMEMBERED_AS: string =
+  "postmortem-document-read";
+
 // Calls a socket.io acknowledgement, when the page asked for one.
 const answerWith: <T>(answer: unknown, reply: T) => T = <T>(
   answer: unknown,
@@ -2046,6 +2053,12 @@ export default abstract class Realtime {
    * may read the incident now - worked out as a model event's listeners are
    * (RealtimeAudience, with the incident's own read access) - and only while
    * their session lasts. A page does not hear back what it sent itself.
+   *
+   * A room delivers up to 25 times a second while people type, so each
+   * person's answer is kept with their reader (#12169): read once per 30
+   * seconds, and again at once when their permissions change. The sockets
+   * in the room are looked for at every delivery: a page that just joined,
+   * here or on another App server, hears the next one.
    */
   @CaptureSpan()
   public static async deliverPostmortemDocumentEvents(
@@ -2112,6 +2125,7 @@ export default abstract class Realtime {
       ),
       modelIds: [delivery.incidentId],
       deadlineMs: Date.now() + this.DELIVERY_DECISION_TIMEOUT_IN_MS,
+      rememberAs: POSTMORTEM_DOCUMENT_READ_REMEMBERED_AS,
     });
 
     const incidentId: string = normalizeRealtimeId(delivery.incidentId);
