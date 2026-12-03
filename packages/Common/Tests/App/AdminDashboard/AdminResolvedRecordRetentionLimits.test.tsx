@@ -1513,6 +1513,8 @@ describe("Settings > Data Retention", () => {
     expect(cards).toEqual([
       `${RESOLVED_RECORD_RETENTION_LIMITS_CARD_TEST_ID}-incident`,
       `${RESOLVED_RECORD_RETENTION_LIMITS_CARD_TEST_ID}-alert`,
+      // How long the server keeps its notification and run logs (#12202).
+      "Notification and Run Log Retention",
       "Telemetry Data Retention Limits",
       "Monitor Log Retention Settings",
       "Monitor Metric Retention Settings",
