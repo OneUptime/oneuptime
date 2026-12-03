@@ -337,6 +337,19 @@ function contentTypeOf(file) {
     return "text/css; charset=utf-8";
   }
 
+  /*
+   * An image the production build wrote as a file of its own, the logo
+   * among them (Common/UI/esbuild-config.js, #12421): a browser draws an
+   * SVG only when it is sent as one.
+   */
+  if (file.endsWith(".svg")) {
+    return "image/svg+xml";
+  }
+
+  if (file.endsWith(".png")) {
+    return "image/png";
+  }
+
   return "application/javascript; charset=utf-8";
 }
 
@@ -476,11 +489,11 @@ async function main() {
       response.setHeader("Content-Type", contentTypeOf(file));
       /*
        * As nginx serves them: a content-hashed chunk - the entry among them -
-       * is kept for a year, build.json never.
+       * or image is kept for a year, build.json never.
        */
       response.setHeader(
         "Cache-Control",
-        /-[A-Z0-9]{8,}\.(js|css)$/.test(name)
+        /-[A-Z0-9]{8,}\.(js|css|png|svg)$/.test(name)
           ? "public, max-age=31536000, immutable"
           : "no-store",
       );

@@ -243,10 +243,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
     }
 
-    # Content-hashed bundle chunks on custom domains (status pages, public
-    # dashboards, custom-domain forms). Far-future immutable caching avoids
-    # re-downloading the SPA bundle on every visit.
-    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+    # Content-hashed bundle chunks, images and fonts on custom domains (status
+    # pages, public dashboards, custom-domain forms). Far-future immutable
+    # caching avoids re-downloading the SPA bundle on every visit.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -873,8 +873,8 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
     }
 
-    # Content-hashed bundle chunks on HTTPS custom domains.
-    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+    # Content-hashed bundle chunks, images and fonts on HTTPS custom domains.
+    location ~ "^(/(accounts|public-dashboard|status-page))?/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -2117,7 +2117,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # outdir is wiped (fs.rmSync) before each build. A given URL therefore names
     # exactly one immutable byte sequence for all time, and a year-long cache
     # entry can never go stale: a rebuild changes the content, which changes the
-    # hash, which changes the URL.
+    # hash, which changes the URL. An image or font a production build writes
+    # as a file of its own, "assets/<name>-<HASH>.svg" (#12421), is named the
+    # same way, so it is kept here too.
     #
     # Without this block these requests fall through to the prefix locations
     # below (/dashboard, /admin, /status-page, /public-dashboard, /accounts).
@@ -2173,7 +2175,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # nginx's config tokeniser ends a word at an unquoted "{". Left bare, the
     # brace of {8,} would be read as the start of the location block and nginx
     # would refuse to start.
-    location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\.(js|css)$" {
+    location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;

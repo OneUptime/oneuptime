@@ -387,7 +387,7 @@ test(
     // location block.
     assert.ok(
       rendered.includes(
-        'location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\\.(js|css)$" {',
+        'location ~ "^/(accounts|admin|dashboard|public-dashboard|status-page)/dist/.+-[A-Z0-9]{8,}\\.(js|css|png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$" {',
       ),
       "the immutable asset location did not survive rendering",
     );

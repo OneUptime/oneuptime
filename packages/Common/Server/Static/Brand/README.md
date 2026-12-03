@@ -44,7 +44,8 @@ Outlook, which ignores `border-radius`, draws it as every other client does.
 `oneuptime-logo-dark.svg` is the wordmark on a page drawn in the dark theme
 (`packages/Common/Server/Views/Partials/ProductLogo.ejs` shows one of the two,
 by the theme `Partials/Theme.ejs` drew): the same file with its dark letters
-recoloured, as the apps' `ProductLogo` recolours the wordmark in the browser.
+recoloured. The apps' `ProductLogo` draws the same bytes,
+`packages/Common/UI/Images/logos/OneUptimeSVG/3-transparent-dark.svg`.
 `packages/Common/Tests/Server/Utils/VendorAssets.test.ts` holds it to exactly
 that, so a rebrand that changes `oneuptime-logo.svg` fails until it is made
 again.

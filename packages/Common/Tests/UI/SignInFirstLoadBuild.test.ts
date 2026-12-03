@@ -366,6 +366,11 @@ const LEFT_OUT: ReadonlyArray<LeftOut> = [
     isLoadedWhenNeeded: false,
   },
   {
+    name: "OneUptime's mark for a dark background, which only the Dashboard's header draws",
+    path: "UI/Images/logos/OneUptimeSVG/mark-transparent-dark.svg",
+    isLoadedWhenNeeded: false,
+  },
+  {
     name: "the probe's failure causes, which a monitor's default criteria no longer load to read an NTP monitor's clock offset",
     path: "Utils/Monitor/ProbeFailureCauses.ts",
     isLoadedWhenNeeded: false,
