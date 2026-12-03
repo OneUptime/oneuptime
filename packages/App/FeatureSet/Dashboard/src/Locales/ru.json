@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "Вычисляйте производные метрики из выражений по вашим существующим метрикам. Результаты материализуются как новые серии, поэтому панели и оповещения могут запрашивать дешёвые предварительно вычисленные значения.",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "Вычислительные хосты и то, что Nova и Placement пообещали экземплярам на каждом из них. «Выделено» — это обещанное, а не загрузка хоста.",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "Рассчитано до",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "Политика параллелизма",

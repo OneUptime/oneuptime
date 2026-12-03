@@ -22,6 +22,11 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement, useMemo } from "react";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import {
+  LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS,
+  LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES,
+} from "Common/Utils/Telemetry/LogRecordingRuleWindow";
+import { NO_BREAK_SPACE } from "Common/Types/NoBreakSpaces";
 
 const documentationMarkdown: string = `
 A trace recording rule turns spans into a metric, one point a minute, such as an error rate or a p95 duration. Chart it, put it on a dashboard, or alert on it, like any other metric.
@@ -36,7 +41,7 @@ The metric's name is made from the rule's name ("HTTP error rate" writes \`http_
 
 ## When Points Are Written
 
-Every minute, each enabled rule is worked out for the minute before. A result that is not a number, such as a division by zero or a missing source, writes nothing, so a chart shows a gap rather than a wrong value.
+Each 1-minute bucket is worked out ${LOG_RECORDING_RULE_EVALUATION_LAG_IN_SECONDS}${NO_BREAK_SPACE}seconds after it ends, so late spans still land in it. A rule remembers the last minute it wrote: after a restart or other downtime it catches up on the minutes it missed, up to ${LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES}${NO_BREAK_SPACE}minutes back, and never writes a minute twice. A result that is not a number, such as a division by zero or a missing source, writes nothing, so a chart shows a gap rather than a wrong value.
 
 ## How Points Are Labelled
 
@@ -355,6 +360,12 @@ const TraceRecordingRules: FunctionComponent<
               <code className="text-sm font-mono text-gray-700">{expr}</code>
             );
           },
+        },
+        {
+          field: { computedUntil: true },
+          title: "Computed Until",
+          type: FieldType.DateTime,
+          noValueMessage: "Not run yet",
         },
         {
           field: { isEnabled: true },

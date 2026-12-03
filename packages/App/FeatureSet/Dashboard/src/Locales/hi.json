@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "अपने मौजूदा मेट्रिक्स पर एक्सप्रेशन से व्युत्पन्न मेट्रिक्स की गणना करें। परिणाम नई श्रृंखला के रूप में मटेरियलाइज़ किए जाते हैं, ताकि डैशबोर्ड और अलर्ट सस्ते पूर्व-गणना किए गए मानों को क्वेरी कर सकें।",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "कंप्यूट होस्ट, और Nova व Placement ने हर एक पर इंस्टेंस को क्या देने का वादा किया है। आवंटित वह है जिसका वादा किया गया, होस्ट कितना व्यस्त है यह नहीं।",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "इस समय तक गणना की गई",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "समवर्तीता नीति",

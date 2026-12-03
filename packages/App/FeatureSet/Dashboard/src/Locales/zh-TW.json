@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "透過現有指標的運算式計算衍生指標。結果會具體化為新的序列，讓儀表板與警示能夠查詢成本低廉的預先計算值。",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "運算主機，以及 Nova 與 Placement 已承諾給各主機上執行個體的資源。已配置量是承諾量，並非主機的忙碌程度。",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "已計算至",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "並行原則",

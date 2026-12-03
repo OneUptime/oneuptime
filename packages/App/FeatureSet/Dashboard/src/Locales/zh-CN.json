@@ -10249,7 +10249,7 @@
   "Compute derived metrics from expressions over your existing metrics. Results are materialized as new series, so dashboards and alerts can query cheap pre-computed values.": "通过对现有指标的表达式计算派生指标。结果将物化为新的序列，因此仪表板和警报可以查询低成本的预计算值。",
   "Compute hosts, and what Nova and Placement have promised to instances on each. Allocated is what is promised, not how busy a host is.": "计算主机，以及 Nova 和 Placement 向每台主机上的实例所承诺的资源。“已分配”是承诺量，而非主机的繁忙程度。",
   "Computed At": "Computed At",
-  "Computed Until": "Computed Until",
+  "Computed Until": "已计算至",
   "Computes": "Computes",
   "Concentric": "Concentric",
   "Concurrency Policy": "并发策略",
