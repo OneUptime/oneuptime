@@ -3,12 +3,17 @@ import StatementGenerator from "../../../Server/Utils/AnalyticsDatabase/Statemen
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import "../../Server/TestingUtils/Init";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
+import AuditLog from "../../../Models/AnalyticsModels/AuditLog";
 import ChangeEvent from "../../../Models/AnalyticsModels/ChangeEvent";
 import ExceptionInstance from "../../../Models/AnalyticsModels/ExceptionInstance";
 import KubernetesCostAllocation from "../../../Models/AnalyticsModels/KubernetesCostAllocation";
 import Log from "../../../Models/AnalyticsModels/Log";
 import Metric from "../../../Models/AnalyticsModels/Metric";
 import MetricItemAggMV1m from "../../../Models/AnalyticsModels/MetricItemAggMV1m";
+import MetricItemAggMV1mByContainer from "../../../Models/AnalyticsModels/MetricItemAggMV1mByContainer";
+import MetricItemAggMV1mByHostV2 from "../../../Models/AnalyticsModels/MetricItemAggMV1mByHostV2";
+import MetricItemAggMV1mByK8sCluster from "../../../Models/AnalyticsModels/MetricItemAggMV1mByK8sCluster";
+import MetricItemAggMV1mByService from "../../../Models/AnalyticsModels/MetricItemAggMV1mByService";
 import Profile from "../../../Models/AnalyticsModels/Profile";
 import ProfileSample from "../../../Models/AnalyticsModels/ProfileSample";
 import RumSession from "../../../Models/AnalyticsModels/RumSession";
@@ -31,17 +36,21 @@ import path from "path";
  * one (TelemetryRetentionConfig.logs.bySeverity), and a day of spans,
  * exceptions, profiles, security events, change events, session replays or
  * Kubernetes costs holds every project's rows, kept per service, per span
- * status (`traces.byStatus`), per application or per cluster. With the
- * setting on, the longest-lived row keeps every other row of its part on
- * disk - that filled a production disk (logs and metrics), and pinned every
- * tenant's spans to the longest trace retention on a shared cluster
- * (#12219).
+ * status (`traces.byStatus`), per application or per cluster. A month of
+ * audit log entries holds every project's, kept 7 to 180 days, and a month
+ * of the per-service, -host, -container and -cluster metric rollups every
+ * service's. With the setting on, the longest-lived row keeps every other
+ * row of its part on disk - that filled a production disk (logs and
+ * metrics), pinned every tenant's spans to the longest trace retention on a
+ * shared cluster (#12219), and kept a 7-day audit entry for the rest of its
+ * month plus 180 days (#12222).
  *
  * Boot-time schema reconciliation is purely additive - it never issues
  * MODIFY SETTING - so what these models declare is what a fresh install lives
  * with for good, and an existing install is repaired by a data migration
- * (DropTtlOnlyDropPartsFromMixedRetentionTables and
- * UnpinDayPartitionsFromLongestRetention, tested with App), not by a
+ * (DropTtlOnlyDropPartsFromMixedRetentionTables,
+ * UnpinDayPartitionsFromLongestRetention and
+ * UnpinMonthPartitionsFromLongestRetention, tested with App), not by a
  * redeploy.
  *
  * What is pinned: none of them declares the setting, in the model or in the
@@ -54,9 +63,10 @@ import path from "path";
  * the midnight after retentionDate (RetentionTtl): a day's rows of one
  * retention expire together. Where retentionDate counts from ingest, the
  * raw tables also line a row stamped ahead of the ingest clock up with its
- * partition's day. The minute rollup has no ingest time to line up by, and
- * where retentionDate counts from the time the table is partitioned on (a
- * session's start, a cost window's start) there is nothing to line up.
+ * partition's day. The minute rollups have no ingest time to line up by,
+ * and where retentionDate counts from the time the table is partitioned on
+ * (a session's start, a cost window's start, an audit entry's recording)
+ * there is nothing to line up.
  *
  * And so that a new table cannot bring the problem back, every analytics
  * model that keeps ttl_only_drop_parts must expire by nothing but the time
@@ -138,6 +148,71 @@ const MIXED_RETENTION_TABLES: Array<MixedRetentionTable> = [
     modelType: ChangeEvent,
     tableName: "ChangeEventV1",
     ttl: RETENTION_TTL_ROUNDED_UP_TO_EVENT_DAY,
+  },
+  {
+    label: "the audit log",
+    modelType: AuditLog,
+    tableName: "AuditLogV2",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_DAY,
+  },
+  {
+    label: "the per-service minute rollup of metrics",
+    modelType: MetricItemAggMV1mByService,
+    tableName: "MetricItemAggMV1mByService",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_DAY,
+  },
+  {
+    label: "the per-host minute rollup of metrics",
+    modelType: MetricItemAggMV1mByHostV2,
+    tableName: "MetricItemAggMV1mByHostV2",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_DAY,
+  },
+  {
+    label: "the per-Kubernetes-cluster minute rollup of metrics",
+    modelType: MetricItemAggMV1mByK8sCluster,
+    tableName: "MetricItemAggMV1mByK8sCluster",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_DAY,
+  },
+  {
+    label: "the per-container minute rollup of metrics",
+    modelType: MetricItemAggMV1mByContainer,
+    tableName: "MetricItemAggMV1mByContainer",
+    ttl: RETENTION_TTL_ROUNDED_UP_TO_DAY,
+  },
+];
+
+/*
+ * The tables partitioned by month (#12222). Their partition key cannot
+ * change in place, so it stays; each retention a month holds expires a day
+ * at a time instead, rounded on retentionDate alone: an audit entry's counts
+ * from when it was recorded, and a rollup bucket's is the latest of its
+ * rows'.
+ */
+const MONTH_PARTITIONED_TABLES: Array<{
+  label: string;
+  modelType: ModelType;
+  partitionColumn: string;
+}> = [
+  { label: "the audit log", modelType: AuditLog, partitionColumn: "createdAt" },
+  {
+    label: "the per-service minute rollup of metrics",
+    modelType: MetricItemAggMV1mByService,
+    partitionColumn: "bucketTime",
+  },
+  {
+    label: "the per-host minute rollup of metrics",
+    modelType: MetricItemAggMV1mByHostV2,
+    partitionColumn: "bucketTime",
+  },
+  {
+    label: "the per-Kubernetes-cluster minute rollup of metrics",
+    modelType: MetricItemAggMV1mByK8sCluster,
+    partitionColumn: "bucketTime",
+  },
+  {
+    label: "the per-container minute rollup of metrics",
+    modelType: MetricItemAggMV1mByContainer,
+    partitionColumn: "bucketTime",
   },
 ];
 
@@ -327,6 +402,25 @@ describe("The rounded retention TTL", () => {
     },
   );
 
+  test.each(MONTH_PARTITIONED_TABLES)(
+    "$label is still partitioned by month, and rounds retentionDate alone",
+    ({
+      modelType,
+      partitionColumn,
+    }: {
+      label: string;
+      modelType: ModelType;
+      partitionColumn: string;
+    }) => {
+      const model: AnalyticsBaseModel = new modelType();
+
+      expect(model.partitionKey).toBe(`toYYYYMM(${partitionColumn})`);
+      expect(model.getTableColumn(partitionColumn)).toBeTruthy();
+      expect(model.getTableColumn("retentionDate")).toBeTruthy();
+      expect(model.ttlExpression).toBe(RETENTION_TTL_ROUNDED_UP_TO_DAY);
+    },
+  );
+
   test.each(PARTITION_ANCHORED_TABLES)(
     "$label counts retention from the time it is partitioned on, so it rounds retentionDate alone",
     ({
@@ -408,19 +502,6 @@ const SHARED_LIFETIME_TABLES: Record<string, string> = {
   MonitorLogV3: "one install-wide retention",
 };
 
-/*
- * Still pinned to their longest-lived row: retention per project (audit
- * logs) and per service (the per-entity metric rollups), in monthly
- * partitions. #12222 takes them off this list.
- */
-const PINNED_UNTIL_12222: Array<string> = [
-  "AuditLogV2",
-  "MetricItemAggMV1mByService",
-  "MetricItemAggMV1mByHostV2",
-  "MetricItemAggMV1mByK8sCluster",
-  "MetricItemAggMV1mByContainer",
-];
-
 describe("No table keeps a partition for its longest-lived row", () => {
   const models: Array<AnalyticsBaseModel> = allAnalyticsModels();
 
@@ -458,10 +539,7 @@ describe("No table keeps a partition for its longest-lived row", () => {
     const offenders: Array<string> = [];
 
     for (const model of dropsOnlyWholeParts) {
-      if (
-        SHARED_LIFETIME_TABLES[model.tableName] ||
-        PINNED_UNTIL_12222.includes(model.tableName)
-      ) {
+      if (SHARED_LIFETIME_TABLES[model.tableName]) {
         continue;
       }
 
@@ -489,10 +567,7 @@ describe("No table keeps a partition for its longest-lived row", () => {
   });
 
   test("the tables it lets keep a TTL of their own still exist and still need it", () => {
-    for (const tableName of [
-      ...Object.keys(SHARED_LIFETIME_TABLES),
-      ...PINNED_UNTIL_12222,
-    ]) {
+    for (const tableName of Object.keys(SHARED_LIFETIME_TABLES)) {
       const model: AnalyticsBaseModel | undefined = dropsOnlyWholeParts.find(
         (candidate: AnalyticsBaseModel): boolean => {
           return candidate.tableName === tableName;

@@ -7,7 +7,10 @@
  * day-partitioned event tables whose retention is set per service, per span
  * status, per application or per cluster: spans, exceptions, profiles and
  * their samples, security events, change events, session replay headers and
- * Kubernetes cost allocations.
+ * Kubernetes cost allocations. And, since
+ * UnpinMonthPartitionsFromLongestRetention (#12222), the month-partitioned
+ * audit log, whose retention is set per project, and the per-service, -host,
+ * -container and -cluster minute rollups of metrics.
  *
  * `retentionDate` is stamped per row at ingest (the ingest time plus the
  * row's retention), so one day's rows reach it spread over a whole day.
@@ -35,15 +38,16 @@
  * TraceAggregationService).
  *
  * Rounding alone is the TTL for a table with no ingest time to line its
- * rows up by - the minute rollup, whose bucket's retentionDate is already
+ * rows up by - the minute rollups, whose bucket's retentionDate is already
  * the latest of its rows' - and for the tables whose `retentionDate` counts
  * from the time they are partitioned on, so that a day's rows of one
  * retention line up with their partition's day already: session replay
- * headers (from the session's start) and Kubernetes cost allocations (from
- * the window's start).
+ * headers (from the session's start), Kubernetes cost allocations (from
+ * the window's start) and audit log entries (from when they were recorded).
  *
- * Boot schema-sync does not reconcile TTL: RoundTtlToDayOnMixedRetentionTables
- * and UnpinDayPartitionsFromLongestRetention apply these to the tables an
+ * Boot schema-sync does not reconcile TTL: RoundTtlToDayOnMixedRetentionTables,
+ * UnpinDayPartitionsFromLongestRetention and
+ * UnpinMonthPartitionsFromLongestRetention apply these to the tables an
  * existing install already has.
  */
 export const RETENTION_TTL_ROUNDED_UP_TO_DAY: string =

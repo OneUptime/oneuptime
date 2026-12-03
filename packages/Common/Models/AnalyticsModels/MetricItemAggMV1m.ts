@@ -184,10 +184,11 @@ GROUP BY projectId, name, primaryEntityId, bucketTime`,
        * this MV aggregates: monitor metrics and telemetry metrics share a
        * (here monthly) partition with different retentions, so a part never
        * expires as a whole. The per-dimension MVs (…ByService / …ByHostV2 /
-       * …ByContainer / …ByK8sCluster) still declare it. Monitor metrics never
-       * reach them - they keep only rows that carry their dimension - but two
-       * services with different retentions share their partitions all the
-       * same, so the longer one holds the shorter one's rows there too.
+       * …ByContainer / …ByK8sCluster) no longer declare it either (#12222).
+       * Monitor metrics never reach them - they keep only rows that carry
+       * their dimension - but two services with different retentions share
+       * their partitions all the same, so the longer one held the shorter
+       * one's rows there too.
        */
       tableSettings: "non_replicated_deduplication_window = 10000",
       /*

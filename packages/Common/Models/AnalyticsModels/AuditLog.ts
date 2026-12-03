@@ -6,6 +6,7 @@ import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { RETENTION_TTL_ROUNDED_UP_TO_DAY } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import { JSONArray } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
@@ -566,9 +567,19 @@ export default class AuditLog extends AnalyticsBaseModel {
       partitionKey: "toYYYYMM(createdAt)",
       // Shard by the audited resource so its history co-locates; spreads across shards.
       shardingKey: "cityHash64(projectId, resourceId)",
-      tableSettings:
-        "ttl_only_drop_parts = 1, non_replicated_deduplication_window = 10000",
-      ttlExpression: "retentionDate DELETE",
+      /*
+       * No ttl_only_drop_parts (#12222). A month's partition holds every
+       * project's entries, each kept for its project's retention (7 to 180
+       * days, AuditLogRetention), and merges into a few parts that span the
+       * month; with the setting a part goes only once its longest-kept entry
+       * expires, so a 7-day entry stayed on disk for the rest of its month
+       * plus 180 days. Rounded up to the midnight after retentionDate
+       * (RetentionTtl), the entries of one day and retention expire together,
+       * in one merge a day while the month's entries expire. The partition
+       * key cannot change in place (UnpinMonthPartitionsFromLongestRetention).
+       */
+      tableSettings: "non_replicated_deduplication_window = 10000",
+      ttlExpression: RETENTION_TTL_ROUNDED_UP_TO_DAY,
       /*
        * `createdAt` already participates in the AuditLog sort key
        * (position 2 after `projectId`), so the legacy `createdAt
