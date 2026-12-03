@@ -539,7 +539,7 @@ integration(
       const someKey: string = (await storedKeys("nulls"))[0]!.mapKeys[0]!;
       expect(
         await scalar(
-          `SELECT count() AS n FROM ${database}.LogItemV3 WHERE startsWith(_id, 'nulls-') AND has(attributeKeys, '${someKey.replace(/'/g, "\\'")}')`,
+          `SELECT count() AS n FROM ${database}.LogItemV3 WHERE startsWith(_id, 'nulls-') AND has(attributeKeys, '${someKey.replace(/[\\']/g, "\\$&")}')`,
         ),
       ).toBe(
         (await storedKeys("nulls")).filter(
