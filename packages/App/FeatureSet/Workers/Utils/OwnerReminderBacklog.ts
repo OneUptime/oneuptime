@@ -212,6 +212,19 @@ export class DueReminder<TRecord extends ReminderRecord> {
 
 export default class OwnerReminderBacklog {
   /*
+   * The records whose reminder is due as of `now`: what forEachDue reads,
+   * and what the owner notification jobs' dispatcher looks for, to run a
+   * reminder job only when a reminder is due (OwnerNotificationJobs, #12153).
+   */
+  public static getDueQuery<TRecord extends ReminderRecord>(
+    now: Date,
+  ): Query<TRecord> {
+    return {
+      nextReminderNotificationAt: QueryHelper.lessThan(now),
+    } as Query<TRecord>;
+  }
+
+  /*
    * Goes through the records of `service` whose reminder is due as of now
    * (see the top of this file), a page at a time, the longest due first,
    * and hands each to `remind` with its DueReminder. `select` is what a
@@ -236,9 +249,7 @@ export default class OwnerReminderBacklog {
     return await OwnerNotificationBacklog.forEachDue<TRecord>({
       jobName: data.jobName,
       service: data.service,
-      due: {
-        nextReminderNotificationAt: QueryHelper.lessThan(now),
-      } as Query<TRecord>,
+      due: OwnerReminderBacklog.getDueQuery<TRecord>(now),
       // The longest due first; ties broken by id (DatabaseService adds it).
       sort: {
         nextReminderNotificationAt: SortOrder.Ascending,

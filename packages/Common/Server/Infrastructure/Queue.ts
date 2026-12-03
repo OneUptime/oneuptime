@@ -119,6 +119,13 @@ export interface QueueBulkJobInput {
     deduplication?:
       | { id: string; keepLastIfActive?: boolean | undefined }
       | undefined;
+    /*
+     * Put at the head of the queue, to run before the jobs already waiting:
+     * for a job queued by one that waited its turn in the queue already (the
+     * owner notification jobs' dispatcher, #12153), which would otherwise
+     * wait a second time.
+     */
+    lifo?: boolean | undefined;
   };
 }
 
@@ -433,7 +440,10 @@ export default class Queue {
    * nothing), or null and how many schedules were removed.
    *
    * Call it only for a name this process has no job for: a worker that can
-   * run the job keeps its schedule whoever claims it.
+   * run the job keeps its schedule whoever claims it. Or for a job this
+   * process runs only when a dispatcher queues it, with no schedule of its
+   * own (the Workers' JobDictionary.isDispatched): no process of this
+   * release schedules it, so the schedule is an earlier release's.
    */
   @CaptureSpan()
   public static async retireUnclaimedSchedule(
@@ -976,6 +986,7 @@ export default class Queue {
       deduplication?:
         | { id: string; keepLastIfActive?: boolean | undefined }
         | undefined;
+      lifo?: boolean | undefined;
     },
   ): JobsOptions {
     const optionsObject: JobsOptions = {
@@ -1017,6 +1028,10 @@ export default class Queue {
         id: this.sanitizeJobId(options.deduplication.id),
         keepLastIfActive: options.deduplication.keepLastIfActive ?? false,
       };
+    }
+
+    if (options?.lifo) {
+      optionsObject.lifo = true;
     }
 
     return optionsObject;

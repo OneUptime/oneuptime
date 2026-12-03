@@ -1201,6 +1201,7 @@ jobs:
           Tests/Workers/Utils/OwnerNotificationBacklogPostgres.test.ts
           Tests/Workers/Utils/OwnerNotificationGroupsPostgres.test.ts
           Tests/Workers/Utils/OwnerReminderBacklogPostgres.test.ts
+          Tests/Workers/Utils/OwnerNotificationDispatchPostgres.test.ts
           Tests/Telemetry/ProbeShippedKeyUpgradePostgres.test.ts
           Tests/Telemetry/ProbeDispatchThroughputPostgres.test.ts
           Tests/Telemetry/ProbeDispatchLaterReplicasPostgres.test.ts

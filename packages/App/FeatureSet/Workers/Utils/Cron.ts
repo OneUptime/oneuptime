@@ -280,7 +280,28 @@ export function startupRunOptions(
  */
 export type CronRunFunction = (deadline?: JobDeadline) => Promise<void>;
 
+/*
+ * A job that runs jobs only when they have work, at their schedule, in place
+ * of a schedule of each job's own (CronOptions.dispatchedBy, #12153): each
+ * time, it looks for the work of every job it runs at once, and queues only
+ * the jobs that have some (Utils/OwnerNotificationJobs).
+ */
+export interface CronDispatcher {
+  // The dispatcher's own job, the one with the schedule.
+  readonly jobName: string;
+  // Takes on a job, as RunCron registers it.
+  add: (job: {
+    jobName: string;
+    queueName: QueueName;
+    schedule: string;
+  }) => void;
+}
+
 export interface CronOptions {
+  /*
+   * When the job runs. A job with a dispatcher (dispatchedBy) runs at most
+   * this often, and only when its dispatcher finds it has work.
+   */
   schedule: string;
   runOnStartup: boolean;
   timeoutInMS?: number | undefined;
@@ -291,6 +312,15 @@ export interface CronOptions {
    * for a job whose runs must overlap, and say why where it is set.
    */
   allowOverlap?: boolean | undefined;
+  /*
+   * The dispatcher that runs this job when it has work (CronDispatcher).
+   * The job then has no schedule of its own in Redis, and no run at
+   * startup. Each run is the same as a scheduled run: it takes the job's
+   * lock (CronLock) and has the job's time limit. The schedule an earlier
+   * release registered for the job is retired once no running server
+   * claims it (runWorkerJob).
+   */
+  dispatchedBy?: CronDispatcher | undefined;
 }
 
 type RunCronFunction = (
@@ -420,6 +450,44 @@ export function buildCronJobFunction(data: {
   };
 }
 
+/*
+ * Hands a job to its dispatcher (CronOptions.dispatchedBy): true once the
+ * dispatcher has taken it on, and the job is not to be scheduled. A job its
+ * dispatcher could not take on is scheduled as any other job instead: a job
+ * nothing runs would tell nobody anything.
+ */
+function dispatch(jobName: string, options: CronOptions): boolean {
+  const dispatcher: CronDispatcher | undefined = options.dispatchedBy;
+
+  if (!dispatcher) {
+    return false;
+  }
+
+  try {
+    dispatcher.add({
+      jobName: jobName,
+      queueName: resolveCronQueueName(jobName, options.queueName),
+      schedule: options.schedule,
+    });
+  } catch (err) {
+    logger.error(
+      `${jobName}: ${dispatcher.jobName} could not take it on, so it runs on a schedule of its own.`,
+      { service: "workers" },
+    );
+    logger.error(err, { service: "workers" });
+    return false;
+  }
+
+  JobDictionary.setDispatched(jobName);
+
+  logger.debug(
+    `${jobName}: no schedule of its own; ${dispatcher.jobName} runs it when it has work.`,
+    { service: "workers" },
+  );
+
+  return true;
+}
+
 const RunCron: RunCronFunction = (
   jobName: string,
   options: CronOptions,
@@ -451,6 +519,11 @@ const RunCron: RunCronFunction = (
             runFunction: runFunction,
           }),
         );
+
+        // Run by its dispatcher when it has work, with no schedule of its own.
+        if (options.dispatchedBy && dispatch(jobName, options)) {
+          return;
+        }
 
         /*
          * API / ingest pods with DISABLE_QUEUE_WORKERS=true never consume

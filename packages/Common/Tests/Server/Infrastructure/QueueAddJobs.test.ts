@@ -171,6 +171,41 @@ describe("Queue.addJobs", () => {
     });
   });
 
+  test("puts a job asked to run before those waiting at the head of the queue (lifo)", async () => {
+    await Queue.addJobs(QueueName.Worker, [
+      {
+        jobId: "owner-notification-run-IncidentOwner:SendsNotePostedEmail-1",
+        jobName: "IncidentOwner:SendsNotePostedEmail",
+        data: {},
+        options: {
+          deduplication: {
+            id: "owner-notification-run-IncidentOwner:SendsNotePostedEmail",
+          },
+          lifo: true,
+        },
+      },
+      {
+        jobId: "worker-job-2",
+        jobName: "RunTask",
+        data: {},
+        options: { lifo: false },
+      },
+    ]);
+
+    const bulkEntries: Array<{ opts: Record<string, unknown> }> = workerQueue
+      .addBulk.mock.calls[0]![0] as Array<{ opts: Record<string, unknown> }>;
+
+    expect(bulkEntries[0]!.opts).toEqual({
+      jobId: "owner-notification-run-IncidentOwner-SendsNotePostedEmail-1",
+      deduplication: {
+        id: "owner-notification-run-IncidentOwner-SendsNotePostedEmail",
+        keepLastIfActive: false,
+      },
+      lifo: true,
+    });
+    expect(bulkEntries[1]!.opts).toEqual({ jobId: "worker-job-2" });
+  });
+
   test("uses single attempt default on non-telemetry queues", async () => {
     await Queue.addJobs(QueueName.Worker, [
       {

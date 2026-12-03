@@ -15,6 +15,14 @@ import "./Jobs/Incident/SettlePostmortemDocuments";
 import "./Jobs/Incident/SendPostmortemMentionNotifications";
 import "./Jobs/Incident/DeleteResolvedIncidents";
 
+/*
+ * The owner notification jobs - of incidents, alerts, episodes, monitors and
+ * every other record - have no schedules of their own: this job looks for
+ * their work every minute and runs those that have some
+ * (Utils/OwnerNotificationJobs, #12153).
+ */
+import "./Jobs/OwnerNotifications/Dispatch";
+
 // Incident Owners
 import "./Jobs/IncidentOwners/SendCreatedResourceNotification";
 import "./Jobs/IncidentOwners/SendNotePostedNotification";

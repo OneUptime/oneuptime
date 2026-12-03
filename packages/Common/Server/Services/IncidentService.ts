@@ -15,6 +15,7 @@ import CreateBy from "../Types/Database/CreateBy";
 import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import PublicNoteApprovalEngine, {
   PublicNoteApprovalDelete,
@@ -5635,21 +5636,17 @@ export class Service extends ProjectReferencesService<Model> {
     select: Select<Model>;
     now: Date;
   }): Promise<Array<Model>> {
-    const due: CreatedNotificationsDue = CreatedNotificationHold.getDue(
-      data.now,
-    );
-
     const select: Select<Model> = {
       ...data.select,
       isOwnerNotifiedOfResourceCreation: true,
       createdNotificationHeldAt: true,
     };
 
+    const [letGoQuery, heldTooLongQuery]: [Query<Model>, Query<Model>] =
+      this.getCreatedNotificationsDueQueries(data.now);
+
     const letGo: Array<Model> = await this.findAllBy({
-      query: {
-        isOwnerNotifiedOfResourceCreation: false,
-        createdAt: QueryHelper.lessThanEqualTo(due.createdBefore),
-      },
+      query: letGoQuery,
       select: select,
       skip: 0,
       props: {
@@ -5658,9 +5655,7 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     const heldTooLong: Array<Model> = await this.findAllBy({
-      query: {
-        createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore),
-      },
+      query: heldTooLongQuery,
       select: select,
       skip: 0,
       props: {
@@ -5669,6 +5664,28 @@ export class Service extends ProjectReferencesService<Model> {
     });
 
     return CreatedNotificationHold.oncePerRecord([...letGo, ...heldTooLong]);
+  }
+
+  /*
+   * What findCreatedNotificationsDue reads, run at `now`: the incidents let go
+   * long enough ago, and those held too long (CreatedNotificationHold
+   * .getDue). Also what the owner notification jobs' dispatcher looks for,
+   * to run IncidentOwner:SendCreatedResourceEmail only when one is due (#12153).
+   */
+  public getCreatedNotificationsDueQueries(
+    now: Date,
+  ): [Query<Model>, Query<Model>] {
+    const due: CreatedNotificationsDue = CreatedNotificationHold.getDue(now);
+
+    return [
+      {
+        isOwnerNotifiedOfResourceCreation: false,
+        createdAt: QueryHelper.lessThanEqualTo(due.createdBefore),
+      },
+      {
+        createdNotificationHeldAt: QueryHelper.lessThanEqualTo(due.heldBefore),
+      },
+    ];
   }
 
   /*
