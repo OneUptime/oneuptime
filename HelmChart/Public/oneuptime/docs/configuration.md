@@ -191,7 +191,7 @@ globalRunner:
 | `deployment.replicaCount`                       | Number of replicas.                                                                            | `1`     |
 | `keda.enabled`                                  | Render the chart's KEDA `ScaledObject`s, so the opted-in tiers scale on queue backlog instead of a plain HorizontalPodAutoscaler. Opt a tier in with `<service>.keda.enabled`. | `false` |
 | `keda.install`                                  | Install the bundled KEDA operator. Unset by default, which makes it follow `keda.enabled`; set it to `false` to use a KEDA your platform team already runs. See [KEDA Ops](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). | unset |
-| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, so set `<service>.resources.requests` for every service it scales (a `scale` profile does this for you). After install and upgrade, the chart warns about any that are missing. | `false` |
+| `autoscaling.enabled`                           | Enable autoscaling. Each HorizontalPodAutoscaler measures CPU and memory utilization against its pods' requests, which each OneUptime service has by default (see [Resources](#resources)). When you set a service's `resources`, include the requests it scales on: after install and upgrade, the chart warns about any that are missing. | `false` |
 | `autoscaling.minReplicas`                       | Minimum number of replicas.                                                                    | `1`     |
 | `autoscaling.maxReplicas`                       | Maximum number of replicas.                                                                    | `100`   |
 | `autoscaling.targetCPUUtilizationPercentage`    | Target CPU utilization percentage.                                                            | `80`    |
@@ -201,6 +201,73 @@ globalRunner:
 | `podDisruptionBudget.maxUnavailable`            | Maximum pods that may be unavailable during a voluntary disruption. Integer or percentage.    | `1`     |
 | `<service>.podDisruptionBudget`                 | Per-service override of the global block. Omitted keys inherit the global value. `<service>` = app/worker/nginx/home/probes.&lt;key&gt;/pgbouncer. | `{}` (inherit) |
 | `deployment.spreadReplicasAcrossNodes`          | Give each stateless service a soft rule that puts its replicas on different nodes, so one node drain or node failure cannot take every replica down. Never blocks scheduling. Any `topologySpreadConstraints` you set replace it. See [Spreading replicas across nodes](#spreading-replicas-across-nodes). | `true` |
+
+## Resources
+
+Without a `scale` profile, each service whose `resources` you leave empty
+requests the CPU and memory below, and each Node.js service gets a memory
+limit. So every pod is Burstable: the scheduler reserves room for it, the
+kubelet does not evict it first when a node runs short of memory, and the
+cluster autoscaler adds a node when one is full. Nothing gets a CPU limit,
+which would throttle the one thread that serves each Node.js process. A
+`scale` profile sets its own resources instead.
+
+| Service | Values key | Requests: CPU, memory | Memory limit |
+|---|---|---|---|
+| App | `app.resources` | 500m, 1Gi | 4Gi |
+| Ingress gateway (nginx) | `nginx.resources` | 100m, 128Mi | 2Gi |
+| Each probe | `probes.<key>.resources` | 100m, 256Mi | 4Gi |
+| Global Runner | `globalRunner.resources` | 100m, 256Mi | 1Gi |
+| Migration Job | `migrate.resources` | 250m, 512Mi | 2Gi |
+| Worker, when turned on | `worker.resources` | 250m, 512Mi | 3Gi |
+| Telemetry writer, when turned on | `telemetryWriter.resources` | 250m, 512Mi | 3Gi |
+| Ingest, when turned on | `ingest.resources` | 250m, 512Mi | 3Gi |
+| PgBouncer, when turned on | `pgbouncer.resources` | 100m, 128Mi | 512Mi |
+| PostgreSQL | `postgresql.primary.resources` | 250m, 512Mi | none |
+| ClickHouse | `clickhouse.resources` | 500m, 1Gi | none |
+| Valkey | `valkey.master.resources` | 250m, 512Mi | 4Gi |
+
+Each Node.js service sizes its heap to three quarters of its memory limit
+([Example: the Node.js heap](#example-the-nodejs-heap)). The app's 4Gi is
+about five times what it was measured to use with 100 monitors, and a probe's
+4Gi holds two synthetic checks at once. nginx starts a worker per core of its
+node, about 510 MiB in all on 32 cores, so its 2Gi holds a node of about 240
+cores.
+
+PostgreSQL and ClickHouse get no memory limit, so an upgrade never stops a
+database that uses more than a new limit would allow. ClickHouse then caps
+itself at 80% of its node's memory, and PostgreSQL keeps `shared_buffers` at
+256MB. Set their `limits.memory` to bound them: ClickHouse then caps itself at
+80% of it, and PostgreSQL derives `shared_buffers` and `effective_cache_size`
+from it.
+
+Anything you set in a service's `resources` replaces all of its defaults: a
+request alone leaves the pod with no memory limit. So set the requests and the
+limit together:
+
+```yaml
+app:
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      memory: 6Gi
+```
+
+`requests: {}` renders no resources at all, as the chart did before. The init
+containers that wait for PostgreSQL, in the migration Job and in the app,
+nginx, worker, telemetry writer and ingest pods, take
+`migrate.waitForPostgres.resources` (50m and 64Mi requested, a 128Mi limit),
+and ClickHouse's config init container `clickhouse.configInit.resources` (the
+same, with no CPU limit). After install and upgrade, the chart warns about
+each Node.js service whose `resources` you set without a memory limit.
+
+To see what each container gets before you upgrade:
+
+```console
+helm template my-oneuptime oneuptime/oneuptime -f values.yaml | grep -B2 -A6 "resources:"
+```
 
 ## Probes
 
@@ -218,7 +285,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.automountServiceAccountToken`       | Mount a Kubernetes service-account token into Probe pods. Disabled by default because Probes do not require Kubernetes API credentials. | `false` |
 | `probes.<key>.allowPrivateNetworkMonitors`        | Let API, Website, External Status Page, Custom JavaScript Code and Synthetic monitors on this probe reach private network addresses (RFC-1918, CGNAT, IPv6 unique-local). Chart probes register as global probes, so this opens those targets to monitors from **every project** on the instance. Loopback, link-local and cloud metadata addresses stay blocked either way. Ignored, with a startup warning, when `billing.enabled` is `true`; deploy a private probe there instead. | `false` |
 | `probes.<key>.syntheticMonitorScriptTimeoutInMs`  | Timeout for synthetic monitor scripts in milliseconds (`1`–`2147363647`). The upper bound reserves 120 seconds for browser and worker startup within Node.js's safe timer range. | `60000` |
-| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the Probe runs as many at once as fit its memory limit after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`), four from 7Gi. With no memory limit, 4. The Probe logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
+| `probes.<key>.syntheticMonitorMaxConcurrency`     | Maximum isolated synthetic browser processes per Probe; extra executions queue FIFO. Unset, the Probe runs as many at once as fit its memory limit after 384 MiB for itself, at up to `syntheticMonitorMaxProcessTreeRssBytes` each, up to 4: one at a time in 2Gi (the `small` profile's), two in 4Gi (`medium`'s, and a probe's with no profile and nothing set in its `resources`), four from 7Gi. With no memory limit, 4. The Probe logs what it chose when it starts, and warns when values you set need more memory than its limit leaves. | `nil` (fitted) |
 | `probes.<key>.syntheticMonitorMaxProcessTreeRssBytes` | Memory ceiling for each isolated worker and all browser descendants together, measured as their proportional set size (pages the browser's processes share count once). Unset, 1610612736 (1.5 GiB), or less where the Probe's memory limit leaves less for the checks that run at once; the Probe warns when that is under 1 GiB, as a browser usually takes 600 to 900 MiB. | `nil` (fitted) |
 | `probes.<key>.syntheticMonitorMaxDiskBytes` | Writable disk ceiling for each isolated execution, including browser profiles, caches, IndexedDB, and OPFS. | `268435456` |
 | `probes.<key>.syntheticMonitorTempStorageSizeLimit` | Pod-level `emptyDir` ceiling for `/tmp`, providing a backstop across all concurrent synthetic executions. Increase this when raising concurrency or the per-run disk ceiling. | `2Gi` |
@@ -228,7 +295,7 @@ Configured per probe under `probes.<key>`.
 | `probes.<key>.proxy.httpsProxyUrl`                | HTTPS proxy URL for HTTPS requests made by the probe (optional).      | `nil`   |
 | `probes.<key>.proxy.noProxy`                      | Comma-separated hosts that bypass the proxy (optional).               | `nil`   |
 | `probes.<key>.additionalContainers`              | Additional containers to add to the probe pod.                        | `nil`   |
-| `probes.<key>.resources`                          | Pod resources (limits, requests).                                     | `nil`   |
+| `probes.<key>.resources`                          | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 4Gi memory limit; see [Resources](#resources). | `nil`   |
 | `probes.<key>.dnsConfig`                          | Per-probe [`dnsConfig`](https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/#pod-dns-config) override. Unset by default — the probe inherits the chart-wide `dnsConfig` (see below). A per-probe value fully replaces the chart-wide default (not merged). | `nil` (inherits chart-wide) |
 | `probes.<key>.dnsPolicy`                          | Per-probe `dnsPolicy` override. Unset by default — inherits the chart-wide `dnsPolicy`. | `nil` (inherits chart-wide) |
 
@@ -299,7 +366,7 @@ every boot.
 | `globalRunner.key`                     | The global Runner's key. Leave empty to have the chart generate one.        | `nil`   |
 | `globalRunner.existingSecret.name`     | Read the key from a Secret you manage instead. See [Probe and Runner identity keys](#probe-and-runner-identity-keys). | `nil` |
 | `globalRunner.existingSecret.passwordKey` | Key inside that Secret.                                                  | `nil`   |
-| `globalRunner.resources`               | Pod resources (limits, requests).                                           | `nil`   |
+| `globalRunner.resources`               | Pod resources (limits, requests). Empty: requests 100m CPU and 256Mi memory and a 1Gi memory limit; see [Resources](#resources). | `nil`   |
 | `globalRunner.extraEnv`, `globalRunner.extraVolumes`, `globalRunner.extraVolumeMounts` | Extra environment variables and volumes for the global Runner alone, for example `HTTPS_PROXY` when it reaches the internet through a proxy. | `[]` |
 | `globalRunner.keda.enabled`            | Scale the global Runner with KEDA on the AI code-fix tasks waiting for a Runner (`oneuptime_ai_agent_queue_size`, read from its own `/metrics/queue-size`). Needs `keda.enabled` too. | `false` |
 | `globalRunner.keda.minReplicas`, `globalRunner.keda.maxReplicas` | The fewest and the most global Runners KEDA runs.  | `1`, `100` |
@@ -522,7 +589,8 @@ its heap to its container's memory limit when it starts: three quarters of
 `<service>.resources.limits.memory`, at least 256 MB and at most 8096 MB, and
 8096 MB when the container has no limit. The quarter left is for the memory
 Node.js uses outside its heap. So to give a service more heap, raise its memory
-limit, and the heap follows.
+limit, and the heap follows. Without a `scale` profile, each but home and
+test-server has a limit by default: see [Resources](#resources).
 
 To choose the heap yourself, set `--max-old-space-size` (in MB) in the
 service's `NODE_OPTIONS`. It comes after the one the service derives from its

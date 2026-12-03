@@ -308,6 +308,10 @@ nginx:
     externalTrafficPolicy: ""
     externalIPs:
       # - 51.158.55.153 # Please make sure this is the same as the one in metalLb.ipAddressPool.addresses
+  # Empty: requests 100m CPU and 128Mi memory, and a 2Gi memory limit and no
+  # CPU limit, or the scale profile's (see app.resources). Without a CPU limit
+  # nginx starts a worker per core of its node: about 510 MiB in all on 32
+  # cores.
   resources: {}
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
@@ -442,6 +446,10 @@ postgresql:
     affinity: {}
     podSecurityContext: {}
     containerSecurityContext: {}
+    # Empty: requests 250m CPU and 512Mi memory, and no limit, or the scale
+    # profile's (see app.resources). Set limits.memory to bound PostgreSQL:
+    # shared_buffers, effective_cache_size and the /dev/shm volume then follow
+    # it.
     resources: {}
     configuration: |-
       # Network and connection settings
@@ -704,7 +712,21 @@ clickhouse:
   affinity: {}
   podSecurityContext: {}
   containerSecurityContext: {}
+  # Empty: requests 500m CPU and 1Gi memory, and no limit, or the scale
+  # profile's. ClickHouse caps the memory it uses at 80% of what it may use:
+  # its memory limit, or without one its node's memory. Set limits.memory to
+  # bound it to less than its node; anything set here replaces the defaults
+  # whole.
   resources: {}
+  # The clickhouse-config-init container, which writes ClickHouse's
+  # configuration with its credentials in before the server starts.
+  configInit:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+      limits:
+        memory: 128Mi
   # Grace period (seconds) for ClickHouse to finish in-flight merges and flush
   # async insert buffers before SIGKILL.
   terminationGracePeriodSeconds: 120
@@ -1318,12 +1340,15 @@ migrate:
   # a finite value; the app scales its client-side socket ceiling to match.
   # 0 = enqueue and return immediately (fully async).
   clickhouseDistributedDdlTaskTimeoutSeconds:
+  # Empty: requests 250m CPU and 512Mi memory, and a 2Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources: {}
   # Optional container securityContext override for both the wait-for-postgres
   # initContainer and the migrate container (falls back to chart-wide
   # containerSecurityContext).
   containerSecurityContext: {}
-  # Resources for the wait-for-postgres initContainer so the Job complies with
+  # Resources for the wait-for-postgres init container, in this Job and in the
+  # app, nginx, worker, telemetry-writer and ingest pods, so they comply with
   # LimitRange / ResourceQuota admission policies.
   waitForPostgres:
     resources:
@@ -1471,6 +1496,8 @@ pgbouncer:
   service:
     type: ClusterIP
     port: 6432
+  # Empty: requests 100m CPU and 128Mi memory, and a 512Mi memory limit, or
+  # the scale profile's (see app.resources).
   resources: {}
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds: 60
@@ -2486,6 +2513,9 @@ probes:
       fallback:
         failureThreshold: 3
         replicas: 1
+    # Empty: requests 100m CPU and 256Mi memory, and a 4Gi memory limit, room
+    # for two synthetic checks at once, or the scale profile's (see
+    # app.resources).
     resources: {}
     # Graceful shutdown window (seconds) so in-flight synthetic/monitor checks
     # finish before SIGKILL.
@@ -3140,8 +3170,14 @@ app:
     http: 3002
     grpc: 4317
     mqtt: 1883
-  # Pod resources. Every Node.js service (this one, worker, probes, home,
-  # telemetryWriter, nginx's sidecar, globalRunner, migrate) sizes its heap to
+  # Pod resources. Empty: requests 500m CPU and 1Gi memory, and a 4Gi memory
+  # limit and no CPU limit, or the scale profile's. Anything set here
+  # replaces all of that (a request alone leaves the pod with no limit), and
+  # `requests: {}` renders nothing at all. See docs/configuration.md,
+  # "Resources".
+  #
+  # Every Node.js service (this one, worker, probes, home, telemetryWriter,
+  # nginx's sidecar, globalRunner, migrate) sizes its heap to
   # resources.limits.memory: three quarters of it, 256 MB to 8096 MB, and
   # 8096 MB without a limit. A --max-old-space-size in the service's
   # NODE_OPTIONS (extraEnv) wins: see docs/configuration.md, "Example: the
@@ -3272,6 +3308,8 @@ worker:
   #   targetMemoryUtilizationPercentage: 80
   ports:
     http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown window (seconds) so in-flight BullMQ jobs complete before
   # SIGKILL. Workers take no external ingress traffic so preStop defaults to 0.
@@ -3445,6 +3483,8 @@ telemetryWriter:
   #   minAvailable: 1
   ports:
     http: 3002
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown window (seconds) so buffered fan-in ClickHouse batches
   # flush before SIGKILL; preStopSleepSeconds inherits deployment default (10s)
@@ -3504,6 +3544,8 @@ ingest:
     mqtt: 1883
   service:
     type: ClusterIP
+  # Empty: requests 250m CPU and 512Mi memory, and a 3Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown overrides (empty = inherit deployment defaults).
   terminationGracePeriodSeconds:
@@ -3579,6 +3621,8 @@ globalRunner:
     passwordKey:
   ports:
     http: 3877
+  # Empty: requests 100m CPU and 256Mi memory, and a 1Gi memory limit, or the
+  # scale profile's (see app.resources).
   resources:
   # Graceful shutdown window (seconds) so in-flight runbook/code-fix steps
   # finish cleanly before SIGKILL.

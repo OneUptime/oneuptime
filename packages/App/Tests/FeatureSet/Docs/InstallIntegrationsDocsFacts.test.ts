@@ -650,6 +650,53 @@ function yamlOf(key: string): Record<string, unknown> {
   return jsYaml.load(readSource(key)) as Record<string, unknown>;
 }
 
+interface StockResources {
+  requests?: Record<string, unknown>;
+  limits?: Record<string, unknown>;
+}
+
+/*
+ * The requests and limits the chart gives a service whose resources are
+ * empty, with no scale profile: the YAML of oneuptime.stockResources.
+ */
+function chartStockResources(): Record<string, StockResources> {
+  const helpers: string = readSource("chartHelpers");
+  const define: string = '{{- define "oneuptime.stockResources" -}}\n';
+  const start: number = helpers.indexOf(define);
+
+  expect(start).toBeGreaterThan(-1);
+
+  const body: string = helpers.slice(
+    start + define.length,
+    helpers.indexOf("{{- end -}}", start),
+  );
+
+  return jsYaml.load(body) as Record<string, StockResources>;
+}
+
+// A Kubernetes CPU quantity, in cores: "500m" or 2.
+function cpuCores(quantity: unknown): number {
+  const text: string = String(quantity);
+
+  return text.endsWith("m") ? Number(text.slice(0, -1)) / 1000 : Number(text);
+}
+
+const BINARY_MEMORY_QUANTITY: RegExp = /^(\d+)(Mi|Gi)$/;
+
+// A Kubernetes memory quantity in binary units, in MiB: "512Mi" or "4Gi".
+function mebibytes(quantity: unknown): number {
+  const match: RegExpMatchArray | null = BINARY_MEMORY_QUANTITY.exec(
+    String(quantity),
+  );
+
+  expect({ quantity, binary: Boolean(match) }).toEqual({
+    quantity,
+    binary: true,
+  });
+
+  return Number(match![1]) * (match![2] === "Gi" ? 1024 : 1);
+}
+
 type ComposeService = Record<string, unknown>;
 
 function composeServices(key: string): Record<string, ComposeService> {
@@ -2273,23 +2320,67 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
   const page: string = english(SIZING);
   const values: Record<string, unknown> = yamlOf("chartValues");
 
-  it("the services the chart runs by default set no resources but Valkey, and PostgreSQL and ClickHouse get 25 Gi", () => {
-    const runByDefault: Array<[string, string]> = [
-      ["app", "app.resources"],
-      ["nginx", "nginx.resources"],
-      ["globalRunner", "globalRunner.resources"],
-      ["probes.one", "probes.one.resources"],
-      ["postgresql", "postgresql.primary.resources"],
-      ["clickhouse", "clickhouse.resources"],
+  /*
+   * A service whose resources are empty, with no scale profile, gets the
+   * requests and the memory limit of the chart's oneuptime.stockResources
+   * (#12133). values.yaml keeps them empty, so that anything set there
+   * replaces them whole.
+   */
+  it("the services the chart runs by default request little CPU and memory, the Node.js ones get the memory limits the page states, and PostgreSQL and ClickHouse get no limit and 25 Gi", () => {
+    const stock: Record<string, StockResources> = chartStockResources();
+    const runByDefault: Array<[string, string, string]> = [
+      ["app", "app.resources", "app"],
+      ["nginx", "nginx.resources", "nginx"],
+      ["globalRunner", "globalRunner.resources", "globalRunner"],
+      ["probes.one", "probes.one.resources", "probe"],
+      ["postgresql", "postgresql.primary.resources", "postgresql"],
+      ["clickhouse", "clickhouse.resources", "clickhouse"],
     ];
 
-    for (const [service, resources] of runByDefault) {
+    expect(readSource("chartHelpers")).toContain(
+      'include "oneuptime.stockResources" . | fromYaml',
+    );
+
+    for (const [service, resources, stockKey] of runByDefault) {
       expect({
         service,
         enabled: valueAt(values, `${service}.enabled`),
         noResources: isEmptySetting(valueAt(values, resources)),
-      }).toEqual({ service, enabled: true, noResources: true });
+        requested: Object.keys(stock[stockKey]?.requests || {}).sort(),
+      }).toEqual({
+        service,
+        enabled: true,
+        noResources: true,
+        requested: ["cpu", "memory"],
+      });
     }
+
+    // The memory limits the compute paragraph states, and no CPU limit.
+    const limits: Record<string, string> = {
+      app: "4Gi",
+      probe: "4Gi",
+      worker: "3Gi",
+      telemetryWriter: "3Gi",
+      nginx: "2Gi",
+    };
+
+    for (const [key, limit] of Object.entries(limits)) {
+      expect({ key, limit: stock[key]?.limits?.["memory"] }).toEqual({
+        key,
+        limit,
+      });
+    }
+
+    for (const [key, resources] of Object.entries(stock)) {
+      expect({ key, cpuLimit: resources.limits?.["cpu"] }).toEqual({
+        key,
+        cpuLimit: undefined,
+      });
+    }
+
+    // The databases: requests, and no limit to stop them on upgrade.
+    expect(stock["postgresql"]?.limits).toBeUndefined();
+    expect(stock["clickhouse"]?.limits).toBeUndefined();
 
     /*
      * Valkey ships its resources since #11421: a limit its maxmemory is
@@ -2300,10 +2391,45 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       false,
     );
 
+    /*
+     * About 2 CPUs and 4 GiB in all: what runs by default, Valkey and the
+     * migration Job included.
+     */
+    const requested: Array<Record<string, unknown>> = [
+      ...runByDefault.map(([, , stockKey]: [string, string, string]) => {
+        return stock[stockKey]?.requests || {};
+      }),
+      stock["migrate"]?.requests || {},
+      valueAt(values, "valkey.master.resources.requests") as Record<
+        string,
+        unknown
+      >,
+    ];
+    const cores: number = requested.reduce(
+      (total: number, requests: Record<string, unknown>): number => {
+        return total + cpuCores(requests["cpu"]);
+      },
+      0,
+    );
+    const gibibytes: number = requested.reduce(
+      (total: number, requests: Record<string, unknown>): number => {
+        return total + mebibytes(requests["memory"]) / 1024;
+      },
+      0,
+    );
+
+    expect(cores).toBeGreaterThanOrEqual(1.75);
+    expect(cores).toBeLessThanOrEqual(2.25);
+    expect(gibibytes).toBeGreaterThanOrEqual(3.5);
+    expect(gibibytes).toBeLessThanOrEqual(4.5);
+
     expect(valueAt(values, "postgresql.primary.persistence.size")).toBe("25Gi");
     expect(valueAt(values, "clickhouse.persistence.size")).toBe("25Gi");
     expect(page).toContain(
-      "Except for Valkey, the services it runs by default set **no CPU or memory requests or limits**, and PostgreSQL and ClickHouse get small **25 Gi** volumes",
+      "Without a `scale` profile, the services it runs request **little CPU and memory**, about 2 CPUs and 4 GiB in all, and PostgreSQL and ClickHouse get no memory limit and small **25 Gi** volumes",
+    );
+    expect(page).toContain(
+      "Until you set their `resources`, each runs with **small requests and a memory limit**: 4 Gi for the app and each probe, 3 Gi for the workers and the telemetry writer, and 2 Gi for the ingress gateway, with no CPU limit. Anything you set in a workload's `resources` replaces all of these",
     );
   });
 

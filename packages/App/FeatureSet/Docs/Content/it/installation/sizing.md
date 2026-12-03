@@ -3,7 +3,7 @@
 Pianifica CPU, memoria e disco per un OneUptime self-hosted su Kubernetes con il [chart Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensiona separatamente i tre archivi di dati – **ClickHouse**, **PostgreSQL** e **Valkey** – e l'applicazione, parti da uno dei livelli qui sotto e correggi quando avrai numeri reali.
 
 > [!IMPORTANT]
-> I valori predefiniti del chart non sono un dimensionamento di produzione. Tranne Valkey, i servizi che esegue per impostazione predefinita non impostano **nessuna richiesta né limite di CPU o memoria**, e PostgreSQL e ClickHouse ricevono piccoli volumi da **25 Gi**, perché il chart si installi su qualsiasi cluster. Per qualsiasi uso oltre una prova, imposta tu risorse e storage, con i numeri di questa pagina.
+> I valori predefiniti del chart non sono un dimensionamento di produzione. Senza un profilo `scale`, i servizi che esegue richiedono **poca CPU e memoria**, circa 2 CPU e 4 GiB in tutto, e PostgreSQL e ClickHouse non ricevono alcun limite di memoria e piccoli volumi da **25 Gi**, perché il chart si installi su qualsiasi cluster. Per qualsiasi uso oltre una prova, imposta tu risorse e storage, con i numeri di questa pagina.
 
 Usi invece l'installazione Docker Compose su un singolo server? Il suo dimensionamento è più semplice: consulta i [requisiti](/docs/installation/docker-compose#requisiti) (consigliati 16 GB di memoria, 8 core e 400 GB di disco).
 
@@ -92,7 +92,7 @@ Il livello di cache esegue [Valkey](https://valkey.io), il fork di Redis 7.2 con
 
 ## Calcolo dell'applicazione
 
-Oltre agli archivi di dati, dimensiona i carichi di lavoro senza stato. Ognuno gira **senza richieste né limiti di risorse** finché non li imposti, e con una replica, tranne il telemetry writer, che ne ha due.
+Oltre agli archivi di dati, dimensiona i carichi di lavoro senza stato. Finché non imposti le loro `resources`, ognuno gira con **richieste piccole e un limite di memoria**: 4 Gi per l'app e ogni sonda, 3 Gi per i worker e il telemetry writer, e 2 Gi per il gateway di ingresso, senza limite di CPU. Ciò che imposti nelle `resources` di un carico di lavoro sostituisce tutto questo, quindi imposta insieme le sue richieste e il suo limite. Ognuno gira con una replica, tranne il telemetry writer, che ne ha due.
 
 | Carico di lavoro | Chiave dei valori | Cresce con |
 | --- | --- | --- |

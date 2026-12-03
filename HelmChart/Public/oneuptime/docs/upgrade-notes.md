@@ -11,6 +11,32 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
 
 ## Upgrade notes
 
+- **Unreleased (after 18.3.0)** — Without a `scale` profile,
+  every pod requests CPU and memory, and each Node.js service gets a
+  memory limit ([Resources](configuration.md#resources)). Before, a service
+  whose `resources` were empty ran BestEffort: nothing reserved for it on its
+  node, first to be evicted when the node ran short of memory, and a Node.js
+  heap of up to 8096 MB whatever the node had. **This only changes services
+  whose `resources` you left empty**, without a `scale` profile; a `scale`
+  profile, or anything you set, wins as before.
+
+  - **Check what each Node.js service uses before you upgrade**, with
+    `kubectl top pod`. The new limits are the app 4Gi, each probe 4Gi, nginx
+    2Gi, the migration Job 2Gi and the global Runner 1Gi: several times what
+    the app, nginx and a probe were measured to use with 100 monitors (849,
+    302 and 231 MiB), but a busy install can use more, and a container that
+    reaches its limit is restarted. For one that uses more than half of its
+    new limit, set its `resources` before you upgrade, with a higher limit,
+    as [Resources](configuration.md#resources) shows.
+  - **The pods now need room on their nodes.** Together they request about
+    2 CPUs and 4 GiB of memory, Valkey's included. A pod no node has room for
+    stays `Pending` until you add a node (a cluster autoscaler adds one
+    itself) or set lower requests.
+  - **PostgreSQL and ClickHouse get requests and no memory limit**, so their
+    memory use, and PostgreSQL's tuning, stay as they were.
+  - To run a service as before, with no requests and no limits, set its
+    `resources` to `requests: {}`.
+
 - **14.0.0 (2026-09-21)** — The app ships as two editions, and the image
   now decides which one runs. The **Community Edition** images
   (`image.type: community-edition`, the default) are Apache-2.0, include SAML

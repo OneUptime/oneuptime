@@ -3,7 +3,7 @@
 为使用 [Helm Chart](https://artifacthub.io/packages/helm/oneuptime/oneuptime) 在 Kubernetes 上自托管的 OneUptime 规划 CPU、内存和磁盘。分别为三个数据存储（**ClickHouse**、**PostgreSQL** 和 **Valkey**）以及应用确定规模，从下面的某个档位开始，拿到真实数据后再调整。
 
 > [!IMPORTANT]
-> Chart 的默认值不是生产规模。除 Valkey 外，它默认运行的服务 **没有设置任何 CPU 或内存的请求与限制**，PostgreSQL 和 ClickHouse 只有 **25 Gi** 的小卷，这样 Chart 才能安装到任何集群上。只要不是试用，就请按照本页的数字自行设置资源和存储。
+> Chart 的默认值不是生产规模。没有 `scale` 配置档时，它运行的服务只 **请求少量 CPU 和内存**，总共约 2 个 CPU 和 4 GiB，PostgreSQL 和 ClickHouse 没有内存限制，只有 **25 Gi** 的小卷，这样 Chart 才能安装到任何集群上。只要不是试用，就请按照本页的数字自行设置资源和存储。
 
 如果您改用单台服务器上的 Docker Compose 安装，确定规模会更简单：请参阅[要求](/docs/installation/docker-compose#要求)（推荐 16 GB 内存、8 核和 400 GB 磁盘）。
 
@@ -92,7 +92,7 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 ## 应用的计算资源
 
-除了数据存储，还要为无状态工作负载确定规模。在您设置之前，每个工作负载都 **没有资源请求或限制**，且只有一个副本，只有遥测写入器有两个。
+除了数据存储，还要为无状态工作负载确定规模。在您设置它们的 `resources` 之前，每个工作负载都以 **少量请求和一个内存限制** 运行：应用和每个探测器 4 Gi，Worker 和遥测写入器 3 Gi，入口网关 2 Gi，没有 CPU 限制。您在工作负载的 `resources` 中设置的内容会替换这一切，所以请同时设置它的请求和限制。每个工作负载只有一个副本，只有遥测写入器有两个。
 
 | 工作负载 | values 键 | 随什么增长 |
 | --- | --- | --- |

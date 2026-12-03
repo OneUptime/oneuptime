@@ -3,7 +3,7 @@
 Planera CPU, minne och disk för en egenvärdad OneUptime på Kubernetes med [Helm-charten](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionera de tre datalagren – **ClickHouse**, **PostgreSQL** och **Valkey** – och applikationen var för sig, börja från en av nivåerna nedan och justera när du har riktiga siffror.
 
 > [!IMPORTANT]
-> Chartens standardvärden är ingen produktionsdimensionering. Utom Valkey sätter tjänsterna den kör som standard **inga CPU- eller minnes-requests eller -gränser**, och PostgreSQL och ClickHouse får små volymer på **25 Gi**, så att charten går att installera på alla kluster. För allt utöver ett test sätter du själv resurser och lagring, med siffrorna på den här sidan.
+> Chartens standardvärden är ingen produktionsdimensionering. Utan en `scale`-profil begär tjänsterna den kör **lite CPU och minne**, omkring 2 CPU:er och 4 GiB totalt, och PostgreSQL och ClickHouse får ingen minnesgräns och små volymer på **25 Gi**, så att charten går att installera på alla kluster. För allt utöver ett test sätter du själv resurser och lagring, med siffrorna på den här sidan.
 
 Kör du i stället Docker Compose-installationen på en enda server? Den är enklare att dimensionera: se [kraven](/docs/installation/docker-compose#krav) (16 GB minne, 8 kärnor och 400 GB disk rekommenderas).
 
@@ -92,7 +92,7 @@ Cachelagret kör [Valkey](https://valkey.io), den BSD-licensierade forken av Red
 
 ## Applikationens beräkningskraft
 
-Utöver datalagren dimensionerar du de tillståndslösa arbetslasterna. Var och en körs **utan resurs-requests eller -gränser** tills du sätter dem, och med en replik, utom telemetry writern, som har två.
+Utöver datalagren dimensionerar du de tillståndslösa arbetslasterna. Tills du sätter deras `resources` körs var och en med **små requests och en minnesgräns**: 4 Gi för appen och varje sond, 3 Gi för workerna och telemetry writern och 2 Gi för ingress-gatewayen, utan CPU-gräns. Det du sätter i en arbetslasts `resources` ersätter allt detta, så sätt dess requests och gräns tillsammans. Var och en körs med en replik, utom telemetry writern, som har två.
 
 | Arbetslast | Values-nyckel | Växer med |
 | --- | --- | --- |

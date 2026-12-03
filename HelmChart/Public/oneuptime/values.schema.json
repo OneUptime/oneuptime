@@ -1690,6 +1690,18 @@
                         "null"
                     ]
                 },
+                "configInit": {
+                    "type": "object",
+                    "properties": {
+                        "resources": {
+                            "type": [
+                                "object",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
                 "startupProbe": {
                     "type": "object"
                 },

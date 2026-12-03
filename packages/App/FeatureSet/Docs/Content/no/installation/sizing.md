@@ -3,7 +3,7 @@
 Planlegg CPU, minne og disk for en selvdriftet OneUptime på Kubernetes med [Helm-chartet](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensjoner de tre datalagrene – **ClickHouse**, **PostgreSQL** og **Valkey** – og applikasjonen hver for seg, start fra et av nivåene nedenfor, og juster når du har ekte tall.
 
 > [!IMPORTANT]
-> Chartets standardverdier er ikke en produksjonsdimensjonering. Bortsett fra Valkey setter tjenestene det kjører som standard, **ingen CPU- eller minne-requests eller -grenser**, og PostgreSQL og ClickHouse får små volumer på **25 Gi**, slik at chartet kan installeres på alle clustere. For alt utover en prøve setter du selv ressurser og lagring, med tallene på denne siden.
+> Chartets standardverdier er ikke en produksjonsdimensjonering. Uten en `scale`-profil ber tjenestene det kjører, om **lite CPU og minne**, omtrent 2 CPU-er og 4 GiB til sammen, og PostgreSQL og ClickHouse får ingen minnegrense og små volumer på **25 Gi**, slik at chartet kan installeres på alle clustere. For alt utover en prøve setter du selv ressurser og lagring, med tallene på denne siden.
 
 Bruker du heller Docker Compose-installasjonen på én server? Den er enklere å dimensjonere: Se [kravene](/docs/installation/docker-compose#krav) (16 GB minne, 8 kjerner og 400 GB disk anbefales).
 
@@ -92,7 +92,7 @@ Cachelaget kjører [Valkey](https://valkey.io), den BSD-lisensierte forken av Re
 
 ## Applikasjonens regnekraft
 
-I tillegg til datalagrene dimensjonerer du de tilstandsløse arbeidslastene. Hver kjører **uten ressurs-requests eller -grenser** til du setter dem, og med én replika, unntatt telemetry writeren, som kjører med to.
+I tillegg til datalagrene dimensjonerer du de tilstandsløse arbeidslastene. Til du setter deres `resources`, kjører hver med **små requests og en minnegrense**: 4 Gi for appen og hver sonde, 3 Gi for workerne og telemetry writeren, og 2 Gi for ingress-gatewayen, uten CPU-grense. Det du setter i en arbeidslasts `resources`, erstatter alt dette, så sett requests og grense sammen. Hver kjører med én replika, unntatt telemetry writeren, som kjører med to.
 
 | Arbeidslast | Values-nøkkel | Vokser med |
 | --- | --- | --- |

@@ -3,7 +3,7 @@
 Planeje CPU, memória e disco para um OneUptime auto-hospedado no Kubernetes com o [chart do Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensione separadamente os três armazenamentos de dados – **ClickHouse**, **PostgreSQL** e **Valkey** – e a aplicação, comece por uma das camadas abaixo e ajuste quando tiver números reais.
 
 > [!IMPORTANT]
-> Os padrões do chart não são um dimensionamento de produção. Exceto o Valkey, os serviços que ele executa por padrão não definem **nenhuma solicitação nem limite de CPU ou memória**, e o PostgreSQL e o ClickHouse recebem volumes pequenos de **25 Gi**, para que o chart se instale em qualquer cluster. Para qualquer coisa além de um teste, defina você mesmo os recursos e o armazenamento, com os números desta página.
+> Os padrões do chart não são um dimensionamento de produção. Sem um perfil `scale`, os serviços que ele executa solicitam **pouca CPU e memória**, cerca de 2 CPUs e 4 GiB no total, e o PostgreSQL e o ClickHouse não recebem limite de memória e recebem volumes pequenos de **25 Gi**, para que o chart se instale em qualquer cluster. Para qualquer coisa além de um teste, defina você mesmo os recursos e o armazenamento, com os números desta página.
 
 Usa em vez disso a instalação com Docker Compose em um único servidor? O dimensionamento dela é mais simples: veja os [requisitos](/docs/installation/docker-compose#requisitos) (recomendados 16 GB de memória, 8 núcleos e 400 GB de disco).
 
@@ -92,7 +92,7 @@ A camada de cache executa o [Valkey](https://valkey.io), o fork do Redis 7.2 com
 
 ## Processamento da aplicação
 
-Além dos armazenamentos de dados, dimensione as cargas de trabalho sem estado. Cada uma roda **sem solicitações nem limites de recursos** até você defini-los, e com uma réplica, exceto o telemetry writer, que tem duas.
+Além dos armazenamentos de dados, dimensione as cargas de trabalho sem estado. Até você definir os `resources` delas, cada uma roda com **solicitações pequenas e um limite de memória**: 4 Gi para o app e cada probe, 3 Gi para os workers e o telemetry writer, e 2 Gi para o gateway de entrada, sem limite de CPU. O que você define nos `resources` de uma carga de trabalho substitui tudo isso, então defina as solicitações e o limite juntos. Cada uma roda com uma réplica, exceto o telemetry writer, que tem duas.
 
 | Carga de trabalho | Chave dos values | Cresce com |
 | --- | --- | --- |

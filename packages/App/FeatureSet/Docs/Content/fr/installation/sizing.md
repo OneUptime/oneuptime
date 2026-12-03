@@ -3,7 +3,7 @@
 Planifiez le CPU, la mémoire et le disque d'un OneUptime auto-hébergé sur Kubernetes avec le [chart Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensionnez séparément les trois bases de données – **ClickHouse**, **PostgreSQL** et **Valkey** – et l'application, partez de l'un des paliers ci-dessous, puis ajustez dès que vous avez de vrais chiffres.
 
 > [!IMPORTANT]
-> Les valeurs par défaut du chart ne sont pas un dimensionnement de production. À part Valkey, les services qu'il exécute par défaut ne définissent **aucune requête ni limite de CPU ou de mémoire**, et PostgreSQL et ClickHouse reçoivent de petits volumes de **25 Gi**, pour que le chart s'installe sur n'importe quel cluster. Au-delà d'un essai, définissez vous-même les ressources et le stockage, avec les chiffres de cette page.
+> Les valeurs par défaut du chart ne sont pas un dimensionnement de production. Sans profil `scale`, les services qu'il exécute demandent **peu de CPU et de mémoire**, environ 2 CPU et 4 GiB en tout, et PostgreSQL et ClickHouse ne reçoivent aucune limite de mémoire et de petits volumes de **25 Gi**, pour que le chart s'installe sur n'importe quel cluster. Au-delà d'un essai, définissez vous-même les ressources et le stockage, avec les chiffres de cette page.
 
 Vous utilisez plutôt l'installation Docker Compose sur un seul serveur ? Son dimensionnement est plus simple : voir les [exigences](/docs/installation/docker-compose#prérequis) (16 Go de mémoire, 8 cœurs et 400 Go de disque recommandés).
 
@@ -92,7 +92,7 @@ La couche de cache exécute [Valkey](https://valkey.io), le fork de Redis 7.2 so
 
 ## Calcul de l'application
 
-Au-delà des bases de données, dimensionnez les charges de travail sans état. Chacune s'exécute **sans requêtes ni limites de ressources** tant que vous ne les définissez pas, et avec un réplica, sauf le telemetry writer, qui en a deux.
+Au-delà des bases de données, dimensionnez les charges de travail sans état. Tant que vous ne définissez pas leurs `resources`, chacune s'exécute avec **de petites requêtes et une limite de mémoire** : 4 Gi pour l'app et chaque sonde, 3 Gi pour les workers et le telemetry writer, et 2 Gi pour la passerelle d'entrée, sans limite de CPU. Ce que vous définissez dans les `resources` d'une charge de travail remplace tout cela : définissez donc ses requêtes et sa limite ensemble. Chacune s'exécute avec un réplica, sauf le telemetry writer, qui en a deux.
 
 | Charge de travail | Clé des valeurs | Croît avec |
 | --- | --- | --- |

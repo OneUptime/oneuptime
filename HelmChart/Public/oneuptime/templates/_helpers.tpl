@@ -1070,9 +1070,105 @@ Explicit user overrides always win over `scale:`.
 {{- end -}}
 
 {{/*
+The requests and memory limits a service gets with no `scale:` profile and
+nothing set in its own `resources` (#12133). Without them every pod was
+BestEffort: scheduled with nothing reserved, evicted first under node memory
+pressure, invisible to the cluster autoscaler and to a CPU HPA, and each
+Node.js heap sized to 8096 MB whatever the node had (the images size the heap
+to three quarters of the memory limit, 256 to 8096 MB).
+
+  - Node.js services get a request and a memory limit, and no CPU limit: a
+    CPU limit throttles the one thread that serves every request. The limits
+    are mostly the medium profile's, generous since they are new to every
+    install that upgrades: app 4Gi (782 MiB at rest and 849 MiB with 100
+    monitors, measured in Docker Compose, which runs the same all-in-one
+    app), probe 4Gi (two synthetic checks of up to 1.5 GiB at a time,
+    #12132). nginx gets 2Gi, not the profile's 1Gi: without a CPU limit it
+    starts a worker per core of its node (304 MiB measured on 4 cores, about
+    510 MiB on 32), so 1Gi would hold a node of about 100 cores, and 2Gi one
+    of about 240.
+  - PostgreSQL and ClickHouse get requests only. A memory limit new to a
+    running database is an outage when it is too low: a killed Postgres
+    backend restarts every connection, and ClickHouse would cap itself at 80%
+    of the limit instead of the node's memory. Set limits.memory to bound
+    them; Postgres then derives shared_buffers from it.
+  - Valkey and Home keep the defaults in values.yaml.
+
+`scale:` profiles and anything set in a service's resources replace these
+whole. tests/stock-resources_test.yaml and Tests/Ops/HelmStockResources.test.js
+check them.
+*/}}
+{{- define "oneuptime.stockResources" -}}
+nginx:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 2Gi
+app:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 4Gi
+worker:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 3Gi
+telemetryWriter:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 3Gi
+ingest:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 3Gi
+probe:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 4Gi
+globalRunner:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 1Gi
+migrate:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    memory: 2Gi
+pgbouncer:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    memory: 512Mi
+postgresql:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+clickhouse:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+{{- end -}}
+
+{{/*
 Effective container resources for a service. When `scale:` is active, supplies
 the profile's requests/limits unless the operator overrode them (merging
 partial user overrides on top of the profile and keeping request <= limit).
+Without a profile, what the service's resources set, or, when they set
+nothing, oneuptime.stockResources.
 */}}
 {{- define "oneuptime.effectiveResources" -}}
 {{- $scale := include "oneuptime.scale" (dict "Values" .Values) -}}
@@ -1080,6 +1176,11 @@ partial user overrides on top of the profile and keeping request <= limit).
 {{- if not $scale -}}
 {{- if $configured -}}
 {{- toYaml $configured -}}
+{{- else -}}
+{{- $stock := index (include "oneuptime.stockResources" . | fromYaml) (toString .Service) | default dict -}}
+{{- if $stock -}}
+{{- toYaml $stock -}}
+{{- end -}}
 {{- end -}}
 {{- else -}}
 {{- $cfg := include "oneuptime.scale.config" (dict "Values" .Values) | fromYaml -}}
@@ -1949,6 +2050,11 @@ ServiceName and ImageName are oneuptime.image's; SecurityContext is optional.
   imagePullPolicy: {{ .Values.image.pullPolicy }}
   {{- with .SecurityContext }}
   securityContext:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- /* The migrate Job's wait-for-postgres resources: the same bash loop. */}}
+  {{- with ((.Values.migrate).waitForPostgres).resources }}
+  resources:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   command:
@@ -4377,6 +4483,58 @@ container as Resources.
 {{- end -}}
 {{- join ", " $missing -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+oneuptime.unlimitedNodeServiceWarnings returns one line per Node.js service
+that renders without a memory limit, for NOTES.txt (#12133). Each image sizes
+its Node.js heap to three quarters of its memory limit, and to 8096 MB
+without one, whatever the node has; such a pod also has no ceiling before
+the node itself runs short. With no `scale:` profile, oneuptime.stockResources
+gives each a limit, so this lists only services whose resources were set
+without one. Home is left out: the marketing site ships with requests and no
+limit (home.resources). Each service's conditions mirror its template's, and
+its resources what its container gets. tests/stock-resources_test.yaml
+checks it.
+*/}}
+{{- define "oneuptime.unlimitedNodeServiceWarnings" -}}
+{{- $V := .Values -}}
+{{- $services := list -}}
+{{- if not $V.deployment.disableDeployments -}}
+{{- if $V.nginx.enabled -}}
+{{- $services = append $services (dict "Key" "nginx" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "nginx" "Configured" $V.nginx.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if $V.app.enabled -}}
+{{- $services = append $services (dict "Key" "app" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true" -}}
+{{- $services = append $services (dict "Key" "worker" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true" -}}
+{{- $services = append $services (dict "Key" "telemetryWriter" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true" -}}
+{{- $services = append $services (dict "Key" "ingest" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if $V.globalRunner.enabled -}}
+{{- $services = append $services (dict "Key" "globalRunner" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "globalRunner" "Configured" $V.globalRunner.resources) | fromYaml)) -}}
+{{- end -}}
+{{- if $V.migrate.enabled -}}
+{{- $services = append $services (dict "Key" "migrate" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "migrate" "Configured" $V.migrate.resources) | fromYaml)) -}}
+{{- end -}}
+{{- range $key, $val := $V.probes -}}
+{{- if or (not (hasKey $val "enabled")) $val.enabled -}}
+{{- $services = append $services (dict "Key" (printf "probes.%s" $key) "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "probe" "Configured" $val.resources) | fromYaml)) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $lines := list -}}
+{{- range $services -}}
+{{- if not ((.Resources).limits).memory -}}
+{{- $lines = append $lines (printf "  - %s: set %s.resources.limits.memory" .Key .Key) -}}
+{{- end -}}
+{{- end -}}
+{{- join "\n" $lines -}}
 {{- end -}}
 
 {{/*

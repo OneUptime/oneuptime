@@ -3,7 +3,7 @@
 Planifica la CPU, la memoria y el disco de un OneUptime autoalojado en Kubernetes con el [chart de Helm](https://artifacthub.io/packages/helm/oneuptime/oneuptime). Dimensiona por separado los tres almacenes de datos – **ClickHouse**, **PostgreSQL** y **Valkey** – y la aplicación, parte de uno de los niveles de abajo y ajusta cuando tengas cifras reales.
 
 > [!IMPORTANT]
-> Los valores predeterminados del chart no son un dimensionamiento de producción. Salvo Valkey, los servicios que ejecuta de forma predeterminada no fijan **ninguna solicitud ni límite de CPU o memoria**, y PostgreSQL y ClickHouse reciben volúmenes pequeños de **25 Gi**, para que el chart se instale en cualquier clúster. Para algo más que una prueba, define tú mismo los recursos y el almacenamiento con las cifras de esta página.
+> Los valores predeterminados del chart no son un dimensionamiento de producción. Sin un perfil `scale`, los servicios que ejecuta solicitan **poca CPU y memoria**, unas 2 CPU y 4 GiB en total, y PostgreSQL y ClickHouse no reciben límite de memoria y sí volúmenes pequeños de **25 Gi**, para que el chart se instale en cualquier clúster. Para algo más que una prueba, define tú mismo los recursos y el almacenamiento con las cifras de esta página.
 
 ¿Usas en cambio la instalación con Docker Compose en un solo servidor? Su dimensionamiento es más sencillo: consulta los [requisitos](/docs/installation/docker-compose#requisitos) (se recomiendan 16 GB de memoria, 8 núcleos y 400 GB de disco).
 
@@ -92,7 +92,7 @@ La capa de caché ejecuta [Valkey](https://valkey.io), el fork de Redis 7.2 con 
 
 ## Cómputo de la aplicación
 
-Además de los almacenes de datos, dimensiona las cargas de trabajo sin estado. Cada una se ejecuta **sin solicitudes ni límites de recursos** hasta que los fijes, y con una réplica, salvo el telemetry writer, que tiene dos.
+Además de los almacenes de datos, dimensiona las cargas de trabajo sin estado. Hasta que fijes sus `resources`, cada una se ejecuta con **solicitudes pequeñas y un límite de memoria**: 4 Gi para la app y cada sonda, 3 Gi para los workers y el telemetry writer, y 2 Gi para la pasarela de entrada, sin límite de CPU. Lo que fijes en los `resources` de una carga de trabajo sustituye todo esto, así que fija sus solicitudes y su límite juntos. Cada una se ejecuta con una réplica, salvo el telemetry writer, que tiene dos.
 
 | Carga de trabajo | Clave de valores | Crece con |
 | --- | --- | --- |
