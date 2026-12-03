@@ -465,16 +465,13 @@ integration(
         .spyOn(ModelPermission, "checkReadQueryPermission")
         .mockResolvedValue({} as never);
 
-      for (const owners of [
-        ServiceOwnerTeamService,
-        ServiceOwnerUserService,
-        HostOwnerTeamService,
-        HostOwnerUserService,
-        CloudResourceOwnerTeamService,
-        CloudResourceOwnerUserService,
-      ] as Array<{ findBy: () => Promise<unknown> }>) {
-        jest.spyOn(owners, "findBy").mockResolvedValue([] as never);
-      }
+      // No record has an owner here.
+      jest.spyOn(ServiceOwnerTeamService, "findBy").mockResolvedValue([]);
+      jest.spyOn(ServiceOwnerUserService, "findBy").mockResolvedValue([]);
+      jest.spyOn(HostOwnerTeamService, "findBy").mockResolvedValue([]);
+      jest.spyOn(HostOwnerUserService, "findBy").mockResolvedValue([]);
+      jest.spyOn(CloudResourceOwnerTeamService, "findBy").mockResolvedValue([]);
+      jest.spyOn(CloudResourceOwnerUserService, "findBy").mockResolvedValue([]);
 
       jest.spyOn(MonitorService, "findBy").mockResolvedValue([]);
       jest.spyOn(HostService, "findBy").mockResolvedValue([]);
