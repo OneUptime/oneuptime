@@ -19,13 +19,14 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 
 type CapturedCronJob = {
   jobName: string;
 };
 
 const mockCapturedCronJobs: Array<CapturedCronJob> = [];
-const mockRunBasicCronJobNow: jest.Mock<(jobName: string) => Promise<boolean>> =
+const mockRunBasicCronJobNow: Mock<(jobName: string) => Promise<boolean>> =
   jest.fn((_jobName: string): Promise<boolean> => {
     return Promise.resolve(true);
   });

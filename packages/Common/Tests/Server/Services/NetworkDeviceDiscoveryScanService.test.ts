@@ -24,6 +24,7 @@ import {
   it,
   jest,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { stubProjectDirectory } from "../TestingUtils/ProjectDirectory";
 import {
   stubRowsCallerMayWrite,
@@ -918,7 +919,7 @@ describe("NetworkDeviceDiscoveryScanService: editing a scan's settings", () => {
   });
 
   it("re-queued by a settings change, its probe hears of it within seconds; a rename marks nothing (#12300)", async () => {
-    const markSpy: jest.SpiedFunction<
+    const markSpy: SpyInstance<
       typeof ProbePendingWorkHints.markPendingWithoutWaiting
     > = jest
       .spyOn(ProbePendingWorkHints, "markPendingWithoutWaiting")

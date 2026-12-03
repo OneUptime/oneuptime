@@ -36,6 +36,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * WORK CREATED FOR A PROBE IS MARKED PENDING (OneUptime issue #12300).
@@ -191,7 +192,7 @@ function onCreateSuccessOf(service: unknown): CreateSuccessHook {
 }
 
 describe("Work created for a probe is marked pending for it (#12300)", () => {
-  let markSpy: jest.SpiedFunction<
+  let markSpy: SpyInstance<
     typeof ProbePendingWorkHints.markPendingWithoutWaiting
   >;
 
@@ -210,7 +211,7 @@ describe("Work created for a probe is marked pending for it (#12300)", () => {
     async (path: CreatePath) => {
       const probeId: ObjectID = ObjectID.generate();
       const item: BaseModel = path.makeItem();
-      (item as Record<string, unknown>)[path.probeColumn] = probeId;
+      item.setValue(path.probeColumn, probeId);
 
       const returned: unknown = await onCreateSuccessOf(path.service)(
         {
@@ -246,14 +247,13 @@ describe("Work created for a probe is marked pending for it (#12300)", () => {
 
   test("the helper marks nothing without a probe, and does not wait for Redis", () => {
     markSpy.mockRestore();
-    const markPending: jest.SpiedFunction<
-      typeof ProbePendingWorkHints.markPending
-    > = jest
-      .spyOn(ProbePendingWorkHints, "markPending")
-      .mockImplementation(() => {
-        // Redis never answers: the caller must not be waiting.
-        return new Promise<void>(() => {});
-      });
+    const markPending: SpyInstance<typeof ProbePendingWorkHints.markPending> =
+      jest
+        .spyOn(ProbePendingWorkHints, "markPending")
+        .mockImplementation(() => {
+          // Redis never answers: the caller must not be waiting.
+          return new Promise<void>(() => {});
+        });
 
     ProbePendingWorkHints.markPendingWithoutWaiting(
       undefined,

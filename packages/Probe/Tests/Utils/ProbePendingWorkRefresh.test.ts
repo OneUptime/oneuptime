@@ -35,6 +35,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 /*
  * WORK CREATED FROM THE DASHBOARD REACHES AN IDLE PROBE IN SECONDS
@@ -256,7 +257,10 @@ describe("ProbePendingWorkGate: fresh hints between heartbeats (#12300)", () => 
 });
 
 describe("the refresh job (#12300)", () => {
-  let fetchSpy: jest.SpyInstance;
+  // API.fetch as spyOn reads it: its type parameter at its constraint.
+  let fetchSpy: SpyInstance<
+    (...args: Parameters<typeof API.fetch>) => ReturnType<typeof API.fetch>
+  >;
 
   beforeEach(() => {
     ProbePendingWorkGate.reset();
