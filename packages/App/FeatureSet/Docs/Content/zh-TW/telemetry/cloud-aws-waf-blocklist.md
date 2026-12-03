@@ -12,14 +12,14 @@
 
 ```mermaid title="從封鎖到 AWS WAF"
 flowchart TB
-    Block["封鎖清單中的一個封鎖"] --> Pass["OneUptime 的處理，<br/>每分鐘一次"]
+    Block["封鎖清單中的一個封鎖"] --> Pass["OneUptime 的處理，<br/>封鎖有變化時"]
     Pass --> Sets["OneUptime 的 IP 集<br/>位於 Web ACL 所在區域"]
     Sets --> Rule["OneUptime 的規則<br/>位於 Web ACL 中"]
     Rule --> Requests["來自該位址的請求<br/>被封鎖"]
     Pass -->|讀回 IP 集| Enforced["生效於：<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime 會在所選 Web ACL 所在的每個區域中保留自己的 IP 集，並在每個 Web ACL 中保留一條規則，封鎖這些 IP 集所含的位址。它每分鐘用封鎖清單中的內容把每個 IP 集寫入一次，然後讀回這些 IP 集。在 **封鎖清單** 頁面上，只有當 AWS WAF 持有該封鎖、且 Web ACL 的規則封鎖了它所在的 IP 集時，該封鎖的 **生效於** 才會顯示 AWS WAF (prod-alb)；在此之前，它並未生效。
+OneUptime 會在所選 Web ACL 所在的每個區域中保留自己的 IP 集，並在每個 Web ACL 中保留一條規則，封鎖這些 IP 集所含的位址。封鎖被建立、解除或變更後，它會在一分鐘內用封鎖清單中的內容把每個 IP 集寫入一次，然後讀回這些 IP 集。此外，它還會每隔幾分鐘讀回一次這些 IP 集，因此在 AWS 中被移出 IP 集的封鎖會被重新放回。在 **封鎖清單** 頁面上，只有當 AWS WAF 持有該封鎖、且 Web ACL 的規則封鎖了它所在的 IP 集時，該封鎖的 **生效於** 才會顯示 AWS WAF (prod-alb)；在此之前，它並未生效。
 
 ## 開始之前
 

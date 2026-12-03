@@ -12,14 +12,14 @@ De blokkeerlijst van je project kan worden toegepast in de web-ACL's van AWS WAF
 
 ```mermaid title="Van een blokkering naar AWS WAF"
 flowchart TB
-    Block["Een blokkering op<br/>de blokkeerlijst"] --> Pass["Ronde van OneUptime,<br/>elke minuut"]
+    Block["Een blokkering op<br/>de blokkeerlijst"] --> Pass["Ronde van OneUptime,<br/>als een blokkering wijzigt"]
     Pass --> Sets["IP-sets van OneUptime<br/>in de regio<br/>van de web-ACL"]
     Sets --> Rule["Regel van OneUptime<br/>in de web-ACL"]
     Rule --> Requests["Aanvragen van het adres<br/>worden geblokkeerd"]
     Pass -->|leest de sets terug| Enforced["Toegepast bij:<br/>AWS WAF (prod-alb)"]
 ```
 
-OneUptime houdt eigen IP-sets bij in elke regio waarin een gekozen web-ACL staat, en in elke web-ACL een regel die de adressen daarin blokkeert. Elke minuut schrijft het elke set één keer met wat de blokkeerlijst bevat, en daarna leest het de sets terug. Op de pagina **Blokkeerlijst** noemt **Toegepast bij** van een blokkering pas AWS WAF (prod-alb) zodra AWS WAF de blokkering bevat en de regel van de web-ACL de set van die blokkering blokkeert; tot dan wordt ze niet toegepast.
+OneUptime houdt eigen IP-sets bij in elke regio waarin een gekozen web-ACL staat, en in elke web-ACL een regel die de adressen daarin blokkeert. Binnen een minuut nadat een blokkering is gemaakt, opgeheven of gewijzigd, schrijft het elke set één keer met wat de blokkeerlijst bevat, en daarna leest het de sets terug. Daarnaast leest het ze om de paar minuten terug, zodat een blokkering die in AWS uit een set is gehaald, wordt teruggezet. Op de pagina **Blokkeerlijst** noemt **Toegepast bij** van een blokkering pas AWS WAF (prod-alb) zodra AWS WAF de blokkering bevat en de regel van de web-ACL de set van die blokkering blokkeert; tot dan wordt ze niet toegepast.
 
 ## Voordat je begint
 

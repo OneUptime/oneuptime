@@ -147,7 +147,7 @@ CrowdSec 警报没有自己的严重程度，因此 OneUptime 依据场景检测
 
 - 每个封禁都是一个封禁决策，像 `cscli decisions add` 那样创建，场景为 `oneuptime/blocklist`。CrowdSec 把它作为手动决策保存，因此除非你共享手动决策，否则它绝不会与 CrowdSec 的 Central API 共享。OneUptime 只读取和移除自己的封禁，绝不动人或 CrowdSec 创建的封禁。
 - 有结束时间的封禁会一直持续到恰好那个时间，届时无论 OneUptime 能否访问 CrowdSec，CrowdSec 都会自行解除它。直到被解除为止的封禁在 CrowdSec 中是一个 7 天的封禁，剩余 3 天或更少时会续期，因此 OneUptime 不再维持的封禁会在一周内结束。
-- **解除** 会在下一轮处理时、1 分钟内移除该封禁。在 CrowdSec 中通过 `cscli decisions delete` 或清空（flush）移除的封禁，只要封禁仍然有效，就会在下一轮处理时重新创建。
+- **解除** 会在 1 分钟内移除该封禁。在 CrowdSec 中通过 `cscli decisions delete` 或清空（flush）移除的封禁，只要封禁仍然有效，就会在几分钟内重新创建。
 - 位于 CrowdSec 某个允许列表中的地址或范围绝不会被封禁：封禁会显示它在那里未生效，并指明该允许列表；已创建的封禁会在允许列表包含该地址后被移除。
 - 你项目自己的地址，例如你的 **受信任的代理**、负载均衡器和边缘网络，在任何地方都不会被封禁，包括 CrowdSec。当 CrowdSec 自己封禁了其中一个时，OneUptime 会告诉你（见 [当 CrowdSec 封禁你自己的某个地址时](#当-crowdsec-封禁你自己的某个地址时)）。
 - 域名、URL 或文件不会发送给 CrowdSec。
