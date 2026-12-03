@@ -655,6 +655,11 @@ export function buildDataStoreChangeEvent(data: {
 
   return {
     time: data.recordedAt,
+    /*
+     * A run that wrote this change before stamped it with when it wrote
+     * it, which was after the change happened.
+     */
+    storedTimeRange: { startTime: change.time, endTime: data.recordedAt },
     eventUid: getDataStoreChangeEventUid(change),
     categoryUid: category.categoryUid,
     categoryName: category.categoryName,
@@ -724,14 +729,16 @@ export async function storeDataSecurityEvents(data: {
     return [];
   }
 
+  /*
+   * Each change looked for from when it happened to now: a run that
+   * stored it before stamped it with when it did (buildDataStoreChangeEvent).
+   */
   const existing: Set<string> = await SecurityEventDedupe.findExistingEventUids(
     {
       projectId: data.projectId,
       vendorName: DATA_SECURITY_SIGNAL_VENDOR_NAME,
       productName: DATA_SECURITY_SIGNAL_PRODUCT_NAME,
-      ids: events.map((event: NormalizedSecurityEvent): string => {
-        return event.eventUid;
-      }),
+      ...SecurityEventDedupe.lookupOf(events),
     },
   );
 

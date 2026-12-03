@@ -42,6 +42,24 @@ import SecurityEventDedupe from "./SecurityEventDedupe";
  */
 
 /*
+ * The products whose audit records Cloud audit logs reads from a connected
+ * cloud account as well (CloudAuditSecurityEvents), and stores stamped
+ * with when it stored them, the record's own time kept beside it. A copy
+ * of one of their records can have any time from the record's own to now.
+ */
+export const STAMPED_WHEN_STORED_PRODUCT_NAMES: ReadonlyArray<string> = [
+  SecurityLogFormat.AwsCloudTrail,
+  SecurityLogFormat.GoogleCloudAudit,
+  SecurityLogFormat.AzureActivity,
+]
+  .map((format: SecurityLogFormat): string => {
+    return getSecurityLogFormatDefinition(format)?.productName || "";
+  })
+  .filter((name: string): boolean => {
+    return name.length > 0;
+  });
+
+/*
  * The products whose records more than one way stores, by the name they
  * carry - and an Azure resource's own audit log (#10110): a key vault's,
  * a storage account's or Azure SQL's record arrives through the account's
@@ -51,13 +69,7 @@ import SecurityEventDedupe from "./SecurityEventDedupe";
  */
 export const SHARED_RECORD_PRODUCT_NAMES: ReadonlyArray<string> = [
   ENTRA_ID_PRODUCT_NAME,
-  ...[
-    SecurityLogFormat.AwsCloudTrail,
-    SecurityLogFormat.GoogleCloudAudit,
-    SecurityLogFormat.AzureActivity,
-  ].map((format: SecurityLogFormat): string => {
-    return getSecurityLogFormatDefinition(format)?.productName || "";
-  }),
+  ...STAMPED_WHEN_STORED_PRODUCT_NAMES,
   ...AZURE_RESOURCE_LOG_PRODUCT_NAMES,
 ].filter((name: string): boolean => {
   return name.length > 0;
@@ -66,9 +78,21 @@ export const SHARED_RECORD_PRODUCT_NAMES: ReadonlyArray<string> = [
 export const SECURITY_EVENT_PRODUCT_LOCK_NAMESPACE: string =
   "SecurityEventProductStore";
 
-// Long enough for one look-up and one insert, which is all a holder does.
-const PRODUCT_LOCK_TIMEOUT_MS: number = 30 * 1000;
+/*
+ * Long enough for one look-up read (SECURITY_EVENT_DEDUPE_READ_TIME_LIMIT_IN_SECONDS)
+ * and one insert. The lock is never kept on a timer, so a holder whose work
+ * stalled cannot hold it for as long as its process lives: a look-up of
+ * several reads keeps it between them, and before the insert after it
+ * (keepLock, once PRODUCT_LOCK_KEEP_AFTER_MS has passed since it was last
+ * kept). Before #12238 it lasted 30 seconds and was never kept, so a
+ * look-up that took longer went on, and inserted, without it.
+ */
+export const PRODUCT_LOCK_TIMEOUT_MS: number = 60 * 1000;
 const PRODUCT_LOCK_ACQUIRE_TIMEOUT_MS: number = 15 * 1000;
+export const PRODUCT_LOCK_KEEP_AFTER_MS: number = 10 * 1000;
+
+// Keeps the product lock a piece of work holds for another PRODUCT_LOCK_TIMEOUT_MS. Never throws.
+export type KeepProductLock = () => Promise<void>;
 
 // An event id that is the record's own, not one made up from the log line.
 function hasRecordId(event: NormalizedSecurityEvent): boolean {
@@ -99,6 +123,14 @@ export default class SecurityEventStoreOnce {
   // Whether more than one way stores this product's records.
   public static isSharedProduct(productName: string): boolean {
     return SHARED_RECORD_PRODUCT_NAMES.includes(productName);
+  }
+
+  /*
+   * Whether a copy of this product's record can have any time up to now:
+   * another way stores it stamped with when it stored it (Cloud audit logs).
+   */
+  public static isStampedWhenStored(productName: string): boolean {
+    return STAMPED_WHEN_STORED_PRODUCT_NAMES.includes(productName);
   }
 
   // Whether more than one way can bring in this event's record.
@@ -156,11 +188,15 @@ export default class SecurityEventStoreOnce {
     return `${projectId.toString()}:${connector ? connector.provider : `product:${productName}`}`;
   }
 
-  // Runs `work` holding the product's lock - or without it, when it cannot be had.
+  /*
+   * Runs `work` holding the product's lock - or without it, when it cannot
+   * be had. `work` keeps the lock (KeepProductLock) between the steps of a
+   * look-up that takes long, and before its insert.
+   */
   public static async withProductLock<T>(data: {
     projectId: ObjectID;
     productName: string;
-    work: () => Promise<T>;
+    work: (keepLock: KeepProductLock) => Promise<T>;
   }): Promise<T> {
     let mutex: SemaphoreMutex | null = null;
 
@@ -179,8 +215,31 @@ export default class SecurityEventStoreOnce {
       );
     }
 
+    let keptAtMs: number = Date.now();
+    let kept: SemaphoreMutex | null = mutex;
+    const keepLock: KeepProductLock = async (): Promise<void> => {
+      if (!kept || Date.now() - keptAtMs < PRODUCT_LOCK_KEEP_AFTER_MS) {
+        return;
+      }
+
+      keptAtMs = Date.now();
+
+      try {
+        if (!(await Semaphore.keepLock(kept))) {
+          kept = null;
+          logger.warn(
+            `SecurityEventStoreOnce: the product lock for ${data.productName} records of project ${data.projectId.toString()} ran out before they were stored; storing them without it.`,
+          );
+        }
+      } catch (error) {
+        logger.warn(
+          `SecurityEventStoreOnce: could not keep the product lock for ${data.productName} records of project ${data.projectId.toString()}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    };
+
     try {
-      return await data.work();
+      return await data.work(keepLock);
     } finally {
       if (mutex) {
         try {
@@ -224,21 +283,25 @@ export default class SecurityEventStoreOnce {
     return SecurityEventStoreOnce.withProductLock({
       projectId: data.projectId,
       productName: data.group.productName,
-      work: async (): Promise<Array<NormalizedSecurityEvent>> => {
+      work: async (
+        keepLock: KeepProductLock,
+      ): Promise<Array<NormalizedSecurityEvent>> => {
+        /*
+         * Each record under every id it may be stored by (getStoredUidsOf),
+         * read where its copy can be: around its time, and on to now when
+         * Cloud audit logs may have stored it stamped with when it did.
+         */
         const existing: Set<string> =
           await SecurityEventDedupe.findExistingEventUids({
             projectId: data.projectId,
             vendorName: data.group.vendorName,
             productName: data.group.productName,
-            ids: Array.from(
-              new Set(
-                unique.flatMap(
-                  (event: NormalizedSecurityEvent): Array<string> => {
-                    return getStoredUidsOf(event);
-                  },
-                ),
+            ...SecurityEventDedupe.lookupOf(unique, {
+              storedUntilNow: SecurityEventStoreOnce.isStampedWhenStored(
+                data.group.productName,
               ),
-            ),
+            }),
+            keepLock,
           });
         // A record stored before under any of its ids is stored already.
         const fresh: Array<NormalizedSecurityEvent> = unique.filter(
@@ -250,6 +313,7 @@ export default class SecurityEventStoreOnce {
         );
 
         if (fresh.length > 0) {
+          await keepLock();
           await data.insert(fresh);
         }
 

@@ -5,7 +5,9 @@ import OTelIngestService, {
 } from "../../../../../Server/Services/OpenTelemetryIngestService";
 import SecurityEventService from "../../../../../Server/Services/SecurityEventService";
 import SecurityTelemetrySourceService from "../../../../../Server/Services/SecurityTelemetrySourceService";
-import SecurityEventDedupe from "../../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
+import SecurityEventDedupe, {
+  SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+} from "../../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
 import SecurityProjectWork, {
   SecurityProjectWorkLease,
 } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectWork";
@@ -19,6 +21,7 @@ import SecurityTelemetryScanner, {
   TELEMETRY_SCAN_MAX_RECORDS_PER_RUN,
   TELEMETRY_SCAN_PAGE_SIZE,
   TELEMETRY_SCAN_PLANS,
+  getTelemetryStoredTimeRange,
 } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/SecurityTelemetryScanner";
 import { TelemetryScanWindow } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
 import { TelemetryWindowRead } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanTypes";
@@ -35,6 +38,7 @@ import {
   SecurityTelemetrySourceKind,
 } from "../../../../../Types/SecurityEvent/SecurityTelemetrySource";
 import ServiceType from "../../../../../Types/Telemetry/ServiceType";
+import StartAndEndTime from "../../../../../Types/Time/StartAndEndTime";
 import { buildTelemetrySecurityEvent } from "../../../../../Utils/SecurityEvent/TelemetryScan/TelemetrySecurityEvent";
 import Redis from "../../../../../Server/Infrastructure/Redis";
 import RefusedTelemetryReader from "../../../../../Server/Utils/SecurityEvent/RefusedTelemetryReader";
@@ -412,6 +416,25 @@ describe("what a scan stores", () => {
         ids: ["a", "b", "known"],
       }),
     );
+
+    /*
+     * Looked for over the window the flows were read from (#12238): a
+     * finding's id names that window, and a copy of it has a time of
+     * something that happened in it - never across everything kept.
+     */
+    const lookup: { storedBetween: Map<string, StartAndEndTime> } = (
+      SecurityEventDedupe.findExistingEventUids as unknown as jest.Mock
+    ).mock.calls[0]![0] as { storedBetween: Map<string, StartAndEndTime> };
+    expect(lookup.storedBetween.get("a")).toEqual({
+      startTime: new Date(
+        harness.windows[0]!.happenedAfter.getTime() -
+          SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+      ),
+      endTime: new Date(
+        harness.windows[0]!.arrivedUntil.getTime() +
+          SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+      ),
+    });
   });
 
   /*
@@ -1065,4 +1088,79 @@ describe("what a budget refused of the traces", () => {
       ).not.toContain("refusedTelemetry");
     },
   );
+});
+
+/*
+ * Where a copy of a scan's event stored before can be by its time, beyond
+ * the event's own (#12238): what the duplicate check reads for it.
+ */
+describe("getTelemetryStoredTimeRange", () => {
+  const window: TelemetryScanWindow = {
+    projectId: PROJECT_ID,
+    arrivedAfter: new Date("2026-10-27T11:50:00.000Z"),
+    arrivedUntil: new Date("2026-10-27T11:55:00.000Z"),
+    happenedAfter: new Date("2026-10-27T10:50:00.000Z"),
+  };
+
+  test("a flow's finding and a mass delete: the window they were read from, whose name their id carries", () => {
+    for (const kind of [
+      SecurityTelemetrySourceKind.NetworkFlows,
+      SecurityTelemetrySourceKind.AuditLog,
+    ]) {
+      expect(
+        getTelemetryStoredTimeRange({
+          kind,
+          event: event("a"),
+          window,
+          now: NOW,
+        }),
+      ).toEqual({
+        startTime: window.happenedAfter,
+        endTime: window.arrivedUntil,
+      });
+    }
+  });
+
+  test("a user seen in two countries is one event a UTC day: any time of that day so far", () => {
+    const seen: NormalizedSecurityEvent = {
+      ...event("rum"),
+      time: new Date("2026-10-27T03:15:00.000Z"),
+    };
+
+    expect(
+      getTelemetryStoredTimeRange({
+        kind: SecurityTelemetrySourceKind.RumSessions,
+        event: seen,
+        window,
+        now: NOW,
+      }),
+    ).toEqual({
+      startTime: new Date("2026-10-27T00:00:00.000Z"),
+      endTime: NOW,
+    });
+
+    // A day that is over: to its end.
+    expect(
+      getTelemetryStoredTimeRange({
+        kind: SecurityTelemetrySourceKind.RumSessions,
+        event: { ...seen, time: new Date("2026-10-26T22:00:00.000Z") },
+        window,
+        now: NOW,
+      }),
+    ).toEqual({
+      startTime: new Date("2026-10-26T00:00:00.000Z"),
+      endTime: new Date("2026-10-26T23:59:59.999Z"),
+    });
+  });
+
+  test("a span's event has its span's time: nothing more is read", () => {
+    expect(
+      getTelemetryStoredTimeRange({
+        kind: SecurityTelemetrySourceKind.Traces,
+        event: event("a"),
+        window,
+        now: NOW,
+      }),
+    ).toBeUndefined();
+  });
 });

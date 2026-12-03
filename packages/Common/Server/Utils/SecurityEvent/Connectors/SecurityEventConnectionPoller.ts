@@ -31,7 +31,9 @@ import logger from "../../Logger";
 import { redactLogString } from "../../LogRedaction";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import ConnectorErrorMessage from "../ConnectorErrorMessage";
-import SecurityEventDedupe from "../SecurityEventDedupe";
+import SecurityEventDedupe, {
+  SecurityEventDedupeTimeoutError,
+} from "../SecurityEventDedupe";
 import { buildSecurityEventDbRow } from "../SecurityEventRow";
 import ThreatIntelEnricher from "../ThreatIntel/ThreatIntelEnricher";
 import { isRequestTimeoutMessage } from "./RequestTimeoutMessage";
@@ -49,7 +51,9 @@ import {
   toConnectorTestResult,
 } from "./Types";
 import SecurityConnectionCases from "../../SecurityCase/SecurityConnectionCases";
-import SecurityEventStoreOnce from "../SecurityEventStoreOnce";
+import SecurityEventStoreOnce, {
+  KeepProductLock,
+} from "../SecurityEventStoreOnce";
 
 /*
  * The generic pull loop behind every Security Event Connection.
@@ -613,6 +617,8 @@ export default class SecurityEventConnectionPoller {
      */
     let resumeAfter: Date | undefined = undefined;
     let onlyNormalizationFailed: boolean = false;
+    // The check for records imported before ran out of time (#12238).
+    let duplicateCheckTimedOut: boolean = false;
 
     try {
       const connector: SecurityEventConnector =
@@ -784,6 +790,7 @@ export default class SecurityEventConnectionPoller {
     } catch (error) {
       result.status = "failed";
       result.complete = false;
+      duplicateCheckTimedOut = error instanceof SecurityEventDedupeTimeoutError;
       result.error = redactLogString(
         ConnectorErrorMessage.toMessage(error, { truncate: false }),
       );
@@ -865,6 +872,7 @@ export default class SecurityEventConnectionPoller {
             result,
             resumeAfter,
             onlyNormalizationFailed,
+            duplicateCheckTimedOut,
           })
         : undefined;
 
@@ -928,6 +936,7 @@ export default class SecurityEventConnectionPoller {
     result: SecurityEventConnectionRunResult;
     resumeAfter: Date | undefined;
     onlyNormalizationFailed: boolean;
+    duplicateCheckTimedOut?: boolean | undefined;
   }): string | undefined {
     const { window, result } = data;
     const overlapInMinutes: number =
@@ -961,11 +970,13 @@ export default class SecurityEventConnectionPoller {
        * wide window usually means the window itself is too heavy (Splunk
        * sorts the whole window on the search head before returning a row),
        * and retrying the same window would time out forever. Halve it, as a
-       * poll that could not read its window would.
+       * poll that could not read its window would. The same goes for the
+       * check for records imported before, which reads the window's span
+       * of stored events (#12238): a narrower window is a lighter check.
        */
       if (
         chunkMinutes > MIN_CHUNK_MINUTES &&
-        isRequestTimeoutMessage(result.error)
+        (data.duplicateCheckTimedOut || isRequestTimeoutMessage(result.error))
       ) {
         const nextChunkMinutes: number = Math.max(
           MIN_CHUNK_MINUTES,
@@ -973,7 +984,9 @@ export default class SecurityEventConnectionPoller {
         );
         result.nextChunkMinutes = nextChunkMinutes;
         result.warnings.push(
-          `The source did not answer in time for this window; the next poll reads a ${nextChunkMinutes} minute window from the same starting point.`,
+          data.duplicateCheckTimedOut
+            ? `Checking which records were imported before did not finish in time for this window; the next poll reads a ${nextChunkMinutes} minute window from the same starting point.`
+            : `The source did not answer in time for this window; the next poll reads a ${nextChunkMinutes} minute window from the same starting point.`,
         );
         return firstPollAnchor;
       }
@@ -1095,21 +1108,27 @@ export default class SecurityEventConnectionPoller {
      * export), under the product's lock that way takes as well
      * (SecurityEventStoreOnce), so a record both read is stored once.
      */
-    const lookUpAndInsert: () => Promise<{
+    const lookUpAndInsert: (keepLock?: KeepProductLock) => Promise<{
       fresh: Array<NormalizedSecurityEvent>;
       rows: Array<JSONObject>;
-    }> = async (): Promise<{
+    }> = async (
+      keepLock?: KeepProductLock,
+    ): Promise<{
       fresh: Array<NormalizedSecurityEvent>;
       rows: Array<JSONObject>;
     }> => {
+      // Each record read around its own time (SecurityEventDedupe.lookupOf).
       const existing: Set<string> =
         await SecurityEventDedupe.findExistingEventUids({
           projectId: connection.projectId!,
           vendorName: definition.vendorName,
           productName: definition.productName,
-          ids: unique.map((event: NormalizedSecurityEvent): string => {
-            return event.eventUid;
+          ...SecurityEventDedupe.lookupOf(unique, {
+            storedUntilNow: SecurityEventStoreOnce.isStampedWhenStored(
+              definition.productName,
+            ),
           }),
+          keepLock,
         });
 
       const fresh: Array<NormalizedSecurityEvent> = unique.filter(
@@ -1172,7 +1191,9 @@ export default class SecurityEventConnectionPoller {
        * The source lock cannot be released before buffered writes are
        * visible, so this low-volume path asks for synchronous
        * acknowledgement regardless of the high-volume telemetry defaults.
+       * A product lock is kept until they are (SecurityEventStoreOnce).
        */
+      await keepLock?.();
       await SecurityEventService.insertJsonRows(rows, {
         clickhouseSettings: { async_insert: 0, insert_distributed_sync: 1 },
       });

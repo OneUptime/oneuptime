@@ -4,16 +4,23 @@ import Semaphore, {
   SemaphoreMutex,
 } from "../../../../Server/Infrastructure/Semaphore";
 import logger from "../../../../Server/Utils/Logger";
-import SecurityEventDedupe from "../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
+import SecurityEventDedupe, {
+  SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+} from "../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
 import SecurityEventStoreOnce, {
+  KeepProductLock,
+  PRODUCT_LOCK_KEEP_AFTER_MS,
+  PRODUCT_LOCK_TIMEOUT_MS,
   SECURITY_EVENT_PRODUCT_LOCK_NAMESPACE,
   SHARED_RECORD_PRODUCT_NAMES,
+  STAMPED_WHEN_STORED_PRODUCT_NAMES,
   SharedRecordGroup,
   getStoredUidsOf,
 } from "../../../../Server/Utils/SecurityEvent/SecurityEventStoreOnce";
 import ObjectID from "../../../../Types/ObjectID";
 import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedSecurityEvent";
 import OcsfSeverity from "../../../../Types/SecurityEvent/OcsfSeverity";
+import StartAndEndTime from "../../../../Types/Time/StartAndEndTime";
 import { getJestSpyOn } from "../../../Spy";
 
 /*
@@ -254,6 +261,30 @@ describe("SecurityEventStoreOnce - which records more than one way brings in", (
     ]);
   });
 
+  /*
+   * Cloud audit logs stores a cloud's audit record stamped with when it
+   * stored it (CloudAuditSecurityEvents), so a copy of one can have any
+   * time from the record's own to now (#12238).
+   */
+  test("the three clouds' audit records are the ones a copy of can have any time up to now", () => {
+    expect([...STAMPED_WHEN_STORED_PRODUCT_NAMES].sort()).toEqual(
+      [
+        "AWS CloudTrail",
+        "Azure Activity Log",
+        "Google Cloud Audit Logs",
+      ].sort(),
+    );
+    expect(SecurityEventStoreOnce.isStampedWhenStored("AWS CloudTrail")).toBe(
+      true,
+    );
+    expect(
+      SecurityEventStoreOnce.isStampedWhenStored("Microsoft Entra ID"),
+    ).toBe(false);
+    expect(SecurityEventStoreOnce.isStampedWhenStored("Azure Key Vault")).toBe(
+      false,
+    );
+  });
+
   test("the lock is the product's, the same whichever way takes it: a connection's provider, or the product", () => {
     expect(
       SecurityEventStoreOnce.lockKey(PROJECT_ID, "Microsoft Entra ID"),
@@ -418,6 +449,111 @@ describe("SecurityEventStoreOnce.storeNew", () => {
     expect(lock.taken).toHaveLength(1);
   });
 
+  /*
+   * #12238: the look-up reads each record where its copy can be, not every
+   * event the project keeps - around its own time, and on to now for a
+   * cloud's audit record Cloud audit logs may have stored stamped with when
+   * it did - and keeps the product's lock before it inserts.
+   */
+  test("each record is looked for where its copy can be, and the lock is kept before the insert", async () => {
+    installLock();
+
+    const realNow: () => number = Date.now.bind(Date);
+    let aheadMs: number = 0;
+
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return realNow() + aheadMs;
+    });
+
+    const order: Array<string> = [];
+    const lookups: Array<{
+      ids: Array<string>;
+      storedBetween?: Map<string, StartAndEndTime> | undefined;
+      keepLock?: KeepProductLock | undefined;
+    }> = [];
+
+    getJestSpyOn(Semaphore, "keepLock").mockImplementation((async () => {
+      order.push("keep");
+      return true;
+    }) as never);
+    getJestSpyOn(
+      SecurityEventDedupe,
+      "findExistingEventUids",
+    ).mockImplementation((async (data: {
+      ids: Array<string>;
+      storedBetween?: Map<string, StartAndEndTime> | undefined;
+      keepLock?: KeepProductLock | undefined;
+    }) => {
+      order.push("look up");
+      lookups.push(data);
+      // A look-up that took a while: the lock is kept before the insert.
+      aheadMs += PRODUCT_LOCK_KEEP_AFTER_MS;
+
+      return new Set<string>();
+    }) as never);
+
+    const happened: Date = new Date(realNow() - 3 * 60 * 60 * 1000);
+    const insert: (
+      events: Array<NormalizedSecurityEvent>,
+    ) => Promise<void> = async (): Promise<void> => {
+      order.push("insert");
+    };
+    const startedAt: number = realNow();
+
+    await SecurityEventStoreOnce.storeNew({
+      projectId: PROJECT_ID,
+      group: group([
+        event({
+          vendorName: "Amazon Web Services",
+          productName: "AWS CloudTrail",
+          eventUid: "cloudtrail:0f5a2c1e",
+          time: happened,
+        }),
+      ]),
+      insert,
+    });
+    await SecurityEventStoreOnce.storeNew({
+      projectId: PROJECT_ID,
+      group: group([event({ eventUid: "entra:signin:1", time: happened })]),
+      insert,
+    });
+
+    expect(order).toEqual([
+      "look up",
+      "keep",
+      "insert",
+      "look up",
+      "keep",
+      "insert",
+    ]);
+    expect(
+      lookups.map((lookup: { ids: Array<string> }): Array<string> => {
+        return lookup.ids;
+      }),
+    ).toEqual([["cloudtrail:0f5a2c1e"], ["entra:signin:1"]]);
+    expect(typeof lookups[0]!.keepLock).toBe("function");
+
+    // A CloudTrail record: from its own time on to now.
+    const trail: StartAndEndTime = lookups[0]!.storedBetween!.get(
+      "cloudtrail:0f5a2c1e",
+    )!;
+
+    expect(trail.startTime.getTime()).toBe(
+      happened.getTime() - SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+    );
+    expect(trail.endTime.getTime()).toBeGreaterThanOrEqual(startedAt);
+
+    // A sign-in: around its own time.
+    expect(lookups[1]!.storedBetween!.get("entra:signin:1")).toEqual({
+      startTime: new Date(
+        happened.getTime() - SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+      ),
+      endTime: new Date(
+        happened.getTime() + SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+      ),
+    });
+  });
+
   test("two ways storing the same records at the same moment store each once", async () => {
     installLock();
     const table: Array<NormalizedSecurityEvent> = installTable();
@@ -547,5 +683,143 @@ describe("SecurityEventStoreOnce.withProductLock", () => {
       }),
     ).resolves.toBe(3);
     expect(errors[0]).toContain("could not release the product lock");
+  });
+});
+
+/*
+ * #12238: the product lock is never kept on a timer, so a holder whose work
+ * stalled cannot hold it for as long as its process lives. A look-up of
+ * several reads keeps it between them, and before the insert after it.
+ * Before, it lasted 30 seconds and was never kept, so a look-up that took
+ * longer went on, and inserted, without it.
+ */
+describe("SecurityEventStoreOnce.withProductLock - keeping the lock", () => {
+  function clock(): { advance: (ms: number) => void } {
+    let nowMs: number = Date.parse("2026-10-30T12:00:00.000Z");
+
+    jest.spyOn(Date, "now").mockImplementation((): number => {
+      return nowMs;
+    });
+
+    return {
+      advance: (ms: number): void => {
+        nowMs += ms;
+      },
+    };
+  }
+
+  test("the lock outlasts a look-up read and an insert, and is kept no sooner than ten seconds after it was last kept", async () => {
+    const mutex: SemaphoreMutex = {} as SemaphoreMutex;
+    const lock: jest.SpyInstance = getJestSpyOn(
+      Semaphore,
+      "lock",
+    ).mockResolvedValue(mutex as never);
+
+    getJestSpyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+
+    const kept: Array<SemaphoreMutex> = [];
+
+    getJestSpyOn(Semaphore, "keepLock").mockImplementation((async (
+      held: SemaphoreMutex,
+    ) => {
+      kept.push(held);
+      return true;
+    }) as never);
+
+    const time: { advance: (ms: number) => void } = clock();
+
+    await SecurityEventStoreOnce.withProductLock({
+      projectId: PROJECT_ID,
+      productName: "Microsoft Entra ID",
+      work: async (keepLock: KeepProductLock): Promise<void> => {
+        // Just taken: nothing to keep.
+        await keepLock();
+        time.advance(PRODUCT_LOCK_KEEP_AFTER_MS - 1);
+        await keepLock();
+        time.advance(1);
+        await keepLock();
+        // Kept five seconds ago.
+        time.advance(5000);
+        await keepLock();
+        time.advance(PRODUCT_LOCK_KEEP_AFTER_MS);
+        await keepLock();
+      },
+    });
+
+    expect(kept).toHaveLength(2);
+    expect(kept[0]).toBe(mutex);
+    expect(kept[1]).toBe(mutex);
+    expect(lock.mock.calls[0]![0]).toMatchObject({
+      lockTimeout: PRODUCT_LOCK_TIMEOUT_MS,
+      refreshInterval: 0,
+    });
+    // One look-up read's time limit (30 s) and an insert fit in the lock.
+    expect(PRODUCT_LOCK_TIMEOUT_MS).toBeGreaterThanOrEqual(60 * 1000);
+    expect(PRODUCT_LOCK_KEEP_AFTER_MS).toBeLessThan(PRODUCT_LOCK_TIMEOUT_MS);
+  });
+
+  test("a lock that ran out is said so and not kept again; a keep that fails is logged, never thrown", async () => {
+    getJestSpyOn(Semaphore, "lock").mockResolvedValue({} as never);
+
+    const release: jest.SpyInstance = getJestSpyOn(
+      Semaphore,
+      "release",
+    ).mockResolvedValue(undefined as never);
+    const keep: jest.SpyInstance = getJestSpyOn(Semaphore, "keepLock")
+      .mockRejectedValueOnce(new Error("Valkey went away") as never)
+      .mockResolvedValueOnce(false as never);
+    const warnings: Array<string> = [];
+
+    getJestSpyOn(logger, "warn").mockImplementation(((message: string) => {
+      warnings.push(message);
+    }) as never);
+
+    const time: { advance: (ms: number) => void } = clock();
+
+    await expect(
+      SecurityEventStoreOnce.withProductLock({
+        projectId: PROJECT_ID,
+        productName: "AWS CloudTrail",
+        work: async (keepLock: KeepProductLock): Promise<string> => {
+          time.advance(PRODUCT_LOCK_KEEP_AFTER_MS);
+          await keepLock();
+          time.advance(PRODUCT_LOCK_KEEP_AFTER_MS);
+          await keepLock();
+          time.advance(PRODUCT_LOCK_KEEP_AFTER_MS);
+          await keepLock();
+
+          return "stored";
+        },
+      }),
+    ).resolves.toBe("stored");
+
+    expect(keep).toHaveBeenCalledTimes(2);
+    expect(warnings).toEqual([
+      expect.stringContaining("could not keep the product lock"),
+      expect.stringContaining("ran out before they were stored"),
+    ]);
+    expect(warnings[0]).toContain("Valkey went away");
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  test("without the lock there is nothing to keep", async () => {
+    getJestSpyOn(Semaphore, "lock").mockRejectedValue(
+      new Error("Valkey is not reachable") as never,
+    );
+    getJestSpyOn(logger, "warn").mockImplementation((() => {}) as never);
+
+    const keep: jest.SpyInstance = getJestSpyOn(Semaphore, "keepLock");
+    const time: { advance: (ms: number) => void } = clock();
+
+    await SecurityEventStoreOnce.withProductLock({
+      projectId: PROJECT_ID,
+      productName: "Microsoft Entra ID",
+      work: async (keepLock: KeepProductLock): Promise<void> => {
+        time.advance(PRODUCT_LOCK_TIMEOUT_MS);
+        await keepLock();
+      },
+    });
+
+    expect(keep).not.toHaveBeenCalled();
   });
 });

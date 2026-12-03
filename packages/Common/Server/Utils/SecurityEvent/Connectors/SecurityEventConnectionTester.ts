@@ -33,6 +33,10 @@ import {
 
 export const CONNECTION_TEST_REQUEST_TIMEOUT_IN_MS: number = 20 * 1000;
 
+// The id the storage probe looks up: no record has it.
+export const CONNECTION_TEST_PROBE_EVENT_UID: string =
+  "oneuptime-connection-test-probe";
+
 /*
  * The synchronous "Test connection" for a Security Event Connection.
  *
@@ -159,13 +163,28 @@ export default class SecurityEventConnectionTester {
       data.platformOverride ||
       (await ConnectorPlatformHealth.getPlatformStatus({
         storageProbeOverride: async (): Promise<boolean> => {
+          const now: Date = OneUptimeDate.getCurrentDate();
+
+          /*
+           * Over the last minute: an id with no stretch of time is looked
+           * for across everything the project keeps (#12238).
+           */
           await SecurityEventDedupe.findExistingEventUids({
             projectId:
               data.connection?.projectId ||
               new ObjectID(ObjectID.generate().toString()),
             vendorName: definition?.vendorName || "probe",
             productName: definition?.productName || "probe",
-            ids: ["oneuptime-connection-test-probe"],
+            ids: [CONNECTION_TEST_PROBE_EVENT_UID],
+            storedBetween: new Map([
+              [
+                CONNECTION_TEST_PROBE_EVENT_UID,
+                {
+                  startTime: OneUptimeDate.addRemoveMinutes(now, -1),
+                  endTime: now,
+                },
+              ],
+            ]),
           });
 
           return true;

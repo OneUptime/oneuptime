@@ -394,6 +394,8 @@ describe("Google SecOps Test connection through the shared tester", () => {
       vendorName: "Google",
       productName: "Google SecOps",
       ids: ["oneuptime-connection-test-probe"],
+      // Over the last minute, never across everything kept (#12238).
+      storedBetween: expect.any(Map),
     });
   });
 

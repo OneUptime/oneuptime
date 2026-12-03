@@ -4,6 +4,7 @@ import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject, JSONValue } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedSecurityEvent";
+import StartAndEndTime from "../../../../Types/Time/StartAndEndTime";
 import {
   SECURITY_TELEMETRY_SIGNAL_ATTRIBUTE,
   SecurityTelemetryScannedKind,
@@ -158,6 +159,59 @@ export const TELEMETRY_SCAN_MAX_RECORDS_PER_RUN: number = 20000;
  * result names what it skipped.
  */
 export const TELEMETRY_SCAN_MAX_BACKLOG_IN_HOURS: number = 24;
+
+/*
+ * Where a copy of a scan's event stored before can be by its time, beyond
+ * the event's own (SecurityEventDedupe.lookupOf; #12238). A network flow's
+ * finding and a mass delete are named after the window of arrivals they
+ * were found in, and have the time of something that happened in it: a
+ * copy from a read of that window again has a time from the same stretch,
+ * however the rows settled. A user seen in two countries is one event a
+ * UTC day (RumSignals), whenever that day it is seen: its copy has a time
+ * of that day. A span's or an audit record's own event has its time.
+ */
+export function getTelemetryStoredTimeRange(data: {
+  kind: SecurityTelemetrySourceKind;
+  event: NormalizedSecurityEvent;
+  window?: TelemetryScanWindow | undefined;
+  now: Date;
+}): StartAndEndTime | undefined {
+  switch (data.kind) {
+    case SecurityTelemetrySourceKind.NetworkFlows:
+    case SecurityTelemetrySourceKind.AuditLog:
+      return data.window
+        ? {
+            startTime: data.window.happenedAfter,
+            endTime: data.window.arrivedUntil,
+          }
+        : undefined;
+    case SecurityTelemetrySourceKind.RumSessions: {
+      const time: Date = new Date(data.event.time);
+
+      if (Number.isNaN(time.getTime())) {
+        return undefined;
+      }
+
+      const dayStartMs: number = Date.UTC(
+        time.getUTCFullYear(),
+        time.getUTCMonth(),
+        time.getUTCDate(),
+      );
+
+      return {
+        startTime: new Date(dayStartMs),
+        endTime: new Date(
+          Math.max(
+            time.getTime(),
+            Math.min(dayStartMs + 24 * 60 * 60 * 1000 - 1, data.now.getTime()),
+          ),
+        ),
+      };
+    }
+    default:
+      return undefined;
+  }
+}
 
 export interface SecurityTelemetryScanResult {
   recordsRead: number;
@@ -465,17 +519,18 @@ export default class SecurityTelemetryScanner {
           break;
         }
 
+        const scanWindow: TelemetryScanWindow = {
+          projectId,
+          arrivedAfter: cursor,
+          arrivedUntil: windowEnd,
+          happenedAfter: OneUptimeDate.addRemoveMinutes(
+            cursor,
+            -plan.lateInMinutes,
+          ),
+        };
         const read: TelemetryWindowRead = await this.readWindow({
           kind,
-          window: {
-            projectId,
-            arrivedAfter: cursor,
-            arrivedUntil: windowEnd,
-            happenedAfter: OneUptimeDate.addRemoveMinutes(
-              cursor,
-              -plan.lateInMinutes,
-            ),
-          },
+          window: scanWindow,
           offset,
           pageSize: TELEMETRY_SCAN_PAGE_SIZE,
         });
@@ -498,6 +553,7 @@ export default class SecurityTelemetryScanner {
               events: read.events,
               serviceMetadata,
               siteMemory,
+              window: scanWindow,
             },
           );
 
@@ -588,6 +644,8 @@ export default class SecurityTelemetryScanner {
     serviceMetadata: TelemetryServiceMetadata;
     // The trace scan's memory of what each app answered (#11036).
     siteMemory?: SensitiveFileSiteMemoryStore | undefined;
+    // The window the events were read from (getTelemetryStoredTimeRange).
+    window?: TelemetryScanWindow | undefined;
   }): Promise<Array<NormalizedSecurityEvent>> {
     let events: Array<NormalizedSecurityEvent> = data.events;
 
@@ -617,13 +675,24 @@ export default class SecurityTelemetryScanner {
     const definition: SecurityTelemetrySourceDefinition =
       getSecurityTelemetrySourceDefinition(data.kind);
 
+    const now: Date = OneUptimeDate.getCurrentDate();
     const existing: Set<string> =
       await SecurityEventDedupe.findExistingEventUids({
         projectId: data.projectId,
         vendorName: definition.vendorName,
         productName: definition.productName,
-        ids: events.map((event: NormalizedSecurityEvent): string => {
-          return event.eventUid;
+        ...SecurityEventDedupe.lookupOf(events, {
+          now,
+          alsoStoredBetween: (
+            event: NormalizedSecurityEvent,
+          ): StartAndEndTime | undefined => {
+            return getTelemetryStoredTimeRange({
+              kind: data.kind,
+              event,
+              window: data.window,
+              now,
+            });
+          },
         }),
       });
 

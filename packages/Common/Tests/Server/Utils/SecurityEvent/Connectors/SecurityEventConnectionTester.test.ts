@@ -25,6 +25,7 @@ import {
   SecurityConnectorTestReport,
 } from "../../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import SecurityEventConnectorProvider from "../../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
+import StartAndEndTime from "../../../../../Types/Time/StartAndEndTime";
 import {
   SecurityEventConnectorDefinition,
   getSecurityEventConnectorDefinition,
@@ -520,7 +521,21 @@ describe("SecurityEventConnectionTester.test - platform checks", () => {
       vendorName: DEFINITION.vendorName,
       productName: DEFINITION.productName,
       ids: ["oneuptime-connection-test-probe"],
+      storedBetween: expect.any(Map),
     });
+    /*
+     * Over the last minute, not everything the project keeps (#12238): the
+     * probe is there to reach every replica, not to read the history.
+     */
+    const probe: { storedBetween: Map<string, StartAndEndTime> } = (
+      SecurityEventDedupe.findExistingEventUids as unknown as jest.Mock
+    ).mock.calls[0]![0] as { storedBetween: Map<string, StartAndEndTime> };
+    const stretch: StartAndEndTime = probe.storedBetween.get(
+      "oneuptime-connection-test-probe",
+    )!;
+    expect(stretch.endTime.getTime() - stretch.startTime.getTime()).toBe(
+      60 * 1000,
+    );
     expect(report.platform).toEqual({
       workerConsumers: 1,
       schedulerRegistered: true,

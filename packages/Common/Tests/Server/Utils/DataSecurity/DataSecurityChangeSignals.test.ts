@@ -20,7 +20,9 @@ import {
   recordPostureChangeSignals,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityChangeSignals";
 import logger from "../../../../Server/Utils/Logger";
-import SecurityEventDedupe from "../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
+import SecurityEventDedupe, {
+  SECURITY_EVENT_DEDUPE_TIME_SLACK_MS,
+} from "../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
 import ThreatIntelEnricher from "../../../../Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
 import DataSensitivity from "../../../../Types/DataSecurity/DataSensitivity";
 import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
@@ -52,6 +54,7 @@ import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedS
 import OcsfSeverity from "../../../../Types/SecurityEvent/OcsfSeverity";
 import SigmaRule from "../../../../Types/SecurityEvent/SigmaRule";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
+import StartAndEndTime from "../../../../Types/Time/StartAndEndTime";
 import SigmaRuleParser from "../../../../Utils/SecurityEvent/Sigma/SigmaRuleParser";
 import { sigmaRuleMatchesEvent } from "../../../Utils/SecurityEvent/LogParsers/SigmaTestMatcher";
 import { getJestSpyOn } from "../../../Spy";
@@ -468,6 +471,25 @@ describe("what a change takes off a store", () => {
 });
 
 describe("the security event a change to a sensitive store is", () => {
+  /*
+   * Stamped when written, so a copy an earlier run wrote has that run's
+   * time: from when the change happened to when this one is written
+   * (SecurityEventDedupe, #12238).
+   */
+  test("says a copy written before has a time from the change to when it is written", () => {
+    const event: NormalizedSecurityEvent = buildDataStoreChangeEvent({
+      change: change(),
+      store: bucket("cards", DataSensitivity.Restricted),
+      sensitivity: DataSensitivity.Restricted,
+      recordedAt: NOW,
+    });
+
+    expect(event.storedTimeRange).toEqual({
+      startTime: CHANGED_AT,
+      endTime: NOW,
+    });
+  });
+
   test("is the cloud's API call, by whom, on which store, how sensitive it is", () => {
     const cards: DataStore = bucket("cards", DataSensitivity.Restricted);
     const event: NormalizedSecurityEvent = buildDataStoreChangeEvent({
@@ -614,6 +636,7 @@ describe("recordPostureChangeSignals", () => {
       row({ "oneuptime.cloud.event_id": "e2" }),
     ];
     existing = new Set([getDataStoreChangeEventUid(change({ eventId: "e2" }))]);
+    const startedMs: number = Date.now();
 
     const result: DataSecurityChangeSignalsResult =
       await recordPostureChangeSignals(PROJECT_ID, NOW);
@@ -629,7 +652,23 @@ describe("recordPostureChangeSignals", () => {
         getDataStoreChangeEventUid(change({ eventId: "e1" })),
         getDataStoreChangeEventUid(change({ eventId: "e2" })),
       ],
+      storedBetween: expect.any(Map),
     });
+
+    /*
+     * From when the change happened to now (#12238): a run that wrote it
+     * before stamped it with when it wrote it, never before the change.
+     */
+    const lookup: { storedBetween: Map<string, StartAndEndTime> } = (
+      SecurityEventDedupe.findExistingEventUids as unknown as jest.Mock
+    ).mock.calls[0]![0] as { storedBetween: Map<string, StartAndEndTime> };
+    const stretch: StartAndEndTime = lookup.storedBetween.get(
+      getDataStoreChangeEventUid(change({ eventId: "e1" })),
+    )!;
+    expect(stretch.startTime).toEqual(
+      new Date(CHANGED_AT.getTime() - SECURITY_EVENT_DEDUPE_TIME_SLACK_MS),
+    );
+    expect(stretch.endTime.getTime()).toBeGreaterThanOrEqual(startedMs);
     expect(inserted[0]!["eventUid"]).toBe(
       getDataStoreChangeEventUid(change({ eventId: "e1" })),
     );

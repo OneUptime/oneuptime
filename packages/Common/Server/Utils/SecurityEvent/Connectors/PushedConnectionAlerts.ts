@@ -183,14 +183,13 @@ export default class PushedConnectionAlerts {
 
     const unique: Array<NormalizedSecurityEvent> = Array.from(byUid.values());
 
+    // Each alert looked for around its own time (SecurityEventDedupe.lookupOf).
     const existing: Set<string> =
       await SecurityEventDedupe.findExistingEventUids({
         projectId: data.projectId,
         vendorName: definition.vendorName,
         productName: definition.productName,
-        ids: unique.map((event: NormalizedSecurityEvent): string => {
-          return event.eventUid;
-        }),
+        ...SecurityEventDedupe.lookupOf(unique),
       });
 
     const fresh: Array<NormalizedSecurityEvent> = unique.filter(

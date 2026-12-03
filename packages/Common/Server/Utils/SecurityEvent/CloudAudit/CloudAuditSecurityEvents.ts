@@ -195,7 +195,21 @@ export default class CloudAuditSecurityEvents {
             data.connectionId.toString();
         }
 
-        events.push({ ...event, time: data.now, attributes });
+        /*
+         * A copy stored before has the record's own time (the logs stored
+         * it) or an earlier read's, which came after it. A record with no
+         * time of its own has the read's: its copy can have any time.
+         */
+        const hasOwnTime: boolean = event.time.getTime() !== data.now.getTime();
+
+        events.push({
+          ...event,
+          time: data.now,
+          attributes,
+          storedTimeRange: hasOwnTime
+            ? { startTime: event.time, endTime: data.now }
+            : null,
+        });
       }
     }
 

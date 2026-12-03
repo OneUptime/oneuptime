@@ -69,6 +69,12 @@ const GOOGLE: SecurityEventConnectorDefinition =
     SecurityEventConnectorProvider.GoogleSecOps,
   )!;
 const originalDatabase: string | undefined = process.env["CLICKHOUSE_DATABASE"];
+/*
+ * When the stored detections happened: three minutes before the poll below,
+ * as its "existing" detection did. The poll looks each detection up around
+ * its own time (#12238), so the stored copy has to carry it.
+ */
+const STORED_AT: string = "2026-09-10 11:57:00.000";
 let client: ClickHouseClient;
 
 // The lookup a Google SecOps poll makes: scoped by the catalog's names.
@@ -103,7 +109,7 @@ integration("Google SecOps duplicate lookup against ClickHouse", () => {
     });
     await client.command({ query: `CREATE DATABASE ${database}` });
     await client.command({
-      query: `CREATE TABLE ${database}.${table} (projectId String, eventUid String, vendorName String, productName String) ENGINE = MergeTree ORDER BY (projectId, eventUid)`,
+      query: `CREATE TABLE ${database}.${table} (projectId String, time DateTime64(9), eventUid String, vendorName String, productName String) ENGINE = MergeTree ORDER BY (projectId, time, eventUid)`,
     });
     process.env["CLICKHOUSE_DATABASE"] = database;
     jest
@@ -122,6 +128,7 @@ integration("Google SecOps duplicate lookup against ClickHouse", () => {
       );
     const rows: Array<{
       projectId: string;
+      time?: string;
       eventUid: string;
       vendorName: string;
       productName: string;
@@ -171,7 +178,9 @@ integration("Google SecOps duplicate lookup against ClickHouse", () => {
     ];
     await client.insert({
       table: `${database}.${table}`,
-      values: rows,
+      values: rows.map((row: (typeof rows)[number]): (typeof rows)[number] => {
+        return { time: STORED_AT, ...row };
+      }),
       format: "JSONEachRow",
       clickhouse_settings: { async_insert: 0 },
     });
@@ -233,6 +242,7 @@ integration("Google SecOps duplicate lookup against ClickHouse", () => {
       values: [
         {
           projectId: projectId.toString(),
+          time: STORED_AT,
           eventUid: "next-import",
           vendorName: "Google",
           productName: "Google SecOps",

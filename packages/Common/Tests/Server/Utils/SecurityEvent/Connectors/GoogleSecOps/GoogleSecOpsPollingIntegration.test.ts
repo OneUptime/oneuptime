@@ -1212,6 +1212,8 @@ describe("Google SecOps through the shared poller: duplicates and storage", () =
       vendorName: "Google",
       productName: "Google SecOps",
       ids: expect.arrayContaining(["already", "new"]),
+      // Each detection looked for around its own time (#12238).
+      storedBetween: expect.any(Map),
     });
     expect(OTelIngestService.telemetryServiceFromName).toHaveBeenCalledWith({
       serviceName: "Google SecOps",
@@ -1238,6 +1240,7 @@ describe("Google SecOps through the shared poller: duplicates and storage", () =
       vendorName: "Google",
       productName: "Google SecOps",
       ids: ["alert-1"],
+      storedBetween: expect.any(Map),
     });
   });
 
@@ -1336,6 +1339,10 @@ describe("Google SecOps through the shared poller: duplicate lookup database con
     );
     expect(statements[0]!.query).toMatch(/timeout_overflow_mode = 'throw'/);
     expect(statements[0]!.query).toMatch(/skip_unavailable_shards = 0/);
+    // Around the detection's time, not across everything kept (#12238).
+    expect(statements[0]!.query).toMatch(
+      /AND \(\(time >= \{p\d+:DateTime64\(9\)\} AND time <= \{p\d+:DateTime64\(9\)\}\)\) AND eventUid IN/,
+    );
     expect(statements[0]!.query).not.toContain(id);
     const values: Array<unknown> = Object.values(statements[0]!.query_params);
     expect(values).toContain(PROJECT_ID.toString());
@@ -1372,6 +1379,11 @@ describe("Google SecOps through the shared poller: duplicate lookup database con
         ).length;
       }),
     ).toEqual([1000, 1000, 501]);
+    // Every chunk is read over its detections' times (#12238).
+    for (const statement of statements) {
+      expect(statement.query).toMatch(/time >= \{p\d+:DateTime64\(9\)\}/);
+      expect(statement.query).toMatch(/time <= \{p\d+:DateTime64\(9\)\}/);
+    }
   });
 
   test("an unavailable replica fails the poll instead of importing possible duplicates", async () => {

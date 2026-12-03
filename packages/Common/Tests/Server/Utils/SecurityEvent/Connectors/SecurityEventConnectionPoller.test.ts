@@ -38,11 +38,14 @@ import {
   attachConnectorChecks,
   attachConnectorFetchSummary,
 } from "../../../../../Server/Utils/SecurityEvent/Connectors/Types";
-import SecurityEventDedupe from "../../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
+import SecurityEventDedupe, {
+  SecurityEventDedupeTimeoutError,
+} from "../../../../../Server/Utils/SecurityEvent/SecurityEventDedupe";
 import { SECURITY_EVENT_PRODUCT_LOCK_NAMESPACE } from "../../../../../Server/Utils/SecurityEvent/SecurityEventStoreOnce";
 import ThreatIntelEnricher from "../../../../../Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
 import OneUptimeDate from "../../../../../Types/Date";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
+import QueryTimeoutException from "../../../../../Types/Exception/QueryTimeoutException";
 import { JSONObject } from "../../../../../Types/JSON";
 import ObjectID from "../../../../../Types/ObjectID";
 import { SecurityConnectorCheck } from "../../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
@@ -1689,6 +1692,106 @@ describe("SecurityEventConnectionPoller.executeConnection - poll", () => {
     ).toBe(false);
   });
 
+  /*
+   * The check for records imported before reads the window's span of
+   * stored events (#12238). One that ran out of time held the window and
+   * its chunk, so the same window failed the same way on every poll and
+   * the source stopped importing for good. It narrows the window instead,
+   * as a source that did not answer in time does.
+   */
+  test("a duplicate check that timed out narrows the next window instead of failing the same one forever", async () => {
+    const cursor: Date = new Date(Date.now() - 3 * 24 * 60 * MINUTE_MS);
+    getJestSpyOn(
+      SecurityEventDedupe,
+      "findExistingEventUids",
+    ).mockRejectedValue(
+      new SecurityEventDedupeTimeoutError(
+        "Checking which of these records are already stored timed out.",
+      ) as never,
+    );
+    const fake: FakeConnector = makeFakeConnector({
+      fetch: makeFetchResult([makeEvent("evt-1", cursor)]),
+    });
+
+    const result: SecurityEventConnectionRunResult =
+      await SecurityEventConnectionPoller.executeConnection(
+        makeConnection({
+          cursor: cursor.toISOString(),
+          lastPollResult: { nextChunkMinutes: 1440 },
+        }),
+        { type: "poll" },
+        overridesFor(fake),
+      );
+
+    expect(result.status).toBe("failed");
+    expect(result.nextChunkMinutes).toBe(720);
+    expect(result.warnings).toContain(
+      "Checking which records were imported before did not finish in time for this window; the next poll reads a 720 minute window from the same starting point.",
+    );
+    expect(insertedRows).toHaveLength(0);
+    // Nothing was imported, so the window starts at the same place.
+    expect(updateCall().data["cursor"]).toBeUndefined();
+  });
+
+  /*
+   * The same through the real check: ClickHouse stopping a read at its time
+   * limit said "This query took longer than 30 seconds...", which the
+   * poller did not know as a timeout - the window and its chunk were held.
+   */
+  test("a duplicate check ClickHouse stopped at its time limit narrows the next window too", async () => {
+    const cursor: Date = new Date(Date.now() - 3 * 24 * 60 * MINUTE_MS);
+    getJestSpyOn(SecurityEventDedupe, "findExistingEventUids").mockRestore();
+    getJestSpyOn(SecurityEventService, "executeQuery").mockRejectedValue(
+      new QueryTimeoutException(
+        "This query took longer than 30 seconds and was stopped before it finished. Try a shorter time range or more specific filters.",
+      ) as never,
+    );
+    const fake: FakeConnector = makeFakeConnector({
+      fetch: makeFetchResult([makeEvent("evt-1", cursor)]),
+    });
+
+    const result: SecurityEventConnectionRunResult =
+      await SecurityEventConnectionPoller.executeConnection(
+        makeConnection({
+          cursor: cursor.toISOString(),
+          lastPollResult: { nextChunkMinutes: 1440 },
+        }),
+        { type: "poll" },
+        overridesFor(fake),
+      );
+
+    expect(SecurityEventService.executeQuery).toHaveBeenCalledTimes(1);
+    expect(result.status).toBe("failed");
+    expect(result.error).toMatch(/timed out/);
+    expect(result.nextChunkMinutes).toBe(720);
+    expect(insertedRows).toHaveLength(0);
+    expect(updateCall().data["cursor"]).toBeUndefined();
+  });
+
+  test("a duplicate check that failed some other way keeps the window: only a timeout narrows it", async () => {
+    const cursor: Date = new Date(Date.now() - 3 * 24 * 60 * MINUTE_MS);
+    getJestSpyOn(
+      SecurityEventDedupe,
+      "findExistingEventUids",
+    ).mockRejectedValue(new Error("Replica unavailable") as never);
+    const fake: FakeConnector = makeFakeConnector({
+      fetch: makeFetchResult([makeEvent("evt-1", cursor)]),
+    });
+
+    const result: SecurityEventConnectionRunResult =
+      await SecurityEventConnectionPoller.executeConnection(
+        makeConnection({
+          cursor: cursor.toISOString(),
+          lastPollResult: { nextChunkMinutes: 1440 },
+        }),
+        { type: "poll" },
+        overridesFor(fake),
+      );
+
+    expect(result.status).toBe("failed");
+    expect(result.nextChunkMinutes).toBe(1440);
+  });
+
   test("a failed fetch records a redacted error, a failure check named after the phase, and holds a usable cursor and its chunk", async () => {
     const cursor: Date = new Date(Date.now() - 3 * 24 * 60 * MINUTE_MS);
     const fake: FakeConnector = makeFakeConnector({
@@ -2054,6 +2157,8 @@ describe("SecurityEventConnectionPoller.executeConnection - ingest", () => {
       productName: DEFINITION.productName,
       // The in-batch duplicate is removed before the lookup.
       ids: ["evt-stored", "evt-new", "evt-other"],
+      // Each looked for around its own time (#12238).
+      storedBetween: expect.any(Map),
     });
     expect(result.duplicateCount).toBe(2);
     expect(result.ingestedCount).toBe(2);
