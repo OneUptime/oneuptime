@@ -26,9 +26,30 @@ import Includes from "../../Types/BaseDatabase/Includes";
 import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import { ResponseJSON } from "@clickhouse/client";
+import ModelPermission, {
+  CheckReadPermissionType,
+} from "../Types/AnalyticsDatabase/ModelPermission";
 
 // The longest exception message a trace's reader takes.
 export const TRACE_EXCEPTION_MESSAGE_LENGTH: number = 500;
+
+/*
+ * How long the count per fingerprint an incident's or alert's text reads may
+ * run. It is read while the incident or alert is being opened, so it never
+ * holds a page back for long: one that has not finished by then is stopped,
+ * and the record opens without the exceptions it would have named.
+ */
+export const FINGERPRINT_COUNT_TIME_LIMIT_IN_SECONDS: number = 15;
+
+// The occurrences of one fingerprint among the rows a query matched.
+export interface ExceptionFingerprintCount {
+  fingerprint: string;
+  count: number;
+  // The environment its newest occurrence among them was in, "" for none.
+  latestEnvironment: string;
+  // When that occurrence was, as ClickHouse writes the time: sorts as text.
+  latestTime: string;
+}
 
 /*
  * ONE CRASH, COUNTED ONCE (#9923).
@@ -241,6 +262,122 @@ export class ExceptionInstanceService extends AnalyticsDatabaseService<Exception
     const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
 
     return (response.data || []) as Array<JSONObject>;
+  }
+
+  /*
+   * The fingerprints the occurrences a query matches carry, each with how
+   * many of them carry it and the environment of its newest one: the
+   * `limit` most frequent, the most first, ties by fingerprint. What an
+   * Exceptions monitor's incident or alert names its exceptions from
+   * (ExceptionMonitorTemplateExceptions), read with the very query the
+   * monitor counted with.
+   *
+   * Read as countBy reads its query - its count hook, so the occurrences
+   * that repeat none (readsOriginalOccurrences), its binding, then the read
+   * permission - so it counts among exactly the rows a count of the same
+   * query does. Bounded by FINGERPRINT_COUNT_TIME_LIMIT_IN_SECONDS.
+   */
+  @CaptureSpan()
+  public async countPerFingerprint(data: {
+    query: Query<ExceptionInstance>;
+    limit: number;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Array<ExceptionFingerprintCount>> {
+    let countBy: CountBy<ExceptionInstance> = {
+      query: data.query,
+      props: data.props,
+      skip: 0,
+      limit: 1,
+    };
+
+    if (!countBy.props?.ignoreHooks) {
+      countBy = await this.onBeforeCount(countBy);
+    }
+
+    const permission: CheckReadPermissionType<ExceptionInstance> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        await this.bindReadQueryOf(countBy.query, countBy.props),
+        null,
+        countBy.props,
+      );
+
+    const result: Results = await this.executeQuery(
+      this.toCountPerFingerprintStatement({
+        query: permission.query,
+        limit: data.limit,
+      }),
+    );
+    const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
+
+    const counts: Array<ExceptionFingerprintCount> = [];
+
+    for (const row of response.data || []) {
+      const fingerprint: string =
+        typeof row["fingerprint"] === "string" ? row["fingerprint"] : "";
+      // A UInt64 arrives as a JSON string or a number (see countBy).
+      const count: number = Number(row["occurrenceCount"]);
+
+      if (!fingerprint || !Number.isFinite(count)) {
+        continue;
+      }
+
+      counts.push({
+        fingerprint,
+        count,
+        latestEnvironment:
+          typeof row["latestEnvironment"] === "string"
+            ? row["latestEnvironment"]
+            : "",
+        latestTime:
+          typeof row["latestTime"] === "string" ? row["latestTime"] : "",
+      });
+    }
+
+    return counts;
+  }
+
+  /*
+   * The statement of countPerFingerprint. Its aggregates are named apart from
+   * every column, so the query's own filters - on `environment` too - read
+   * the columns.
+   */
+  public toCountPerFingerprintStatement(data: {
+    query: Query<ExceptionInstance>;
+    limit: number;
+  }): Statement {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = new Statement();
+
+    statement.append(
+      "SELECT fingerprint, count() AS occurrenceCount, argMax(environment, time) AS latestEnvironment, toString(max(time)) AS latestTime",
+    );
+    statement
+      .append(SQL` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `)
+      .append(this.statementGenerator.toWhereStatement(data.query))
+      .append(this.getReadFilter())
+      .append(" GROUP BY fingerprint")
+      .append(" ORDER BY occurrenceCount DESC, fingerprint ASC")
+      .append(
+        SQL` LIMIT ${{
+          type: TableColumnType.Number,
+          value: Math.max(1, Math.trunc(data.limit)),
+        }}`,
+      )
+      .append(
+        getQuerySettings({
+          maxExecutionTimeInSeconds: FINGERPRINT_COUNT_TIME_LIMIT_IN_SECONDS,
+          timeoutOverflowMode: "throw",
+        }),
+      );
+
+    return statement;
   }
 }
 
