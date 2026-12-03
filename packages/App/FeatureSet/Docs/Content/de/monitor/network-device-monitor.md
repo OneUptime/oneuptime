@@ -107,7 +107,7 @@ Die Details eines Geräts — Name, Beschreibung, Rolle, Standort, Beschriftunge
 | Feld | Beschreibung | Pflichtfeld |
 | --- | --- | --- |
 | Beschreibung | Freitext. | Nein |
-| Geräterolle | Core-Switch, Access-Switch, Firewall und so weiter. Sie legt die Ebene des Geräts auf der Karte fest und grenzt Warnungsrichtlinien ein. | Nein |
+| Geräterolle | Core-Switch, Access-Switch, Firewall und so weiter. Sie legt die Ebene des Geräts auf der Karte fest, dazu die Form und das Symbol, mit denen die Karte es zeichnet, und grenzt Warnungsrichtlinien ein. | Nein |
 | MAC-Adresse | Die eigene MAC des Geräts. Die Karte setzt damit ein Gerät, das weder LLDP noch CDP spricht, an den Switch-Port, der es gelernt hat; siehe [Nur angepingte Geräte und ihr Switch-Port](#nur-angepingte-geräte-und-ihr-switch-port). Meist für Sie aus der ARP-Tabelle eines Routers gelernt. | Nein |
 | Zusätzlich einen Ping-Monitor für Vorfälle erstellen | Die Sonde pingt das Gerät bereits an und gibt ihm einen Status; ein Ping-Monitor macht aus fehlgeschlagenen Pings einen Vorfall. Kreuzen Sie es an, und beim Speichern wird einer auf den Hostnamen angelegt und an das Gerät gebunden. Er zählt für Ihren Tarif, und seine Vorfälle bleiben aus, bis Sie sie auf der Seite des Monitors einschalten. | Nein |
 
@@ -1128,6 +1128,16 @@ Damit sich die Karte füllt:
 
 Klicken Sie auf einen nicht verwalteten Partner, und **Zur Überwachung hinzufügen** registriert ihn als sondenabgefragtes Gerät. Es übernimmt die Sonde, auf die sich seine Nachbarn einigen, wird also ab seiner ersten Abfrage angepingt, und Sie können später Anmeldedaten hinzufügen, wenn sich herausstellt, dass es SNMP hat.
 
+### Formen und Symbole für Geräterollen
+
+Jede Geräterolle hat eine Form und kann ein Symbol darin haben, beides festgelegt unter **Netzwerk → Einstellungen → Geräterollen**. Die Form sagt, wo ein Gerät im Netzwerk sitzt, und das Symbol, was es ist. So lassen sich Rollen mit derselben Form, etwa ein Drucker, ein Kiosk und eine Kasse, auf einen Blick unterscheiden.
+
+Wählen Sie eines der 29 Symbole, die OneUptime zeichnet: **Auf der Karte** zeigt die Rolle, wie die Karte sie zeichnen wird, und **Symbol entfernen** lässt der Rolle nur ihre Form. Eine neue Rolle beginnt mit dem Symbol, das ihr Name nahelegt, also beginnt „Lobby Kiosk“ mit dem Kiosk. Die integrierten Rollen bringen Symbole mit, und Rollen, die es schon vor den Symbolen gab, haben das Symbol erhalten, das ihr Name nahelegt, sofern er eines nahelegt.
+
+Die Karte zeichnet das Symbol, sobald Sie weit genug hineinzoomen, um Namen zu lesen, anstelle der Schnittstellenzahlen, die im Tooltip und in der Seitenleiste bleiben. Das Symbol steht auch in der Legende, im PDF-Export, in der Geräteliste und auf den Seiten jedes Geräts. Symbole werden von OneUptime gezeichnet, nicht hochgeladen, daher nehmen sie die Statusfarbe des Geräts an, bleiben bei jedem Zoom scharf und werden so gedruckt, wie sie angezeigt werden.
+
+Über die API nimmt `topologyIcon` einer Rolle einen dieser Schlüssel an: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` und `door-access`. Groß- und Kleinschreibung spielt keine Rolle, ein leerer Wert entfernt das Symbol, und jeder andere Wert wird abgelehnt.
+
 ### Erkannte Geräte
 
 **Netzwerk → Topologie → Erkannte Geräte** listet jedes Gerät, das Ihre Switches, Router und Netzwerk-Controller gesehen haben, ob überwacht oder nicht. Die Liste öffnet mit **Nicht überwacht**, den Geräten, über die noch zu entscheiden ist; **Überwacht**, **Auf der Karte ausgeblendet** und **Alle** zeigen die übrigen. Die Schaltfläche **Erkannte Geräte** der Karte öffnet sie und sagt, wie viele Geräte nicht überwacht werden; auf der Karte eines Standorts öffnet sie die Liste dieses Standorts. Der **Name** eines Geräts ist die Klassifizierung, die Sie ihm mit **Klassifizierung bearbeiten** gegeben haben, sonst sein Hostname, seine IP-Adresse oder seine MAC-Adresse, nie sein Hersteller. Daneben stehen **IP-Adresse**, **MAC-Adresse**, **Anbieter**, **Gesehen an** (der Switch, sein Port und das VLAN), **Zuletzt gesehen** und **Status**: **Überwacht**, mit einem Link zum Gerät, **Nur erkannt**, **Auf der Karte ausgeblendet** oder **Länger nicht gesehen**. Die Suche findet ein Gerät über seinen Namen, seine IP-Adresse, seinen Anbieter oder seine MAC-Adresse, mit oder ohne Trennzeichen. **Zuletzt gesehen** sagt, wann ein Gerät zuletzt da war.
@@ -1165,7 +1175,7 @@ Sobald Sie Geräte verschoben haben, wechselt ein Schalter oben auf der Karte zw
 
 Das PDF enthält:
 
-- Die ganze Karte, nicht nur den Teil auf dem Bildschirm, als Vektoren gezeichnet, damit sie bei jedem Zoom scharf bleibt. Jedes Gerät hat seinen Namen, die Form für seinen Typ und die Farbe für seinen Status (Up, Down oder Unknown). Jede Verbindung ist in ihrem Zustand gezeichnet, und Geräte ohne Verbindungen sind unter **Mit nichts verknüpft** gruppiert.
+- Die ganze Karte, nicht nur den Teil auf dem Bildschirm, als Vektoren gezeichnet, damit sie bei jedem Zoom scharf bleibt. Jedes Gerät hat seinen Namen, die Form für seinen Typ mit dem Symbol seiner Rolle darin und die Farbe für seinen Status (Up, Down oder Unknown). Jede Verbindung ist in ihrem Zustand gezeichnet, und Geräte ohne Verbindungen sind unter **Mit nichts verknüpft** gruppiert.
 - Ihre Sicht darauf: das gewählte Layout, die Geräte, die Sie verschoben haben, und Ihre Filter — ausgeblendete Knotentypen, das Endpunkt-VLAN, ein Integritätsfilter oder eine Suche, die die nicht passenden Geräte abblendet. Die Kopfzeile sagt, welche Filter aktiv waren.
 - Die Legende und eine Kopfzeile mit dem Projekt, dem Standort und dem Zeitpunkt des Exports.
 - Zwei Tabellen: jedes Gerät (Typ, Art, Status, Hersteller und Modell, Adresse, Schnittstellen und Anzahl der Verbindungen) und jede Verbindung (der Port an jedem Ende, ihr Zustand, ihre Auslastung und wie sie gefunden wurde).

@@ -107,7 +107,7 @@ En enheds oplysninger — navn, beskrivelse, rolle, lokation, etiketter og adres
 | Felt | Beskrivelse | Påkrævet |
 | --- | --- | --- |
 | Beskrivelse | Fritekst. | Nej |
-| Device Role | Core-switch, access-switch, firewall og så videre. Bestemmer enhedens niveau på kortet og afgrænser advarselspolitikker. | Nej |
+| Device Role | Core-switch, access-switch, firewall og så videre. Bestemmer enhedens niveau på kortet, formen og ikonet kortet tegner den med, og afgrænser advarselspolitikker. | Nej |
 | MAC-adresse | Enhedens egen MAC. Kortet bruger den til at placere en enhed, der hverken taler LLDP eller CDP, på den switchport, der lærte den; se [Enheder kun med ping og deres switchport](#enheder-kun-med-ping-og-deres-switchport). Læres som regel for dig fra en routers ARP-tabel. | Nej |
 | Opret også en Ping-monitor til hændelser | Sonden pinger allerede enheden og giver den en status; en Ping-monitor er det, der gør mislykkede ping til en hændelse. Sæt kryds, og der oprettes en på værtsnavnet, bundet til enheden, når du gemmer. Den tæller med i dit abonnement, og dens hændelser er slået fra, indtil du slår dem til fra monitorens side. | Nej |
 
@@ -1128,6 +1128,16 @@ For at kortet fyldes ud:
 
 Klik på en ikke-administreret peer, og **Føj til overvågning** registrerer den som en sonde-pollet enhed. Den tager den sonde, som dens naboer er enige om, så den pinges fra sin første polling, og du kan tilføje loginoplysninger senere, hvis den viser sig at have SNMP.
 
+### Former og ikoner for enhedsroller
+
+Hver enhedsrolle har en form og kan have et ikon tegnet indeni, begge sat under **Netværk → Indstillinger → Enhedsroller**. Formen siger, hvor en enhed sidder i netværket, og ikonet siger, hvad den er, så roller med samme form, som en printer, en kiosk og en kasse, kan skelnes med et blik.
+
+Vælg et ikon blandt de 29, OneUptime tegner: **På kortet** viser rollen, som kortet vil tegne den, og **Fjern ikon** giver rollen kun sin form. En ny rolle starter på det ikon, dens navn foreslår, så "Lobby Kiosk" starter på kiosken. De indbyggede roller har ikoner, og roller oprettet før ikonerne fik det ikon, deres navn foreslår, når det foreslår et.
+
+Kortet tegner ikonet, så snart du zoomer nok ind til at læse navne, i stedet for antallet af interfaces, som bliver i værktøjstippet og i panelet. Ikonet er også i forklaringen, i PDF-eksporten, i enhedslisten og på hver enheds sider. Ikonerne tegnes af OneUptime og uploades ikke, så de får enhedens statusfarve, forbliver skarpe ved enhver zoom og udskrives, som de vises.
+
+Gennem API'et tager en rolles `topologyIcon` en af disse nøgler: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` og `door-access`. Store og små bogstaver er ligegyldige, en tom værdi fjerner ikonet, og enhver anden værdi afvises.
+
 ### Opdagede enheder
 
 **Netværk → Topologi → Opdagede enheder** viser hver enhed, dine switches, routere og netværkscontrollere har set, overvåget eller ej. Listen åbner på **Ikke overvåget**, de enheder, der endnu skal tages stilling til; **Overvåget**, **Skjult på kortet** og **Alle** viser resten. Kortets knap **Opdagede enheder** åbner den og siger, hvor mange enheder der ikke overvåges; på en lokations kort åbner den lokationens liste. En enheds **Navn** er den klassificering, du gav den med **Rediger klassificering**, ellers dens værtsnavn, IP-adresse eller MAC-adresse, aldrig dens producent. Ved siden af står **IP-adresse**, **MAC-adresse**, **Leverandør**, **Set på** (switchen, dens port og VLAN'et), **Sidst set** og **Tilstand**: **Overvåget**, med et link til enheden, **Kun opdaget**, **Skjult på kortet** eller **Ikke set for nylig**. Søgningen finder en enhed på dens navn, IP-adresse, leverandør eller MAC-adresse, med eller uden skilletegn. **Sidst set** siger, hvornår en enhed sidst var der.
@@ -1165,7 +1175,7 @@ Når du har trukket enheder, skifter en kontakt øverst på kortet mellem **Tilp
 
 PDF'en indeholder:
 
-- Hele kortet, ikke kun den del, der er på skærmen, tegnet som vektorer, så det forbliver skarpt ved enhver zoom. Hver enhed har sit navn, formen for sin type og farven for sin status (Up, Down eller Unknown). Hver forbindelse tegnes i sin tilstand, og enheder uden forbindelser grupperes under **Not linked to anything**.
+- Hele kortet, ikke kun den del, der er på skærmen, tegnet som vektorer, så det forbliver skarpt ved enhver zoom. Hver enhed har sit navn, formen for sin type med sin rolles ikon indeni og farven for sin status (Up, Down eller Unknown). Hver forbindelse tegnes i sin tilstand, og enheder uden forbindelser grupperes under **Not linked to anything**.
 - Din visning af det: det layout, du valgte, de enheder, du trak, og dine filtre — skjulte knudetyper, endepunkternes VLAN, et tilstandsfilter eller en søgning, som toner de enheder, der ikke matcher, ned. Sidehovedet siger, hvilke filtre der var slået til.
 - Signaturforklaringen og et sidehoved med projektet, lokationen og tidspunktet for eksporten.
 - To tabeller: hver enhed (type, slags, status, producent og model, adresse, interfaces og antal forbindelser), og hver forbindelse (porten i hver ende, dens tilstand, dens udnyttelse og hvordan den blev fundet).
