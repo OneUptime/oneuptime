@@ -76,6 +76,7 @@ import {
 import { getFrontendStaticFilesHandler } from "./FrontendStaticFiles";
 import {
   FRONTEND_ENVIRONMENT_VIEW_VARIABLE,
+  FrontendEnvironmentOptions,
   getInlineFrontendEnvironmentScript,
   sendFrontendEnvironmentResponse,
   setFrontendEnvironmentCacheHeaders,
@@ -502,12 +503,50 @@ const isPrimaryHostRequest: (req: ExpressRequest) => boolean = (
 };
 
 /*
- * A frontend's env.js. The Dashboard's and the sign-in pages' also say where
- * this server sends its people for help (Types/HelpAndSupport/
- * HelpAndSupport, #10864-#10866), read here, where the database is, from the
- * copy every env.js is served from (HelpAndSupportServerSettings); the other
- * frontends never ask for it.
+ * What a frontend's environment is built with, wherever it is sent: as its
+ * env.js, or written into its page (#12396). The Dashboard's and the sign-in
+ * pages' also say where this server sends its people for help
+ * (Types/HelpAndSupport/HelpAndSupport, #10864-#10866), read here, where the
+ * database is, from the copy every env.js is served from
+ * (HelpAndSupportServerSettings); the other frontends never ask for it.
  */
+const getFrontendEnvironmentOptions: (
+  frontend: string,
+) => Promise<FrontendEnvironmentOptions> = async (
+  frontend: string,
+): Promise<FrontendEnvironmentOptions> => {
+  const helpAndSupport: HelpAndSupportSettings | null =
+    shouldCarryHelpAndSupport(frontend)
+      ? await HelpAndSupportServerSettings.getSettings()
+      : null;
+
+  return {
+    frontend: frontend,
+    helpAndSupport: helpAndSupport,
+  };
+};
+
+/*
+ * A frontend's environment as its page carries it (#12396): the script its
+ * env.js is, built with the same options. Null where it could not be built;
+ * the page then loads env.js, as it always did, and is asked for it there.
+ */
+const getPageEnvironmentScript: (
+  frontend: string,
+) => Promise<string | null> = async (
+  frontend: string,
+): Promise<string | null> => {
+  try {
+    return getInlineFrontendEnvironmentScript(
+      await getFrontendEnvironmentOptions(frontend),
+    );
+  } catch (err) {
+    logger.error(err, { service: "frontend" });
+    return null;
+  }
+};
+
+// A frontend's env.js.
 const sendFrontendEnvScript: (
   req: ExpressRequest,
   res: ExpressResponse,
@@ -520,15 +559,11 @@ const sendFrontendEnvScript: (
   frontend: string,
 ): Promise<void> => {
   try {
-    const helpAndSupport: HelpAndSupportSettings | null =
-      shouldCarryHelpAndSupport(frontend)
-        ? await HelpAndSupportServerSettings.getSettings()
-        : null;
-
-    sendFrontendEnvironmentResponse(req, res, {
-      frontend: frontend,
-      helpAndSupport: helpAndSupport,
-    });
+    sendFrontendEnvironmentResponse(
+      req,
+      res,
+      await getFrontendEnvironmentOptions(frontend),
+    );
   } catch (err) {
     next(err);
   }
@@ -550,11 +585,14 @@ const renderFrontendIndexPage: (
     };
 
     if (frontendConfig.writesEnvironmentIntoPage) {
-      variables[FRONTEND_ENVIRONMENT_VIEW_VARIABLE] =
-        getInlineFrontendEnvironmentScript({
-          frontend: frontendConfig.routePrefix,
-        });
-      setFrontendEnvironmentCacheHeaders(res);
+      const environmentScript: string | null = await getPageEnvironmentScript(
+        frontendConfig.routePrefix,
+      );
+
+      if (environmentScript) {
+        variables[FRONTEND_ENVIRONMENT_VIEW_VARIABLE] = environmentScript;
+        setFrontendEnvironmentCacheHeaders(res);
+      }
     }
 
     if (frontendConfig.getVariablesToRenderIndexPage) {
@@ -728,12 +766,19 @@ const serveFormDomainPage: (data: {
       );
     }
 
-    const formName: string | null = await FormService.getFormNameOnCustomDomain(
-      {
-        hostname: data.hostname,
-        clientIp: resolveClientIp(req),
-      },
-    );
+    /*
+     * The form's name, and the sign-in app's environment, which the page
+     * carries rather than waiting on env.js for it (#12396): the script the
+     * form's domain serves as /accounts/env.js.
+     */
+    const [formName, environmentScript]: [string | null, string | null] =
+      await Promise.all([
+        FormService.getFormNameOnCustomDomain({
+          hostname: data.hostname,
+          clientIp: resolveClientIp(req),
+        }),
+        getPageEnvironmentScript(AccountsRoutePrefix),
+      ]);
 
     if (res.headersSent) {
       return;
@@ -741,6 +786,11 @@ const serveFormDomainPage: (data: {
 
     for (const header of Object.keys(FORM_DOMAIN_PAGE_HEADERS)) {
       res.setHeader(header, FORM_DOMAIN_PAGE_HEADERS[header]!);
+    }
+
+    // Carrying what env.js carries, it goes out as env.js does: kept by none.
+    if (environmentScript) {
+      setFrontendEnvironmentCacheHeaders(res);
     }
 
     res.render(AccountsViewPath, {
@@ -758,6 +808,7 @@ const serveFormDomainPage: (data: {
       }),
       // Not OneUptime's to measure: the page is its owner's.
       enableGoogleTagManager: false,
+      [FRONTEND_ENVIRONMENT_VIEW_VARIABLE]: environmentScript,
       ...getFormDomainPageVariables({
         hostname: data.hostname,
         formName: formName,
@@ -1006,6 +1057,11 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
      * and loads its bundle from that domain.
      */
     staticFilesOnEveryHost: true,
+    /*
+     * Its environment in its page, with where this server sends its people
+     * for help, as its env.js has it (#12396).
+     */
+    writesEnvironmentIntoPage: true,
     /*
      * A self-hosted server with no account yet: its sign-in page sends the
      * browser on to register (Identity/Utils/FirstAccount.ts).

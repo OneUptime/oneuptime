@@ -43,16 +43,30 @@ const BOOTSTRAP_MARKER: string = "oneuptime-sensitive-url-token";
  */
 const FAIL_CLOSED_FLAG: string = "__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__";
 
+/*
+ * The first script a page loads from a file, whatever it is: the bootstrap
+ * must precede it. The app's environment is no longer one of them on these
+ * pages - the App writes it into the page (#12396) - so it is whichever
+ * comes first: Tailwind's runtime, or the app's bundle.
+ */
+const EXTERNAL_SCRIPT: RegExp = /<script\b[^>]*\bsrc=/i;
+
+// The app's environment, as the App writes it into a page (#12396).
+const WRITTEN_ENVIRONMENT: string = "window.process.env =";
+
 interface ServedPage {
   route: string;
-  // The first external script on that page; the bootstrap must precede it.
-  firstExternalScript: string;
+  /*
+   * The page's env.js, which it loads where the server wrote no environment
+   * into it; either way, the bootstrap must precede the environment.
+   */
+  envScript: string;
 }
 
 const PAGES: Array<ServedPage> = [
   {
     route: "/accounts",
-    firstExternalScript: '<script src="/accounts/env.js">',
+    envScript: '<script src="/accounts/env.js">',
   },
   {
     /*
@@ -63,7 +77,7 @@ const PAGES: Array<ServedPage> = [
      * with a redirect to this one.
      */
     route: "/status-page/",
-    firstExternalScript: '<script src="/status-page/env.js">',
+    envScript: '<script src="/status-page/env.js">',
   },
 ];
 
@@ -105,9 +119,12 @@ test.describe("the sensitive-URL-token bootstrap survives to the served page", (
       ).toContain(REFERRER_META);
 
       const bootstrap: number = html.indexOf(BOOTSTRAP_MARKER);
-      const firstExternalScript: number = html.indexOf(
-        servedPage.firstExternalScript,
-      );
+      const firstExternalScript: number = html.search(EXTERNAL_SCRIPT);
+      const writtenEnvironment: number = html.indexOf(WRITTEN_ENVIRONMENT);
+      const environment: number =
+        writtenEnvironment > -1
+          ? writtenEnvironment
+          : html.indexOf(servedPage.envScript);
 
       expect(
         bootstrap,
@@ -116,7 +133,12 @@ test.describe("the sensitive-URL-token bootstrap survives to the served page", (
 
       expect(
         firstExternalScript,
-        `expected ${servedPage.route} to load ${servedPage.firstExternalScript}`,
+        `expected ${servedPage.route} to load a script from a file`,
+      ).toBeGreaterThan(-1);
+
+      expect(
+        environment,
+        `expected ${servedPage.route} to carry its environment, or load ${servedPage.envScript}`,
       ).toBeGreaterThan(-1);
 
       /*
@@ -125,7 +147,12 @@ test.describe("the sensitive-URL-token bootstrap survives to the served page", (
        */
       expect(
         firstExternalScript,
-        `expected the bootstrap to run before ${servedPage.firstExternalScript}`,
+        `expected the bootstrap to run before the first script ${servedPage.route} loads from a file`,
+      ).toBeGreaterThan(bootstrap);
+
+      expect(
+        environment,
+        `expected the bootstrap to run before ${servedPage.route}'s environment`,
       ).toBeGreaterThan(bootstrap);
     });
 

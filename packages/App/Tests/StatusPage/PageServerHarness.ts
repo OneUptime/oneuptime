@@ -47,6 +47,9 @@ export type FakeResponse = {
   setHeader: (name: string, value: string) => FakeResponse;
   type: (value: string) => FakeResponse;
   send: (body: unknown) => FakeResponse;
+  // As a script is sent (Response.sendJavaScriptResponse): an env.js.
+  writeHead: (code: number, headers?: Record<string, string>) => FakeResponse;
+  end: (body?: unknown) => FakeResponse;
   redirect: (status: number, location: string) => void;
   render: (view: string, variables: JSONObject) => void;
 };
@@ -76,6 +79,24 @@ export function fakeResponse(): FakeResponse {
       return res;
     },
     send: (body: unknown): FakeResponse => {
+      res.body = body;
+      res.headersSent = true;
+      return res;
+    },
+    writeHead: (
+      code: number,
+      headers?: Record<string, string>,
+    ): FakeResponse => {
+      res.statusCode = code;
+
+      for (const name of Object.keys(headers || {})) {
+        res.headers[name.toLowerCase()] = headers![name]!;
+      }
+
+      res.headersSent = true;
+      return res;
+    },
+    end: (body?: unknown): FakeResponse => {
       res.body = body;
       res.headersSent = true;
       return res;
