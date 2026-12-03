@@ -27,7 +27,11 @@ import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import Project from "../../../Models/DatabaseModels/Project";
 import DatabaseConfig from "../../../Server/DatabaseConfig";
 import AlertEpisodeMemberService from "../../../Server/Services/AlertEpisodeMemberService";
+import AlertEpisodeService from "../../../Server/Services/AlertEpisodeService";
+import AlertService from "../../../Server/Services/AlertService";
 import IncidentEpisodeMemberService from "../../../Server/Services/IncidentEpisodeMemberService";
+import IncidentEpisodeService from "../../../Server/Services/IncidentEpisodeService";
+import IncidentService from "../../../Server/Services/IncidentService";
 import UserNotificationRuleService from "../../../Server/Services/UserNotificationRuleService";
 import LinkedAffectedResources, {
   LinkedAffectedResource,
@@ -476,5 +480,141 @@ describe("the rest of the call is OneUptime's", () => {
     );
     // Read once for the call, however many languages it is written in.
     expect(readForIncident).toHaveBeenCalledTimes(1);
+  });
+});
+
+/*
+ * The record a page is about is read once for all of its messages
+ * (readIncidentOfAPage and the others, #12333), and the project's call
+ * message is read with it: a read that left it out would have every call
+ * say the title, whatever the project wrote. The database here gives the
+ * message only to a read whose select asks for it.
+ */
+describe("the record a page is about is read with the project's call message", () => {
+  type RecordRead = {
+    id?: ObjectID | undefined;
+    select?: { project?: Record<string, unknown> | undefined } | undefined;
+  };
+
+  type PagedRecord = Incident | Alert | AlertEpisode | IncidentEpisode;
+
+  function readAsTheDatabaseDoes(
+    record: PagedRecord,
+  ): (read: RecordRead) => Promise<PagedRecord> {
+    return async (read: RecordRead): Promise<PagedRecord> => {
+      if (!read.select?.project?.["callMessageTemplate"]) {
+        record.project = project();
+      }
+
+      return record;
+    };
+  }
+
+  function expectReadWithTheMessage(reads: jest.SpyInstance): void {
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(reads.mock.calls[0]![0]).toMatchObject({
+      id: RECORD,
+      props: { isRoot: true },
+      select: { project: { name: true, callMessageTemplate: true } },
+    });
+  }
+
+  test("an incident's page", async () => {
+    const reads: jest.SpyInstance = jest
+      .spyOn(IncidentService, "findOneById")
+      .mockImplementation(readAsTheDatabaseDoes(incident(MESSAGE)) as never);
+
+    const read: Incident | null = await service.readIncidentOfAPage(RECORD);
+    const call: CallRequest =
+      await service.generateCallTemplateForIncidentCreated(
+        TO,
+        read!,
+        NOTIFICATION,
+      );
+
+    expectReadWithTheMessage(reads);
+    expect(detailsOf(call.data)!.sayMessage).toBe(
+      "Critical Incident on Checkout API, payments-db. Checkout API is down.",
+    );
+  });
+
+  test("an alert's page", async () => {
+    const reads: jest.SpyInstance = jest
+      .spyOn(AlertService, "findOneById")
+      .mockImplementation(readAsTheDatabaseDoes(alert(MESSAGE)) as never);
+
+    const read: Alert | null = await service.readAlertOfAPage(RECORD);
+    const call: CallRequest = await service.generateCallTemplateForAlertCreated(
+      TO,
+      read!,
+      NOTIFICATION,
+    );
+
+    expectReadWithTheMessage(reads);
+    expect(detailsOf(call.data)!.sayMessage).toBe(
+      "High on Checkout API, payments-db. CPU above 90% on web-1.",
+    );
+  });
+
+  test("an alert episode's page", async () => {
+    const reads: jest.SpyInstance = jest
+      .spyOn(AlertEpisodeService, "findOneById")
+      .mockImplementation(
+        readAsTheDatabaseDoes(alertEpisode(MESSAGE)) as never,
+      );
+
+    const read: AlertEpisode | null =
+      await service.readAlertEpisodeOfAPage(RECORD);
+    const call: CallRequest =
+      await service.generateCallTemplateForAlertEpisodeCreated(
+        TO,
+        read!,
+        NOTIFICATION,
+      );
+
+    expectReadWithTheMessage(reads);
+    expect(detailsOf(call.data)!.sayMessage).toBe(
+      "Low on Checkout API, payments-db. Disk filling up.",
+    );
+  });
+
+  test("an incident episode's page", async () => {
+    const reads: jest.SpyInstance = jest
+      .spyOn(IncidentEpisodeService, "findOneById")
+      .mockImplementation(
+        readAsTheDatabaseDoes(incidentEpisode(MESSAGE)) as never,
+      );
+
+    const read: IncidentEpisode | null =
+      await service.readIncidentEpisodeOfAPage(RECORD);
+    const call: CallRequest =
+      await service.generateCallTemplateForIncidentEpisodeCreated(
+        TO,
+        read!,
+        NOTIFICATION,
+      );
+
+    expectReadWithTheMessage(reads);
+    expect(detailsOf(call.data)!.sayMessage).toBe(
+      "Major Incident on Checkout API, payments-db. Payments degraded.",
+    );
+  });
+
+  test("a project with no message: the same read, and the call says the title", async () => {
+    const reads: jest.SpyInstance = jest
+      .spyOn(IncidentService, "findOneById")
+      .mockImplementation(readAsTheDatabaseDoes(incident(null)) as never);
+
+    const read: Incident | null = await service.readIncidentOfAPage(RECORD);
+    const call: CallRequest =
+      await service.generateCallTemplateForIncidentCreated(
+        TO,
+        read!,
+        NOTIFICATION,
+      );
+
+    expectReadWithTheMessage(reads);
+    expect(detailsOf(call.data)!.sayMessage).toBe("Checkout API is down");
+    expect(readForIncident).not.toHaveBeenCalled();
   });
 });
