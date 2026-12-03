@@ -41,6 +41,28 @@ import RumApplication from "../DatabaseModels/RumApplication";
  * reuses ReadRumApplication, whose ACL includes the project-wide read-only
  * Viewer role.
  */
+/*
+ * The bloom filter of sessionId (#12537). Every read of headers by id goes
+ * through it, as the table is sorted by start time: a page of the session
+ * list groups only its own sessions (`sessionId IN (<the page's ids>)`,
+ * #12248), the player reads one session's header, and a narrowed list keeps
+ * the sessions its semi-join found. A granule that holds none of k ids
+ * still passes with a chance of about 1 - (1 - p)^k. At p = 1%, the rate of
+ * idx_session_id before it, that kept a fifth of a week's granules for a
+ * page of 20 and nearly all of them for a page of 200. At 0.1% it keeps 2%
+ * of them for a page of 20 and a fifth for a page of 200, for an index half
+ * as big again: about 2 bytes a header, of the ~130 a header takes.
+ *
+ * A name of its own, not idx_session_id with a new rate: an install's parts
+ * hold that index's filters, and a definition at another rate under the
+ * same name would read them as filters they are not. The
+ * TightenRumSessionIdBloomFilter migration builds this one for the parts an
+ * install already has, and leaves idx_session_id beside it there: applied
+ * first, the smaller filter keeps a read of one session as cheap as it was,
+ * and this one is read only for the granules it let through.
+ */
+export const RUM_SESSION_ID_INDEX_NAME: string = "idx_session_id_v2";
+
 const SESSION_READ_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
@@ -353,9 +375,9 @@ export default class RumSession extends AnalyticsBaseModel {
       type: TableColumnType.Text,
       codec: { codec: "ZSTD", level: 1 },
       skipIndex: {
-        name: "idx_session_id",
+        name: RUM_SESSION_ID_INDEX_NAME,
         type: SkipIndexType.BloomFilter,
-        params: [0.01],
+        params: [0.001],
         granularity: 1,
       },
       accessControl: sessionAccessControl,

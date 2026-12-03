@@ -51,7 +51,8 @@ import ObjectID from "../../../Types/ObjectID";
  * fallback clamps each chunk's start on its own), and the read groups by
  * sessionId, so a version with another start time is still part of the
  * session. The primary key cannot prune by sessionId - it follows startTime
- * - but idx_session_id, a bloom filter, prunes by the set.
+ * - but the bloom filter of sessionId (RUM_SESSION_ID_INDEX_NAME) prunes by
+ * the set.
  *
  * GLOBAL, because RumSessionV1 is a Distributed table: on a cluster of more
  * than one shard a plain IN over a Distributed subquery is refused (Code

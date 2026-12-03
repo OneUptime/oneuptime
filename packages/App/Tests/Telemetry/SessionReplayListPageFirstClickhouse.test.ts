@@ -1018,7 +1018,7 @@ integration("the session list finds its page's sessions first (#12248)", () => {
     expect(wholeRows).toBeGreaterThan(25000);
     // The key read stops after a few granules of each part.
     expect(fresh[0]!.cost.rows * 20).toBeLessThan(wholeRows);
-    // The narrowed read keeps the granules idx_session_id cannot rule out.
+    // The narrowed read keeps the granules the bloom filter of sessionId cannot rule out.
     expect(fresh[1]!.cost.marks * 2).toBeLessThan(whole[0]!.cost.marks);
   });
 

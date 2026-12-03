@@ -2,7 +2,9 @@ import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import AnalyticsBaseModel from "Common/Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
-import RumSession from "Common/Models/AnalyticsModels/RumSession";
+import RumSession, {
+  RUM_SESSION_ID_INDEX_NAME,
+} from "Common/Models/AnalyticsModels/RumSession";
 import { ClickHouseClientConfigOptions } from "Common/Server/Infrastructure/ClickhouseConfig";
 import ClickhouseDatabase, {
   ClickhouseClient,
@@ -321,7 +323,7 @@ async function createTable(
       database: clickhouse,
     });
 
-  // The model's columns and its skip indexes, idx_session_id among them.
+  // The model's columns and its skip indexes, the bloom filter of sessionId among them.
   const columns: Statement = generator.toColumnsCreateStatement(
     model.tableColumns,
   );
@@ -400,7 +402,10 @@ function addIndexes(node: unknown, selection: IndexSelection): void {
         selection.primaryKeyGranules += Number(index["Selected Granules"]);
       }
 
-      if (index["Type"] === "Skip" && index["Name"] === "idx_session_id") {
+      if (
+        index["Type"] === "Skip" &&
+        index["Name"] === RUM_SESSION_ID_INDEX_NAME
+      ) {
         selection.bloomProbedGranules += Number(index["Initial Granules"]);
       }
     }
