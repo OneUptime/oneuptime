@@ -103,6 +103,7 @@ import TracePipelineService, {
 } from "./TracePipelineService";
 import LlmModelPriceService from "./LlmModelPriceService";
 import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
+import { isScrubRulesUnreadable } from "../Utils/ScrubRulesUnreadable";
 import { LlmModelPrice } from "Common/Types/Telemetry/LlmCostCatalog";
 import TraceScrubRule from "Common/Models/DatabaseModels/TraceScrubRule";
 import { ScrubRegExp } from "Common/Types/Telemetry/ScrubRule";
@@ -506,6 +507,9 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
        * Load trace pipeline artifacts once per batch (60s cached inside
        * services), each on its own: one that cannot be read is skipped,
        * and never costs the batch the others - its scrub rules (#12281).
+       * Scrub rules the project is known to have, never read on this
+       * server and unreadable now, fail the batch instead: it is not
+       * stored without them, and is tried again (#12550).
        */
       const [dropFilters, scrubRules, pipelines, modelPriceOverrides]: [
         Array<LoadedTraceDropFilter>,
@@ -1477,11 +1481,14 @@ export default class OtelTracesIngestService extends OtelIngestBaseService {
        */
       await Promise.allSettled(pendingAcks);
 
-      logger.error(
-        "Critical error in processTracesAsync:",
-        getLogAttributesFromRequest(req as RequestLike),
-      );
-      logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      // Logged where its scrub rules failed to load, once a minute (#12550).
+      if (!isScrubRulesUnreadable(error)) {
+        logger.error(
+          "Critical error in processTracesAsync:",
+          getLogAttributesFromRequest(req as RequestLike),
+        );
+        logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      }
       throw error;
     }
   }

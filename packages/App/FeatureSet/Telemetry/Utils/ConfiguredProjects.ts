@@ -107,11 +107,23 @@ export default class ConfiguredProjects {
    * was read and the project is not in it.
    */
   public async mayHave(projectId: ObjectID | string): Promise<boolean> {
+    return (await this.has(projectId)) !== false;
+  }
+
+  /*
+   * Whether a project has an enabled row, as far as this server knows: true
+   * when the set was read and lists it, false when it was read and does
+   * not, null while it was never read. A batch is not stored without the
+   * scrub rules a project is known to have (#12550).
+   */
+  public async has(projectId: ObjectID | string): Promise<boolean | null> {
     const projectIds: Set<string> | null = await this.projects.getIfRead();
 
-    return (
-      projectIds === null || projectIds.has(projectId.toString().toLowerCase())
-    );
+    if (projectIds === null) {
+      return null;
+    }
+
+    return projectIds.has(projectId.toString().toLowerCase());
   }
 
   // Forget this set, so the next batch waits for a read: for tests.

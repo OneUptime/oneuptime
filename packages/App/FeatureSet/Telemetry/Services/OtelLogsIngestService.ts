@@ -99,6 +99,7 @@ import LogDropFilterService, {
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
 import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
+import { isScrubRulesUnreadable } from "../Utils/ScrubRulesUnreadable";
 import LogScrubRule from "Common/Models/DatabaseModels/LogScrubRule";
 import {
   CompiledScrubRule,
@@ -521,7 +522,11 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
        * pure repeated work.
        */
       const projectIdString: string = projectId.toString();
-      // Each on its own: one that cannot be read is skipped (#12281).
+      /*
+       * Each on its own: one that cannot be read is skipped (#12281) - but
+       * for scrub rules the project is known to have, which fail the batch,
+       * to be tried again (#12550).
+       */
       const [loadedPipelines, loadedDropFilters, loadedScrubRules]: [
         Array<LoadedPipeline>,
         Array<LoadedLogDropFilter>,
@@ -2026,8 +2031,11 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
        */
       await Promise.allSettled(pendingAcks);
 
-      logger.error("Critical error in processLogsAsync:");
-      logger.error(error);
+      // Logged where its scrub rules failed to load, once a minute (#12550).
+      if (!isScrubRulesUnreadable(error)) {
+        logger.error("Critical error in processLogsAsync:");
+        logger.error(error);
+      }
       throw error;
     }
   }

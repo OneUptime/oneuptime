@@ -26,8 +26,9 @@ interface LastRead<T> {
  * in that time for a project, not by every batch. A project whose
  * configuration was never read here has nothing to fall back on: its read
  * that fails rejects, as before, and its caller decides (ingest goes on
- * without it - #12550 proposes retrying a batch whose scrub rules those
- * are; a session replay chunk is not stored).
+ * without it, but for scrub rules the project is known to have: its batch
+ * is not stored, and is tried again, #12550; nor is a session replay
+ * chunk).
  *
  * Kept: one value a project, at most maxEntries, the oldest read let go
  * first - the value the cache hands out, not a copy. forget() lets a

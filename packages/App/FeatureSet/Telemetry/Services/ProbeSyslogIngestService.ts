@@ -7,6 +7,7 @@ import LogDropFilterService, {
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
 import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
+import { isScrubRulesUnreadable } from "../Utils/ScrubRulesUnreadable";
 import SecurityAddressVaultWriter, {
   SecurityAddressVaultBatch,
 } from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
@@ -367,6 +368,17 @@ export default class ProbeSyslogIngestService {
         logger.error(processingError);
       }
     }
+
+    /*
+     * Each project's drop filters, scrub rules and pipelines, read before
+     * its share is counted: a project whose scrub rules cannot be read
+     * (#12550) fails the whole batch - answered 503, for the probe to send
+     * again - before anything of it is counted or written.
+     */
+    await ProbeSyslogIngestService.prepareLogProcessing(
+      targets,
+      processingContextCache,
+    );
 
     // Each project's share of the batch, against its budgets (#10716).
     const budgets: Map<string, ProbeSyslogProjectBudget> =
@@ -1062,6 +1074,34 @@ export default class ProbeSyslogIngestService {
   }
 
   /*
+   * The log processing of every project with a share of the batch, loaded
+   * into `cache` at once, each project's on its own. Rejects with
+   * ScrubRulesUnreadableError when one project's scrub rules cannot be
+   * read (#12550).
+   */
+  private static async prepareLogProcessing(
+    targets: Array<ProbeSyslogTarget>,
+    cache: Dictionary<LogProcessingContext>,
+  ): Promise<void> {
+    const projectIds: Map<string, ObjectID> = new Map<string, ObjectID>();
+
+    for (const target of targets) {
+      projectIds.set(target.projectId.toString(), target.projectId);
+    }
+
+    await Promise.all(
+      Array.from(projectIds.values()).map(
+        (projectId: ObjectID): Promise<LogProcessingContext> => {
+          return ProbeSyslogIngestService.getLogProcessingContext(
+            projectId,
+            cache,
+          );
+        },
+      ),
+    );
+  }
+
+  /*
    * Per-project log-processing rules (drop filters, scrub rules,
    * pipelines), loaded once per project per batch so probe-forwarded
    * syslog goes through the same processing stage as the OTLP and
@@ -1160,8 +1200,18 @@ export default class ProbeSyslogIngestService {
       );
     } catch (loadError) {
       /*
-       * A config lookup error must never fail ingest. Each configuration
-       * already answers none on its own when it cannot be read.
+       * Scrub rules the project is known to have, never read on this
+       * server and unreadable now: the batch is not stored without them
+       * (#12550).
+       */
+      if (isScrubRulesUnreadable(loadError)) {
+        throw loadError;
+      }
+
+      /*
+       * Any other config lookup error must never fail ingest. Each
+       * configuration already answers none on its own when it cannot be
+       * read.
        */
       logger.error(
         `Probe syslog ingest: could not prepare the log processing of project ${projectId.toString()}:`,

@@ -6,6 +6,7 @@ import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
 import ConfiguredProjects from "../Utils/ConfiguredProjects";
 import PipelineCache from "../Utils/PipelineCache";
+import { ScrubRulesUnreadableError } from "../Utils/ScrubRulesUnreadable";
 import { ScrubHashedAddressRecorder } from "Common/Server/Utils/Telemetry/ScrubAction";
 import {
   compileScrubRule,
@@ -52,18 +53,38 @@ const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
 });
 
 export class LogScrubRuleService {
+  /*
+   * A project's rules. Throws ScrubRulesUnreadableError when it is known to
+   * have some and this server never read them and cannot now: its batch is
+   * not stored without them (#12550).
+   */
   public static async loadScrubRules(
     projectId: ObjectID,
   ): Promise<Array<CompiledRule>> {
-    if (!(await configuredProjects.mayHave(projectId))) {
+    const hasSome: boolean | null = await configuredProjects.has(projectId);
+
+    if (hasSome === false) {
       // Its last read is not answered once it has some again (#12532).
       scrubRuleCache.forget(projectId.toString());
       return [];
     }
 
-    return scrubRuleCache.getOrLoad(projectId.toString(), () => {
-      return LogScrubRuleService.loadScrubRulesFromDatabase(projectId);
-    });
+    try {
+      return await scrubRuleCache.getOrLoad(projectId.toString(), () => {
+        return LogScrubRuleService.loadScrubRulesFromDatabase(projectId);
+      });
+    } catch (err) {
+      // Only a project never read here rejects: one read before gets its last read.
+      if (hasSome) {
+        throw new ScrubRulesUnreadableError({
+          what: "log scrub rules",
+          projectId: projectId,
+          cause: err,
+        });
+      }
+
+      throw err;
+    }
   }
 
   private static async loadScrubRulesFromDatabase(

@@ -170,6 +170,26 @@ describe("TelemetryIngestLoss", () => {
     });
   });
 
+  test("a batch whose scrub rules no try could read is written with the other losses, and counted where its job settles, not here (#12550)", async () => {
+    const receivedAt: Date = new Date(Date.now() - 20_000);
+
+    TelemetryIngestLoss.record({
+      receivedAt: receivedAt,
+      reason: TelemetryIngestLossReason.ScrubRulesUnreadable,
+    });
+
+    // ProcessTelemetry counts it, with its signal: not a second time here.
+    expect(rejected.add).not.toHaveBeenCalled();
+    expect(TelemetryIngestLoss.getPending()).toEqual({
+      earliestReceivedAt: receivedAt,
+      lostBatches: 1,
+    });
+
+    await TelemetryIngestLoss.flush();
+
+    expect(written).toEqual([receivedAt]);
+  });
+
   test("a queue loss is gathered and written with the other losses, as one stretch from the earliest", async () => {
     const now: number = Date.now();
 
@@ -193,10 +213,12 @@ describe("TelemetryIngestLoss", () => {
     expect(clearCache).toHaveBeenCalledTimes(1);
   });
 
-  test("a loss is recorded for one of three reasons, each named in the log", () => {
+  test("a loss is recorded for one of four reasons, each named in the log", () => {
     expect(Object.values(TelemetryIngestLossReason).sort()).toEqual([
       "body-expired",
       "queue-lost",
+      // A batch whose project's scrub rules no try could read (#12550).
+      "scrub-rules-unreadable",
       "storage-refused",
     ]);
   });
