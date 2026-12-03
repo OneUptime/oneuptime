@@ -1962,7 +1962,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (!areIn) {
       logger.warn(
-        `Alert ${data.alert.id?.toString()}'s owners were not all in after ${AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS} ms: its incident rules run without them, and an incident they declare from it now starts without them.`,
+        `Alert ${data.alert.id?.toString()}'s owners were not all in after ${AlertOnCallRulesOnOwnerChange.OWNERS_WAITED_FOR_AT_MOST_MS}ms: its incident rules run without them, and an incident they declare from it now starts without them.`,
         {
           projectId: data.alert.projectId?.toString(),
           alertId: data.alert.id?.toString(),

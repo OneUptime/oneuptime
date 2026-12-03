@@ -424,6 +424,26 @@ export default abstract class Realtime {
           );
         });
 
+        /*
+         * Nothing on the page listens to the room any more (#12410): the
+         * socket leaves it, so the room's events no longer ask who may read
+         * them for this socket's person. Left as each arrives, nothing
+         * awaited first.
+         */
+        socket.on(
+          EventName.StopListenToModelEvent,
+          (data: JSONObject): void => {
+            Realtime.handleStopListenToModelEventRequest(socket, data);
+          },
+        );
+
+        socket.on(
+          EventName.StopListenToProjectUsage,
+          (data: JSONObject): void => {
+            Realtime.handleStopListenToProjectUsageRequest(socket, data);
+          },
+        );
+
         // Writing an incident's postmortem together (#12071).
         socket.on(
           EventName.JoinPostmortemDocument,
@@ -546,6 +566,68 @@ export default abstract class Realtime {
       RealtimeMetrics.recordJoin(ListenToModelEventOutcome.Failed);
       return ListenToModelEventOutcome.Failed;
     }
+  }
+
+  /*
+   * One StopListenToModelEvent from a client (#12410): the socket leaves
+   * the room its request names, as the join named it (getRoomIdOfRequest).
+   * A leave grants nothing, so nothing is asked of the session: a socket
+   * leaves only a room it is in, and only one a join of a model's events
+   * makes - a kind of change the server knows, of the project the request
+   * names - never its postmortems' or its project's usage room. Returns
+   * whether the socket left a room. Synchronous, and never throws.
+   */
+  public static handleStopListenToModelEventRequest(
+    socket: Socket,
+    data: JSONObject,
+  ): boolean {
+    let request: ListenToModelEventJSON;
+
+    try {
+      // Logged as the join's is when it is not one.
+      request = Realtime.parseListenToModelEventRequest(data);
+    } catch {
+      return false;
+    }
+
+    if (
+      !Object.values(ModelEventType).includes(
+        request.eventType as ModelEventType,
+      )
+    ) {
+      logger.error("StopListenToModelEvent eventType is not a kind of change", {
+        ...EXTERNAL_FAULT,
+        projectId: request.tenantId,
+      } as LogAttributes);
+      return false;
+    }
+
+    return Realtime.stopListeningToModelEvent(socket, request);
+  }
+
+  /*
+   * One StopListenToProjectUsage from a client (#12410): the socket leaves
+   * its project's usage room. Synchronous, and never throws.
+   */
+  public static handleStopListenToProjectUsageRequest(
+    socket: Socket,
+    data: JSONObject,
+  ): boolean {
+    const tenantId: unknown =
+      data && typeof data === "object" ? data["tenantId"] : undefined;
+
+    if (typeof tenantId !== "string" || !ObjectID.isValidUUID(tenantId)) {
+      logger.error(
+        "StopListenToProjectUsage tenantId is not an id",
+        EXTERNAL_FAULT,
+      );
+      return false;
+    }
+
+    return Realtime.leaveRoom(
+      socket,
+      RealtimeUtil.getProjectUsageRoomId(tenantId),
+    );
   }
 
   private static parseListenToModelEventRequest(
@@ -697,17 +779,7 @@ export default abstract class Realtime {
     return await this.admitToRoom(socket, {
       decision: decision,
       refused: data,
-      /*
-       * A record's own room when the page asked for one record, else the
-       * model's room for that kind of change.
-       */
-      roomId: data.modelId
-        ? RealtimeUtil.getRecordRoomId(
-            data.tenantId,
-            data.modelName,
-            data.modelId,
-          )
-        : RealtimeUtil.getRoomId(data.tenantId, data.modelName, data.eventType),
+      roomId: this.getRoomIdOfRequest(data),
       /*
        * The model's own read: a server admin's reads pass it; anyone else
        * needs read access to that kind of record in the project.
@@ -886,41 +958,52 @@ export default abstract class Realtime {
     return ListenToModelEventOutcome.Joined;
   }
 
-  @CaptureSpan()
-  public static async stopListeningToModelEvent(
+  /*
+   * The socket stops listening to the room it joined with `data`
+   * (#12410). Returns whether it was in it.
+   */
+  public static stopListeningToModelEvent(
     socket: Socket,
     data: ListenToModelEventJSON,
-  ): Promise<void> {
-    const stopLogAttributes: LogAttributes = {
-      projectId: data.tenantId?.toString(),
-    };
+  ): boolean {
+    return this.leaveRoom(socket, this.getRoomIdOfRequest(data));
+  }
 
-    logger.debug(
-      "Stopping listening to model event with data:",
-      stopLogAttributes,
-    );
-    logger.debug(data, stopLogAttributes);
-
-    if (!this.socketServer) {
-      logger.debug(
-        "Socket server not initialized, initializing now",
-        stopLogAttributes,
-      );
-      await this.init();
-    }
-
-    // The room the join took: a record's own, or the model's for the kind.
-    const roomId: string = data.modelId
+  /*
+   * The room a ListenToModelEvent names: a record's own when the page asked
+   * for one record, else the model's room for that kind of change. Its join
+   * and its leave name it alike.
+   */
+  private static getRoomIdOfRequest(data: ListenToModelEventJSON): string {
+    return data.modelId
       ? RealtimeUtil.getRecordRoomId(
           data.tenantId,
           data.modelName,
           data.modelId,
         )
       : RealtimeUtil.getRoomId(data.tenantId, data.modelName, data.eventType);
+  }
 
-    logger.debug(`Leaving room with ID: ${roomId}`, stopLogAttributes);
-    // leave this room.
-    await socket.leave(roomId);
+  /*
+   * The socket leaves a room it is in, at once: nothing is awaited before
+   * the adapter lets it go, so a join that arrives after the leave - decided
+   * after an await of its own - is never undone by it. Returns whether it
+   * was in the room.
+   */
+  private static leaveRoom(socket: Socket, roomId: string): boolean {
+    if (!socket.rooms || !socket.rooms.has(roomId)) {
+      return false;
+    }
+
+    try {
+      void Promise.resolve(socket.leave(roomId)).catch((err: unknown) => {
+        logger.error(err);
+      });
+    } catch (err) {
+      logger.error(err);
+    }
+
+    return true;
   }
 
   /*

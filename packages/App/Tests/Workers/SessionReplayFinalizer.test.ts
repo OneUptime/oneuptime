@@ -2278,8 +2278,16 @@ describe("Rum:FinalizeSessions queries", () => {
 
     expect(query).toContain("ORDER BY version DESC");
     expect(query).toContain("LIMIT 1");
-    /* Raw text, because startTime is a sort key and partition key. */
-    expect(query).toContain("toString(startTime) AS startTimeText");
+    /*
+     * Raw text, because startTime is a sort key and partition key, and the
+     * earliest start of every version, not the newest version's (#12524).
+     */
+    expect(query).toContain(
+      "toString(min(startTime) OVER ()) AS startTimeText",
+    );
+    expect(query).toContain(
+      "toUnixTimestamp64Milli(min(startTime) OVER ()) AS startTimeUnixMs",
+    );
     /* rumApplicationId narrows the key range to one application. */
     expect(query).toContain("rumApplicationId =");
   });
@@ -2944,7 +2952,7 @@ function stubClickhouse(data: {
       return Promise.resolve(resultSetOf(data.tabRows || []));
     }
 
-    if (query.includes("toString(startTime) AS startTimeText")) {
+    if (query.includes("toString(min(startTime) OVER ()) AS startTimeText")) {
       /*
        * The provisional header read is application-pinned, so the stub
        * answers only the seeded rows for the application it was asked
@@ -3870,7 +3878,9 @@ describe("Rum:FinalizeEndedSessions gated finalization", () => {
 
   function issuedHeaderRead(statements: Array<Statement>): boolean {
     return statements.some((statement: Statement): boolean => {
-      return statement.query.includes("toString(startTime) AS startTimeText");
+      return statement.query.includes(
+        "toString(min(startTime) OVER ()) AS startTimeText",
+      );
     });
   }
 
@@ -4106,7 +4116,11 @@ describe("Rum:FinalizeEndedSessions gated finalization", () => {
     chunkServiceStub.executeQuery = (
       statement: Statement,
     ): Promise<unknown> => {
-      if (statement.query.includes("toString(startTime) AS startTimeText")) {
+      if (
+        statement.query.includes(
+          "toString(min(startTime) OVER ()) AS startTimeText",
+        )
+      ) {
         mockRedis.seedSet(
           getErasedSessionsKey(projectId.toString()),
           sessionId,

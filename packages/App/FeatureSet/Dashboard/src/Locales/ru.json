@@ -71332,5 +71332,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI уже расследовал инцидент {{recordNumber}} того же монитора, критерия и ряда, поэтому этот инцидент присоединился к тому расследованию. Его отчёт публикуется и в хронологии этого инцидента.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "Они присоединились к уже идущему расследованию того же монитора, критерия и ряда, и его отчёт опубликован и у них.",
   "To look into this alert on its own, ask OneUptime AI below.": "Чтобы разобраться в этом оповещении отдельно, спросите OneUptime AI ниже.",
-  "To look into this incident on its own, ask OneUptime AI below.": "Чтобы разобраться в этом инциденте отдельно, спросите OneUptime AI ниже."
+  "To look into this incident on its own, ask OneUptime AI below.": "Чтобы разобраться в этом инциденте отдельно, спросите OneUptime AI ниже.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Сгруппировано в эпизод правилом {{rule}}, которое оповещает дежурных через политику дежурства, которая вам не видна.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Сгруппировано в эпизод правилом {{rule}}, которое через {{policies}} оповещает {{count}} чел.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Сгруппировано в эпизод правилом {{rule}}, которое через {{policies}} оповещает {{count}} человека.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Сгруппировано в эпизод правилом {{rule}}, которое через {{policies}} оповещает: {{people}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Сгруппировано в эпизод правилом {{rule}}; политики дежурства эпизода сейчас не доходят ни до кого, кого можно оповестить.",
+  "None of its own: its episode pages": "Своих нет: оповещает эпизод",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "Эпизод открывается, только когда число открытых подходящих оповещений достигает {{count}}.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "Эпизод открывается, только когда число открытых подходящих оповещений достигает {{count}}.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "Эпизод открывается, только когда число открытых подходящих инцидентов достигает {{count}}.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "Эпизод открывается, только когда число открытых подходящих инцидентов достигает {{count}}.",
+  "a grouping rule you can't see": "правило группировки, которое вам не видно"
 }

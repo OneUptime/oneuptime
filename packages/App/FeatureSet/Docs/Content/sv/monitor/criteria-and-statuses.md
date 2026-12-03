@@ -185,7 +185,7 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | **Jourpolicy** | Varje policy som de reglerna kör: vem dess första eskaleringsregel når just nu och hur, och vem den inte når, och varför. |
 | **Statussidor** | Statussidorna som visar den, var och en med den monitorgrupp som sidan visar monitorn genom. |
 | **Chattkanaler** | Matchande aviseringsregler för Slack, Microsoft Teams och Mattermost som skickar meddelanden vid statusändringar, incidenter eller larm. |
-| **Grupperingsregel** | Den matchande larm- eller incidentgrupperingsregeln och eventuella episodjourpolicyer som den skickar vidare till. |
+| **Grupperingsregel** | Larm- eller incidentgrupperingsregeln som grupperar den i en episod, och vem episoden larmar: episodjourreglerna som matchar den, episodetikettreglerna vars etiketter får dem att matcha, och varje policy den larmar genom, med vem den policyn når just nu. En regel som öppnar episoden först när flera matchande incidenter eller larm pågår säger hur många. |
 | **Incidentregel** | För ett larm: incidentregeln för larm som skapar en incident av det, genast eller när larmet har varit öppet en tid, och den incidenten, beskriven som vilken incident som helst. |
 | **Arbetsflöden** | Aktiverade arbetsflöden som utlöses när den här monitorn ändrar status eller öppnar en offentlig incident eller ett larm. |
 | **Beroenden** | Överordnade monitorer som den här monitorn beror på, med uppgift om när en för närvarande undertrycker larm. |
@@ -207,7 +207,7 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | Projektet har inget saldo kvar för SMS och samtal (OneUptime Cloud). | **Öppna fakturering** |
 | Servern kan inte skicka e-post eller SMS eller ringa samtal än. | **Öppna administratörspanelen**, för serverns administratörer |
 
-Ett larm som en incidentregel för larm gör om till en incident som larmar någon är inget avbrott: då kontrolleras incidentens egna policyer i stället.
+Ett larm som en incidentregel för larm gör om till en incident som larmar någon är inget avbrott: då kontrolleras incidentens egna policyer i stället. Det är inte heller en incident eller ett larm där bara episoden som grupperingsregeln öppnar larmar någon: då kontrolleras episodens policyer i stället.
 
 Ägare som inte får e-post listas efter avbrotten, var och en med orsaken och platsen där de anges: någon som inte är medlem i projektet, ett team där ingen är medlem (**Öppna team**), eller ett team från ett annat projekt, angivet i kriterierna (**Öppna kriterier**), på nätverksenheten som monitorn bevakar (**Öppna nätverksenhet**) eller av en ägarregel (**Öppna ägarregler**). E-postmeddelandet skickas ändå, till de ägare det når eller till Projektägarna, så de är inga avbrott. Inställningarnas hälsa listar dem också, som något som är värt att åtgärda.
 

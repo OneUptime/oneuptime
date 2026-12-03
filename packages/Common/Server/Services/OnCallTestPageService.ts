@@ -113,13 +113,13 @@ import {
   OnCallTestPageWarning,
   OnCallTestPageWarningCode,
   canAcknowledgeOnCallTestPageBy,
+  getOnCallPageRuleType,
   getOnCallTestPageCost,
   getOnCallTestPageDeliveryStatus,
   getOnCallTestPageEndsAt,
   getOnCallTestPageFix,
   getOnCallTestPagePersonTooSoonMessage,
   getOnCallTestPagePolicyTooSoonMessage,
-  getOnCallTestPageRuleType,
   getOnCallTestPageWalkStart,
   isOnCallTestPage,
   isOnCallTestPageRecordKind,
@@ -1080,10 +1080,17 @@ export class OnCallTestPageService extends BaseService {
      * severity as it reads these previews (#7528).
      */
     readsFallbackMethods?: boolean | undefined;
+    /*
+     * Whether the page is an episode's (#12124): the page of the episode a
+     * grouping rule opens runs the person's rules for incident or alert
+     * episodes, at the episode's severity - the record's it was opened for.
+     */
+    isEpisode?: boolean | undefined;
   }): Promise<OnCallTestPagePreviewPerson> {
-    const ruleType: NotificationRuleType = getOnCallTestPageRuleType(
-      data.recordKind,
-    );
+    const ruleType: NotificationRuleType = getOnCallPageRuleType({
+      kind: data.recordKind,
+      isEpisode: Boolean(data.isEpisode),
+    });
 
     const incidentSeverityId: ObjectID | undefined =
       data.recordKind === OnCallTestPageRecordKind.Incident

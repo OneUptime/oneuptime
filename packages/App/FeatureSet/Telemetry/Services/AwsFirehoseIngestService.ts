@@ -425,6 +425,7 @@ export default class AwsFirehoseIngestService {
         productType: ProductType.Metrics,
         path: CLOUD_STREAM_METRICS_PATH,
         url: CLOUD_STREAM_METRICS_PATH,
+        bodyIsPlainJson: true,
       };
 
       await MetricsQueueService.addMetricIngestJob(job as TelemetryRequest);
@@ -441,6 +442,7 @@ export default class AwsFirehoseIngestService {
         productType: ProductType.Logs,
         path: CLOUD_STREAM_LOGS_PATH,
         url: CLOUD_STREAM_LOGS_PATH,
+        bodyIsPlainJson: true,
       };
 
       await LogsQueueService.addLogIngestJob(job as TelemetryRequest);

@@ -1199,20 +1199,28 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
       },
     });
 
+    /*
+     * Its people are paged in one pass that shares its reads
+     * (SharedReads), as a level's are: what their messages say alike - the
+     * run, the record, what it affects - is read once for the page, not
+     * once a person (#12333).
+     */
     const outcome: OnCallPagingOutcome = (
-      await this.pageTargets({
-        context: options,
-        ruleId: null,
-        firstUserIds: [],
-        teamIds: options.targets.teamIds,
-        userIds: options.targets.userIds,
-        scheduleIds: options.targets.onCallScheduleIds,
-        // A direct page pages whoever is on call in a schedule it names.
-        nextInRotationScheduleIds: [],
-        // "Team Platform has no members" is why nobody was paged through it.
-        notesEmptyTeams: true,
-        // A direct page pages everybody once, as it starts: nobody has passed it on.
-        passedOnUserIds: [],
+      await SharedReads.share(async (): Promise<PagedTargets> => {
+        return await this.pageTargets({
+          context: options,
+          ruleId: null,
+          firstUserIds: [],
+          teamIds: options.targets.teamIds,
+          userIds: options.targets.userIds,
+          scheduleIds: options.targets.onCallScheduleIds,
+          // A direct page pages whoever is on call in a schedule it names.
+          nextInRotationScheduleIds: [],
+          // "Team Platform has no members" is why nobody was paged through it.
+          notesEmptyTeams: true,
+          // A direct page pages everybody once, as it starts: nobody has passed it on.
+          passedOnUserIds: [],
+        });
       })
     ).outcome;
 

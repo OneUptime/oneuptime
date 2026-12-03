@@ -1,5 +1,6 @@
 import UserService from "../../Services/UserService";
 import logger from "../Logger";
+import SharedReads from "../SharedReads";
 import User from "../../../Models/DatabaseModels/User";
 import ObjectID from "../../../Types/ObjectID";
 import { DEFAULT_READER_LANGUAGE } from "../../../Types/ReaderLanguage";
@@ -11,8 +12,9 @@ import { getUserWritingLanguage } from "../../../Types/UserLanguage";
  * A person's language is part of their account (Types/UserLanguage): the
  * one they picked on User Profile or in the Dashboard's language menu, or
  * none - English. Their on-call pages are written in it
- * (UserNotificationRuleService.deliverNotificationForRule), read once per
- * page they are sent.
+ * (UserNotificationRuleService.deliverNotificationForRule), read once for
+ * the pass the page is sent in (SharedReads): a delivery, or everybody one
+ * level pages.
  *
  * Read as OneUptime: a page goes out whoever triggered it. A read that
  * fails - the person is gone, the database is slow - is English, and is
@@ -29,15 +31,24 @@ export default class UserLanguage {
     }
 
     try {
-      const user: User | null = await UserService.findOneById({
-        id: userId,
-        select: {
-          language: true,
+      /*
+       * Once for a pass that shares its reads (SharedReads): each of the
+       * person's rules a level sends them is written in it (#12333).
+       */
+      const user: User | null = await SharedReads.once(
+        `UserLanguage:${userId.toString()}`,
+        (): Promise<User | null> => {
+          return UserService.findOneById({
+            id: userId,
+            select: {
+              language: true,
+            },
+            props: {
+              isRoot: true,
+            },
+          });
         },
-        props: {
-          isRoot: true,
-        },
-      });
+      );
 
       return getUserWritingLanguage(user);
     } catch (err) {

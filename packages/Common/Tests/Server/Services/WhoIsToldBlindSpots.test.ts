@@ -424,4 +424,84 @@ describe("WhoIsToldService.getForMonitorGroup", () => {
     expect(summary.monitors[0]?.workflowCount).toBe(1);
     expect(summary.monitors[0]?.workspaceRuleCount).toBe(2);
   });
+
+  /*
+   * #12124: a member whose incidents page nobody themselves, but are paged
+   * through the episode their grouping rule opens, pages that episode's
+   * policies and people - the group's row says so, never "nobody".
+   */
+  test("a member paged only through the episode its grouping rule opens counts the episode's policies and people", async () => {
+    const props: DatabaseCommonInteractionProps = {
+      tenantId: PROJECT_ID,
+      userId: new ObjectID(USER_A),
+    };
+
+    const group: MonitorGroup = new MonitorGroup(GROUP_ID);
+    group.name = "Core Checkout";
+    getJestSpyOn(MonitorGroupService, "findOneBy").mockResolvedValue(group);
+
+    const resource: MonitorGroupResource = new MonitorGroupResource(
+      ObjectID.generate(),
+    );
+    resource.monitorId = MONITOR_A;
+    getJestSpyOn(MonitorGroupResourceService, "findBy").mockResolvedValue([
+      resource,
+    ]);
+
+    const monitorRecord: Monitor = new Monitor(MONITOR_A);
+    monitorRecord.name = "Checkout API";
+    getJestSpyOn(MonitorService, "findBy").mockResolvedValue([monitorRecord]);
+
+    const result: WhoIsToldResult = buildBaseResult();
+    const event: WhoIsToldResult["criteria"][number]["events"][number] =
+      result.criteria[0]!.events[0]!;
+    const episodePolicy: WhoIsToldPolicy = {
+      ...event.policies[0]!,
+      name: "Checkout Episode On-Call",
+      isNamedByCriteria: false,
+      laterLevels: [],
+      repeatPolicy: undefined,
+    };
+    const hiddenPolicy: WhoIsToldPolicy = {
+      ...episodePolicy,
+      id: "bbbb0000-0000-4000-8000-000000000002",
+      name: "",
+      isHidden: true,
+      people: [],
+    };
+
+    event.policies = [];
+    event.groupingRule = {
+      ...event.groupingRule!,
+      episodePolicies: [],
+      episode: {
+        rules: [{ id: RULE_ID, name: "Page for checkout episodes" }],
+        policies: [episodePolicy, hiddenPolicy],
+      },
+    };
+    result.breaks = getWhoIsToldBreaks({
+      criteria: result.criteria,
+      channels: ALL_CHANNELS_ON,
+      projectHasIncidentOnCallRules: true,
+      projectHasAlertOnCallRules: true,
+      projectHasOnCallPolicies: true,
+    });
+
+    getJestSpyOn(WhoIsToldService, "getForMonitor").mockResolvedValue(result);
+
+    const summary: WhoIsToldMonitorGroupResult =
+      await WhoIsToldService.getForMonitorGroup({
+        projectId: PROJECT_ID,
+        monitorGroupId: GROUP_ID,
+        props,
+      });
+
+    expect(summary.monitors[0]?.breakCount).toBe(0);
+    expect(summary.monitorsWithBreaksCount).toBe(0);
+    expect(summary.monitors[0]?.policyNames).toEqual([
+      "Checkout Episode On-Call",
+    ]);
+    expect(summary.monitors[0]?.hasHiddenPolicy).toBe(true);
+    expect(summary.monitors[0]?.reachablePeopleCount).toBe(1);
+  });
 });

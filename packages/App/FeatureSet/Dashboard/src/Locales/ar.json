@@ -71332,5 +71332,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "كان OneUptime AI يحقق بالفعل في الحادثة {{recordNumber}} من المراقبة والمعيار والسلسلة نفسها، لذا انضمت هذه الحادثة إلى ذلك التحقيق. ويُنشر تقريره في المخطط الزمني لهذه الحادثة أيضًا.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "انضمت إلى تحقيق جارٍ بالفعل من المراقبة والمعيار والسلسلة نفسها، ونُشر تقريره عليها أيضًا.",
   "To look into this alert on its own, ask OneUptime AI below.": "لفحص هذا التنبيه وحده، اسأل OneUptime AI أدناه.",
-  "To look into this incident on its own, ask OneUptime AI below.": "لفحص هذه الحادثة وحدها، اسأل OneUptime AI أدناه."
+  "To look into this incident on its own, ask OneUptime AI below.": "لفحص هذه الحادثة وحدها، اسأل OneUptime AI أدناه.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "مجمّع في حلقة بواسطة {{rule}}، تستدعي المناوبين عبر سياسة مناوبة لا يمكنك رؤيتها.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "مجمّع في حلقة بواسطة {{rule}}، تستدعي {{count}} من الأشخاص عبر {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "مجمّع في حلقة بواسطة {{rule}}، تستدعي {{count}} شخص عبر {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "مجمّع في حلقة بواسطة {{rule}}، تستدعي {{people}} عبر {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "مجمّع في حلقة بواسطة {{rule}}، لا تصل سياسات المناوبة الخاصة بها إلى أي شخص يمكن استدعاؤه الآن.",
+  "None of its own: its episode pages": "لا شيء خاص به: تستدعي حلقته",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "لا تُفتح الحلقة إلا بعد أن يصبح عدد التنبيهات المطابقة الجارية {{count}}.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "لا تُفتح الحلقة إلا بعد أن يصبح عدد التنبيهات المطابقة الجارية {{count}}.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "لا تُفتح الحلقة إلا بعد أن يصبح عدد الحوادث المطابقة الجارية {{count}}.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "لا تُفتح الحلقة إلا بعد أن يصبح عدد الحوادث المطابقة الجارية {{count}}.",
+  "a grouping rule you can't see": "قاعدة تجميع لا يمكنك رؤيتها"
 }

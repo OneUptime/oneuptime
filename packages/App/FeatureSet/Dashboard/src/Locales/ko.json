@@ -71332,5 +71332,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI가 이미 같은 모니터, 기준, 시리즈의 인시던트 {{recordNumber}} 조사를 진행 중이어서 이 인시던트는 그 조사에 합류했습니다. 그 보고서는 이 인시던트의 타임라인에도 게시됩니다.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "같은 모니터, 기준, 시리즈의 이미 진행 중인 조사에 합류했고, 그 보고서가 이들에게도 게시되었습니다.",
   "To look into this alert on its own, ask OneUptime AI below.": "이 경고를 따로 살펴보려면 아래에서 OneUptime AI에게 물어보세요.",
-  "To look into this incident on its own, ask OneUptime AI below.": "이 인시던트를 따로 살펴보려면 아래에서 OneUptime AI에게 물어보세요."
+  "To look into this incident on its own, ask OneUptime AI below.": "이 인시던트를 따로 살펴보려면 아래에서 OneUptime AI에게 물어보세요.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "{{rule}}에 의해 에피소드로 그룹화되며, 에피소드는 볼 수 없는 온콜 정책을 통해 온콜 담당자를 호출합니다.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "{{rule}}에 의해 에피소드로 그룹화되며, 에피소드는 {{policies}} 정책을 통해 {{count}}명을 호출합니다.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "{{rule}}에 의해 에피소드로 그룹화되며, 에피소드는 {{policies}} 정책을 통해 {{count}}명을 호출합니다.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "{{rule}}에 의해 에피소드로 그룹화됩니다. 에피소드의 {{policies}} 정책을 통한 호출 대상: {{people}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "{{rule}}에 의해 에피소드로 그룹화되지만, 에피소드의 온콜 정책이 지금은 호출할 수 있는 사람에게 닿지 않습니다.",
+  "None of its own: its episode pages": "자체 정책 없음: 에피소드가 호출함",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "일치하는 경고가 {{count}}건 진행 중이어야 에피소드가 열립니다.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "일치하는 경고가 {{count}}건 진행 중이어야 에피소드가 열립니다.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "일치하는 인시던트가 {{count}}건 진행 중이어야 에피소드가 열립니다.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "일치하는 인시던트가 {{count}}건 진행 중이어야 에피소드가 열립니다.",
+  "a grouping rule you can't see": "볼 수 없는 그룹화 규칙"
 }

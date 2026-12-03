@@ -72,11 +72,8 @@ class IncidentEpisodeOnCallRuleEngineServiceClass {
       // What each matched rule pages its policies as: responders win.
       const pageRoles: OnCallRulePageRoles = new OnCallRulePageRoles();
 
-      for (const rule of rules) {
-        if (!this.doesEpisodeMatchRule(episode, rule)) {
-          continue;
-        }
-
+      // The rules it matches, as getMatchingRules reads them.
+      for (const rule of this.matchRules(episode, rules)) {
         pagingHolds.addRule(
           rule,
           (rule.onCallDutyPolicies || []).map(
@@ -251,6 +248,44 @@ class IncidentEpisodeOnCallRuleEngineServiceClass {
     }
 
     return pagingNow;
+  }
+
+  /*
+   * WHAT A NEW EPISODE'S ON-CALL RULES PAGE, READ ONLY (#12124). An incident
+   * that pages nobody itself is still paged through the episode a grouping
+   * rule opens for it, when the episode's rules page a policy: "When this
+   * goes down" and Setup health (WhoIsToldService) ask which of the
+   * project's enabled rules match the episode it would open - by the very
+   * matching applyRulesToEpisode runs - and keep the rules that page a
+   * policy. Nothing is added to any episode.
+   */
+  @CaptureSpan()
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<IncidentEpisodeOnCallRule>> {
+    return await this.findEnabledRules(projectId);
+  }
+
+  @RuleEvaluation()
+  public getMatchingRules(data: {
+    episode: IncidentEpisode;
+    rules: ReadonlyArray<IncidentEpisodeOnCallRule>;
+  }): Array<IncidentEpisodeOnCallRule> {
+    return this.matchRules(data.episode, data.rules).filter(
+      (rule: IncidentEpisodeOnCallRule): boolean => {
+        return (rule.onCallDutyPolicies || []).length > 0;
+      },
+    );
+  }
+
+  // The rules an episode matches, in the order they were read.
+  private matchRules(
+    episode: IncidentEpisode,
+    rules: ReadonlyArray<IncidentEpisodeOnCallRule>,
+  ): Array<IncidentEpisodeOnCallRule> {
+    return rules.filter((rule: IncidentEpisodeOnCallRule): boolean => {
+      return this.doesEpisodeMatchRule(episode, rule);
+    });
   }
 
   // The project's enabled rules of this kind, with what matching them needs.

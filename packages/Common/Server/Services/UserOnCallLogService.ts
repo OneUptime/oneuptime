@@ -1,7 +1,6 @@
 import CreateBy from "../Types/Database/CreateBy";
 import { OnCreate, OnUpdate } from "../Types/Database/Hooks";
 import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
-import IncidentService from "./IncidentService";
 import OnCallDutyPolicyExecutionLogTimelineService from "./OnCallDutyPolicyExecutionLogTimelineService";
 import OnCallNotificationAlertingService from "./OnCallNotificationAlertingService";
 import ProjectService from "./ProjectService";
@@ -30,11 +29,8 @@ import Model from "../../Models/DatabaseModels/UserOnCallLog";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import { LogRetentionKind } from "../../Types/Retention/LogRetention";
 import Alert from "../../Models/DatabaseModels/Alert";
-import AlertService from "./AlertService";
 import AlertEpisode from "../../Models/DatabaseModels/AlertEpisode";
-import AlertEpisodeService from "./AlertEpisodeService";
 import IncidentEpisode from "../../Models/DatabaseModels/IncidentEpisode";
-import IncidentEpisodeService from "./IncidentEpisodeService";
 import OneUptimeDate from "../../Types/Date";
 import { JSONObject } from "../../Types/JSON";
 import logger from "../Utils/Logger";
@@ -781,26 +777,17 @@ export class Service extends DatabaseService<Model> {
     let alertEpisode: AlertEpisode | null = null;
 
     if (createdItem.triggeredByIncidentId) {
-      incident = await IncidentService.findOneById({
-        id: createdItem.triggeredByIncidentId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          incidentSeverityId: true,
-          /*
-           * The severity NAME is only ever read on the no-rule path, where every
-           * message the responder or the operator sees has to say which severity
-           * had no rule ("no rule configured for Sev4"). It rides along on this
-           * lookup rather than being fetched separately because the join is free
-           * next to a second round trip, and because the no-rule path is already
-           * the slow, unhappy one.
-           */
-          incidentSeverity: {
-            name: true,
-          },
-        },
-      });
+      /*
+       * The incident as the page's messages read it, with its severity
+       * (UserNotificationRuleService.readIncidentOfAPage): one read for the
+       * person's start and each of their rules, and for everybody one level
+       * pages (#12333). The severity NAME is only ever read on the no-rule
+       * path, where every message the responder or the operator sees has to
+       * say which severity had no rule ("no rule configured for Sev4").
+       */
+      incident = await UserNotificationRuleService.readIncidentOfAPage(
+        createdItem.triggeredByIncidentId,
+      );
 
       // Check if there are any rules .
       ruleCount = await UserNotificationRuleService.countBy({
@@ -828,18 +815,9 @@ export class Service extends DatabaseService<Model> {
 
     // get rule count for alerts.
     if (createdItem.triggeredByAlertId) {
-      alert = await AlertService.findOneById({
-        id: createdItem.triggeredByAlertId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          alertSeverityId: true,
-          alertSeverity: {
-            name: true,
-          },
-        },
-      });
+      alert = await UserNotificationRuleService.readAlertOfAPage(
+        createdItem.triggeredByAlertId,
+      );
 
       ruleCount = await UserNotificationRuleService.countBy({
         query: {
@@ -860,18 +838,9 @@ export class Service extends DatabaseService<Model> {
 
     // get rule count for alert episodes.
     if (createdItem.triggeredByAlertEpisodeId) {
-      alertEpisode = await AlertEpisodeService.findOneById({
-        id: createdItem.triggeredByAlertEpisodeId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          alertSeverityId: true,
-          alertSeverity: {
-            name: true,
-          },
-        },
-      });
+      alertEpisode = await UserNotificationRuleService.readAlertEpisodeOfAPage(
+        createdItem.triggeredByAlertEpisodeId,
+      );
 
       ruleCount = await UserNotificationRuleService.countBy({
         query: {
@@ -893,18 +862,10 @@ export class Service extends DatabaseService<Model> {
     // get rule count for incident episodes.
     let incidentEpisode: IncidentEpisode | null = null;
     if (createdItem.triggeredByIncidentEpisodeId) {
-      incidentEpisode = await IncidentEpisodeService.findOneById({
-        id: createdItem.triggeredByIncidentEpisodeId,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          incidentSeverityId: true,
-          incidentSeverity: {
-            name: true,
-          },
-        },
-      });
+      incidentEpisode =
+        await UserNotificationRuleService.readIncidentEpisodeOfAPage(
+          createdItem.triggeredByIncidentEpisodeId,
+        );
 
       ruleCount = await UserNotificationRuleService.countBy({
         query: {

@@ -12,6 +12,7 @@ import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
 import OtelLogsIngestService from "../../FeatureSet/Telemetry/Services/OtelLogsIngestService";
 import VercelLogDrainIngestService from "../../FeatureSet/Telemetry/Services/VercelLogDrainIngestService";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 
 /*
  * The Vercel log drain takes a delivery only when Vercel signed it - with
@@ -241,6 +242,38 @@ describe("VercelLogDrainIngestService.ingest", () => {
     )[0]!["logRecords"] as Array<unknown>;
     expect(records).toHaveLength(2);
     expect(req.headers["content-encoding"]).toBeUndefined();
+  });
+
+  it("queues OTLP JSON it built, which the queue stores without the binary replacer (#12283)", async () => {
+    const ndjson: string = [
+      JSON.stringify({
+        id: "1",
+        message: "hello from vercel",
+        source: "lambda",
+        level: "error",
+        timestamp: 1795000000000,
+        projectId: "prj_123",
+        deploymentId: "dpl_456",
+        proxy: {
+          method: "GET",
+          path: "/api/orders?id=1",
+          statusCode: 503,
+          userAgent: ["Mozilla/5.0"],
+        },
+      }),
+      // A message that reads like a Buffer's JSON is a message, kept as one.
+      JSON.stringify({ id: "2", message: '{"type":"Buffer","data":[1,2]}' }),
+    ].join("\n");
+    const req: ExpressRequest = request({ body: Buffer.from(ndjson) });
+
+    await VercelLogDrainIngestService.ingest(
+      req,
+      response() as unknown as ExpressResponse,
+      jest.fn() as unknown as NextFunction,
+    );
+
+    expect(ingestLogs).toHaveBeenCalledTimes(1);
+    expectQueuedAsPlainJson(ingestLogs.mock.calls[0]![0]);
   });
 
   it("answers an empty or test delivery with success, queueing nothing", async () => {

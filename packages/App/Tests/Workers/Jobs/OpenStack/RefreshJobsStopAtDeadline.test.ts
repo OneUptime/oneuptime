@@ -98,6 +98,14 @@ jest.mock(
 import logger from "Common/Server/Utils/Logger";
 import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
 import OpenStackCapacityRefresh from "Common/Server/Utils/OpenStack/OpenStackCapacityRefresh";
+import { OpenStackCapacityHost } from "Common/Types/OpenStack/OpenStackCapacity";
+import { buildOpenStackCapacityResourceMetrics } from "Common/Types/OpenStack/OpenStackCapacitySeries";
+import {
+  OpenStackCapacitySnapshot,
+  buildOpenStackCapacitySnapshot,
+} from "Common/Types/OpenStack/OpenStackCapacitySnapshot";
+import TelemetryQueueService from "../../../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
+import { expectQueuedAsPlainJson } from "../../../Telemetry/Helpers/QueuedPlainJson";
 import OpenStackUsageRefresh from "Common/Server/Utils/OpenStack/OpenStackUsageRefresh";
 import OpenStackBudgetEvaluator from "Common/Server/Utils/OpenStack/OpenStackBudgetEvaluator";
 import {
@@ -299,5 +307,87 @@ describe.each(JOBS)("$name", (job: RefreshJob) => {
 
     expect(cloudsRefreshed(job.refresh())).toEqual(CLOUD_IDS);
     expect(logger.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe(`${REFRESH_OPENSTACK_CAPACITY_JOB_NAME}'s series`, () => {
+  const now: Date = new Date("2026-12-03T12:00:00Z");
+
+  function host(name: string, used: number): OpenStackCapacityHost {
+    return {
+      name,
+      regionName: "RegionOne",
+      zone: "nova",
+      aggregates: [],
+      state: "up",
+      instanceCount: 4,
+      inventories: {
+        VCPU: { total: 64, reserved: 2, allocationRatio: 4, used },
+        MEMORY_MB: {
+          total: 262144,
+          reserved: 4096,
+          allocationRatio: 1.5,
+          used: 131072,
+        },
+      },
+    };
+  }
+
+  const snapshot: OpenStackCapacitySnapshot = buildOpenStackCapacitySnapshot({
+    hosts: [host("compute-01", 120), host("compute-02", 40)],
+    flavors: [
+      {
+        id: "id-m1.large",
+        name: "m1.large",
+        regionName: "RegionOne",
+        request: {
+          resources: { VCPU: 4, MEMORY_MB: 8192 },
+          requiredTraits: [],
+          forbiddenTraits: [],
+        },
+        isPublic: true,
+        isDisabled: false,
+        instanceCount: 12,
+        placementAnswer: null,
+      },
+    ],
+    pools: [
+      {
+        kind: "external-ip-pool",
+        id: "net-1",
+        name: "public",
+        regionName: "RegionOne",
+        used: 200,
+        capacity: 253,
+        percent: 79,
+      },
+    ],
+    now: now,
+  });
+
+  test("are queued as OTLP JSON the job built, stored without the binary replacer (#12283)", async () => {
+    capacityMock.refresh.mockImplementation(async (data: unknown) => {
+      return {
+        snapshot: snapshot,
+        resourceMetrics: buildOpenStackCapacityResourceMetrics({
+          cloudName: (data as { cloudName: string }).cloudName,
+          now: now,
+          snapshot: snapshot,
+        }),
+      };
+    });
+
+    await mockCapturedJobs[REFRESH_OPENSTACK_CAPACITY_JOB_NAME]!(
+      JobDeadline.none(),
+    );
+
+    const queued: jest.Mock =
+      TelemetryQueueService.addMetricIngestJob as unknown as jest.Mock;
+
+    expect(queued).toHaveBeenCalledTimes(CLOUD_IDS.length);
+
+    for (const call of queued.mock.calls) {
+      expectQueuedAsPlainJson(call[0]);
+    }
   });
 });

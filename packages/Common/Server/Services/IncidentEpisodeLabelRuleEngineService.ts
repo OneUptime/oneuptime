@@ -74,23 +74,9 @@ class IncidentEpisodeLabelRuleEngineServiceClass
     }
 
     try {
-      const rules: Array<IncidentEpisodeLabelRule> =
-        await IncidentEpisodeLabelRuleService.findBy({
-          query: {
-            projectId: episode.projectId,
-            isEnabled: true,
-          },
-          props: { isRoot: true },
-          select: this.ruleSelect,
-          limit: MAX_RULES_EVALUATED_PER_PROJECT,
-          skip: 0,
-        });
-
-      logIfRuleReadWasTruncated({
-        ruleKind: "IncidentEpisodeLabelRule",
-        projectId: episode.projectId,
-        rulesRead: rules.length,
-      });
+      const rules: Array<IncidentEpisodeLabelRule> = await this.getEnabledRules(
+        episode.projectId,
+      );
 
       if (rules.length === 0) {
         return;
@@ -103,6 +89,78 @@ class IncidentEpisodeLabelRuleEngineServiceClass
         incidentEpisodeId: episode.id?.toString(),
       } as LogAttributes);
     }
+  }
+
+  // The project's enabled rules, with what matching them needs.
+  @CaptureSpan()
+  public async getEnabledRules(
+    projectId: ObjectID,
+  ): Promise<Array<IncidentEpisodeLabelRule>> {
+    const rules: Array<IncidentEpisodeLabelRule> =
+      await IncidentEpisodeLabelRuleService.findBy({
+        query: {
+          projectId: projectId,
+          isEnabled: true,
+        },
+        props: { isRoot: true },
+        select: this.ruleSelect,
+        limit: MAX_RULES_EVALUATED_PER_PROJECT,
+        skip: 0,
+      });
+
+    logIfRuleReadWasTruncated({
+      ruleKind: "IncidentEpisodeLabelRule",
+      projectId: projectId,
+      rulesRead: rules.length,
+    });
+
+    return rules;
+  }
+
+  /*
+   * WHAT THE RULES WOULD LABEL A NEW EPISODE WITH, READ ONLY (#12124): the
+   * rules it matches and the labels they add, as applyRules works them out -
+   * what "When this goes down" and Setup health (WhoIsToldService) match
+   * the episode's on-call rules on, as its create's chain does. Nothing is
+   * written.
+   */
+  @RuleEvaluation()
+  public planLabels(data: {
+    episode: IncidentEpisode;
+    rules: ReadonlyArray<IncidentEpisodeLabelRule>;
+  }): {
+    matchedRules: Array<IncidentEpisodeLabelRule>;
+    labelIds: Array<string>;
+  } {
+    return this.matchLabels(data.episode, data.rules);
+  }
+
+  // The rules an episode matches, and the labels they add, each once.
+  private matchLabels(
+    episode: IncidentEpisode,
+    rules: ReadonlyArray<IncidentEpisodeLabelRule>,
+  ): {
+    matchedRules: Array<IncidentEpisodeLabelRule>;
+    labelIds: Array<string>;
+  } {
+    const labelIds: Set<string> = new Set<string>();
+    const matchedRules: Array<IncidentEpisodeLabelRule> = [];
+
+    for (const rule of rules) {
+      if (!this.doesEpisodeMatchRule(episode, rule)) {
+        continue;
+      }
+
+      matchedRules.push(rule);
+
+      for (const label of rule.labelsToAdd || []) {
+        if (label.id) {
+          labelIds.add(label.id.toString());
+        }
+      }
+    }
+
+    return { matchedRules: matchedRules, labelIds: Array.from(labelIds) };
   }
 
   /*
@@ -145,20 +203,12 @@ class IncidentEpisodeLabelRuleEngineServiceClass
       return RuleApplicationResultUtil.noMatch();
     }
 
-    const labelIdsToAdd: Set<string> = new Set();
-    const matchedRules: Array<IncidentEpisodeLabelRule> = [];
-
-    for (const rule of rules) {
-      if (!this.doesEpisodeMatchRule(episode, rule)) {
-        continue;
-      }
-      matchedRules.push(rule);
-      for (const label of rule.labelsToAdd || []) {
-        if (label.id) {
-          labelIdsToAdd.add(label.id.toString());
-        }
-      }
-    }
+    const matched: {
+      matchedRules: Array<IncidentEpisodeLabelRule>;
+      labelIds: Array<string>;
+    } = this.matchLabels(episode, rules);
+    const matchedRules: Array<IncidentEpisodeLabelRule> = matched.matchedRules;
+    const labelIdsToAdd: Set<string> = new Set<string>(matched.labelIds);
 
     if (matchedRules.length === 0) {
       return RuleApplicationResultUtil.noMatch();
@@ -215,6 +265,21 @@ class IncidentEpisodeLabelRuleEngineServiceClass
       resourceId: episode.id,
       labelIds: newLabelIds,
       props: data.props,
+    });
+
+    /*
+     * The episode in hand has its labels as they are now (#12124): its
+     * on-call rules are matched on it next in its create's chain
+     * (IncidentEpisodeService.onCreateSuccess), so a rule that asks for a label
+     * one of these rules adds pages for it - as an incident's on-call rules see
+     * the labels its label rules add (IncidentLabelRuleEngineService).
+     */
+    episode.labels = Array.from(
+      new Set<string>([...existingLabelIds, ...newLabelIds]),
+    ).map((id: string): Label => {
+      const label: Label = new Label();
+      label.id = new ObjectID(id);
+      return label;
     });
 
     logger.debug(

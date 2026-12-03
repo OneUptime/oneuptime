@@ -206,6 +206,8 @@ import {
 } from "../../Types/OnCallDutyPolicy/OnCallObserverPage";
 import OnCallDutyPolicyExecutionLog from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLog";
 import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
+import OnCallDutyPolicySchedule from "../../Models/DatabaseModels/OnCallDutyPolicySchedule";
+import Team from "../../Models/DatabaseModels/Team";
 import OnCallDutyPolicyExecutionLogService from "./OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyScheduleService from "./OnCallDutyPolicyScheduleService";
 import Alert from "../../Models/DatabaseModels/Alert";
@@ -243,6 +245,8 @@ import {
 import PushNotificationMessage from "../../Types/PushNotification/PushNotificationMessage";
 import { getOnCallPagePushCategory } from "../../Types/PushNotification/PushNotificationCategory";
 import logger, { LogAttributes } from "../Utils/Logger";
+import SharedReads from "../Utils/SharedReads";
+import Select from "../Types/Database/Select";
 import ProjectMembership from "../Utils/TeamMember/ProjectMembership";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
@@ -845,6 +849,141 @@ export const ON_CALL_INVITE_RECORD_MISSING_MESSAGE: string =
 export const ON_CALL_INVITE_RECORDS_MIXED_MESSAGE: string =
   "A page is for one record: an incident, an alert or an episode.";
 
+/*
+ * What a page's messages read of its run (readRunOfAPage): what tells a
+ * page again apart and its policy's timeout, what tells a person's page or
+ * a policy started by hand apart (OnCallPersonPage, OnCallPolicyStartedByHand)
+ * and who paged, and whether it pages observers (OnCallObserverPage).
+ */
+const RUN_OF_A_PAGE_SELECT: Select<OnCallDutyPolicyExecutionLog> = {
+  onCallDutyPolicyId: true,
+  onCallDutyPolicy: {
+    name: true,
+    acknowledgementTimeoutInMinutes: true,
+  },
+  triggeredByUserId: true,
+  triggeredByWorkflowId: true,
+  triggeredByUser: {
+    name: true,
+    email: true,
+  },
+  pageMessage: true,
+  pageAgainNumber: true,
+  isObserverPage: true,
+  userNotificationEventType: true,
+};
+
+/*
+ * What a page's messages read of the incident it is about
+ * (readIncidentOfAPage), and the severity its person's rules are picked by.
+ */
+const INCIDENT_OF_A_PAGE_SELECT: Select<Incident> = {
+  _id: true,
+  title: true,
+  description: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+  currentIncidentState: {
+    name: true,
+    color: true,
+  },
+  incidentSeverityId: true,
+  incidentSeverity: {
+    name: true,
+    color: true,
+  },
+  rootCause: true,
+  incidentNumber: true,
+  incidentNumberWithPrefix: true,
+  /*
+   * No relations here: AcknowledgeIncident.hbs's Resources Affected row is
+   * built from every resource the incident is linked to, which
+   * generateEmailTemplateForIncidentCreated reads itself.
+   */
+};
+
+const ALERT_OF_A_PAGE_SELECT: Select<Alert> = {
+  _id: true,
+  title: true,
+  description: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+  currentAlertState: {
+    name: true,
+    color: true,
+  },
+  alertSeverityId: true,
+  alertSeverity: {
+    name: true,
+    color: true,
+  },
+  alertNumber: true,
+  alertNumberWithPrefix: true,
+  /*
+   * AcknowledgeAlert.hbs has always asked for a Root Cause row, but this
+   * select never loaded the column and the template's `{{#if text}}` guard
+   * silently dropped the row — so the one person being woken up for the
+   * alert was the only one who could not see why it fired. The other three
+   * on-call templates already select it.
+   */
+  rootCause: true,
+  /*
+   * The series a grouped monitor raised this alert for (the pod or
+   * container), which the Resources Affected row names in place of the
+   * monitor - as the alert owner emails do. The linked resources themselves
+   * are read by generateEmailTemplateForAlertCreated.
+   */
+  seriesLabels: true,
+};
+
+const ALERT_EPISODE_OF_A_PAGE_SELECT: Select<AlertEpisode> = {
+  _id: true,
+  title: true,
+  description: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+  currentAlertState: {
+    name: true,
+    color: true,
+  },
+  alertSeverityId: true,
+  alertSeverity: {
+    name: true,
+    color: true,
+  },
+  episodeNumber: true,
+  episodeNumberWithPrefix: true,
+  rootCause: true,
+};
+
+const INCIDENT_EPISODE_OF_A_PAGE_SELECT: Select<IncidentEpisode> = {
+  _id: true,
+  title: true,
+  description: true,
+  projectId: true,
+  project: {
+    name: true,
+  },
+  currentIncidentState: {
+    name: true,
+    color: true,
+  },
+  incidentSeverityId: true,
+  incidentSeverity: {
+    name: true,
+    color: true,
+  },
+  episodeNumber: true,
+  episodeNumberWithPrefix: true,
+  rootCause: true,
+};
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
@@ -1144,7 +1283,15 @@ export class Service extends ProjectReferencesService<Model> {
       this.keepOnlyPushMethod(notificationRuleItem);
     }
 
-    await this.deliverNotificationForRule(notificationRuleItem, options);
+    /*
+     * One pass that shares its reads (SharedReads): what the delivery's
+     * messages say alike - the run, the record, the project's Twilio
+     * settings - is read once for it, and once for everybody a level pages
+     * when it is one of theirs: the level's pass is this one (#12333).
+     */
+    await SharedReads.share((): Promise<boolean> => {
+      return this.deliverNotificationForRule(notificationRuleItem, options);
+    });
   }
 
   /*
@@ -1427,18 +1574,19 @@ export class Service extends ProjectReferencesService<Model> {
      * team-member SMS and calls of this rule (Types/CallAndSMS/
      * TwilioConfigDefaults). Without one, the notification service sends
      * through the global config.
+     *
+     * Read only for a rule that texts or calls - an email, a push or a chat
+     * message never uses it - and once for a pass (#12333).
      */
     const projectTwilioConfigForSms: TwilioConfig | undefined =
-      await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
-        options.projectId,
-        TwilioMessageKind.SMS,
-      );
+      notificationRuleItem.userSms?.phone
+        ? await this.readProjectTwilioConfigForSms(options.projectId)
+        : undefined;
 
     const projectTwilioConfigForCalls: TwilioConfig | undefined =
-      await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
-        options.projectId,
-        TwilioMessageKind.Call,
-      );
+      notificationRuleItem.userCall?.phone
+        ? await this.readProjectTwilioConfigForCalls(options.projectId)
+        : undefined;
 
     const logTimelineItem: UserOnCallLogTimeline = this.buildLogTimelineItem(
       notificationRuleItem,
@@ -1490,37 +1638,7 @@ export class Service extends ProjectReferencesService<Model> {
         UserNotificationEventType.IncidentCreated &&
       options.triggeredByIncidentId
     ) {
-      incident = await IncidentService.findOneById({
-        id: options.triggeredByIncidentId!,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          title: true,
-          description: true,
-          projectId: true,
-          project: {
-            name: true,
-          },
-          currentIncidentState: {
-            name: true,
-            color: true,
-          },
-          incidentSeverity: {
-            name: true,
-            color: true,
-          },
-          rootCause: true,
-          incidentNumber: true,
-          incidentNumberWithPrefix: true,
-          /*
-           * No relations here: AcknowledgeIncident.hbs's Resources Affected
-           * row is built from every resource the incident is linked to,
-           * which generateEmailTemplateForIncidentCreated reads itself.
-           */
-        },
-      });
+      incident = await this.readIncidentOfAPage(options.triggeredByIncidentId!);
     }
 
     if (
@@ -1528,47 +1646,7 @@ export class Service extends ProjectReferencesService<Model> {
         UserNotificationEventType.AlertCreated &&
       options.triggeredByAlertId
     ) {
-      alert = await AlertService.findOneById({
-        id: options.triggeredByAlertId!,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          title: true,
-          description: true,
-          projectId: true,
-          project: {
-            name: true,
-          },
-          currentAlertState: {
-            name: true,
-            color: true,
-          },
-          alertSeverity: {
-            name: true,
-            color: true,
-          },
-          alertNumber: true,
-          alertNumberWithPrefix: true,
-          /*
-           * AcknowledgeAlert.hbs has always asked for a Root Cause row, but
-           * this select never loaded the column and the template's
-           * `{{#if text}}` guard silently dropped the row — so the one
-           * person being woken up for the alert was the only one who could
-           * not see why it fired. The other three on-call templates already
-           * select it.
-           */
-          rootCause: true,
-          /*
-           * The series a grouped monitor raised this alert for (the pod or
-           * container), which the Resources Affected row names in place of
-           * the monitor - as the alert owner emails do. The linked resources
-           * themselves are read by generateEmailTemplateForAlertCreated.
-           */
-          seriesLabels: true,
-        },
-      });
+      alert = await this.readAlertOfAPage(options.triggeredByAlertId!);
     }
 
     if (
@@ -1576,32 +1654,9 @@ export class Service extends ProjectReferencesService<Model> {
         UserNotificationEventType.AlertEpisodeCreated &&
       options.triggeredByAlertEpisodeId
     ) {
-      alertEpisode = await AlertEpisodeService.findOneById({
-        id: options.triggeredByAlertEpisodeId!,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          title: true,
-          description: true,
-          projectId: true,
-          project: {
-            name: true,
-          },
-          currentAlertState: {
-            name: true,
-            color: true,
-          },
-          alertSeverity: {
-            name: true,
-            color: true,
-          },
-          episodeNumber: true,
-          episodeNumberWithPrefix: true,
-          rootCause: true,
-        },
-      });
+      alertEpisode = await this.readAlertEpisodeOfAPage(
+        options.triggeredByAlertEpisodeId!,
+      );
     }
 
     let incidentEpisode: IncidentEpisode | null = null;
@@ -1611,32 +1666,9 @@ export class Service extends ProjectReferencesService<Model> {
         UserNotificationEventType.IncidentEpisodeCreated &&
       options.triggeredByIncidentEpisodeId
     ) {
-      incidentEpisode = await IncidentEpisodeService.findOneById({
-        id: options.triggeredByIncidentEpisodeId!,
-        props: {
-          isRoot: true,
-        },
-        select: {
-          _id: true,
-          title: true,
-          description: true,
-          projectId: true,
-          project: {
-            name: true,
-          },
-          currentIncidentState: {
-            name: true,
-            color: true,
-          },
-          incidentSeverity: {
-            name: true,
-            color: true,
-          },
-          episodeNumber: true,
-          episodeNumberWithPrefix: true,
-          rootCause: true,
-        },
-      });
+      incidentEpisode = await this.readIncidentEpisodeOfAPage(
+        options.triggeredByIncidentEpisodeId!,
+      );
     }
 
     if (!incident && !alert && !alertEpisode && !incidentEpisode) {
@@ -5795,6 +5827,145 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * THE RUN A PAGE IS PART OF, as its messages read it: whether it pages
+   * again, and the policy's timeout (readPageAgainNotice); who paged, and
+   * why (readPersonPageNotice); whether it pages observers (isObserverRun).
+   * One read for the three, where each read it for itself, and once for a
+   * pass that shares its reads (SharedReads): a delivery, and everybody one
+   * level pages, each of their rules (#12333). A read that fails is not
+   * kept: each reader's own fallback stands, and the next reads again.
+   */
+  private async readRunOfAPage(
+    executionLogId: ObjectID,
+  ): Promise<OnCallDutyPolicyExecutionLog | null> {
+    return await SharedReads.once(
+      `UserNotificationRuleService:runOfAPage:${executionLogId.toString()}`,
+      (): Promise<OnCallDutyPolicyExecutionLog | null> => {
+        return OnCallDutyPolicyExecutionLogService.findOneById({
+          id: executionLogId,
+          select: RUN_OF_A_PAGE_SELECT,
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    );
+  }
+
+  /*
+   * THE RECORD A PAGE IS ABOUT, as its messages read it - and its severity,
+   * which picks the person's rules (UserOnCallLogService.onCreateSuccess):
+   * read once for a pass that shares its reads (SharedReads), the delivery
+   * of everybody one level pages, where each person's start and each of
+   * their rules read it (#12333).
+   */
+  public async readIncidentOfAPage(
+    incidentId: ObjectID,
+  ): Promise<Incident | null> {
+    return await SharedReads.once(
+      `UserNotificationRuleService:incidentOfAPage:${incidentId.toString()}`,
+      (): Promise<Incident | null> => {
+        return IncidentService.findOneById({
+          id: incidentId,
+          props: {
+            isRoot: true,
+          },
+          select: INCIDENT_OF_A_PAGE_SELECT,
+        });
+      },
+    );
+  }
+
+  public async readAlertOfAPage(alertId: ObjectID): Promise<Alert | null> {
+    return await SharedReads.once(
+      `UserNotificationRuleService:alertOfAPage:${alertId.toString()}`,
+      (): Promise<Alert | null> => {
+        return AlertService.findOneById({
+          id: alertId,
+          props: {
+            isRoot: true,
+          },
+          select: ALERT_OF_A_PAGE_SELECT,
+        });
+      },
+    );
+  }
+
+  public async readAlertEpisodeOfAPage(
+    alertEpisodeId: ObjectID,
+  ): Promise<AlertEpisode | null> {
+    return await SharedReads.once(
+      `UserNotificationRuleService:alertEpisodeOfAPage:${alertEpisodeId.toString()}`,
+      (): Promise<AlertEpisode | null> => {
+        return AlertEpisodeService.findOneById({
+          id: alertEpisodeId,
+          props: {
+            isRoot: true,
+          },
+          select: ALERT_EPISODE_OF_A_PAGE_SELECT,
+        });
+      },
+    );
+  }
+
+  public async readIncidentEpisodeOfAPage(
+    incidentEpisodeId: ObjectID,
+  ): Promise<IncidentEpisode | null> {
+    return await SharedReads.once(
+      `UserNotificationRuleService:incidentEpisodeOfAPage:${incidentEpisodeId.toString()}`,
+      (): Promise<IncidentEpisode | null> => {
+        return IncidentEpisodeService.findOneById({
+          id: incidentEpisodeId,
+          props: {
+            isRoot: true,
+          },
+          select: INCIDENT_EPISODE_OF_A_PAGE_SELECT,
+        });
+      },
+    );
+  }
+
+  /*
+   * The project's default Twilio config for SMS, and its default for calls
+   * (ProjectCallSMSConfigService.getProjectDefaultTwilioConfig), each read
+   * once for a pass that shares its reads (#12333). One for each kind of
+   * message, so a text never goes through the config read for calls.
+   */
+  private async readProjectTwilioConfigForSms(
+    projectId: ObjectID | undefined,
+  ): Promise<TwilioConfig | undefined> {
+    return await SharedReads.once(
+      `UserNotificationRuleService:projectTwilioConfig:${projectId?.toString() || ""}:${TwilioMessageKind.SMS}`,
+      async (): Promise<TwilioConfig | undefined> => {
+        const projectTwilioConfigForSms: TwilioConfig | undefined =
+          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+            projectId,
+            TwilioMessageKind.SMS,
+          );
+
+        return projectTwilioConfigForSms;
+      },
+    );
+  }
+
+  private async readProjectTwilioConfigForCalls(
+    projectId: ObjectID | undefined,
+  ): Promise<TwilioConfig | undefined> {
+    return await SharedReads.once(
+      `UserNotificationRuleService:projectTwilioConfig:${projectId?.toString() || ""}:${TwilioMessageKind.Call}`,
+      async (): Promise<TwilioConfig | undefined> => {
+        const projectTwilioConfigForCalls: TwilioConfig | undefined =
+          await ProjectCallSMSConfigService.getProjectDefaultTwilioConfig(
+            projectId,
+            TwilioMessageKind.Call,
+          );
+
+        return projectTwilioConfigForCalls;
+      },
+    );
+  }
+
+  /*
    * Whether a delivery is part of a page again (OnCallAcknowledgementTimeout),
    * with the policy's timeout: its messages then say the record is still not
    * resolved so long after it was acknowledged, where a first page's say it
@@ -5810,18 +5981,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     try {
       const run: OnCallDutyPolicyExecutionLog | null =
-        await OnCallDutyPolicyExecutionLogService.findOneById({
-          id: options.onCallPolicyExecutionLogId,
-          select: {
-            pageAgainNumber: true,
-            onCallDutyPolicy: {
-              acknowledgementTimeoutInMinutes: true,
-            },
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+        await this.readRunOfAPage(options.onCallPolicyExecutionLogId);
 
       if (!run || !isOnCallPageAgainRun(run)) {
         return undefined;
@@ -5956,15 +6116,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     try {
       const run: OnCallDutyPolicyExecutionLog | null =
-        await OnCallDutyPolicyExecutionLogService.findOneById({
-          id: executionLogId,
-          select: {
-            isObserverPage: true,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+        await this.readRunOfAPage(executionLogId);
 
       return isOnCallObserverPage(run);
     } catch (err) {
@@ -6019,29 +6171,7 @@ export class Service extends ProjectReferencesService<Model> {
 
     try {
       const run: OnCallDutyPolicyExecutionLog | null =
-        await OnCallDutyPolicyExecutionLogService.findOneById({
-          id: options.onCallPolicyExecutionLogId,
-          select: {
-            onCallDutyPolicyId: true,
-            onCallDutyPolicy: {
-              name: true,
-            },
-            triggeredByUserId: true,
-            triggeredByWorkflowId: true,
-            triggeredByUser: {
-              name: true,
-              email: true,
-            },
-            pageMessage: true,
-            // What tells a policy started by hand apart (OnCallPolicyStartedByHand).
-            pageAgainNumber: true,
-            isObserverPage: true,
-            userNotificationEventType: true,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+        await this.readRunOfAPage(options.onCallPolicyExecutionLogId);
 
       if (!run) {
         return undefined;
@@ -6081,32 +6211,45 @@ export class Service extends ProjectReferencesService<Model> {
         run.triggeredByUser?.email?.toString().trim() ||
         "";
 
-      const teamName: string = options.userBelongsToTeamId
+      // The team's or the schedule's name: once for a pass, as the run is.
+      const teamId: ObjectID | undefined = options.userBelongsToTeamId;
+      const teamName: string = teamId
         ? (
-            await TeamService.findOneById({
-              id: options.userBelongsToTeamId,
-              select: {
-                name: true,
+            await SharedReads.once(
+              `UserNotificationRuleService:teamName:${teamId.toString()}`,
+              (): Promise<Team | null> => {
+                return TeamService.findOneById({
+                  id: teamId,
+                  select: {
+                    name: true,
+                  },
+                  props: {
+                    isRoot: true,
+                  },
+                });
               },
-              props: {
-                isRoot: true,
-              },
-            })
+            )
           )?.name?.trim() || ""
         : "";
 
+      const scheduleId: ObjectID | undefined = options.onCallScheduleId;
       const scheduleName: string =
-        !teamName && options.onCallScheduleId
+        !teamName && scheduleId
           ? (
-              await OnCallDutyPolicyScheduleService.findOneById({
-                id: options.onCallScheduleId,
-                select: {
-                  name: true,
+              await SharedReads.once(
+                `UserNotificationRuleService:scheduleName:${scheduleId.toString()}`,
+                (): Promise<OnCallDutyPolicySchedule | null> => {
+                  return OnCallDutyPolicyScheduleService.findOneById({
+                    id: scheduleId,
+                    select: {
+                      name: true,
+                    },
+                    props: {
+                      isRoot: true,
+                    },
+                  });
                 },
-                props: {
-                  isRoot: true,
-                },
-              })
+              )
             )?.name?.trim() || ""
           : "";
 
@@ -6140,16 +6283,22 @@ export class Service extends ProjectReferencesService<Model> {
     }
 
     try {
+      // Once for a pass: everybody one level pages is paged by its level.
       const rule: OnCallDutyPolicyEscalationRule | null =
-        await OnCallDutyPolicyEscalationRuleService.findOneById({
-          id: escalationRuleId,
-          select: {
-            order: true,
+        await SharedReads.once(
+          `UserNotificationRuleService:escalationRuleLevel:${escalationRuleId.toString()}`,
+          (): Promise<OnCallDutyPolicyEscalationRule | null> => {
+            return OnCallDutyPolicyEscalationRuleService.findOneById({
+              id: escalationRuleId,
+              select: {
+                order: true,
+              },
+              props: {
+                isRoot: true,
+              },
+            });
           },
-          props: {
-            isRoot: true,
-          },
-        });
+        );
 
       const level: number = Number(rule?.order);
 

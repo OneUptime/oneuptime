@@ -1583,7 +1583,10 @@ then `npm run i18n:validate` from the root.
   no-break space (U+202F) before ; ! and ?, a no-break space (U+00A0) before : and » and after «.
   The Translator sets every sentence it fills, the server's messages too, and the docs set their
   French pages (`Common/Types/NoBreakSpaces`). A frontend hands i18next its locales through
-  `withNoBreakSpacesInLocale`, so a string read with `t()` holds them as well. Enforced by
+  `withNoBreakSpacesInLocale`, so a string read with `t()` holds them as well: the Dashboard's and
+  the Admin Dashboard's builds set their languages once (`setsNoBreakSpaces` in
+  `Common/UI/esbuild-locales.js`, #12409), and their pages set only a locale the build did not.
+  Enforced by
   [FrenchNoBreakSpacesGuard](../../packages/Common/Tests/App/FrenchNoBreakSpacesGuard.test.ts).
 - **An option reads the same in a filter's menu and in its chip.** An option's label is either the
   product's words, a key looked up in the reader's language wherever the option is drawn, or a name

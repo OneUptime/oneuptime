@@ -71332,5 +71332,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI onderzocht al incident {{recordNumber}} van dezelfde monitor, hetzelfde criterium en dezelfde reeks, dus dit incident heeft zich bij dat onderzoek aangesloten. Het rapport ervan wordt ook op de tijdlijn van dit incident geplaatst.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "Ze sloten zich aan bij een al lopend onderzoek van dezelfde monitor, hetzelfde criterium en dezelfde reeks, waarvan het rapport ook bij hen werd geplaatst.",
   "To look into this alert on its own, ask OneUptime AI below.": "Wil je deze waarschuwing apart bekijken, vraag het dan hieronder aan OneUptime AI.",
-  "To look into this incident on its own, ask OneUptime AI below.": "Wil je dit incident apart bekijken, vraag het dan hieronder aan OneUptime AI."
+  "To look into this incident on its own, ask OneUptime AI below.": "Wil je dit incident apart bekijken, vraag het dan hieronder aan OneUptime AI.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Gegroepeerd in een episode door {{rule}}, die de mensen die dienst hebben oproept via een bereikbaarheidsbeleid dat u niet kunt zien.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Gegroepeerd in een episode door {{rule}}, die {{count}} mensen oproept via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Gegroepeerd in een episode door {{rule}}, die {{count}} persoon oproept via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Gegroepeerd in een episode door {{rule}}, die {{people}} oproept via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Gegroepeerd in een episode door {{rule}}, waarvan het bereikbaarheidsbeleid op dit moment niemand bereikt die kan worden opgeroepen.",
+  "None of its own: its episode pages": "Geen eigen: de episode roept op",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "De episode wordt pas geopend zodra {{count}} overeenkomende waarschuwingen lopen.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "De episode wordt pas geopend zodra {{count}} overeenkomende waarschuwing loopt.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "De episode wordt pas geopend zodra {{count}} overeenkomende incidenten lopen.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "De episode wordt pas geopend zodra {{count}} overeenkomend incident loopt.",
+  "a grouping rule you can't see": "een groeperingsregel die u niet kunt zien"
 }

@@ -71332,5 +71332,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI investiguait déjà l'incident {{recordNumber}} du même moniteur, du même critère et de la même série, donc cet incident a rejoint cette investigation. Son rapport est aussi publié dans la chronologie de cet incident.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "Ils ont rejoint une investigation déjà en cours du même moniteur, du même critère et de la même série, dont le rapport y a aussi été publié.",
   "To look into this alert on its own, ask OneUptime AI below.": "Pour examiner cette alerte à part, interrogez OneUptime AI ci-dessous.",
-  "To look into this incident on its own, ask OneUptime AI below.": "Pour examiner cet incident à part, interrogez OneUptime AI ci-dessous."
+  "To look into this incident on its own, ask OneUptime AI below.": "Pour examiner cet incident à part, interrogez OneUptime AI ci-dessous.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Regroupé en un épisode par {{rule}}, qui alerte les personnes d'astreinte via une politique d'astreinte que vous ne pouvez pas voir.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Regroupé en un épisode par {{rule}}, qui alerte {{count}} personnes via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Regroupé en un épisode par {{rule}}, qui alerte {{count}} personne via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Regroupé en un épisode par {{rule}}, qui alerte {{people}} via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Regroupé en un épisode par {{rule}}, dont les politiques d'astreinte n'atteignent pour le moment personne qui puisse être alerté.",
+  "None of its own: its episode pages": "Aucune en propre : son épisode alerte",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "L'épisode ne s'ouvre qu'une fois {{count}} alertes correspondantes en cours.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "L'épisode ne s'ouvre qu'une fois {{count}} alerte correspondante en cours.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "L'épisode ne s'ouvre qu'une fois {{count}} incidents correspondants en cours.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "L'épisode ne s'ouvre qu'une fois {{count}} incident correspondant en cours.",
+  "a grouping rule you can't see": "une règle de regroupement que vous ne pouvez pas voir"
 }

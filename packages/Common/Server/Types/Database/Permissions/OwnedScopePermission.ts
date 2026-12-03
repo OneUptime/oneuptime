@@ -1401,9 +1401,29 @@ export default class OwnedScopePermission {
     const ownedThrough: OwnedThroughMetadata | null =
       OwnedScopePermission.getOwnedThrough(data.modelType);
 
+    // The record each row takes its owners from: the row, or the one it names.
+    const getOwnerKey: (row: TBaseModel) => unknown = (
+      row: TBaseModel,
+    ): unknown => {
+      return ownedThrough
+        ? (row as unknown as Record<string, unknown>)[ownedThrough.fkColumn]
+        : row._id;
+    };
+
+    const ownerKeys: Array<string> = [];
+
+    for (const row of data.rows) {
+      const ownerKey: unknown = getOwnerKey(row);
+
+      if (ownerKey !== null && ownerKey !== undefined) {
+        ownerKeys.push(ownerKey.toString());
+      }
+    }
+
     /*
      * Each column is read on the records its own grants' teams own (and the
-     * caller's own): the records are looked up once for each set of teams.
+     * caller's own): the records are looked up once for each set of teams,
+     * the rows' own only (#12191).
      */
     const ownedIdsByTeams: Map<string, Set<string>> = new Map<
       string,
@@ -1425,6 +1445,7 @@ export default class OwnedScopePermission {
               data.modelType,
               data.props,
               kept.teamIds,
+              ownerKeys,
             )
           ).map((id: ObjectID): string => {
             return id.toString().toLowerCase();
@@ -1438,9 +1459,7 @@ export default class OwnedScopePermission {
         string,
         unknown
       >;
-      const ownerKey: unknown = ownedThrough
-        ? values[ownedThrough.fkColumn]
-        : row._id;
+      const ownerKey: unknown = getOwnerKey(row);
 
       for (const kept of selected) {
         const ownedIds: Set<string> | undefined = ownedIdsByTeams.get(
@@ -1496,21 +1515,32 @@ export default class OwnedScopePermission {
   }
 
   /*
-   * The records the caller or one of `teamIds` owns, by id: of the model
-   * itself, or - for a model that takes its owners from a parent
-   * (@OwnedThrough, or an owner table: getOwnedThrough) - of that parent. In
-   * the request's project. `teamIds` are the teams of the Owned grants
-   * being weighed (getOwningTeamIds), never every team the caller is on.
+   * Which of `resourceIds` the caller or one of `teamIds` owns, by id:
+   * records of the model itself, or - for a model that takes its owners
+   * from a parent (@OwnedThrough, or an owner table: getOwnedThrough) - of
+   * that parent. In the request's project. `teamIds` are the teams of the
+   * Owned grants being weighed (getOwningTeamIds), never every team the
+   * caller is on. The project's own id is among them where the model's
+   * rows may name it (includeProjectScope).
+   *
+   * For a check that needs the answer in memory: a create's parent, the
+   * rows of an update, the rows a read hands back. Only the owner rows of
+   * `resourceIds` are read (#12191) - never every record the caller owns,
+   * which used to be read up to 10,000 a table, the rest left out. A query
+   * the Owned scope narrows reads them in its own statement instead
+   * (getOwnedRecords).
    */
   public static async getOwnedIds(
     modelType: { new (): BaseModel },
     props: DatabaseCommonInteractionProps,
     teamIds: ReadonlyArray<ObjectID>,
+    resourceIds: ReadonlyArray<ObjectID | string>,
   ): Promise<Array<ObjectID>> {
     return await OwnedScopePermission.getAllowedResourceIds(
       modelType,
       props,
       teamIds,
+      resourceIds,
     );
   }
 
@@ -1785,14 +1815,33 @@ export default class OwnedScopePermission {
    *
    * For nested models the lookup uses the parent's owner tables and returns
    * parent IDs (the caller filters the nested query by the parent FK).
+   *
+   * With `resourceIds`, only the owner rows of those records are read
+   * (getOwnedIds): none at all when none of them is an id.
    */
   private static async getAllowedResourceIds<TBaseModel extends BaseModel>(
     modelType: { new (): TBaseModel },
     props: DatabaseCommonInteractionProps,
     teamIds: ReadonlyArray<ObjectID>,
+    resourceIds?: ReadonlyArray<ObjectID | string> | undefined,
   ): Promise<Array<ObjectID>> {
     const ownedThrough: OwnedThroughMetadata | null =
       OwnedScopePermission.getOwnedThrough(modelType);
+
+    // The records asked about, as the owner tables name them.
+    const askedIds: Array<string> | undefined = resourceIds
+      ? Array.from(
+          new Set<string>(
+            resourceIds
+              .map((id: ObjectID | string): string => {
+                return id.toString().trim().toLowerCase();
+              })
+              .filter((id: string): boolean => {
+                return ObjectID.isValidUUID(id);
+              }),
+          ),
+        )
+      : undefined;
 
     /*
      * Which model(s) owner tables to consult. A nested model can inherit
@@ -1820,10 +1869,11 @@ export default class OwnedScopePermission {
     for (const resolverName of resolverNames) {
       const registryEntry: OwnerTablePair | undefined =
         ownerTableRegistry.get(resolverName);
-      if (!registryEntry) {
+      if (!registryEntry || askedIds?.length === 0) {
         /*
          * No registered owner tables for this parent — skip it. Other
-         * parents (or includeProjectScope below) may still resolve.
+         * parents (or includeProjectScope below) may still resolve. Nor
+         * any owner row to read when no record is asked about.
          */
         continue;
       }
@@ -1835,6 +1885,7 @@ export default class OwnedScopePermission {
         registryEntry: registryEntry,
         props: props,
         teamIds: teamIds,
+        resourceIds: askedIds,
       });
 
       for (const resourceId of owned.byCaller) {
