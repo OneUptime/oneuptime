@@ -137,10 +137,7 @@ import {
 import TimeRange from "Common/Types/Time/TimeRange";
 import {
   DictionaryEntryValue,
-  DictionaryFilterOperator,
-  DictionaryFilterOperatorOption,
-  detectOperatorFromValue,
-  getOperatorOption,
+  getAppliedDictionaryFilterValue,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import {
@@ -3536,18 +3533,17 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
 
       if (filterAttributes) {
         for (const key of Object.keys(filterAttributes)) {
-          const value: unknown = filterAttributes[key];
-          if (key.trim() === "" || value === undefined || value === null) {
+          if (key.trim() === "") {
             continue;
           }
-          const detected: {
-            operator: DictionaryFilterOperator;
-            rawValue: string;
-          } = detectOperatorFromValue(value);
-          const option: DictionaryFilterOperatorOption = getOperatorOption(
-            detected.operator,
+          /*
+           * The filter as stored, for the details' sentence to say; a
+           * same-key AND (#12631) as those of its filters that apply.
+           */
+          const value: unknown = getAppliedDictionaryFilterValue(
+            filterAttributes[key],
           );
-          if (!option.hidesValueInput && detected.rawValue.trim() === "") {
+          if (value === undefined) {
             continue;
           }
           metricAttributes[key] = value;

@@ -47,6 +47,7 @@ import Select from "Common/Types/BaseDatabase/Select";
 import ObjectID from "Common/Types/ObjectID";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
+import IsNull from "Common/Types/BaseDatabase/IsNull";
 import ProjectUtil from "Common/UI/Utils/Project";
 import {
   ServiceNameSearch,
@@ -2169,9 +2170,17 @@ const MetricsViewer: FunctionComponent<Props> = (
        */
       const presetAttributes: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(effectiveAttributes)) {
-        if (value) {
-          presetAttributes[key] = value;
+        if (value === undefined || value === null) {
+          continue;
         }
+        /*
+         * As the list matched the row's name on them (#12631). A value typed
+         * as empty (`@k:""`) goes as "is empty": the rows a missing key or an
+         * empty value read alike, and the chart's form, its reads and its
+         * link speak it, where a bare "" is a form's blank row. Several
+         * filters on one key (`@k:a* @k:*b`, an array) go whole.
+         */
+        presetAttributes[key] = value === "" ? new IsNull() : value;
       }
 
       /*

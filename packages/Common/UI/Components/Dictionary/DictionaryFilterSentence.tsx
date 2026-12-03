@@ -10,6 +10,7 @@ import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
 import {
   composedValue,
   formatList,
+  getListSeparator,
   TemplateValues,
   translationKey,
   Translator,
@@ -162,6 +163,16 @@ export const formatDictionaryFilterSentence: (data: {
   value: unknown;
   translator: Translator;
 }): string => {
+  // Several filters on one key (#12631): each its own sentence, in a list.
+  if (Array.isArray(data.value)) {
+    return formatList(
+      data.value.map((value: unknown): string => {
+        return formatDictionaryFilterSentence({ ...data, value });
+      }),
+      data.translator,
+    );
+  }
+
   const reading: DictionaryFilterReading = readDictionaryFilter(data.value);
   const values: TemplateValues = { field: data.attributeKey };
 
@@ -193,6 +204,35 @@ const DictionaryFilterSentence: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+
+  /*
+   * Several filters on one key, every one of which applies (`@k:a* @k:*b`,
+   * #12631): each is its own sentence, one after another as the reader's
+   * language lists them.
+   */
+  if (Array.isArray(props.value)) {
+    const separator: string = getListSeparator(translator.language);
+
+    return (
+      <span data-testid={props.dataTestId}>
+        {props.value.map((value: unknown, index: number): ReactElement => {
+          return (
+            <React.Fragment key={index}>
+              {index > 0 ? separator : null}
+              <DictionaryFilterSentence
+                attributeKey={props.attributeKey}
+                value={value}
+                keyClassName={props.keyClassName}
+                valueClassName={props.valueClassName}
+                wordsClassName={props.wordsClassName}
+              />
+            </React.Fragment>
+          );
+        })}
+      </span>
+    );
+  }
+
   const reading: DictionaryFilterReading = readDictionaryFilter(props.value);
 
   const slots: Record<string, ReactNode> = {

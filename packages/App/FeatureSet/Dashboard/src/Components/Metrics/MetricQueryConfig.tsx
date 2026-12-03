@@ -29,10 +29,8 @@ import Dropdown, {
 import Dictionary from "Common/Types/Dictionary";
 import {
   DictionaryEntryValue,
-  DictionaryFilterOperator,
-  DictionaryFilterOperatorOption,
-  detectOperatorFromValue,
-  getOperatorOption,
+  DictionaryEntryValues,
+  getAppliedDictionaryFilterValue,
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import DictionaryFilterSentence, {
   formatDictionaryFilterSentence,
@@ -254,24 +252,20 @@ const MetricGraphConfig: FunctionComponent<ComponentProps> = (
     }
     const filtered: Dictionary<DictionaryEntryValue> = {};
     for (const [key, value] of Object.entries(rawAttributes)) {
-      if (key.trim() === "" || value === undefined || value === null) {
+      if (key.trim() === "") {
         continue;
       }
-      const detected: {
-        operator: DictionaryFilterOperator;
-        rawValue: string;
-      } = detectOperatorFromValue(value);
-      const option: DictionaryFilterOperatorOption = getOperatorOption(
-        detected.operator,
-      );
       /*
        * IsEmpty/IsNotEmpty are valid without a value; everything else
-       * must have a non-empty raw value to count.
+       * must have a non-empty raw value to count. A same-key AND (#12631)
+       * counts once, as the filters of it that apply.
        */
-      if (!option.hidesValueInput && detected.rawValue.trim() === "") {
+      const applied: DictionaryEntryValue | DictionaryEntryValues | undefined =
+        getAppliedDictionaryFilterValue(value);
+      if (applied === undefined) {
         continue;
       }
-      filtered[key] = value;
+      filtered[key] = applied as DictionaryEntryValue;
     }
     return filtered;
   })();
