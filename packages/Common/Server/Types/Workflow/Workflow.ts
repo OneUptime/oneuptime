@@ -38,4 +38,18 @@ export interface RunProps {
   pinnedStepOutputs?: JSONObject | undefined;
   /** Fail loudly when a {{...}} reference does not resolve. */
   failOnUnresolvedReferences?: boolean | undefined;
+  /**
+   * Where the run's values are when its queue job was too large to carry
+   * them (#12155): `arguments` is then empty until the runner reads them
+   * back before its first step (App: Workflow/Utils/WorkflowRunArguments).
+   */
+  argumentsKeptOn?: RunArgumentsKeptOn | undefined;
+}
+
+// Where a run's values are kept when its queue job does not carry them.
+export enum RunArgumentsKeptOn {
+  // WorkflowLog.triggerValues, which keeps them so the run can be run again.
+  RunLog = "RunLog",
+  // A Valkey key under the run's log id, until the run has run.
+  Valkey = "Valkey",
 }
