@@ -1,3 +1,14 @@
+/*
+ * FIRST, before any other import: sizes libuv's threadpool for this probe's
+ * CPUs (#12536). A dns.lookup - a Port or SSL Certificate check's, an HTTP
+ * check's when c-ares finds no address, the probe's own to OneUptime -
+ * holds a pool thread until the resolver answers, and lookups may take at
+ * most half of the pool: on Node's four threads, two slow lookups held up
+ * every other one. libuv reads the size once, when something first uses
+ * the pool, and any module below may. Common's
+ * Tests/Server/Utils/LibuvThreadpool.test.ts keeps it first.
+ */
+import ThreadpoolSizing from "Common/Server/Utils/SizeLibuvThreadpool";
 import {
   PORT,
   PROBE_INGRESS_PORT,
@@ -49,6 +60,7 @@ import PrivateNetworkMonitorPolicy from "./Utils/PrivateNetworkMonitorPolicy";
 import ProcessTreeMemory from "./Utils/Monitors/SyntheticRuntime/ProcessTreeMemory";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import logger from "Common/Server/Utils/Logger";
+import { describeThreadpoolSizing } from "Common/Server/Utils/LibuvThreadpool";
 import { ProbeStartupMessages } from "Common/Types/Probe/ProbeConnectionRefusals";
 import App from "Common/Server/Utils/StartServer";
 import Telemetry from "Common/Server/Utils/Telemetry";
@@ -88,6 +100,9 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     Profiling.init({
       serviceName: APP_NAME,
     });
+
+    // The pool's size, and who chose it (the CPUs, or UV_THREADPOOL_SIZE).
+    logger.info(describeThreadpoolSizing(ThreadpoolSizing));
 
     logger.info(
       `Probe Service - Monitoring workers: ${PROBE_MONITORING_WORKERS}, Monitor fetch limit: ${PROBE_MONITOR_FETCH_LIMIT}, Network device poll concurrency: ${PROBE_NETWORK_DEVICE_POLL_CONCURRENCY}, Synthetic concurrency: ${PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY}, Synthetic process-tree memory limit: ${PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES} bytes, Synthetic per-run disk limit: ${PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES} bytes, Synthetic screenshots per check: ${PROBE_SYNTHETIC_MONITOR_MAX_SCREENSHOT_BYTES_PER_CHECK} bytes, Script timeout: ${PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms / ${PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS}ms, Retry limit: ${PROBE_MONITOR_RETRY_LIMIT}`,

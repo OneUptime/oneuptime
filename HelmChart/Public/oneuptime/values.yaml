@@ -2589,7 +2589,10 @@ probes:
         replicas: 1
     # Empty: requests 100m CPU and 256Mi memory, and a 4Gi memory limit, room
     # for two synthetic checks at once, or the scale profile's (see
-    # app.resources).
+    # app.resources). The probe sizes libuv's threadpool (its checks' DNS
+    # lookups) to resources.limits.cpu: twice its CPUs, 4 to 64 threads, and
+    # twice the node's CPUs without a limit. A UV_THREADPOOL_SIZE in extraEnv
+    # wins: see docs/configuration.md, "Example: libuv's threadpool".
     resources: {}
     # Graceful shutdown window (seconds) so in-flight synthetic/monitor checks
     # finish before SIGKILL.

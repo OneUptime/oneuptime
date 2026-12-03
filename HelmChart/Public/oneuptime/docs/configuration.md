@@ -661,11 +661,11 @@ replaces it: keep it in your value for them, as in
 Node.js does part of a server's work on libuv's threadpool, off its event loop:
 it inflates gzip and deflate request bodies (telemetry ingest), derives the
 scrypt key of every password sign-in, reads files and looks up DNS names. The
-services the App image runs (app, worker, ingest and telemetry-writer) size
-that pool when they start: twice the CPUs the container may use, at least 4 and
-at most 64 threads. The CPUs it may use are those of its CPU limit
-(`<service>.resources.limits.cpu`), and the node's when it has no limit. Each
-pod logs the size it chose:
+services the App image runs (app, worker, ingest and telemetry-writer) and the
+probes size that pool when they start: twice the CPUs the container may use, at
+least 4 and at most 64 threads. The CPUs it may use are those of its CPU limit
+(`<service>.resources.limits.cpu`, `probes.<name>.resources.limits.cpu`), and
+the node's when it has no limit. Each pod logs the size it chose:
 
 ```text
 libuv threadpool: 16 threads for the 8 CPUs this process may use (UV_THREADPOOL_SIZE overrides it).
@@ -675,19 +675,32 @@ However big the pool, a pod derives at most four sign-ins' keys at once, and
 at most half the pool, so a burst of sign-ins leaves threads for everything
 else.
 
+A probe looks host names up on that pool for its Port and SSL Certificate
+checks, for HTTP checks whose host the DNS resolver's direct queries do not
+find (search domains, the hosts file), and for its own connections to
+OneUptime. A lookup holds its thread until the resolver answers or gives up,
+and lookups may take at most half of the pool: with Node.js's 4 threads, two
+lookups that a slow or unreachable resolver kept waiting held up every other
+lookup until they ended.
+
 To choose the size yourself, set `UV_THREADPOOL_SIZE` in the service's
-`extraEnv`:
+`extraEnv`, or in the probe's:
 
 ```yaml
 app:
   extraEnv:
     - name: UV_THREADPOOL_SIZE
       value: "32"
+probes:
+  one:
+    extraEnv:
+      - name: UV_THREADPOOL_SIZE
+        value: "16"
 ```
 
 A value that is not a number of threads (`0`, `abc`) is replaced with the
-size for the CPUs, and the pod's log says so. The probe and Runner images keep
-Node.js's 4 threads.
+size for the CPUs, and the pod's log says so. The Runner image keeps Node.js's
+4 threads: it runs one job at a time unless you raise its concurrency.
 
 ## Migration Job annotations
 
