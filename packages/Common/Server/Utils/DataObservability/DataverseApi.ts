@@ -1,3 +1,7 @@
+import {
+  DATAVERSE_LOGICAL_NAME_PATTERN,
+  MAX_WATCHED_DATAVERSE_TABLES,
+} from "../../../Types/DataObservability/DataverseWatchedTables";
 import { JSONObject } from "../../../Types/JSON";
 import RetryAfter from "../../../Utils/RetryAfter";
 import DataSourceHttpFetch, {
@@ -46,10 +50,11 @@ import logger from "../Logger";
  *    only that time is read;
  *  - once an hour, the watched tables' columns (their attribute
  *    definitions), twenty tables a call.
- * A group of tables Dataverse fails is asked again in smaller parts - one
- * table at a time, or in halves for the counts - so a table it cannot read
- * leaves out only itself, and the collection says which and why, in
- * Dataverse's own words: its error code and message.
+ * A group of tables Dataverse fails is asked again without the table its
+ * answer names ("Entity aiinsightcard is not valid for read."), else in
+ * smaller parts - one table at a time, or in halves for the counts - so a
+ * table it cannot read leaves out only itself, and the collection says
+ * which and why, in Dataverse's own words: its error code and message.
  *
  * Every request carries the headers Microsoft documents for the Web API
  * (Accept, OData-MaxVersion, OData-Version and If-None-Match) and no
@@ -74,9 +79,16 @@ import logger from "../Logger";
  * Not every table is watched. An environment holds hundreds of tables
  * before anyone adds one, most of them Dataverse's own, and every watched
  * table is billed. So the default is the core business tables
- * (DATAVERSE_CORE_TABLES) and the environment's own custom tables, leaving
- * out those of Microsoft's apps (msdyn_, adx_ and the other ms prefixes).
- * The connection names any other table to watch in "tables".
+ * (DATAVERSE_CORE_TABLES) and the environment's own custom tables: those
+ * whose names start with a publisher's prefix that is not Microsoft's.
+ * That leaves out the tables of Microsoft's apps (msdyn_, adx_ and the
+ * other ms prefixes), and the hundreds that Microsoft's own solutions add
+ * as custom tables with no prefix at all (aiinsightcard, flowlog), which
+ * were once taken for the environment's own: the row counts of some were
+ * refused, and every one was billed (#12552). Any other table is watched
+ * once it is named: on the database's Settings page (DataStore's
+ * watchedTables, handed to a collection as its options' watchedTables), or
+ * in the connection's "tables".
  *
  * A data check reads rows, so it runs on the environment's TDS endpoint:
  * read-only SQL in a subset of SQL Server's dialect, signed in with the
@@ -112,8 +124,14 @@ export interface DataverseTable {
 
 export interface DataverseTableSelection {
   tables: Array<DataverseTable>;
-  // Tables the connection names that the environment has none of, or that cannot be watched.
+  // Tables named to watch that the environment has none of, or that cannot be watched.
   unknownNames: Array<string>;
+  /*
+   * The environment's other tables, which could be watched if named but
+   * are not: their logical names, in order. A table of one of them that a
+   * collection once watched is forgotten, never called dropped (#12552).
+   */
+  unwatchedNames: Array<string>;
 }
 
 // The Web API's version: every Dataverse environment online serves it.
@@ -183,7 +201,7 @@ const COLUMN_EXPANSION: string =
   "Attributes($select=LogicalName,AttributeType,AttributeTypeName,AttributeOf,IsValidForRead,RequiredLevel,ColumnNumber)";
 
 // The most tables a connection may name.
-export const MAX_NAMED_DATAVERSE_TABLES: number = 500;
+export const MAX_NAMED_DATAVERSE_TABLES: number = MAX_WATCHED_DATAVERSE_TABLES;
 
 /*
  * The business tables most environments hold, watched without being named:
@@ -215,6 +233,17 @@ export const DATAVERSE_CORE_TABLES: ReadonlyArray<string> = [
  */
 const MICROSOFT_TABLE_PREFIX: RegExp = /^(?:ms[a-z0-9]*|adx)_/;
 
+/*
+ * The start of a table someone made: its publisher's customization prefix
+ * and an underscore. Dataverse puts one in front of every table a maker or
+ * a solution creates - new_ by default, cr8a3_ for a random one - and a
+ * prefix is two to eight letters and digits, a letter first (the Publisher
+ * table's CustomizationPrefix). A custom table without one, such as
+ * aiinsightcard or flowlog, came with one of Microsoft's own solutions:
+ * Microsoft's managed solutions mark their tables custom too.
+ */
+const CUSTOMIZATION_PREFIX: RegExp = /^[a-z][a-z0-9]{1,7}_/;
+
 // An environment's host in each Microsoft cloud, and where its apps sign in.
 const CLOUDS: ReadonlyArray<{ suffix: RegExp; authority: string }> = [
   // Commercial, every region (crm, crm2 ... crm21), and GCC (crm9).
@@ -238,7 +267,7 @@ const TENANT_PATTERN: RegExp = /^[a-z0-9](?:[a-z0-9.-]{0,98}[a-z0-9])?$/i;
 const CLIENT_ID_PATTERN: RegExp =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // A table's logical name: lower-case letters, digits and underscores.
-const LOGICAL_NAME_PATTERN: RegExp = /^[a-z][a-z0-9_]{0,127}$/;
+const LOGICAL_NAME_PATTERN: RegExp = DATAVERSE_LOGICAL_NAME_PATTERN;
 const TENANT_IN_CHALLENGE: RegExp =
   /authorization_uri="?https:\/\/[^/"\s]+\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
 const MISSING_PROPERTY: RegExp = /could not find a property named/i;
@@ -495,12 +524,30 @@ export function readDataverseConnection(value: string): DataverseConnection {
 }
 
 /*
+ * Whether a custom table is the environment's own: its name starts with a
+ * publisher's prefix (CUSTOMIZATION_PREFIX), and the publisher is not one
+ * of Microsoft's apps (MICROSOFT_TABLE_PREFIX).
+ */
+export function isOwnCustomDataverseTable(definition: JSONObject): boolean {
+  const logicalName: string = readText(
+    definition["LogicalName"],
+    200,
+  ).toLowerCase();
+
+  return (
+    definition["IsCustomEntity"] === true &&
+    CUSTOMIZATION_PREFIX.test(logicalName) &&
+    !MICROSOFT_TABLE_PREFIX.test(logicalName)
+  );
+}
+
+/*
  * The tables a collection reads, by their definitions: the core business
- * tables and the environment's own custom tables, and the tables the
- * connection names. A private, logical or intersect table is never one
- * of the default ones, and nor is a business process flow's or a virtual
- * table, whose rows live outside Dataverse; a private or logical table
- * cannot be named either.
+ * tables and the environment's own custom tables, and the tables named to
+ * watch. A private, logical or intersect table is never one of the
+ * default ones, and nor is a business process flow's or a virtual table,
+ * whose rows live outside Dataverse; a private or logical table cannot be
+ * named either. Every other table that could be named is unwatched.
  */
 export function selectDataverseTables(
   definitions: Array<JSONObject>,
@@ -510,6 +557,7 @@ export function selectDataverseTables(
   const core: Set<string> = new Set(DATAVERSE_CORE_TABLES);
   const found: Set<string> = new Set();
   const tables: Array<DataverseTable> = [];
+  const unwatched: Set<string> = new Set();
 
   for (const definition of definitions) {
     const logicalName: string = readText(
@@ -530,17 +578,15 @@ export function selectDataverseTables(
     const tableType: string =
       readText(definition["TableType"], 40) || "Standard";
     const isNamed: boolean = wanted.has(logicalName);
-    const isOwnCustomTable: boolean =
-      definition["IsCustomEntity"] === true &&
-      !MICROSOFT_TABLE_PREFIX.test(logicalName);
     const isDefault: boolean =
-      (core.has(logicalName) || isOwnCustomTable) &&
+      (core.has(logicalName) || isOwnCustomDataverseTable(definition)) &&
       definition["IsIntersect"] !== true &&
       definition["IsActivityParty"] !== true &&
       definition["IsBPFEntity"] !== true &&
       tableType.toLowerCase() !== "virtual";
 
     if (!isNamed && !isDefault) {
+      unwatched.add(logicalName);
       continue;
     }
 
@@ -554,11 +600,7 @@ export function selectDataverseTables(
 
   // In code point order: logical names are lower-case ASCII, so every run sorts alike.
   tables.sort((a: DataverseTable, b: DataverseTable): number => {
-    return a.logicalName < b.logicalName
-      ? -1
-      : a.logicalName > b.logicalName
-        ? 1
-        : 0;
+    return compareLogicalNames(a.logicalName, b.logicalName);
   });
 
   return {
@@ -566,7 +608,16 @@ export function selectDataverseTables(
     unknownNames: named.filter((name: string): boolean => {
       return !found.has(name);
     }),
+    unwatchedNames: Array.from(unwatched)
+      .filter((name: string): boolean => {
+        return !found.has(name);
+      })
+      .sort(compareLogicalNames),
   };
+}
+
+function compareLogicalNames(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 // Whether Dataverse keeps a row count of a table: an elastic or virtual table's are not counted.
@@ -736,6 +787,29 @@ export function isServerSideDataverseError(
     error instanceof DataverseRequestError &&
     (error.statusCode >= 500 || error.statusCode === 408)
   );
+}
+
+// What splits an answer into words: a logical name is letters, digits and underscores.
+const NOT_IN_A_NAME: RegExp = /[^a-z0-9_]+/;
+
+/*
+ * The one table of a group that Dataverse's answer names - "Entity
+ * aiinsightcard is not valid for read.", "... for entity 'cr123_secret'" -
+ * as a word of its own, never inside another (prvReadcr123_secret); null
+ * when it names none of them, or more than one.
+ */
+export function getTableNamedByDataverseError(
+  error: DataverseRequestError,
+  names: Array<string>,
+): string | null {
+  const words: Set<string> = new Set(
+    error.reason.toLowerCase().split(NOT_IN_A_NAME),
+  );
+  const named: Array<string> = names.filter((name: string): boolean => {
+    return words.has(name);
+  });
+
+  return named.length === 1 ? named[0]! : null;
 }
 
 // Tables a read left out, and Dataverse's answer about them.
@@ -1203,14 +1277,20 @@ export default class DataverseApi {
 
   /*
    * Reads tables a group at a time. A group Dataverse answers with an
-   * error about its tables is asked again in smaller parts, so a table it
-   * cannot read leaves out only itself:
-   *  - one by one, for definitions and columns, which Dataverse answers
-   *    for one table as for many; after MAX_TABLES_FAILED_IN_A_ROW fail in
-   *    a row, the rest of the group is left out with its answer;
-   *  - in halves, for the counts, a half that fails halved again: when both
-   *    halves fail, the fault is the read's, not one table's, and the whole
-   *    part is left out.
+   * error about its tables is asked again, so a table it cannot read
+   * leaves out only itself:
+   *  - without the table its answer names ("Entity aiinsightcard is not
+   *    valid for read."), which is left out alone with that answer, for as
+   *    long as each answer names one more: a request a table, where halving
+   *    took a dozen, and a group with two such tables is never given up
+   *    whole (#12552);
+   *  - else one by one, for definitions and columns, which Dataverse
+   *    answers for one table as for many; after MAX_TABLES_FAILED_IN_A_ROW
+   *    fail in a row, the rest of the group is left out with its answer;
+   *  - else in halves, for the counts, a half that fails asked again the
+   *    same way: when both halves fail and neither answer names a table,
+   *    the fault is the read's, not one table's, and the whole part is left
+   *    out.
    * A throttle stops the reads, and is handed back with what was read;
    * anything else that would fail every read (a 401, a network down) is
    * thrown.
@@ -1248,19 +1328,61 @@ export default class DataverseApi {
         throw error;
       }
     };
-    const halve: (
+    const isNamingOneOf: (
+      error: DataverseRequestError,
+      names: Array<string>,
+    ) => boolean = (
+      error: DataverseRequestError,
+      names: Array<string>,
+    ): boolean => {
+      return getTableNamedByDataverseError(error, names) !== null;
+    };
+    // The tables of a part Dataverse failed, asked again until each it cannot read is left out alone.
+    const isolate: (
       names: Array<string>,
       failed: DataverseRequestError,
     ) => Promise<void> = async (
       names: Array<string>,
       failed: DataverseRequestError,
     ): Promise<void> => {
-      if (names.length === 1) {
-        skip(names, failed.reason);
+      let rest: Array<string> = names;
+      let error: DataverseRequestError = failed;
+      let named: string | null = getTableNamedByDataverseError(error, rest);
 
-        return;
+      while (named !== null) {
+        const table: string = named;
+
+        skip([table], error.reason);
+        rest = rest.filter((name: string): boolean => {
+          return name !== table;
+        });
+
+        if (rest.length === 0) {
+          return;
+        }
+
+        const next: DataverseRequestError | null = await attempt(rest);
+
+        if (!next) {
+          return;
+        }
+
+        error = next;
+        named = getTableNamedByDataverseError(error, rest);
       }
 
+      if (rest.length === 1) {
+        skip(rest, error.reason);
+      } else if (data.isolate === "in halves") {
+        await halve(rest);
+      } else {
+        await oneByOne(rest, error);
+      }
+    };
+    // A part of two tables or more, asked in halves.
+    const halve: (names: Array<string>) => Promise<void> = async (
+      names: Array<string>,
+    ): Promise<void> => {
       const middle: number = Math.ceil(names.length / 2);
       const halves: Array<Array<string>> = [
         names.slice(0, middle),
@@ -1271,7 +1393,12 @@ export default class DataverseApi {
         await attempt(halves[1]!),
       ];
 
-      if (errors[0] && errors[1]) {
+      if (
+        errors[0] &&
+        errors[1] &&
+        !isNamingOneOf(errors[0], halves[0]!) &&
+        !isNamingOneOf(errors[1], halves[1]!)
+      ) {
         skip(names, errors[0].reason);
 
         return;
@@ -1279,7 +1406,7 @@ export default class DataverseApi {
 
       for (let index: number = 0; index < 2; index++) {
         if (errors[index]) {
-          await halve(halves[index]!, errors[index]!);
+          await isolate(halves[index]!, errors[index]!);
         }
       }
     };
@@ -1325,16 +1452,8 @@ export default class DataverseApi {
         );
         const error: DataverseRequestError | null = await attempt(group);
 
-        if (!error) {
-          continue;
-        }
-
-        if (group.length === 1) {
-          skip(group, error.reason);
-        } else if (data.isolate === "in halves") {
-          await halve(group, error);
-        } else {
-          await oneByOne(group, error);
+        if (error) {
+          await isolate(group, error);
         }
       }
     } catch (error) {

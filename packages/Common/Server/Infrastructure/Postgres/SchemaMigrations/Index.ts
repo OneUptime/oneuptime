@@ -1285,6 +1285,7 @@ import { CompressInvestigationRecordings1809188650000 } from "./1809188650000-Co
 import { AddLlmProviderFastModelName1809188660000 } from "./1809188660000-AddLlmProviderFastModelName";
 import { AddFixPullRequestNextSyncAt1809188670000 } from "./1809188670000-AddFixPullRequestNextSyncAt";
 import { AddGitHubRunsAwaitingReportIndex1809188680000 } from "./1809188680000-AddGitHubRunsAwaitingReportIndex";
+import { AddDataStoreWatchedTables1809188692552 } from "./1809188692552-AddDataStoreWatchedTables";
 
 export default [
   InitialMigration,
@@ -2574,4 +2575,5 @@ export default [
   AddLlmProviderFastModelName1809188660000,
   AddFixPullRequestNextSyncAt1809188670000,
   AddGitHubRunsAwaitingReportIndex1809188680000,
+  AddDataStoreWatchedTables1809188692552,
 ];
