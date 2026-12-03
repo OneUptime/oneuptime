@@ -696,6 +696,67 @@ export const getPagedMethods: (
   });
 };
 
+/*
+ * A method a page reaches though it is not verified yet: a number an
+ * administrator added that this server pages before its owner verifies it
+ * (#11265). Every readiness surface draws it as reaching the responder and
+ * marks it Unverified, as How to Reach Me does (#12627).
+ */
+export const isPagedUnverifiedMethod: (
+  method: ReadinessMethodWire | undefined,
+) => boolean = (method: ReadinessMethodWire | undefined): boolean => {
+  return Boolean(method && !method.isVerified && method.isUsableUnverified);
+};
+
+/*
+ * How far a method goes toward a page reaching the responder: verified,
+ * paged before it is verified, or neither - added and never verified, or a
+ * push device that stopped receiving.
+ */
+export enum ReadinessMethodReach {
+  None = 0,
+  PagedUnverified = 1,
+  Verified = 2,
+}
+
+export const getMethodReach: (
+  method: ReadinessMethodWire,
+) => ReadinessMethodReach = (
+  method: ReadinessMethodWire,
+): ReadinessMethodReach => {
+  if (method.isVerified) {
+    return ReadinessMethodReach.Verified;
+  }
+
+  return isPagedUnverifiedMethod(method)
+    ? ReadinessMethodReach.PagedUnverified
+    : ReadinessMethodReach.None;
+};
+
+/*
+ * Each channel's method as the Channels meter draws it: the one that goes
+ * furthest, so a verified method wins its channel's segment, then a number
+ * paged before it is verified, then one that is not reached at all.
+ */
+export const getMethodByChannel: (
+  methods: Array<ReadinessMethodWire>,
+) => Dictionary<ReadinessMethodWire> = (
+  methods: Array<ReadinessMethodWire>,
+): Dictionary<ReadinessMethodWire> => {
+  const byChannel: Dictionary<ReadinessMethodWire> = {};
+
+  for (const method of methods) {
+    const existing: ReadinessMethodWire | undefined =
+      byChannel[method.methodType];
+
+    if (!existing || getMethodReach(method) > getMethodReach(existing)) {
+      byChannel[method.methodType] = method;
+    }
+  }
+
+  return byChannel;
+};
+
 // Compact label for a rule type: the enum's own value is a whole sentence.
 export const getRuleTypeLabel: (ruleType: NotificationRuleType) => string = (
   ruleType: NotificationRuleType,

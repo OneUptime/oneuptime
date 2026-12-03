@@ -1727,6 +1727,53 @@ describe("set_up_paging", () => {
     ).toEqual([]);
   });
 
+  /*
+   * A number an administrator added that this self-hosted server pages
+   * before it is verified (#11265) reaches the person: the card never says
+   * pages would reach them by SMS only once they add one (#12627). With
+   * the policy off - always, on OneUptime Cloud - the same number is not
+   * paged, and the card says so as before.
+   */
+  test("a number an admin added that this server pages before it is verified is not called missing", () => {
+    const adminAdded: (isUsableUnverified: boolean) => UserReadiness = (
+      isUsableUnverified: boolean,
+    ): UserReadiness => {
+      return {
+        ...readiness({}),
+        methods: [ReadinessMethodType.SMS, ReadinessMethodType.Call].map(
+          (methodType: string) => {
+            return {
+              methodId: ObjectID.generate(),
+              methodType: methodType,
+              maskedIdentifier: "+1 ••• ••• 4821",
+              isVerified: false,
+              isAddedByAdmin: true,
+              isUsableUnverified: isUsableUnverified,
+            };
+          },
+        ),
+      };
+    };
+
+    expect(
+      describeReachForPerson({
+        asked: [SetupReachMethod.SMS, SetupReachMethod.Call],
+        readiness: adminAdded(true),
+      }),
+    ).toEqual([]);
+    expect(
+      describeReachForPerson({
+        asked: [SetupReachMethod.SMS, SetupReachMethod.Call],
+        readiness: adminAdded(false),
+      }).map((sentence: AIActionSentence) => {
+        return actionTitleText(sentence);
+      }),
+    ).toEqual([
+      "You have no verified phone number for texts yet. Add one in Notification Methods, and pages reach you by SMS too.",
+      "You have no verified phone number for calls yet. Add one in Notification Methods, and pages can call you too.",
+    ]);
+  });
+
   test("a project that pages people already keeps its own policies and rules: nothing is proposed", async () => {
     stubPagingCounts({ policies: 1, incidentRules: 0, alertRules: 0 });
 
@@ -1902,6 +1949,10 @@ describe("set_up_paging", () => {
     });
     expect(result.dataForLlm).toContain(
       `Created the on-call policy "${GUIDED_SETUP_POLICY_NAME} 2"`,
+    );
+    // Both cases: a number an admin added is paged unverified only where a self-hosted server allows it (#12627).
+    expect(result.dataForLlm).toContain(
+      "How a page reaches each person is their own notification rules and verified methods (Notification Methods) - and, only on a self-hosted server set to page them before they are verified, an SMS or call number an admin added that is not verified yet.",
     );
   });
 
