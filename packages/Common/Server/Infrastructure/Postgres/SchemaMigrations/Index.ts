@@ -1301,6 +1301,8 @@ import { AddAIHistoryBrinIndexes1809188810000 } from "./1809188810000-AddAIHisto
 import { DropManagedDeviceLastCheckInAtIndex1809188823590 } from "./1809188823590-DropManagedDeviceLastCheckInAtIndex";
 import { SetManagedDeviceFillfactor1809188823600 } from "./1809188823600-SetManagedDeviceFillfactor";
 import { DropIndexesOnMarkdownAndCiphertext1809188830000 } from "./1809188830000-DropIndexesOnMarkdownAndCiphertext";
+import { AddHolidayCalendars1809188846390 } from "./1809188846390-AddHolidayCalendars";
+import { AddHolidayCalendarKeys1809188846391 } from "./1809188846391-AddHolidayCalendarKeys";
 
 export default [
   InitialMigration,
@@ -2606,4 +2608,6 @@ export default [
   DropManagedDeviceLastCheckInAtIndex1809188823590,
   SetManagedDeviceFillfactor1809188823600,
   DropIndexesOnMarkdownAndCiphertext1809188830000,
+  AddHolidayCalendars1809188846390,
+  AddHolidayCalendarKeys1809188846391,
 ];

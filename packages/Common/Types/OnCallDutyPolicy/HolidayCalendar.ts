@@ -57,7 +57,26 @@ export const HOLIDAY_MAX_NAME_LENGTH: number = 100;
 // How often a calendar's link is read: once a day. Holidays rarely change.
 export const HOLIDAY_CALENDAR_REFRESH_INTERVAL_IN_MINUTES: number = 24 * 60;
 
+// After a read of the link that failed, the next one is tried an hour later.
+export const HOLIDAY_CALENDAR_RETRY_AFTER_FAILURE_IN_MINUTES: number = 60;
+
+// What a holiday read from a link is called when its event has no title.
+export const HOLIDAY_DEFAULT_NAME: string = "Holiday";
+
 export const HOLIDAY_DATE_FORMAT: string = "YYYY-MM-DD";
+
+// One holiday with its name, as a calendar's link gives it.
+export interface NamedHoliday extends HolidayDates {
+  name: string;
+}
+
+// An event of a calendar's link, as the calendar reader works it out.
+export interface HolidayCalendarEvent {
+  title: string;
+  startsAt: Date;
+  endsAt: Date;
+  isAllDay: boolean;
+}
 
 export const HOLIDAY_DATE_NOT_A_DATE_MESSAGE: string =
   "Write a holiday's days as YYYY-MM-DD, such as 2026-12-25.";
@@ -354,6 +373,117 @@ export default class HolidayCalendarUtil {
     }
 
     return kept;
+  }
+
+  /*
+   * THE HOLIDAYS OF A CALENDAR'S LINK: its all-day events. A public holiday
+   * calendar - Google's, Outlook's, a government's - gives each holiday as an
+   * all-day event, its days as dates (DTSTART;VALUE=DATE), which the reader
+   * hands over as midnight UTC of the first day and of the day after the
+   * last. An event at a time of day is a meeting, not a day off: left out.
+   *
+   * Each holiday once, in order; a name is trimmed and cut to
+   * HOLIDAY_MAX_NAME_LENGTH, and one with no name (a private event) is
+   * HOLIDAY_DEFAULT_NAME. One longer than HOLIDAY_MAX_LENGTH_IN_DAYS is no
+   * holiday: left out. At most HOLIDAYS_PER_CALENDAR are kept - those not
+   * over yet on `today` first, soonest first, then the latest of the rest -
+   * and `hasMore` says some were left.
+   */
+  public static fromCalendarEvents(data: {
+    events: Array<HolidayCalendarEvent>;
+    today: string;
+  }): { holidays: Array<NamedHoliday>; hasMore: boolean } {
+    const byKey: Map<string, NamedHoliday> = new Map<string, NamedHoliday>();
+
+    for (const event of data.events) {
+      if (!event.isAllDay) {
+        continue;
+      }
+
+      const startsOn: string = moment
+        .utc(event.startsAt)
+        .format(HOLIDAY_DATE_FORMAT);
+
+      // Its end is the midnight after its last day.
+      const lastMoment: number = Math.max(
+        event.startsAt.getTime(),
+        event.endsAt.getTime() - MILLISECONDS_PER_DAY,
+      );
+      const endsOn: string = moment.utc(lastMoment).format(HOLIDAY_DATE_FORMAT);
+
+      if (this.getProblem({ startsOn: startsOn, endsOn: endsOn }) !== null) {
+        continue;
+      }
+
+      const name: string =
+        (event.title || "").trim().slice(0, HOLIDAY_MAX_NAME_LENGTH).trim() ||
+        HOLIDAY_DEFAULT_NAME;
+
+      byKey.set(`${startsOn}|${endsOn}|${name}`, {
+        name: name,
+        startsOn: startsOn,
+        endsOn: endsOn,
+      });
+    }
+
+    const all: Array<NamedHoliday> = Array.from(byKey.values()).sort(
+      (first: NamedHoliday, second: NamedHoliday): number => {
+        return this.compare(first, second);
+      },
+    );
+
+    if (all.length <= HOLIDAYS_PER_CALENDAR) {
+      return { holidays: all, hasMore: false };
+    }
+
+    const notOver: Array<NamedHoliday> = all.filter(
+      (holiday: NamedHoliday): boolean => {
+        return holiday.endsOn >= data.today;
+      },
+    );
+    const over: Array<NamedHoliday> = all.filter(
+      (holiday: NamedHoliday): boolean => {
+        return holiday.endsOn < data.today;
+      },
+    );
+
+    const kept: Array<NamedHoliday> = notOver.slice(0, HOLIDAYS_PER_CALENDAR);
+    const room: number = HOLIDAYS_PER_CALENDAR - kept.length;
+
+    if (room > 0) {
+      kept.push(...over.slice(over.length - room));
+    }
+
+    kept.sort((first: NamedHoliday, second: NamedHoliday): number => {
+      return this.compare(first, second);
+    });
+
+    return { holidays: kept, hasMore: true };
+  }
+
+  /*
+   * When a calendar's link is next read, after a read at `readAt`: a day on,
+   * or an hour on after a read that failed.
+   */
+  public static getNextReadAt(data: { readAt: Date; failed: boolean }): Date {
+    const minutes: number = data.failed
+      ? HOLIDAY_CALENDAR_RETRY_AFTER_FAILURE_IN_MINUTES
+      : HOLIDAY_CALENDAR_REFRESH_INTERVAL_IN_MINUTES;
+
+    return new Date(data.readAt.getTime() + minutes * 60 * 1000);
+  }
+
+  // Holidays in order: by first day, then last day, then name.
+  private static compare(first: NamedHoliday, second: NamedHoliday): number {
+    if (first.startsOn !== second.startsOn) {
+      return first.startsOn < second.startsOn ? -1 : 1;
+    }
+
+    if (first.endsOn !== second.endsOn) {
+      return first.endsOn < second.endsOn ? -1 : 1;
+    }
+
+    return first.name.localeCompare(second.name);
   }
 
   // A time zone moment-timezone knows, trimmed, or null.
