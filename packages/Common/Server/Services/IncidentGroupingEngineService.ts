@@ -1470,6 +1470,51 @@ class IncidentGroupingEngineServiceClass {
     }
   }
 
+  /*
+   * THE EPISODE A RULE OPENS FOR AN INCIDENT, AS IT IS CREATED - READ ONLY
+   * (#12124): its title and description from the rule's templates, with the
+   * incident's count of 1, and the incident's severity. What createNewEpisode
+   * starts from, and what "When this goes down" and Setup health
+   * (WhoIsToldService) match the episode's on-call rules on, as its
+   * create's chain matches them. The rule's episode labels and on-call
+   * policies are the episode's too, kept to the project's own as
+   * createNewEpisode copies them. Nothing is created.
+   */
+  public planNewEpisode(data: {
+    incident: Incident;
+    rule: IncidentGroupingRule;
+  }): IncidentEpisode {
+    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.incident,
+    );
+
+    const episode: IncidentEpisode = new IncidentEpisode();
+    episode.projectId = data.incident.projectId!;
+    episode.title = this.generateEpisodeTitle(
+      data.incident,
+      data.rule,
+      templateValues,
+      1, // Initial incident count
+    );
+
+    const description: string | undefined = this.generateEpisodeDescription(
+      templateValues,
+      data.rule.episodeDescriptionTemplate,
+      1, // Initial incident count
+    );
+
+    if (description) {
+      episode.description = description;
+    }
+
+    // Its severity is the incident's.
+    if (data.incident.incidentSeverityId) {
+      episode.incidentSeverityId = data.incident.incidentSeverityId;
+    }
+
+    return episode;
+  }
+
   @CaptureSpan()
   private async createNewEpisode(
     incident: Incident,
@@ -1479,27 +1524,12 @@ class IncidentGroupingEngineServiceClass {
     const templateValues: EpisodeTemplateValues =
       this.getEpisodeTemplateValues(incident);
 
-    // Generate episode title from template (with initial incidentCount of 1)
-    const title: string = this.generateEpisodeTitle(
-      incident,
-      rule,
-      templateValues,
-      1, // Initial incident count
-    );
+    // Its title, description and severity, as planNewEpisode works them out.
+    const newEpisode: IncidentEpisode = this.planNewEpisode({
+      incident: incident,
+      rule: rule,
+    });
 
-    // Generate episode description from template (with initial incidentCount of 1)
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      rule.episodeDescriptionTemplate,
-      1, // Initial incident count
-    );
-
-    const newEpisode: IncidentEpisode = new IncidentEpisode();
-    newEpisode.projectId = incident.projectId!;
-    newEpisode.title = title;
-    if (description) {
-      newEpisode.description = description;
-    }
     /*
      * Store preprocessed templates for dynamic variable updates
      * Static variables are replaced, dynamic ones (like {{incidentCount}}) remain as placeholders
@@ -1524,11 +1554,6 @@ class IncidentGroupingEngineServiceClass {
     );
     newEpisode.isManuallyCreated = false;
     newEpisode.lastIncidentAddedAt = OneUptimeDate.getCurrentDate();
-
-    // Set severity from incident
-    if (incident.incidentSeverityId) {
-      newEpisode.incidentSeverityId = incident.incidentSeverityId;
-    }
 
     /*
      * The rule's default assignee, from before the rule asked for episode
