@@ -199,7 +199,7 @@ export function buildPipelineMetricRow(data: {
 }
 
 // An edge a run says it moved data along.
-interface LineageEdgeToKeep {
+export interface LineageEdgeToKeep {
   // Null for the pipeline-writes-table edge.
   upstreamDataAssetId: string | null;
   downstreamDataAssetId: string;
