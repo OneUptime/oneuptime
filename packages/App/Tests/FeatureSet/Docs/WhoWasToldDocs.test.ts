@@ -3,6 +3,8 @@ import {
   WHO_WAS_TOLD_COPY,
 } from "../../../FeatureSet/Dashboard/src/Components/WhoWasTold/WhoWasToldCopy";
 import {
+  WHO_WAS_TOLD_FIRST_MINUTES_IN_MS,
+  WHO_WAS_TOLD_LATER_REFRESH_INTERVAL_IN_MS,
   WHO_WAS_TOLD_REFRESH_INTERVAL_IN_MS,
   WhoWasToldStatus,
 } from "Common/Types/Notification/WhoWasTold";
@@ -55,10 +57,13 @@ describe("the English pages say what the card shows", () => {
   });
 
   test("the incidents page says the card reads again while the incident is open, as often as it does", () => {
-    // Every few seconds: the card reads again at least once a minute.
+    // Every few seconds: well under a minute.
     expect(WHO_WAS_TOLD_REFRESH_INTERVAL_IN_MS).toBeLessThan(60 * 1000);
+    // In the incident's first five minutes, then once a minute (#12435).
+    expect(WHO_WAS_TOLD_FIRST_MINUTES_IN_MS).toBe(5 * 60 * 1000);
+    expect(WHO_WAS_TOLD_LATER_REFRESH_INTERVAL_IN_MS).toBe(60 * 1000);
     expect(readPage("en", INCIDENTS)).toContain(
-      "While the incident is open, the card reads again every few seconds.",
+      "While the incident is open, the card reads again every few seconds in the incident's first five minutes, then once a minute.",
     );
   });
 

@@ -203,7 +203,7 @@ A **Visão geral** de um incidente tem um cartão **Quem foi avisado**. Ele diz 
 - Suas primeiras palavras contam as pessoas e os canais avisados, dizem quem confirmou o incidente e quanto tempo depois do primeiro acionamento, e quantas notificações falharam.
 - Cada pessoa tem uma linha: como o acionamento a alcançou (a política de plantão, o nível, a equipe ou a escala), por qual meio e em que ponto está: **Confirmado**, **Notificado**, **Enviando**, **Falhou** ou **Não chamado**. **Mostrar detalhes** lista cada acionamento e cada notificação em ordem cronológica, com o motivo de uma falha ou de alguém não ter sido chamado.
 - Uma equipe ou escala que não alcançou ninguém, uma política que ainda não acionou (por exemplo, uma que espera o horário de trabalho), os canais em que publicou e os assinantes da página de status também têm uma linha cada. Um incidente movimentado lista suas primeiras pessoas, e as demais ficam a um clique.
-- Enquanto o incidente está aberto, o cartão é lido de novo a cada poucos segundos.
+- Enquanto o incidente está aberto, o cartão é lido de novo a cada poucos segundos nos primeiros cinco minutos do incidente e, depois, uma vez por minuto.
 - Ele mostra apenas o que você já pode ler: o cartão de um incidente privado é para quem pode abrir o incidente, e as notificações ou execuções de políticas de plantão que você não pode abrir são contadas sob a lista, nunca nomeadas. Os **Logs de notificação** têm cada mensagem completa.
 
 ## Como os incidentes se encaixam no resto do OneUptime
