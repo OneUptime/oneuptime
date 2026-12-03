@@ -1,4 +1,5 @@
 import { normalizeWatchedPaths } from "../../Types/DataObservability/StoragePaths";
+import { normalizeWatchedDataverseTables } from "../../Types/DataObservability/DataverseWatchedTables";
 import ProjectReferencesService from "./ProjectReferencesService";
 import Model from "../../Models/DatabaseModels/DataStore";
 import DataStoreFeedService from "./DataStoreFeedService";
@@ -304,6 +305,13 @@ export class Service extends ProjectReferencesService<Model> {
         createBy.data.posture as DataStorePostureFacts | undefined,
         createBy.data.kind,
       );
+    }
+
+    // A Dataverse environment's tables named to watch (#12552): logical names, each once.
+    if (createBy.data.watchedTables !== undefined) {
+      createBy.data.watchedTables =
+        normalizeWatchedDataverseTables(createBy.data.watchedTables) ??
+        undefined;
     }
 
     if (createBy.props.isRoot) {
@@ -686,6 +694,12 @@ export class Service extends ProjectReferencesService<Model> {
 
     if (data["watchedPaths"] !== undefined) {
       data["watchedPaths"] = normalizeWatchedPaths(data["watchedPaths"]);
+    }
+
+    if (data["watchedTables"] !== undefined) {
+      data["watchedTables"] = normalizeWatchedDataverseTables(
+        data["watchedTables"],
+      );
     }
 
     if (data["name"] !== undefined) {
