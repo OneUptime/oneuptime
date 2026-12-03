@@ -105,6 +105,49 @@ export default class ProjectMembership {
   }
 
   /*
+   * userIdWhileMember for a batch of people: matches the rows of any of
+   * `userIds`, each only while that person is a member of the project. For
+   * a read made once for everybody a notification is told to
+   * (UserNotificationSettingService, #12334): the membership condition rides
+   * on it as it does on one person's read, still no extra query. Matches
+   * nothing for nobody.
+   */
+  public static userIdAmongMembers(data: {
+    projectId: ObjectID;
+    userIds: Array<ObjectID | string>;
+  }): FindWhereProperty<any> {
+    const userIds: Array<string> = data.userIds.map(
+      (userId: ObjectID | string): string => {
+        return userId.toString();
+      },
+    );
+
+    if (userIds.length === 0) {
+      return Raw((): string => {
+        return "FALSE";
+      }, {});
+    }
+
+    const userIdsParameter: string = `memberUserIds${Text.generateRandomText(10)}`;
+    const projectIdParameter: string = `memberProjectId${Text.generateRandomText(10)}`;
+
+    return Raw(
+      (alias: string): string => {
+        return `(${alias} IN (:...${userIdsParameter}) AND ${ProjectMembership.getMembershipExistsSql(
+          {
+            projectIdSql: `:${projectIdParameter}`,
+            userIdSql: alias,
+          },
+        )})`;
+      },
+      {
+        [userIdsParameter]: userIds,
+        [projectIdParameter]: data.projectId.toString(),
+      },
+    );
+  }
+
+  /*
    * The ids among `userIds` that belong to members of the project, lower-cased.
    * One read for the whole batch.
    */
