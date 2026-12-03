@@ -35,6 +35,12 @@ import ts from "typescript";
  * stricter rule: no alias may be a name any expression, WHERE, PREWHERE or
  * GROUP BY of its SELECT reads, its own expression included.
  *
+ * A source file's literals cannot show an alias a statement takes from its
+ * request (`AS ${alias}` reads as a name of its own), so a test builds such
+ * statements and reads them as built: findAliasesNamingColumns names each
+ * alias that is a column of the table read, findRepeatedAliases each alias
+ * given to two expressions (the analytics' group-by dimensions, #12543).
+ *
  * Not a test file itself (jest only collects *.test.ts).
  */
 
@@ -851,6 +857,71 @@ export function findAliasesSpellingColumns(
   }
 
   return found;
+}
+
+export interface AliasNamingColumn {
+  alias: string;
+  // The aliased expression, as written.
+  expression: string;
+}
+
+/*
+ * Every alias of the text's SELECTs that is the name of one of `columns`,
+ * other than one that only repeats its column (`x AS x`). For a statement
+ * built at run time from a request - the analytics' group-by dimensions,
+ * whose keys the request picks (#12543): an alias that names a column of
+ * the table read stands in for that column wherever the statement reads
+ * it, beside whichever metric or filter is added next, so none may.
+ */
+export function findAliasesNamingColumns(
+  sql: string,
+  columns: ReadonlySet<string>,
+): Array<AliasNamingColumn> {
+  const found: Array<AliasNamingColumn> = [];
+
+  for (const level of selectLevels(tokenizeSql(sql))) {
+    for (const expression of level.expressions) {
+      const aliased: AliasedExpression | null = aliasedExpression(expression);
+
+      if (aliased && columns.has(aliased.alias)) {
+        found.push({ alias: aliased.alias, expression: aliased.text });
+      }
+    }
+  }
+
+  return found;
+}
+
+/*
+ * Every alias one SELECT gives two different expressions, which ClickHouse
+ * refuses (MULTIPLE_EXPRESSIONS_FOR_ALIAS): the log analytics so named two
+ * attribute dimensions whose keys read alike, http.route and http_route
+ * (#12543).
+ */
+export function findRepeatedAliases(sql: string): Array<string> {
+  const repeated: Array<string> = [];
+
+  for (const level of selectLevels(tokenizeSql(sql))) {
+    const expressionByAlias: Map<string, string> = new Map<string, string>();
+
+    for (const expression of level.expressions) {
+      const aliased: AliasedExpression | null = aliasedExpression(expression);
+
+      if (!aliased) {
+        continue;
+      }
+
+      const before: string | undefined = expressionByAlias.get(aliased.alias);
+
+      if (before !== undefined && before !== aliased.text) {
+        repeated.push(aliased.alias);
+      }
+
+      expressionByAlias.set(aliased.alias, aliased.text);
+    }
+  }
+
+  return repeated;
 }
 
 // How many SELECTs a text holds: what a scan read, for its checks that it read anything.
