@@ -73,6 +73,7 @@ import {
   parseStatusPageVisualTheme,
   STATUS_PAGE_VISUAL_THEME_COLUMN,
 } from "../../Types/StatusPage/StatusPageVisualTheme";
+import PublicCacheHeaders from "../Utils/PublicCacheHeaders";
 import Response, {
   CachedJsonResponseOptions,
   PreEncodedJsonPayload,
@@ -382,12 +383,8 @@ const sendPreEncodedStatusPageJson: (
 
   // Fallback for tests that replace Response with a minimal mock object.
   if (options?.cacheControl) {
-    if (typeof res.removeHeader === "function") {
-      res.removeHeader("Pragma");
-      res.removeHeader("Expires");
-    }
     if (typeof res.setHeader === "function") {
-      res.setHeader("Cache-Control", options.cacheControl);
+      PublicCacheHeaders.setCacheControl(res, options.cacheControl);
       res.setHeader("ETag", payload.etag);
     }
   } else if (options?.setNoCache) {
@@ -1420,12 +1417,8 @@ export default class StatusPageAPI extends BaseAPI<
               },
             });
 
-          if (typeof res.removeHeader === "function") {
-            res.removeHeader("Pragma");
-            res.removeHeader("Expires");
-          }
-          res.setHeader(
-            "Cache-Control",
+          PublicCacheHeaders.setCacheControl(
+            res,
             PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL,
           );
           res.setHeader("ETag", renderedBadge.etag);
