@@ -112,6 +112,30 @@ export interface FormPrivateUserSessionClaims {
 
 class JSONWebToken {
   /*
+   * When each token that decode answered expires, kept by the object decode
+   * returned and read from the claims whose signature decode checked. It is
+   * kept outside the object, so what decode returns stays as it was. Only
+   * getExpiresAtMs reads it.
+   */
+  private static readonly expiryOfDecoded: WeakMap<JSONWebTokenData, number> =
+    new WeakMap<JSONWebTokenData, number>();
+
+  /*
+   * When the token that `decoded` came from expires, in ms: its `exp` claim,
+   * as decode read it after checking the signature. undefined if the token
+   * has no expiry, or if decode did not return `decoded`.
+   *
+   * This is for a caller that keeps what decode returned while it answers
+   * one request (UserMiddleware's SSO sign-ins, #12171). Such a caller must
+   * stop trusting the claims the moment the token expires, just as decode
+   * would refuse it then. jsonwebtoken refuses a token once the current
+   * second reaches `exp`, which is never before this moment.
+   */
+  public static getExpiresAtMs(decoded: JSONWebTokenData): number | undefined {
+    return JSONWebToken.expiryOfDecoded.get(decoded);
+  }
+
+  /*
    * A dashboard session's access token, the only token the API takes as a
    * session (JsonWebTokenPurpose.UserSession). It names the UserSession it
    * belongs to, whose refresh token renews it.
@@ -731,53 +755,82 @@ class JSONWebToken {
           ? issuedAtInSeconds * 1000
           : undefined;
 
-      if (purpose === JsonWebTokenPurpose.StatusPageSession) {
-        return {
-          userId: new ObjectID(decoded["userId"] as string),
-          email: new Email(decoded["email"] as string),
-          statusPageId: new ObjectID(decoded["statusPageId"] as string),
-          isMasterAdmin: false,
-          name: new Name("User"),
-          isGlobalLogin: Boolean(decoded["isGlobalLogin"]),
-          sessionId: decoded["sessionId"]
-            ? new ObjectID(decoded["sessionId"] as string)
-            : undefined,
-          issuedAtMs: issuedAtMs,
-        };
+      const read: JSONWebTokenData = JSONWebToken.readTokenData(
+        decoded,
+        purpose,
+        issuedAtMs,
+      );
+
+      // And when it expires, from the same claims (getExpiresAtMs).
+      const expiresAtInSeconds: unknown = decoded["exp"];
+
+      if (
+        typeof expiresAtInSeconds === "number" &&
+        Number.isFinite(expiresAtInSeconds)
+      ) {
+        JSONWebToken.expiryOfDecoded.set(read, expiresAtInSeconds * 1000);
       }
 
-      return {
-        userId: new ObjectID(decoded["userId"] as string),
-        email: new Email(decoded["email"] as string),
-        name: new Name(decoded["name"] as string),
-        projectId: decoded["projectId"]
-          ? new ObjectID(decoded["projectId"] as string)
-          : undefined,
-        isMasterAdmin: Boolean(decoded["isMasterAdmin"]),
-        isGlobalLogin: Boolean(decoded["isGlobalLogin"]),
-        sessionId: decoded["sessionId"]
-          ? new ObjectID(decoded["sessionId"] as string)
-          : undefined,
-        ssoProviderId: decoded["ssoProviderId"]
-          ? new ObjectID(decoded["ssoProviderId"] as string)
-          : undefined,
-        ssoProviderType: decoded["ssoProviderType"]
-          ? (decoded["ssoProviderType"] as SsoProviderType)
-          : undefined,
-        issuedAtMs: issuedAtMs,
-        signedInAtMs:
-          purpose === JsonWebTokenPurpose.UserSession
-            ? JSONWebToken.readMsClaim(decoded[SIGNED_IN_AT_CLAIM])
-            : undefined,
-        lastActiveAtMs:
-          purpose === JsonWebTokenPurpose.UserSession
-            ? JSONWebToken.readMsClaim(decoded[LAST_ACTIVE_AT_CLAIM])
-            : undefined,
-      };
+      return read;
     } catch (e) {
       logger.error(e);
       throw new BadDataException(INVALID_TOKEN_MESSAGE);
     }
+  }
+
+  /*
+   * What decode answers for claims whose signature and purpose it has
+   * checked. Called inside decode's try, so a claim that cannot be read
+   * (an address that is not one) is refused as decode refuses a token.
+   */
+  private static readTokenData(
+    decoded: JSONObject,
+    purpose: JsonWebTokenPurpose,
+    issuedAtMs: number | undefined,
+  ): JSONWebTokenData {
+    if (purpose === JsonWebTokenPurpose.StatusPageSession) {
+      return {
+        userId: new ObjectID(decoded["userId"] as string),
+        email: new Email(decoded["email"] as string),
+        statusPageId: new ObjectID(decoded["statusPageId"] as string),
+        isMasterAdmin: false,
+        name: new Name("User"),
+        isGlobalLogin: Boolean(decoded["isGlobalLogin"]),
+        sessionId: decoded["sessionId"]
+          ? new ObjectID(decoded["sessionId"] as string)
+          : undefined,
+        issuedAtMs: issuedAtMs,
+      };
+    }
+
+    return {
+      userId: new ObjectID(decoded["userId"] as string),
+      email: new Email(decoded["email"] as string),
+      name: new Name(decoded["name"] as string),
+      projectId: decoded["projectId"]
+        ? new ObjectID(decoded["projectId"] as string)
+        : undefined,
+      isMasterAdmin: Boolean(decoded["isMasterAdmin"]),
+      isGlobalLogin: Boolean(decoded["isGlobalLogin"]),
+      sessionId: decoded["sessionId"]
+        ? new ObjectID(decoded["sessionId"] as string)
+        : undefined,
+      ssoProviderId: decoded["ssoProviderId"]
+        ? new ObjectID(decoded["ssoProviderId"] as string)
+        : undefined,
+      ssoProviderType: decoded["ssoProviderType"]
+        ? (decoded["ssoProviderType"] as SsoProviderType)
+        : undefined,
+      issuedAtMs: issuedAtMs,
+      signedInAtMs:
+        purpose === JsonWebTokenPurpose.UserSession
+          ? JSONWebToken.readMsClaim(decoded[SIGNED_IN_AT_CLAIM])
+          : undefined,
+      lastActiveAtMs:
+        purpose === JsonWebTokenPurpose.UserSession
+          ? JSONWebToken.readMsClaim(decoded[LAST_ACTIVE_AT_CLAIM])
+          : undefined,
+    };
   }
 
   /*
