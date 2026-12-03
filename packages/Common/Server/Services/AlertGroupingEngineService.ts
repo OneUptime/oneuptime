@@ -1376,6 +1376,55 @@ class AlertGroupingEngineServiceClass {
     }
   }
 
+  /*
+   * THE EPISODE A RULE OPENS FOR AN ALERT, AS IT IS CREATED - READ ONLY
+   * (#12124): its title and description from the rule's templates, with the
+   * alert's count of 1 - the title held to the length a title holds - and
+   * the alert's severity. What createNewEpisode starts from, and what
+   * "When this goes down" and Setup health (WhoIsToldService) match the
+   * episode's on-call rules on, as its create's chain matches them. The
+   * rule's episode labels and on-call policies are the episode's too, kept
+   * to the project's own as createNewEpisode copies them. Nothing is
+   * created.
+   */
+  public planNewEpisode(data: {
+    alert: Alert;
+    rule: AlertGroupingRule;
+  }): AlertEpisode {
+    const templateValues: EpisodeTemplateValues = this.getEpisodeTemplateValues(
+      data.alert,
+    );
+
+    const episode: AlertEpisode = new AlertEpisode();
+    episode.projectId = data.alert.projectId!;
+    // Held to the length a title holds (fitEpisodeTitle).
+    episode.title = fitEpisodeTitle(
+      this.generateEpisodeTitle(
+        data.alert,
+        data.rule,
+        templateValues,
+        1, // Initial alert count
+      ),
+    );
+
+    const description: string | undefined = this.generateEpisodeDescription(
+      templateValues,
+      data.rule.episodeDescriptionTemplate,
+      1, // Initial alert count
+    );
+
+    if (description) {
+      episode.description = description;
+    }
+
+    // Its severity is the alert's.
+    if (data.alert.alertSeverityId) {
+      episode.alertSeverityId = data.alert.alertSeverityId;
+    }
+
+    return episode;
+  }
+
   @CaptureSpan()
   private async createNewEpisode(
     alert: Alert,
@@ -1385,32 +1434,12 @@ class AlertGroupingEngineServiceClass {
     const templateValues: EpisodeTemplateValues =
       this.getEpisodeTemplateValues(alert);
 
-    /*
-     * Generate episode title from template (with initial alertCount of 1),
-     * held to the length a title holds (fitEpisodeTitle).
-     */
-    const title: string = fitEpisodeTitle(
-      this.generateEpisodeTitle(
-        alert,
-        rule,
-        templateValues,
-        1, // Initial alert count
-      ),
-    );
+    // Its title, description and severity, as planNewEpisode works them out.
+    const newEpisode: AlertEpisode = this.planNewEpisode({
+      alert: alert,
+      rule: rule,
+    });
 
-    // Generate episode description from template (with initial alertCount of 1)
-    const description: string | undefined = this.generateEpisodeDescription(
-      templateValues,
-      rule.episodeDescriptionTemplate,
-      1, // Initial alert count
-    );
-
-    const newEpisode: AlertEpisode = new AlertEpisode();
-    newEpisode.projectId = alert.projectId!;
-    newEpisode.title = title;
-    if (description) {
-      newEpisode.description = description;
-    }
     /*
      * Store preprocessed templates for dynamic variable updates
      * Static variables are replaced, dynamic ones (like {{alertCount}}) remain as placeholders
@@ -1435,11 +1464,6 @@ class AlertGroupingEngineServiceClass {
     );
     newEpisode.isManuallyCreated = false;
     newEpisode.lastAlertAddedAt = OneUptimeDate.getCurrentDate();
-
-    // Set severity from alert
-    if (alert.alertSeverityId) {
-      newEpisode.alertSeverityId = alert.alertSeverityId;
-    }
 
     /*
      * The rule's default assignee, from before the rule asked for episode

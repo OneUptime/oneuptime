@@ -71322,5 +71322,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI stava già indagando l'incidente {{recordNumber}} dello stesso monitor, criterio e serie, quindi questo incidente si è unito a quell'indagine. Il suo rapporto viene pubblicato anche nella cronologia di questo incidente.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "Si sono uniti a un'indagine già in corso dello stesso monitor, criterio e serie, il cui rapporto è stato pubblicato anche su di loro.",
   "To look into this alert on its own, ask OneUptime AI below.": "Per esaminare questo avviso da solo, chiedi a OneUptime AI qui sotto.",
-  "To look into this incident on its own, ask OneUptime AI below.": "Per esaminare questo incidente da solo, chiedi a OneUptime AI qui sotto."
+  "To look into this incident on its own, ask OneUptime AI below.": "Per esaminare questo incidente da solo, chiedi a OneUptime AI qui sotto.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Raggruppato in un episodio da {{rule}}, che avvisa le persone reperibili tramite una policy di reperibilità che non puoi vedere.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Raggruppato in un episodio da {{rule}}, che avvisa {{count}} persone tramite {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Raggruppato in un episodio da {{rule}}, che avvisa {{count}} persona tramite {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Raggruppato in un episodio da {{rule}}, che avvisa {{people}} tramite {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Raggruppato in un episodio da {{rule}}, le cui policy di reperibilità al momento non raggiungono nessuno che possa essere avvisato.",
+  "None of its own: its episode pages": "Nessuna propria: avvisa il suo episodio",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "L'episodio si apre solo quando sono in corso {{count}} avvisi corrispondenti.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "L'episodio si apre solo quando è in corso {{count}} avviso corrispondente.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "L'episodio si apre solo quando sono in corso {{count}} incidenti corrispondenti.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "L'episodio si apre solo quando è in corso {{count}} incidente corrispondente.",
+  "a grouping rule you can't see": "una regola di raggruppamento che non puoi vedere"
 }

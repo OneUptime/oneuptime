@@ -71322,5 +71322,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI ya estaba investigando el incidente {{recordNumber}} del mismo monitor, criterio y serie, así que este incidente se unió a esa investigación. Su informe también se publica en la cronología de este incidente.",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "Se unieron a una investigación ya en curso del mismo monitor, criterio y serie, cuyo informe también se publicó en ellos.",
   "To look into this alert on its own, ask OneUptime AI below.": "Para examinar esta alerta por separado, pregúntale a OneUptime AI abajo.",
-  "To look into this incident on its own, ask OneUptime AI below.": "Para examinar este incidente por separado, pregúntale a OneUptime AI abajo."
+  "To look into this incident on its own, ask OneUptime AI below.": "Para examinar este incidente por separado, pregúntale a OneUptime AI abajo.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Agrupado en un episodio por {{rule}}, que avisa a las personas de guardia a través de una política de guardia que no puedes ver.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Agrupado en un episodio por {{rule}}, que avisa a {{count}} personas a través de {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Agrupado en un episodio por {{rule}}, que avisa a {{count}} persona a través de {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Agrupado en un episodio por {{rule}}, que avisa a {{people}} a través de {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Agrupado en un episodio por {{rule}}, cuyas políticas de guardia no llegan ahora mismo a nadie a quien se pueda avisar.",
+  "None of its own: its episode pages": "Ninguna propia: avisa su episodio",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "El episodio solo se abre cuando hay {{count}} alertas coincidentes en curso.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "El episodio solo se abre cuando hay {{count}} alerta coincidente en curso.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "El episodio solo se abre cuando hay {{count}} incidentes coincidentes en curso.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "El episodio solo se abre cuando hay {{count}} incidente coincidente en curso.",
+  "a grouping rule you can't see": "una regla de agrupación que no puedes ver"
 }

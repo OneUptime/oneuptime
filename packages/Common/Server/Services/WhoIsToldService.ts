@@ -43,6 +43,10 @@ import IncidentStatusPageScope, {
 } from "../Utils/StatusPage/IncidentStatusPageScope";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import OnCallRulePagingHoldUtil from "../Utils/OnCall/OnCallRulePagingHold";
+import AlertEpisodeLabelRuleEngineService from "./AlertEpisodeLabelRuleEngineService";
+import AlertEpisodeLabelRuleService from "./AlertEpisodeLabelRuleService";
+import AlertEpisodeOnCallRuleEngineService from "./AlertEpisodeOnCallRuleEngineService";
+import AlertEpisodeOnCallRuleService from "./AlertEpisodeOnCallRuleService";
 import AlertGroupingEngineService from "./AlertGroupingEngineService";
 import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertIncidentRuleEngineService, {
@@ -58,6 +62,10 @@ import AlertOwnerRuleService from "./AlertOwnerRuleService";
 import AlertPrivacyRuleEngineService from "./AlertPrivacyRuleEngineService";
 import AlertPrivacyRuleService from "./AlertPrivacyRuleService";
 import AlertSeverityService from "./AlertSeverityService";
+import IncidentEpisodeLabelRuleEngineService from "./IncidentEpisodeLabelRuleEngineService";
+import IncidentEpisodeLabelRuleService from "./IncidentEpisodeLabelRuleService";
+import IncidentEpisodeOnCallRuleEngineService from "./IncidentEpisodeOnCallRuleEngineService";
+import IncidentEpisodeOnCallRuleService from "./IncidentEpisodeOnCallRuleService";
 import IncidentGroupingEngineService from "./IncidentGroupingEngineService";
 import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentLabelRuleEngineService from "./IncidentLabelRuleEngineService";
@@ -98,6 +106,9 @@ import UserService from "./UserService";
 import WorkflowService from "./WorkflowService";
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import Alert from "../../Models/DatabaseModels/Alert";
+import AlertEpisode from "../../Models/DatabaseModels/AlertEpisode";
+import AlertEpisodeLabelRule from "../../Models/DatabaseModels/AlertEpisodeLabelRule";
+import AlertEpisodeOnCallRule from "../../Models/DatabaseModels/AlertEpisodeOnCallRule";
 import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import AlertIncidentRule from "../../Models/DatabaseModels/AlertIncidentRule";
 import AlertLabelRule from "../../Models/DatabaseModels/AlertLabelRule";
@@ -106,6 +117,9 @@ import AlertOwnerRule from "../../Models/DatabaseModels/AlertOwnerRule";
 import AlertPrivacyRule from "../../Models/DatabaseModels/AlertPrivacyRule";
 import AlertSeverity from "../../Models/DatabaseModels/AlertSeverity";
 import Incident from "../../Models/DatabaseModels/Incident";
+import IncidentEpisode from "../../Models/DatabaseModels/IncidentEpisode";
+import IncidentEpisodeLabelRule from "../../Models/DatabaseModels/IncidentEpisodeLabelRule";
+import IncidentEpisodeOnCallRule from "../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
 import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
 import IncidentLabelRule from "../../Models/DatabaseModels/IncidentLabelRule";
 import IncidentOnCallRule from "../../Models/DatabaseModels/IncidentOnCallRule";
@@ -147,6 +161,7 @@ import {
   WhoIsToldChannels,
   WhoIsToldCriteria,
   WhoIsToldDependency,
+  WhoIsToldEpisode,
   WhoIsToldEscalationLevel,
   WhoIsToldEvent,
   WhoIsToldGroupingRule,
@@ -177,6 +192,7 @@ import {
   getChannelsSwitchedOff,
   getReachablePeople,
   getWhoIsToldBreaks,
+  getWhoIsToldPagedPolicies,
   getWhoIsToldPersonReach,
   isWhoIsToldEventHidden,
   redactWhoIsTold,
@@ -190,8 +206,9 @@ import {
   OnCallTestPagePreviewPerson,
   OnCallTestPageReachedThrough,
   OnCallTestPageRecordKind,
-  getOnCallTestPageRuleType,
+  getOnCallPageRuleType,
 } from "../../Types/OnCallDutyPolicy/OnCallTestPage";
+import { getRecordsToOpenEpisode } from "../../Utils/Episode/EpisodeOpeningThreshold";
 import {
   ServerChannelStatus,
   ServerSendingChannel,
@@ -245,7 +262,11 @@ import { TwilioMessageKind } from "../../Utils/Project/TwilioAccount";
  *     self-hosted server whether it can send email, SMS and calls;
  *   - the status pages an incident shows on, as IncidentStatusPageScope
  *     works out where an incident reaches: each page that lists the monitor,
- *     directly or through a monitor group.
+ *     directly or through a monitor group;
+ *   - the episode a grouping rule opens for what it opens, by the grouping
+ *     engines' own plan of it (planNewEpisode), and whom it pages: the
+ *     rule's policies and those of the episode on-call rules that match it,
+ *     reached as an episode's page reaches people (#12124).
  *
  * The answer is kept a minute per monitor, as Readiness keeps its own, and
  * each caller is handed it as they may see it (getForMonitor): somebody who
@@ -349,13 +370,28 @@ interface ProjectContext {
    */
   fallbackChannels: Map<string, Array<OnCallPageChannel>>;
   /*
-   * Workspace notification rules, enabled workflows, and alert/incident
-   * grouping rules read once per project (empty when isForBreaksOnly).
+   * Workspace notification rules and enabled workflows, read once per
+   * project (empty when isForBreaksOnly).
    */
   workspaceRules: Array<WorkspaceNotificationRule>;
   workflows: Array<Workflow>;
+  /*
+   * The enabled alert and incident grouping rules, read once per project,
+   * for breaks only too: the episode one opens pages policies of its own,
+   * so what pages nobody itself may still page through it (#12124).
+   */
   alertGroupingRules: Array<AlertGroupingRule>;
   incidentGroupingRules: Array<IncidentGroupingRule>;
+  /*
+   * The enabled episode on-call and label rules of each kind, as their
+   * engines read them (getEnabledRules): what a new episode pages, and the
+   * labels its on-call rules match on (#12124). Read only when the project
+   * has a grouping rule of that kind to open episodes; empty otherwise.
+   */
+  alertEpisodeOnCallRules: Array<AlertEpisodeOnCallRule>;
+  incidentEpisodeOnCallRules: Array<IncidentEpisodeOnCallRule>;
+  alertEpisodeLabelRules: Array<AlertEpisodeLabelRule>;
+  incidentEpisodeLabelRules: Array<IncidentEpisodeLabelRule>;
   /*
    * Set when the whole project is resolved at once (resolveProject): its
    * enabled on-call rules, read once, and its monitors in the cache the
@@ -379,6 +415,43 @@ interface PreloadedMatching {
   incidentRules: Array<IncidentOnCallRule>;
   alertRules: Array<AlertOnCallRule>;
   monitorCache: MonitorRuleCriteriaCache;
+}
+
+/*
+ * The episode on-call and label rules of a project, of each kind, that tell
+ * the episodes its grouping rules open (#12124).
+ */
+interface EpisodeRules {
+  alertEpisodeOnCallRules: Array<AlertEpisodeOnCallRule>;
+  incidentEpisodeOnCallRules: Array<IncidentEpisodeOnCallRule>;
+  alertEpisodeLabelRules: Array<AlertEpisodeLabelRule>;
+  incidentEpisodeLabelRules: Array<IncidentEpisodeLabelRule>;
+}
+
+// An on-call rule that runs policies: of incidents, alerts, or their episodes.
+type PagingRule =
+  | IncidentOnCallRule
+  | AlertOnCallRule
+  | IncidentEpisodeOnCallRule
+  | AlertEpisodeOnCallRule;
+
+// What a page runs (resolvePaging): the matched rules, and its policies.
+interface ResolvedPaging {
+  rules: Array<WhoIsToldRule>;
+  policies: Array<WhoIsToldPolicy>;
+}
+
+// What a label rule of an episode adds (#12124).
+interface EpisodeLabelRuleLike {
+  id?: ObjectID | null | undefined;
+  name?: string | null | undefined;
+  labelsToAdd?: Array<Label> | undefined;
+}
+
+// What an episode's label rules add to it (planLabels).
+interface EpisodeLabelPlan<TLabelRule> {
+  matchedRules: Array<TLabelRule>;
+  labelIds: Array<string>;
 }
 
 // What one resolve of one monitor reads once and hands every criteria.
@@ -1034,7 +1107,11 @@ export class WhoIsToldService {
             workspaceRuleIds.add(rule.id);
           }
 
-          for (const policy of event.policies) {
+          // Its own policies, and its episode's (#12124).
+          const policies: Array<WhoIsToldPolicy> =
+            getWhoIsToldPagedPolicies(event);
+
+          for (const policy of policies) {
             if (policy.isHidden) {
               hasHiddenPolicy = true;
             } else if (policy.name) {
@@ -1042,7 +1119,7 @@ export class WhoIsToldService {
             }
           }
 
-          for (const person of getReachablePeople(event.policies)) {
+          for (const person of getReachablePeople(policies)) {
             reachableUserIds.add(person.userId);
           }
         }
@@ -1261,6 +1338,10 @@ export class WhoIsToldService {
     const maintenanceIds: Set<string> = new Set<string>();
     const alertGroupingRuleIds: Set<string> = new Set<string>();
     const incidentGroupingRuleIds: Set<string> = new Set<string>();
+    const alertEpisodeRuleIds: Set<string> = new Set<string>();
+    const incidentEpisodeRuleIds: Set<string> = new Set<string>();
+    const alertEpisodeLabelRuleIds: Set<string> = new Set<string>();
+    const incidentEpisodeLabelRuleIds: Set<string> = new Set<string>();
 
     for (const item of result.criteria) {
       for (const rule of item.statusWorkspaceRules || []) {
@@ -1299,6 +1380,25 @@ export class WhoIsToldService {
 
         for (const policy of event.groupingRule.episodePolicies) {
           policyIds.add(policy.id);
+        }
+
+        // The episode it opens: its rules and the policies they page (#12124).
+        const episode: WhoIsToldEpisode | undefined =
+          event.groupingRule.episode;
+
+        for (const policy of episode?.policies || []) {
+          policyIds.add(policy.id);
+        }
+
+        for (const rule of episode?.rules || []) {
+          (isAlert ? alertEpisodeRuleIds : incidentEpisodeRuleIds).add(rule.id);
+        }
+
+        for (const rule of episode?.labelRules || []) {
+          (isAlert
+            ? alertEpisodeLabelRuleIds
+            : incidentEpisodeLabelRuleIds
+          ).add(rule.id);
         }
       }
 
@@ -1612,6 +1712,67 @@ export class WhoIsToldService {
       },
     });
 
+    const readableAlertEpisodeRules: Set<string> = await this.readableIds({
+      ids: alertEpisodeRuleIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await AlertEpisodeOnCallRuleService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableIncidentEpisodeRules: Set<string> = await this.readableIds({
+      ids: incidentEpisodeRuleIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await IncidentEpisodeOnCallRuleService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableAlertEpisodeLabelRules: Set<string> = await this.readableIds({
+      ids: alertEpisodeLabelRuleIds,
+      read: async (
+        query: Array<ObjectID>,
+      ): Promise<Array<{ id?: ObjectID | null }>> => {
+        return await AlertEpisodeLabelRuleService.findBy({
+          query: { _id: QueryHelper.any(query), projectId: projectId },
+          select: { _id: true },
+          skip: 0,
+          limit: LIMIT_PER_PROJECT,
+          props: props,
+        });
+      },
+    });
+
+    const readableIncidentEpisodeLabelRules: Set<string> =
+      await this.readableIds({
+        ids: incidentEpisodeLabelRuleIds,
+        read: async (
+          query: Array<ObjectID>,
+        ): Promise<Array<{ id?: ObjectID | null }>> => {
+          return await IncidentEpisodeLabelRuleService.findBy({
+            query: { _id: QueryHelper.any(query), projectId: projectId },
+            select: { _id: true },
+            skip: 0,
+            limit: LIMIT_PER_PROJECT,
+            props: props,
+          });
+        },
+      });
+
     const canReadPrivateEvent: (event: WhoIsToldEvent) => boolean =
       await this.readPrivateEventReader({
         props: props,
@@ -1647,6 +1808,14 @@ export class WhoIsToldService {
       readableGroupingRuleIds: new Set<string>([
         ...readableAlertGroupingRules,
         ...readableIncidentGroupingRules,
+      ]),
+      readableEpisodeRuleIds: new Set<string>([
+        ...readableAlertEpisodeRules,
+        ...readableIncidentEpisodeRules,
+      ]),
+      readableEpisodeLabelRuleIds: new Set<string>([
+        ...readableAlertEpisodeLabelRules,
+        ...readableIncidentEpisodeLabelRules,
       ]),
       canReadPrivateEvent: canReadPrivateEvent,
     });
@@ -1966,24 +2135,33 @@ export class WhoIsToldService {
       hasPolicyInService: boolean;
     } = await this.readPolicies(data.projectId);
 
-    const [
-      workspaceRules,
-      workflows,
-      alertGroupingRules,
-      incidentGroupingRules,
-    ]: [
+    const [workspaceRules, workflows]: [
       Array<WorkspaceNotificationRule>,
       Array<Workflow>,
-      Array<AlertGroupingRule>,
-      Array<IncidentGroupingRule>,
     ] = data.isForBreaksOnly
-      ? [[], [], [], []]
+      ? [[], []]
       : await Promise.all([
           this.readWorkspaceRules(data.projectId),
           this.readWorkflows(data.projectId),
-          this.readAlertGroupingRules(data.projectId),
-          this.readIncidentGroupingRules(data.projectId),
         ]);
+
+    /*
+     * The grouping rules, for breaks only too, and the rules of the
+     * episodes they open (#12124): an episode pages its own policies.
+     */
+    const [alertGroupingRules, incidentGroupingRules]: [
+      Array<AlertGroupingRule>,
+      Array<IncidentGroupingRule>,
+    ] = await Promise.all([
+      this.readAlertGroupingRules(data.projectId),
+      this.readIncidentGroupingRules(data.projectId),
+    ]);
+
+    const episodeRules: EpisodeRules = await this.readEpisodeRules({
+      projectId: data.projectId,
+      readsAlertEpisodeRules: alertGroupingRules.length > 0,
+      readsIncidentEpisodeRules: incidentGroupingRules.length > 0,
+    });
 
     return {
       projectId: data.projectId,
@@ -2024,10 +2202,14 @@ export class WhoIsToldService {
         IncidentOnCallRuleService,
         data.projectId,
       ),
-      projectHasAlertOnCallRules: await this.hasEnabled(
-        AlertOnCallRuleService,
-        data.projectId,
-      ),
+      /*
+       * Alert episode on-call rules page alerts too, while a grouping rule
+       * opens episodes for them (#12124): alerts have rules then, not only
+       * incidents.
+       */
+      projectHasAlertOnCallRules:
+        (await this.hasEnabled(AlertOnCallRuleService, data.projectId)) ||
+        episodeRules.alertEpisodeOnCallRules.length > 0,
       userNames: new Map<string, string>(),
       teamNames: new Map<string, string>(),
       projectTeams: new Map<string, boolean>(),
@@ -2048,6 +2230,7 @@ export class WhoIsToldService {
       workflows: workflows,
       alertGroupingRules: alertGroupingRules,
       incidentGroupingRules: incidentGroupingRules,
+      ...episodeRules,
       matching: data.matching,
       isForBreaksOnly: data.isForBreaksOnly,
     };
@@ -2459,7 +2642,8 @@ export class WhoIsToldService {
    *   2. owner rules;
    *   3. label rules: their labels are the incident's when its on-call
    *      rules match (#7212);
-   *   4. on-call rules.
+   *   4. on-call rules;
+   *   5. grouping rules: the episode one opens, and whom it pages (#12124).
    *
    * Used for what a criteria opens and for what an alert incident rule
    * declares from an alert (#7216), whose owners are handed in.
@@ -2550,28 +2734,30 @@ export class WhoIsToldService {
       labelRules: paging.labelRules,
     });
 
-    if (!context.isForBreaksOnly) {
-      if (!isPrivate) {
-        const workspaceRules: Array<WhoIsToldWorkspaceRule> =
-          this.matchIncidentWorkspaceRules({
-            context: context,
-            incident: incident,
-          });
-
-        if (workspaceRules.length > 0) {
-          resultEvent.workspaceRules = workspaceRules;
-        }
-      }
-
-      const groupingRule: WhoIsToldGroupingRule | undefined =
-        await this.matchIncidentGroupingRule({
+    if (!context.isForBreaksOnly && !isPrivate) {
+      const workspaceRules: Array<WhoIsToldWorkspaceRule> =
+        this.matchIncidentWorkspaceRules({
           context: context,
           incident: incident,
         });
 
-      if (groupingRule) {
-        resultEvent.groupingRule = groupingRule;
+      if (workspaceRules.length > 0) {
+        resultEvent.workspaceRules = workspaceRules;
       }
+    }
+
+    /*
+     * 5. grouping rules, for breaks only too: the episode one opens pages
+     *    its own policies (#12124).
+     */
+    const groupingRule: WhoIsToldGroupingRule | undefined =
+      await this.matchIncidentGroupingRule({
+        context: context,
+        incident: incident,
+      });
+
+    if (groupingRule) {
+      resultEvent.groupingRule = groupingRule;
     }
 
     return resultEvent;
@@ -2605,6 +2791,8 @@ export class WhoIsToldService {
     alert.title = text.title;
     alert.description = text.description;
     alert.monitorId = context.monitor.id!;
+    // As MonitorAlert holds it: an episode's {{monitorName}} reads it (#12124).
+    alert.monitor = context.monitor;
     alert.labels = this.toLabels(data.template.labelIds);
 
     if (data.template.isPrivate === true) {
@@ -2723,28 +2911,30 @@ export class WhoIsToldService {
       event.ownerMatches = ownerMatches;
     }
 
-    if (!context.isForBreaksOnly) {
-      if (!isPrivate) {
-        const workspaceRules: Array<WhoIsToldWorkspaceRule> =
-          this.matchAlertWorkspaceRules({
-            context: context,
-            alert: alert,
-          });
-
-        if (workspaceRules.length > 0) {
-          event.workspaceRules = workspaceRules;
-        }
-      }
-
-      const groupingRule: WhoIsToldGroupingRule | undefined =
-        await this.matchAlertGroupingRule({
+    if (!context.isForBreaksOnly && !isPrivate) {
+      const workspaceRules: Array<WhoIsToldWorkspaceRule> =
+        this.matchAlertWorkspaceRules({
           context: context,
           alert: alert,
         });
 
-      if (groupingRule) {
-        event.groupingRule = groupingRule;
+      if (workspaceRules.length > 0) {
+        event.workspaceRules = workspaceRules;
       }
+    }
+
+    /*
+     * The grouping rule, for breaks only too: the episode it opens pages
+     * its own policies (#12124).
+     */
+    const groupingRule: WhoIsToldGroupingRule | undefined =
+      await this.matchAlertGroupingRule({
+        context: context,
+        alert: alert,
+      });
+
+    if (groupingRule) {
+      event.groupingRule = groupingRule;
     }
 
     // Last, as the create's last rules: the incident an alert incident rule declares.
@@ -3169,14 +3359,86 @@ export class WhoIsToldService {
     rules: Array<IncidentOnCallRule | AlertOnCallRule>;
     statusPages: Array<WhoIsToldStatusPage>;
   }): Promise<WhoIsToldEvent> {
+    const paging: ResolvedPaging = await this.resolvePaging({
+      context: data.context,
+      kind: data.kind,
+      severityId: data.severityId,
+      namedPolicyIds: data.onCallPolicyIds,
+      isNamedByCriteria: true,
+      rules: data.rules,
+      isEpisode: false,
+    });
+
+    const owners: EventOwners = data.owners;
+
+    return {
+      kind: data.kind,
+      id: data.templateId || "",
+      severityId: data.severityId.toString(),
+      title: data.title,
+      severityName: data.severityName,
+      owners: owners.owners,
+      ownerRules: owners.ownerRules,
+      rules: paging.rules,
+      policies: paging.policies,
+      statusPages: data.statusPages,
+      // Who may read it once it is private (redactWhoIsTold); never sent.
+      ownerIds: owners.ownerIds,
+    };
+  }
+
+  /*
+   * WHETHER A POLICY'S RUN PAGES ITS FIRST LEVEL AS WHAT OPENS IS CREATED
+   * (#8860), as the rule engines hold runs (OnCallRulePagingHold): a policy
+   * the criteria names pages right away, as one a record had before its
+   * rules ran always has; one the rules add pages right away when any rule
+   * that adds it does now - right away wins. A rule held for working hours
+   * outside them holds it, and so does one set to After OneUptime AI: whether
+   * AI may respond first to a record is only known once it exists, and a
+   * page it held has sent nothing by the time the owners are emailed.
+   */
+  private static isPolicyPagedAtOnce(data: {
+    // Named for what opens - by its criteria, or by its episode's grouping rule.
+    isNamed: boolean;
+    rules: Array<PagingRule>;
+    now: Date;
+  }): boolean {
+    if (data.isNamed) {
+      return true;
+    }
+
+    return data.rules.some((rule: PagingRule): boolean => {
+      return OnCallRulePagingHoldUtil.isPagingNow(rule, data.now);
+    });
+  }
+
+  /*
+   * THE POLICIES A PAGE RUNS, AND WHOM EACH REACHES: those named for it -
+   * by the criteria for what opens, by the grouping rule for the episode it
+   * opens (#12124) - then each matched rule's, each once, and only the
+   * project's own; each with whether its run pages its first level as the
+   * record is created (isPolicyPagedAtOnce). An episode's page reaches
+   * people by their rules for episodes (resolvePerson).
+   */
+  private static async resolvePaging(data: {
+    context: ResolveContext;
+    kind: OnCallTestPageRecordKind;
+    severityId: ObjectID;
+    namedPolicyIds: ReadonlyArray<ObjectID | string | null | undefined>;
+    // Named by the criteria (isNamedByCriteria), or by a grouping rule.
+    isNamedByCriteria: boolean;
+    // The matched on-call rules, in the order they are evaluated.
+    rules: Array<PagingRule>;
+    isEpisode: boolean;
+  }): Promise<ResolvedPaging> {
     const ruleIdsByPolicy: Map<string, Array<string>> = new Map<
       string,
       Array<string>
     >();
     const order: Array<string> = [];
 
-    const namedIds: Array<string> = data.onCallPolicyIds
-      .map((id: ObjectID): string => {
+    const namedIds: Array<string> = data.namedPolicyIds
+      .map((id: ObjectID | string | null | undefined): string => {
         return idText(id);
       })
       .filter((id: string): boolean => {
@@ -3221,71 +3483,31 @@ export class WhoIsToldService {
     const now: Date = OneUptimeDate.getCurrentDate();
 
     for (const policyId of order) {
+      const isNamed: boolean = namedIds.includes(policyId);
+
       const policy: WhoIsToldPolicy = await this.resolvePolicy({
         context: data.context,
         policyId: policyId,
         kind: data.kind,
         severityId: data.severityId,
-        isNamedByCriteria: namedIds.includes(policyId),
+        isNamedByCriteria: isNamed && data.isNamedByCriteria,
         ruleIds: ruleIdsByPolicy.get(policyId) || [],
+        isEpisode: data.isEpisode,
       });
 
       policies.push({
         ...policy,
         pagesAtOnce: this.isPolicyPagedAtOnce({
-          isNamedByCriteria: policy.isNamedByCriteria,
-          rules: data.rules.filter(
-            (rule: IncidentOnCallRule | AlertOnCallRule): boolean => {
-              return policy.ruleIds.includes(idText(rule.id));
-            },
-          ),
+          isNamed: isNamed,
+          rules: data.rules.filter((rule: PagingRule): boolean => {
+            return policy.ruleIds.includes(idText(rule.id));
+          }),
           now: now,
         }),
       });
     }
 
-    const owners: EventOwners = data.owners;
-
-    return {
-      kind: data.kind,
-      id: data.templateId || "",
-      severityId: data.severityId.toString(),
-      title: data.title,
-      severityName: data.severityName,
-      owners: owners.owners,
-      ownerRules: owners.ownerRules,
-      rules: rules,
-      policies: policies,
-      statusPages: data.statusPages,
-      // Who may read it once it is private (redactWhoIsTold); never sent.
-      ownerIds: owners.ownerIds,
-    };
-  }
-
-  /*
-   * WHETHER A POLICY'S RUN PAGES ITS FIRST LEVEL AS WHAT OPENS IS CREATED
-   * (#8860), as the rule engines hold runs (OnCallRulePagingHold): a policy
-   * the criteria names pages right away, as one a record had before its
-   * rules ran always has; one the rules add pages right away when any rule
-   * that adds it does now - right away wins. A rule held for working hours
-   * outside them holds it, and so does one set to After OneUptime AI: whether
-   * AI may respond first to a record is only known once it exists, and a
-   * page it held has sent nothing by the time the owners are emailed.
-   */
-  private static isPolicyPagedAtOnce(data: {
-    isNamedByCriteria: boolean;
-    rules: Array<IncidentOnCallRule | AlertOnCallRule>;
-    now: Date;
-  }): boolean {
-    if (data.isNamedByCriteria) {
-      return true;
-    }
-
-    return data.rules.some(
-      (rule: IncidentOnCallRule | AlertOnCallRule): boolean => {
-        return OnCallRulePagingHoldUtil.isPagingNow(rule, data.now);
-      },
-    );
+    return { rules: rules, policies: policies };
   }
 
   /*
@@ -3335,7 +3557,10 @@ export class WhoIsToldService {
     return matches;
   }
 
-  // A policy: its levels, and who its first level reaches by a page of this severity.
+  /*
+   * A policy: its levels, and who its first level reaches by a page of this
+   * severity - an episode's page by their rules for episodes (#12124).
+   */
   private static async resolvePolicy(data: {
     context: ResolveContext;
     policyId: string;
@@ -3343,6 +3568,7 @@ export class WhoIsToldService {
     severityId: ObjectID;
     isNamedByCriteria: boolean;
     ruleIds: Array<string>;
+    isEpisode: boolean;
   }): Promise<WhoIsToldPolicy> {
     let level: FirstLevel | undefined = data.context.firstLevels.get(
       data.policyId,
@@ -3376,6 +3602,7 @@ export class WhoIsToldService {
             reachedThroughCode: target.reachedThroughCode,
             kind: data.kind,
             severityId: data.severityId,
+            isEpisode: data.isEpisode,
           }),
         );
       }
@@ -3410,6 +3637,7 @@ export class WhoIsToldService {
               reachedThroughCode: target.reachedThroughCode,
               kind: data.kind,
               severityId: data.severityId,
+              isEpisode: data.isEpisode,
             }),
           );
         }
@@ -3579,8 +3807,11 @@ export class WhoIsToldService {
     reachedThroughCode?: OnCallTestPageReachedThrough | undefined;
     kind: OnCallTestPageRecordKind;
     severityId: ObjectID;
+    // An episode's page, which runs their rules for episodes (#12124).
+    isEpisode: boolean;
   }): Promise<WhoIsToldPerson> {
-    const key: string = `${data.userId.toString()}|${data.kind}|${data.severityId.toString()}|${data.reachedThrough || ""}`;
+    const pageKind: string = `${data.kind}${data.isEpisode ? "Episode" : ""}`;
+    const key: string = `${data.userId.toString()}|${pageKind}|${data.severityId.toString()}|${data.reachedThrough || ""}`;
     const known: WhoIsToldPerson | undefined = data.context.people.get(key);
 
     if (known) {
@@ -3591,7 +3822,7 @@ export class WhoIsToldService {
      * A person's paging rules for a kind and severity are read once,
      * however many ways and monitors reach them.
      */
-    const previewKey: string = `${data.userId.toString()}|${data.kind}|${data.severityId.toString()}`;
+    const previewKey: string = `${data.userId.toString()}|${pageKind}|${data.severityId.toString()}`;
     let preview: OnCallTestPagePreviewPerson | undefined =
       data.context.previews.get(previewKey);
 
@@ -3604,6 +3835,7 @@ export class WhoIsToldService {
         showAddresses: false,
         reachedThrough: data.reachedThrough,
         project: data.context.project,
+        isEpisode: data.isEpisode,
       });
 
       data.context.previews.set(previewKey, preview);
@@ -3620,6 +3852,7 @@ export class WhoIsToldService {
             context: data.context,
             userId: data.userId,
             kind: data.kind,
+            isEpisode: data.isEpisode,
           })
         : [];
 
@@ -3708,8 +3941,12 @@ export class WhoIsToldService {
     context: ResolveContext;
     userId: ObjectID;
     kind: OnCallTestPageRecordKind;
+    isEpisode: boolean;
   }): Promise<Array<OnCallPageChannel>> {
-    const ruleType: NotificationRuleType = getOnCallTestPageRuleType(data.kind);
+    const ruleType: NotificationRuleType = getOnCallPageRuleType({
+      kind: data.kind,
+      isEpisode: data.isEpisode,
+    });
     const key: string = `${data.userId.toString()}|${ruleType}`;
     const known: Array<OnCallPageChannel> | undefined =
       data.context.fallbackChannels.get(key);
@@ -5006,44 +5243,156 @@ export class WhoIsToldService {
     }
   }
 
+  /*
+   * The rules the episodes a project's grouping rules open are told by
+   * (#12124), as their engines read them (getEnabledRules) - only of a kind
+   * a grouping rule opens episodes of. Rules that cannot be read are none,
+   * as grouping rules that cannot be read are, and the failure is logged.
+   */
+  private static async readEpisodeRules(data: {
+    projectId: ObjectID;
+    readsAlertEpisodeRules: boolean;
+    readsIncidentEpisodeRules: boolean;
+  }): Promise<EpisodeRules> {
+    const [
+      alertEpisodeOnCallRules,
+      alertEpisodeLabelRules,
+      incidentEpisodeOnCallRules,
+      incidentEpisodeLabelRules,
+    ]: [
+      Array<AlertEpisodeOnCallRule>,
+      Array<AlertEpisodeLabelRule>,
+      Array<IncidentEpisodeOnCallRule>,
+      Array<IncidentEpisodeLabelRule>,
+    ] = await Promise.all([
+      this.readRulesIf<AlertEpisodeOnCallRule>({
+        reads: data.readsAlertEpisodeRules,
+        what: "alert episode on-call rules",
+        read: async (): Promise<Array<AlertEpisodeOnCallRule>> => {
+          return await AlertEpisodeOnCallRuleEngineService.getEnabledRules(
+            data.projectId,
+          );
+        },
+      }),
+      this.readRulesIf<AlertEpisodeLabelRule>({
+        reads: data.readsAlertEpisodeRules,
+        what: "alert episode label rules",
+        read: async (): Promise<Array<AlertEpisodeLabelRule>> => {
+          return await AlertEpisodeLabelRuleEngineService.getEnabledRules(
+            data.projectId,
+          );
+        },
+      }),
+      this.readRulesIf<IncidentEpisodeOnCallRule>({
+        reads: data.readsIncidentEpisodeRules,
+        what: "incident episode on-call rules",
+        read: async (): Promise<Array<IncidentEpisodeOnCallRule>> => {
+          return await IncidentEpisodeOnCallRuleEngineService.getEnabledRules(
+            data.projectId,
+          );
+        },
+      }),
+      this.readRulesIf<IncidentEpisodeLabelRule>({
+        reads: data.readsIncidentEpisodeRules,
+        what: "incident episode label rules",
+        read: async (): Promise<Array<IncidentEpisodeLabelRule>> => {
+          return await IncidentEpisodeLabelRuleEngineService.getEnabledRules(
+            data.projectId,
+          );
+        },
+      }),
+    ]);
+
+    return {
+      alertEpisodeOnCallRules: alertEpisodeOnCallRules,
+      alertEpisodeLabelRules: alertEpisodeLabelRules,
+      incidentEpisodeOnCallRules: incidentEpisodeOnCallRules,
+      incidentEpisodeLabelRules: incidentEpisodeLabelRules,
+    };
+  }
+
+  // Rules read when asked for (readEpisodeRules); none when they can't be.
+  private static async readRulesIf<T>(data: {
+    reads: boolean;
+    what: string;
+    read: () => Promise<Array<T>>;
+  }): Promise<Array<T>> {
+    if (!data.reads) {
+      return [];
+    }
+
+    try {
+      return await data.read();
+    } catch (err) {
+      logger.error(
+        `WhoIsTold: could not read ${data.what}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  // A grouping rule as the chain names it, with its own policies.
+  private static toGroupingRule(data: {
+    context: ResolveContext;
+    rule: AlertGroupingRule | IncidentGroupingRule;
+    kind: OnCallTestPageRecordKind;
+  }): WhoIsToldGroupingRule {
+    return {
+      id: idText(data.rule.id),
+      name: data.rule.name?.toString() || "",
+      kind: data.kind,
+      episodePolicies: (data.rule.onCallDutyPolicies || [])
+        .map((policy: OnCallDutyPolicy): WhoIsToldRule => {
+          const policyId: string = idText(policy.id);
+          return {
+            id: policyId,
+            name: data.context.policyNames.get(policyId) || "",
+          };
+        })
+        .filter((policy: WhoIsToldRule): boolean => {
+          return Boolean(policy.id) && data.context.policyNames.has(policy.id);
+        }),
+    };
+  }
+
+  /*
+   * THE GROUPING RULE THAT GROUPS AN INCIDENT, AND THE EPISODE IT OPENS
+   * (#12124), as the incident's create runs them: the first enabled
+   * grouping rule that matches the incident - with the labels its label
+   * rules gave it - groups it (IncidentGroupingEngineService
+   * .processIncident), into an episode the engine's own plan titles and
+   * describes from the rule's templates, at the incident's severity
+   * (planNewEpisode). The episode is told as its create tells it
+   * (resolveEpisode).
+   */
   private static async matchIncidentGroupingRule(data: {
     context: ResolveContext;
     incident: Incident;
   }): Promise<WhoIsToldGroupingRule | undefined> {
-    if (data.context.incidentGroupingRules.length === 0) {
+    const { context } = data;
+
+    if (context.incidentGroupingRules.length === 0) {
       return undefined;
     }
 
+    let rule: IncidentGroupingRule | null = null;
+    let episode: IncidentEpisode | null = null;
+
     try {
-      const rule: IncidentGroupingRule | null =
-        await IncidentGroupingEngineService.findMatchingRule({
+      rule = await IncidentGroupingEngineService.findMatchingRule({
+        incident: data.incident,
+        rules: context.incidentGroupingRules,
+        monitorCache: context.monitorCache,
+      });
+
+      if (rule?.id) {
+        episode = IncidentGroupingEngineService.planNewEpisode({
           incident: data.incident,
-          rules: data.context.incidentGroupingRules,
-          monitorCache: data.context.monitorCache,
+          rule: rule,
         });
-
-      if (!rule?.id) {
-        return undefined;
       }
-
-      return {
-        id: idText(rule.id),
-        name: rule.name?.toString() || "",
-        kind: OnCallTestPageRecordKind.Incident,
-        episodePolicies: (rule.onCallDutyPolicies || [])
-          .map((policy: OnCallDutyPolicy): WhoIsToldRule => {
-            const policyId: string = idText(policy.id);
-            return {
-              id: policyId,
-              name: data.context.policyNames.get(policyId) || "",
-            };
-          })
-          .filter((policy: WhoIsToldRule): boolean => {
-            return (
-              Boolean(policy.id) && data.context.policyNames.has(policy.id)
-            );
-          }),
-      };
     } catch (err) {
       logger.debug(
         `WhoIsTold: could not match incident grouping rules: ${
@@ -5052,46 +5401,75 @@ export class WhoIsToldService {
       );
       return undefined;
     }
+
+    if (!rule?.id || !episode) {
+      return undefined;
+    }
+
+    const planned: IncidentEpisode = episode;
+
+    return {
+      ...this.toGroupingRule({
+        context: context,
+        rule: rule,
+        kind: OnCallTestPageRecordKind.Incident,
+      }),
+      episode: await this.resolveEpisode<
+        IncidentEpisodeOnCallRule,
+        IncidentEpisodeLabelRule
+      >({
+        context: context,
+        kind: OnCallTestPageRecordKind.Incident,
+        episode: planned,
+        severityId: data.incident.incidentSeverityId!,
+        groupingRule: rule,
+        recordsToOpen: getRecordsToOpenEpisode({
+          enabled: rule.enableMinimumIncidentCount,
+          count: rule.minimumIncidentCount,
+        }),
+        planLabels: (): EpisodeLabelPlan<IncidentEpisodeLabelRule> => {
+          return IncidentEpisodeLabelRuleEngineService.planLabels({
+            episode: planned,
+            rules: context.incidentEpisodeLabelRules,
+          });
+        },
+        match: (): Array<IncidentEpisodeOnCallRule> => {
+          return IncidentEpisodeOnCallRuleEngineService.getMatchingRules({
+            episode: planned,
+            rules: context.incidentEpisodeOnCallRules,
+          });
+        },
+      }),
+    };
   }
 
+  // The same of an alert (AlertGroupingEngineService.processAlert).
   private static async matchAlertGroupingRule(data: {
     context: ResolveContext;
     alert: Alert;
   }): Promise<WhoIsToldGroupingRule | undefined> {
-    if (data.context.alertGroupingRules.length === 0) {
+    const { context } = data;
+
+    if (context.alertGroupingRules.length === 0) {
       return undefined;
     }
 
+    let rule: AlertGroupingRule | null = null;
+    let episode: AlertEpisode | null = null;
+
     try {
-      const rule: AlertGroupingRule | null =
-        await AlertGroupingEngineService.findMatchingRule({
+      rule = await AlertGroupingEngineService.findMatchingRule({
+        alert: data.alert,
+        rules: context.alertGroupingRules,
+        monitorCache: context.monitorCache,
+      });
+
+      if (rule?.id) {
+        episode = AlertGroupingEngineService.planNewEpisode({
           alert: data.alert,
-          rules: data.context.alertGroupingRules,
-          monitorCache: data.context.monitorCache,
+          rule: rule,
         });
-
-      if (!rule?.id) {
-        return undefined;
       }
-
-      return {
-        id: idText(rule.id),
-        name: rule.name?.toString() || "",
-        kind: OnCallTestPageRecordKind.Alert,
-        episodePolicies: (rule.onCallDutyPolicies || [])
-          .map((policy: OnCallDutyPolicy): WhoIsToldRule => {
-            const policyId: string = idText(policy.id);
-            return {
-              id: policyId,
-              name: data.context.policyNames.get(policyId) || "",
-            };
-          })
-          .filter((policy: WhoIsToldRule): boolean => {
-            return (
-              Boolean(policy.id) && data.context.policyNames.has(policy.id)
-            );
-          }),
-      };
     } catch (err) {
       logger.debug(
         `WhoIsTold: could not match alert grouping rules: ${
@@ -5100,6 +5478,208 @@ export class WhoIsToldService {
       );
       return undefined;
     }
+
+    if (!rule?.id || !episode) {
+      return undefined;
+    }
+
+    const planned: AlertEpisode = episode;
+
+    return {
+      ...this.toGroupingRule({
+        context: context,
+        rule: rule,
+        kind: OnCallTestPageRecordKind.Alert,
+      }),
+      episode: await this.resolveEpisode<
+        AlertEpisodeOnCallRule,
+        AlertEpisodeLabelRule
+      >({
+        context: context,
+        kind: OnCallTestPageRecordKind.Alert,
+        episode: planned,
+        severityId: data.alert.alertSeverityId!,
+        groupingRule: rule,
+        recordsToOpen: getRecordsToOpenEpisode({
+          enabled: rule.enableMinimumAlertCount,
+          count: rule.minimumAlertCount,
+        }),
+        planLabels: (): EpisodeLabelPlan<AlertEpisodeLabelRule> => {
+          return AlertEpisodeLabelRuleEngineService.planLabels({
+            episode: planned,
+            rules: context.alertEpisodeLabelRules,
+          });
+        },
+        match: (): Array<AlertEpisodeOnCallRule> => {
+          return AlertEpisodeOnCallRuleEngineService.getMatchingRules({
+            episode: planned,
+            rules: context.alertEpisodeOnCallRules,
+          });
+        },
+      }),
+    };
+  }
+
+  /*
+   * THE EPISODE A GROUPING RULE OPENS, TOLD AS ITS CREATE TELLS IT
+   * (AlertEpisodeService and IncidentEpisodeService .onCreateSuccess,
+   * #12124). It starts with the rule's episode labels (createNewEpisode);
+   * its episode label rules add theirs, and its episode on-call rules are
+   * matched on it then - the label rules named only when their labels
+   * change which on-call rules page it, and not for breaks only, as
+   * matchWithLabels names an incident's or an alert's. It pages the rule's
+   * own policies right away, and those of the on-call rules that match as
+   * the rules hold them (resolvePaging): each person by their rules for
+   * episodes, at the severity of what opened it.
+   *
+   * The labels are matched on as the rules name them, unread: a label of
+   * another project, which the engines leave off an episode
+   * (RuleRecordScope), could only make an episode rule match that names
+   * that very label - and no rule can be saved naming another project's
+   * label (ProjectScopedReferenceValidator).
+   */
+  private static async resolveEpisode<
+    TOnCallRule extends AlertEpisodeOnCallRule | IncidentEpisodeOnCallRule,
+    TLabelRule extends EpisodeLabelRuleLike,
+  >(data: {
+    context: ResolveContext;
+    kind: OnCallTestPageRecordKind;
+    episode: AlertEpisode | IncidentEpisode;
+    severityId: ObjectID;
+    groupingRule: {
+      onCallDutyPolicies?: Array<OnCallDutyPolicy> | undefined;
+      episodeLabels?: Array<Label> | undefined;
+    };
+    recordsToOpen: number;
+    planLabels: () => EpisodeLabelPlan<TLabelRule>;
+    match: () => Array<TOnCallRule>;
+  }): Promise<WhoIsToldEpisode> {
+    data.episode.labels = this.toLabels(
+      uniqueIds(
+        (data.groupingRule.episodeLabels || []).map(
+          (label: Label): ObjectID | string | null | undefined => {
+            return label.id || label._id;
+          },
+        ),
+      ).map((id: string): ObjectID => {
+        return new ObjectID(id);
+      }),
+    );
+
+    let matching: {
+      rules: Array<TOnCallRule>;
+      labelRules: Array<WhoIsToldRule>;
+    };
+
+    try {
+      matching = this.matchEpisodeWithLabels<TOnCallRule, TLabelRule>({
+        context: data.context,
+        episode: data.episode,
+        planLabels: data.planLabels,
+        match: data.match,
+      });
+    } catch (err) {
+      logger.debug(
+        `WhoIsTold: could not match episode rules: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      matching = { rules: [], labelRules: [] };
+    }
+
+    const paging: ResolvedPaging = await this.resolvePaging({
+      context: data.context,
+      kind: data.kind,
+      severityId: data.severityId,
+      namedPolicyIds: (data.groupingRule.onCallDutyPolicies || []).map(
+        (policy: OnCallDutyPolicy): ObjectID | string | null | undefined => {
+          return policy.id || policy._id;
+        },
+      ),
+      isNamedByCriteria: false,
+      rules: matching.rules,
+      isEpisode: true,
+    });
+
+    const episode: WhoIsToldEpisode = {
+      rules: paging.rules,
+      policies: paging.policies,
+    };
+
+    if (matching.labelRules.length > 0) {
+      episode.labelRules = matching.labelRules;
+    }
+
+    if (data.recordsToOpen > 1) {
+      episode.recordsToOpen = data.recordsToOpen;
+    }
+
+    return episode;
+  }
+
+  /*
+   * An episode's on-call rules, matched once its episode label rules have
+   * added their labels, as its create matches them (#12124) - and the label
+   * rules whose labels changed which match, as matchWithLabels finds an
+   * incident's or an alert's.
+   */
+  private static matchEpisodeWithLabels<
+    TOnCallRule extends AlertEpisodeOnCallRule | IncidentEpisodeOnCallRule,
+    TLabelRule extends EpisodeLabelRuleLike,
+  >(data: {
+    context: ResolveContext;
+    episode: AlertEpisode | IncidentEpisode;
+    planLabels: () => EpisodeLabelPlan<TLabelRule>;
+    match: () => Array<TOnCallRule>;
+  }): { rules: Array<TOnCallRule>; labelRules: Array<WhoIsToldRule> } {
+    const labelIdOf: (label: Label) => string = (label: Label): string => {
+      return idText(label.id || label._id).toLowerCase();
+    };
+
+    const had: Set<string> = new Set<string>(
+      (data.episode.labels || []).map(labelIdOf),
+    );
+
+    const plan: EpisodeLabelPlan<TLabelRule> = data.planLabels();
+
+    const added: Array<string> = plan.labelIds.filter((id: string): boolean => {
+      return !had.has(id.toLowerCase());
+    });
+
+    if (added.length === 0) {
+      return { rules: data.match(), labelRules: [] };
+    }
+
+    const before: Array<TOnCallRule> | null = data.context.isForBreaksOnly
+      ? null
+      : data.match();
+
+    data.episode.labels = [
+      ...(data.episode.labels || []),
+      ...this.toLabels(
+        added.map((id: string): ObjectID => {
+          return new ObjectID(id);
+        }),
+      ),
+    ];
+
+    const after: Array<TOnCallRule> = data.match();
+
+    if (!before || sameRuleIds(before, after)) {
+      return { rules: after, labelRules: [] };
+    }
+
+    return {
+      rules: after,
+      labelRules: plan.matchedRules
+        .filter((rule: TLabelRule): boolean => {
+          return (rule.labelsToAdd || []).some((label: Label): boolean => {
+            const id: string = labelIdOf(label);
+            return Boolean(id) && !had.has(id);
+          });
+        })
+        .map(toWhoIsToldRule),
+    };
   }
 
   private static async readDependencies(data: {

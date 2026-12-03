@@ -1506,6 +1506,39 @@ describe("the balance on OneUptime Cloud", () => {
     ).toBe(false);
   });
 
+  test("a page that goes out only through the episode a grouping rule opens is paid from the balance too (#12124)", () => {
+    // The incident pages nobody itself: its episode pages Ana, by SMS.
+    const item: WhoIsToldCriteria = criteriaPaging({
+      policyId: PRIMARY,
+      personChannels: [OnCallPageChannel.SMS],
+    });
+    const event: WhoIsToldEvent = item.events[0]!;
+
+    event.groupingRule = {
+      id: "68120000-1111-4000-8000-0000000000b8",
+      name: "Checkout outages",
+      kind: OnCallTestPageRecordKind.Incident,
+      episodePolicies: [],
+      episode: { rules: [], policies: event.policies },
+    };
+    event.policies = [];
+
+    const paging: SetupHealthFacts = facts({
+      chains: [chain({ criteria: [item] })],
+      channels: channels(),
+      balance: {
+        balanceInUSDCents: 420,
+        isAutoRechargeOn: false,
+        lowBalanceInUSDCents: 1000,
+      },
+    });
+
+    expect(usesPaidMessages(paging)).toBe(true);
+    expect(
+      only(getSetupHealthFindings(paging), SetupHealthCheck.LowBalance),
+    ).toHaveLength(1);
+  });
+
   test("a low balance nothing pays from is no finding", () => {
     expect(
       only(

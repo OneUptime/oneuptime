@@ -89,6 +89,25 @@ export function getOnCallTestPageRuleType(
 }
 
 /*
+ * The On-Call Rules a real page of this kind runs
+ * (UserOnCallLogService.getNotificationRuleType): a person's rules for
+ * incidents or for alerts - or, for the page of an episode a grouping rule
+ * opens (#12124), their rules for incident episodes or for alert episodes.
+ */
+export function getOnCallPageRuleType(data: {
+  kind: OnCallTestPageRecordKind;
+  isEpisode: boolean;
+}): NotificationRuleType {
+  if (!data.isEpisode) {
+    return getOnCallTestPageRuleType(data.kind);
+  }
+
+  return data.kind === OnCallTestPageRecordKind.Alert
+    ? NotificationRuleType.ON_CALL_EXECUTED_ALERT_EPISODE
+    : NotificationRuleType.ON_CALL_EXECUTED_INCIDENT_EPISODE;
+}
+
+/*
  * The list a test page's severity comes from: an incident severity, or an
  * alert severity - so its name is read against that list's defaults alone
  * (OnCallPageWords.getOnCallPageStateName).

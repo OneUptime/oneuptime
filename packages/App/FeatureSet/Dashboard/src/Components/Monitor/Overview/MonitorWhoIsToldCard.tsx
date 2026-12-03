@@ -15,6 +15,7 @@ import WhoIsToldApi, {
 } from "./WhoIsToldApi";
 import {
   ADMIN_DASHBOARD_FIX_WORDS,
+  EPISODE_WORDS,
   FALLBACK_CHANNELS_NOTE,
   LABEL_RULES_NOTE,
   OWNER_NOT_EMAILED_WORDS,
@@ -26,6 +27,7 @@ import {
   getChannelName,
   getDeclaresSentence,
   getDependencyText,
+  getEpisodeOpensSentence,
   getFixLink,
   getGroupingRuleSentence,
   getLaterLevelHeading,
@@ -56,9 +58,11 @@ import {
   WhoIsToldBreakKind,
   WhoIsToldCriteria,
   WhoIsToldDependency,
+  WhoIsToldEpisode,
   WhoIsToldEscalationLevel,
   WhoIsToldEvent,
   WhoIsToldFix,
+  WhoIsToldGroupingRule,
   WhoIsToldMaintenanceWindow,
   WhoIsToldOwnerMatch,
   WhoIsToldOwners,
@@ -68,6 +72,7 @@ import {
   WhoIsToldStatusPage,
   WhoIsToldWorkflow,
   WhoIsToldWorkspaceRule,
+  getWhoIsToldEpisodePolicies,
 } from "Common/Types/Monitor/WhoIsTold";
 import ObjectID from "Common/Types/ObjectID";
 import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
@@ -513,6 +518,115 @@ const SentenceLines: FunctionComponent<{
   );
 };
 
+/*
+ * WHOM THE EPISODE PAGES (#12124), under the grouping rule that opens it,
+ * as the incident an alert incident rule declares sits under the alert:
+ * the label rules whose labels change which episode on-call rules match
+ * it, the rules that match, and the policies it pages - the rule's own and
+ * theirs - with who each reaches right now. Shown only when it pages:
+ * a grouping rule that only groups adds nothing to whom the record tells.
+ */
+const EpisodeBlock: FunctionComponent<{ episode: WhoIsToldEpisode }> = (props: {
+  episode: WhoIsToldEpisode;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const episode: WhoIsToldEpisode = props.episode;
+  const hiddenRuleName: string =
+    translator.translateText("A rule you can't see") || "";
+
+  return (
+    <div
+      className="ms-3 border-s-2 border-gray-100 ps-3"
+      data-testid="who-is-told-episode"
+    >
+      {episode.labelRules && episode.labelRules.length > 0 ? (
+        <ChainRow
+          label={translator.translateText("Label Rules") || "Label Rules"}
+          testId="who-is-told-episode-label-rules"
+        >
+          <span dir="auto">
+            {namesText({
+              items: episode.labelRules,
+              hiddenName: hiddenRuleName,
+              translator: translator,
+            })}
+          </span>
+          <p className="mt-0.5 text-xs text-gray-500">
+            {translator.translateText(LABEL_RULES_NOTE)}
+          </p>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
+      {episode.rules.length > 0 ? (
+        <ChainRow
+          label={translator.translateText("On-call rules") || "On-call rules"}
+          testId="who-is-told-episode-rules"
+        >
+          <span dir="auto">
+            {namesText({
+              items: episode.rules,
+              hiddenName: hiddenRuleName,
+              translator: translator,
+            })}
+          </span>
+        </ChainRow>
+      ) : (
+        <></>
+      )}
+      <ChainRow
+        label={translator.translateText("On-call policy") || "On-call policy"}
+        testId="who-is-told-episode-policies"
+      >
+        <div className="space-y-2">
+          {episode.policies.map((policy: WhoIsToldPolicy): ReactElement => {
+            return <PolicyBlock key={policy.id} policy={policy} />;
+          })}
+        </div>
+      </ChainRow>
+    </div>
+  );
+};
+
+/*
+ * The grouping rule that groups it (#7214), and - when the episode it
+ * opens pages - whom that pages, under it (#12124): how many matching
+ * records it waits for first, then the episode's own rows.
+ */
+const GroupingRuleRows: FunctionComponent<{
+  rule: WhoIsToldGroupingRule;
+}> = (props: { rule: WhoIsToldGroupingRule }): ReactElement => {
+  const translator: Translator = useTranslator();
+  const rule: WhoIsToldGroupingRule = props.rule;
+  const episode: WhoIsToldEpisode | undefined =
+    rule.episode && rule.episode.policies.length > 0 ? rule.episode : undefined;
+  const opensLine: string | null = episode
+    ? getEpisodeOpensSentence(rule, translator)
+    : null;
+
+  return (
+    <>
+      <ChainRow
+        label={translator.translateText("Grouping rule") || "Grouping rule"}
+        testId="who-is-told-grouping-rule"
+      >
+        <IsolatedLine as="p" text={getGroupingRuleSentence(rule, translator)} />
+        {opensLine ? (
+          <p
+            className="mt-0.5 text-xs text-gray-500"
+            data-testid="who-is-told-episode-opens"
+          >
+            {opensLine}
+          </p>
+        ) : (
+          <></>
+        )}
+      </ChainRow>
+      {episode ? <EpisodeBlock episode={episode} /> : <></>}
+    </>
+  );
+};
+
 const EventBlock: FunctionComponent<{
   event: WhoIsToldEvent;
   isFirstPolicyLabel: boolean;
@@ -702,12 +816,33 @@ const EventBlock: FunctionComponent<{
               return <PolicyBlock key={policy.id} policy={policy} />;
             })}
           </div>
+        ) : getWhoIsToldEpisodePolicies(event).length > 0 ? (
+          /*
+           * Nothing of its own pages it, but the episode it is grouped into
+           * does (#12124): said plainly, as no gap - the episode's rows
+           * under the grouping rule, next, say whom.
+           */
+          <span
+            className="text-gray-600"
+            data-testid="who-is-told-episode-pages-instead"
+          >
+            {translator.translateText(EPISODE_WORDS.noPolicyOfItsOwn)}
+          </span>
         ) : (
           <span className="text-amber-700">
             {translator.translateText("None: nobody is paged")}
           </span>
         )}
       </ChainRow>
+      {/*
+       * The grouping rule right after whom it pages: the episode it opens
+       * may page too (#12124).
+       */}
+      {event.groupingRule ? (
+        <GroupingRuleRows rule={event.groupingRule} />
+      ) : (
+        <></>
+      )}
       {event.statusPages.length > 0 ? (
         <ChainRow
           label={translator.translateText("Status pages") || ""}
@@ -758,19 +893,6 @@ const EventBlock: FunctionComponent<{
               },
             )}
           </ul>
-        </ChainRow>
-      ) : (
-        <></>
-      )}
-      {event.groupingRule ? (
-        <ChainRow
-          label={translator.translateText("Grouping rule") || "Grouping rule"}
-          testId="who-is-told-grouping-rule"
-        >
-          <IsolatedLine
-            as="p"
-            text={getGroupingRuleSentence(event.groupingRule, translator)}
-          />
         </ChainRow>
       ) : (
         <></>

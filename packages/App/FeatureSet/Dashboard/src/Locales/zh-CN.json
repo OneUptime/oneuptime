@@ -71322,5 +71322,16 @@
   "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.": "OneUptime AI 已在调查同一监视器、条件和序列的事件 {{recordNumber}}，因此此事件加入了该调查。其报告也会发布到此事件的时间线。",
   "They joined an investigation of the same monitor, criteria and series already under way, whose report was posted on them too.": "它们加入了同一监视器、条件和序列已在进行的调查，其报告也发布到了它们上面。",
   "To look into this alert on its own, ask OneUptime AI below.": "如果想单独查看此警报，请在下方询问 OneUptime AI。",
-  "To look into this incident on its own, ask OneUptime AI below.": "如果想单独查看此事件，请在下方询问 OneUptime AI。"
+  "To look into this incident on its own, ask OneUptime AI below.": "如果想单独查看此事件，请在下方询问 OneUptime AI。",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "由 {{rule}} 分组为一个事件集，该事件集通过一个您无法查看的值班策略呼叫值班人员。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "由 {{rule}} 分组为一个事件集，该事件集通过 {{policies}} 呼叫 {{count}} 人。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "由 {{rule}} 分组为一个事件集，该事件集通过 {{policies}} 呼叫 {{count}} 人。",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "由 {{rule}} 分组为一个事件集，该事件集通过 {{policies}} 呼叫 {{people}}。",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "由 {{rule}} 分组为一个事件集，但该事件集的值班策略目前无法联系到任何可呼叫的人。",
+  "None of its own: its episode pages": "无自身策略：由其事件集呼叫",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "只有当 {{count}} 个匹配的警报正在进行时，事件集才会开启。",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "只有当 {{count}} 个匹配的警报正在进行时，事件集才会开启。",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "只有当 {{count}} 个匹配的事件正在进行时，事件集才会开启。",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "只有当 {{count}} 个匹配的事件正在进行时，事件集才会开启。",
+  "a grouping rule you can't see": "您无法查看的分组规则"
 }

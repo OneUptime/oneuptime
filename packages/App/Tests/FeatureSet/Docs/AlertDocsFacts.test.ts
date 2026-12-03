@@ -2501,8 +2501,12 @@ describe("alert episodes and grouping rules", () => {
       "Server/Services/AlertEpisodeService.ts",
     );
 
+    // A new episode starts from planNewEpisode, which takes the alert's severity (#12124).
     expect(engine).toContain(
-      "newEpisode.alertSeverityId = alert.alertSeverityId;",
+      "const newEpisode: AlertEpisode = this.planNewEpisode({",
+    );
+    expect(engine).toContain(
+      "episode.alertSeverityId = data.alert.alertSeverityId;",
     );
     expect(engine).toContain("onlyIfHigher: true,");
     expect(episodeService).toContain("// Lower order = higher severity");
