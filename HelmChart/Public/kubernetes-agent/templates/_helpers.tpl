@@ -447,6 +447,124 @@ false
 {{- end -}}
 
 {{/*
+Whether the cluster collector watches the resource specs whose verdicts read
+nothing of elapsed time - the compliance kinds and PersistentVolumes -
+instead of pulling them every resourceSpecs.interval (#12449). A change then
+reaches OneUptime as it happens, a deleted object's DELETED record takes its
+row out of the inventory at once, and each of those objects is pulled again
+every resourceSpecs.watchResyncInterval, for OneUptime to keep the rows of
+the ones that did not change: each of their records says that interval
+(transform/k8s-object-refresh), and OneUptime's stale sweep waits three of
+them for such a row instead of three pulls.
+
+Every other kind stays on the pull: pods, workloads, Jobs, CronJobs,
+namespaces, claims and nodes are judged by how long ago they were seen (a pod
+pending for five minutes), an HPA's status changes on most of its
+controller's 15-second syncs, and OpenShift's alerts count the operators' and
+version's snapshots.
+
+On unless resourceSpecs.watch is false: a release upgraded with --reuse-values
+keeps the values of the chart it came from, which have no such key, and
+watches them too. An older OneUptime server keeps a row only while it is
+pulled every interval, which is why the docs say to upgrade the server first.
+Usage: {{- if eq (include "kubernetes-agent.watchSpecs" .) "true" }}
+*/}}
+{{- define "kubernetes-agent.watchSpecs" -}}
+{{- $specs := .Values.resourceSpecs | default dict -}}
+{{- if and $specs.enabled (or (not (hasKey $specs "watch")) $specs.watch) -}}
+true
+{{- else -}}
+false
+{{- end -}}
+{{- end -}}
+
+{{/*
+How often the watched resource specs are pulled again
+(resourceSpecs.watchResyncInterval, an hour when unset, as after
+--reuse-values). Hours, minutes and seconds, the way both the collector and
+OneUptime read it: 1h, 90m, 1h30m, 3600s, and a day at most, the longest
+refresh interval OneUptime keeps (KUBERNETES_OBJECT_REFRESH_INTERVAL_MAX_MINUTES).
+Anything else fails the render: OneUptime could not read it, and would sweep
+the watched rows between two resyncs, or would keep a day in place of it.
+Usage: {{ include "kubernetes-agent.watchResyncInterval" . }}
+*/}}
+{{- define "kubernetes-agent.watchResyncInterval" -}}
+{{- $specs := .Values.resourceSpecs | default dict -}}
+{{- $interval := toString ($specs.watchResyncInterval | default "1h") -}}
+{{- $maxSeconds := 86400 -}}
+{{- $seconds := 0 -}}
+{{- if regexMatch "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$" $interval -}}
+{{- range $part := regexFindAll "[0-9]+[hms]" $interval -1 -}}
+{{- $count := atoi (trimSuffix "h" (trimSuffix "m" (trimSuffix "s" $part))) -}}
+{{- if hasSuffix "h" $part -}}
+{{- $seconds = add $seconds (mul $count 3600) -}}
+{{- else if hasSuffix "m" $part -}}
+{{- $seconds = add $seconds (mul $count 60) -}}
+{{- else -}}
+{{- $seconds = add $seconds $count -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if le $seconds 0 -}}
+{{- fail (printf "resourceSpecs.watchResyncInterval is %q: give it in hours, minutes and seconds, such as 1h, 90m or 3600s" $interval) -}}
+{{- end -}}
+{{- if gt $seconds $maxSeconds -}}
+{{- fail (printf "resourceSpecs.watchResyncInterval is %q: give 24h or less, the longest refresh interval OneUptime reads" $interval) -}}
+{{- end -}}
+{{- $interval -}}
+{{- end -}}
+
+{{/*
+The k8sobjects receiver entries for one kind of resource spec. Pulled every
+resourceSpecs.interval, or, for a kind that may be watched while
+kubernetes-agent.watchSpecs is on, watched and pulled again every
+resourceSpecs.watchResyncInterval: the pull starts at once, so a collector
+that starts sends every object, where the watch sends only what changes from
+then on. A watch that stops (collector 0.96.0, which a --reuse-values upgrade
+can keep, does not retry one that could not start) leaves the pull, so
+OneUptime still keeps every row and sees each change within the interval.
+Usage: {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "roles" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+*/}}
+{{- define "kubernetes-agent.specObjects" -}}
+{{- $root := .root -}}
+{{- if and .watchable (eq (include "kubernetes-agent.watchSpecs" $root) "true") -}}
+- name: {{ .name }}
+  mode: watch
+{{- with .group }}
+  group: {{ . }}
+{{- end }}
+- name: {{ .name }}
+  mode: pull
+  interval: {{ include "kubernetes-agent.watchResyncInterval" $root }}
+{{- with .group }}
+  group: {{ . }}
+{{- end }}
+{{- else -}}
+- name: {{ .name }}
+  mode: pull
+  interval: {{ $root.Values.resourceSpecs.interval }}
+{{- with .group }}
+  group: {{ . }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The resources the cluster collector watches while kubernetes-agent.watchSpecs
+is on, by the k8s.resource.name the k8sobjects receiver puts on each of their
+records: the compliance kinds and PersistentVolumes. OneUptime keeps a refresh
+interval for these kinds alone (KUBERNETES_WATCHABLE_KINDS).
+Usage: {{ include "kubernetes-agent.watchedSpecResources" . | fromJsonArray }}
+*/}}
+{{- define "kubernetes-agent.watchedSpecResources" -}}
+{{- $resources := list "persistentvolumes" -}}
+{{- if eq (include "kubernetes-agent.complianceObjectsEnabled" .) "true" -}}
+{{- $resources = concat $resources (list "roles" "rolebindings" "clusterroles" "clusterrolebindings" "serviceaccounts" "networkpolicies") -}}
+{{- end -}}
+{{- $resources | toJson -}}
+{{- end -}}
+
+{{/*
 nodes/proxy, which the agent's ClusterRole grants only where nothing narrower
 works (#9878). It reaches the whole kubelet API: a GET on it can run commands
 in any container of the node, and CIS Kubernetes Benchmark 5.1.10 fails every

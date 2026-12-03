@@ -269,7 +269,7 @@ For at få dem tilbage skal du skifte til `openshift` med `--set preset=openshif
 | Kubernetes-hændelser | Hver hændelse, Warning og Normal, fra hvert namespace og hver slags objekt: se [Kubernetes-hændelser](#kubernetes-hændelser) |
 | Pod-logs | stdout og stderr fra hver container (gennem `hostPath` på standardklynger, gennem Kubernetes-API'et på Autopilot og Fargate) |
 | OpenShift-objekter (OpenShift-presets) | ClusterOperators, ClusterVersion, Routes, DeploymentConfigs og Services: se [OpenShift](#openshift) |
-| RBAC, tjenestekonti og NetworkPolicies | Roles, ClusterRoles og deres bindinger, ServiceAccounts og NetworkPolicies, kun med læseadgang, hvert `resourceSpecs.interval`, for at vurdere klyngens hærdning: se [Klyngehærdning](#klyngehærdning). Der læses aldrig en Secret |
+| RBAC, tjenestekonti og NetworkPolicies | Roles, ClusterRoles og deres bindinger, ServiceAccounts og NetworkPolicies, kun med læseadgang, hver ændring, når den sker, og dem alle hvert `resourceSpecs.watchResyncInterval`, for at vurdere klyngens hærdning: se [Klyngehærdning](#klyngehærdning). Der læses aldrig en Secret |
 | Applikationstraces (eBPF, slået fra som standard) | HTTP-, gRPC-, SQL- og Redis-spans fra hver pod, uden SDK og uden kodeændringer |
 | HTTP RED-metrikker (eBPF) | `http.server.request.duration` samt størrelser på request- og response-bodies, pr. tjeneste |
 | Servicegraf (eBPF) | Request-rate, latens og fejlkanter fra kalder til kaldt, som tegner servicekortet |
@@ -379,7 +379,7 @@ Slå det fra, der ikke gælder for en klynge. Hver kontakt hører kun til den kl
 
 ### Hvad agenten læser til det
 
-`resourceSpecs.compliance` (slået til som standard) læser Roles, ClusterRoles og deres bindinger, ServiceAccounts og NetworkPolicies hvert `resourceSpecs.interval`, med `get`, `list` og `watch` på dem og intet andet. Der læses aldrig en Secret: en ServiceAccount nævner kun sine token-Secrets ved navn, og OneUptime dropper endda navnene. Når det er slået fra (`--set resourceSpecs.compliance=false`), er benchmarkens kontroller for RBAC, tjenestekonti og NetworkPolicies *ikke evalueret*, og Pod-sikkerhedsstandarderne vurderes stadig ud fra klyngens pods.
+`resourceSpecs.compliance` (slået til som standard) læser Roles, ClusterRoles og deres bindinger, ServiceAccounts og NetworkPolicies med `get`, `list` og `watch` på dem og intet andet. Agenten overvåger dem, så hver ændring når OneUptime, når den sker, og læser dem alle igen hvert `resourceSpecs.watchResyncInterval`; med `resourceSpecs.watch=false` læser den dem i stedet hvert `resourceSpecs.interval`. Der læses aldrig en Secret: en ServiceAccount nævner kun sine token-Secrets ved navn, og OneUptime dropper endda navnene. Når det er slået fra (`--set resourceSpecs.compliance=false`), er benchmarkens kontroller for RBAC, tjenestekonti og NetworkPolicies *ikke evalueret*, og Pod-sikkerhedsstandarderne vurderes stadig ud fra klyngens pods.
 
 ### Agentens egne tilladelser
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval` (standard `30s`) styrer node-, pod- og containermetrikkerne (`kubeletstats`) og klyngetilstandsmetrikkerne (`k8s_cluster`): det meste af metrikmængden.
 - `hostMetrics.collectionInterval` og `cadvisor.scrapeInterval` dækker nodernes OS-metrikker og tællerne for throttling og OOM, som er slået fra som standard.
 - `resourceSpecs.interval` (standard `300s`) angiver, hvor ofte fulde ressourcespecifikationer (etiketter, annotationer, status) læses: hæv den, hvis ændringer i specifikationer ikke behøver at vises hurtigt. Et objekt, der ikke er ændret siden sidste læsning, gemmes højst én gang i timen som en logpost, så et længere interval sparer mere af agentens arbejde og udgående trafik end af loglageret. OpenShifts ClusterOperators og ClusterVersion gemmes ved hver læsning af hensyn til deres alarmer.
+- `resourceSpecs.watch` (standard `true`) får agenten til i stedet at overvåge Roles, ClusterRoles og deres bindinger, ServiceAccounts, NetworkPolicies og PersistentVolumes: hver ændring sendes, når den sker, et slettet objekt forsvinder fra klyngens sider, så snart sletningen når frem, og de læses alle igen hvert `resourceSpecs.watchResyncInterval` (standard `1h`). De øvrige typer bliver på `resourceSpecs.interval`, da deres sundhed vurderes ud fra, hvor længe en tilstand har varet, f.eks. en pod, der har været afventende i fem minutter. På en selvhostet OneUptime skal du opgradere serveren før agenten eller sætte `resourceSpecs.watch=false`: en ældre server fjerner overvågede objekter fra klyngens sider mellem to af disse læsninger.
 - De valgfrie scrapers har deres egne: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Hold metrik-kardinaliteten begrænset

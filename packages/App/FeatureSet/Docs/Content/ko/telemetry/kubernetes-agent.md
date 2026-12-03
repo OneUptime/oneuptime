@@ -269,7 +269,7 @@ SCC를 만들려면 cluster-admin 권한이 필요합니다. 프리셋 없이도
 | Kubernetes 이벤트 | 모든 네임스페이스와 모든 종류의 객체에서 온 모든 이벤트(Warning과 Normal): [Kubernetes 이벤트](#kubernetes-이벤트) 참고 |
 | Pod 로그 | 모든 컨테이너의 stdout과 stderr (표준 클러스터에서는 `hostPath`를 통해, Autopilot과 Fargate에서는 Kubernetes API를 통해) |
 | OpenShift 객체 (OpenShift 프리셋) | ClusterOperator, ClusterVersion, Route, DeploymentConfig, Service: [OpenShift](#openshift) 참고 |
-| RBAC, 서비스 계정, NetworkPolicy | Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy (읽기 전용, `resourceSpecs.interval`마다). 클러스터 보안 강화의 점수를 매기는 데 쓰입니다: [클러스터 보안 강화](#클러스터-보안-강화) 참고. Secret은 절대 읽지 않습니다 |
+| RBAC, 서비스 계정, NetworkPolicy | Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy (읽기 전용, 변경될 때마다 바로, 그리고 `resourceSpecs.watchResyncInterval`마다 전부). 클러스터 보안 강화의 점수를 매기는 데 쓰입니다: [클러스터 보안 강화](#클러스터-보안-강화) 참고. Secret은 절대 읽지 않습니다 |
 | 애플리케이션 트레이스 (eBPF, 기본적으로 꺼짐) | 모든 Pod의 HTTP, gRPC, SQL, Redis 스팬 (SDK나 코드 변경 불필요) |
 | HTTP RED 메트릭 (eBPF) | 서비스별 `http.server.request.duration`, 그리고 요청 및 응답 본문 크기 |
 | 서비스 그래프 (eBPF) | 호출자에서 피호출자로의 요청 속도, 지연 시간, 오류 엣지. 서비스 맵을 그립니다 |
@@ -379,7 +379,7 @@ kube-bench는 클러스터의 Kubernetes 버전으로 판단한 플랫폼의 벤
 
 ### 이를 위해 에이전트가 읽는 것
 
-`resourceSpecs.compliance`(기본적으로 켜짐)는 Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy를 `resourceSpecs.interval`마다 읽으며, 이들에 대해 `get`, `list`, `watch`만 쓰고 그 이상은 쓰지 않습니다. Secret은 절대 읽지 않습니다. ServiceAccount는 토큰 Secret의 이름만 가리키며, OneUptime은 그 이름조차 버립니다. 이 값을 끄면(`--set resourceSpecs.compliance=false`) 벤치마크의 RBAC, 서비스 계정, NetworkPolicy 통제 항목은 *평가 안 됨*이 되며, 파드 보안 표준은 여전히 Pod를 바탕으로 점수를 매깁니다.
+`resourceSpecs.compliance`(기본적으로 켜짐)는 Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy를 읽으며, 이들에 대해 `get`, `list`, `watch`만 쓰고 그 이상은 쓰지 않습니다. 에이전트가 이들을 감시하므로 각 변경은 일어나는 즉시 OneUptime에 도착하고, `resourceSpecs.watchResyncInterval`마다 전부 다시 읽습니다. `resourceSpecs.watch=false`이면 대신 `resourceSpecs.interval`마다 읽습니다. Secret은 절대 읽지 않습니다. ServiceAccount는 토큰 Secret의 이름만 가리키며, OneUptime은 그 이름조차 버립니다. 이 값을 끄면(`--set resourceSpecs.compliance=false`) 벤치마크의 RBAC, 서비스 계정, NetworkPolicy 통제 항목은 *평가 안 됨*이 되며, 파드 보안 표준은 여전히 Pod를 바탕으로 점수를 매깁니다.
 
 ### 에이전트 자체의 권한
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval`(기본값 `30s`)은 노드, Pod, 컨테이너 메트릭(`kubeletstats`)과 클러스터 상태 메트릭(`k8s_cluster`)을 결정하며, 메트릭 양의 대부분을 차지합니다.
 - `hostMetrics.collectionInterval`과 `cadvisor.scrapeInterval`은 노드의 OS 메트릭과 스로틀링 및 OOM 카운터를 다룹니다(둘 다 기본적으로 꺼져 있습니다).
 - `resourceSpecs.interval`(기본값 `300s`)은 전체 리소스 사양(레이블, 어노테이션, 상태)을 읽는 빈도를 정합니다. 사양 변경이 빨리 보일 필요가 없다면 늘리세요. 마지막으로 읽은 뒤 바뀌지 않은 객체는 로그 레코드로 최대 한 시간에 한 번만 저장되므로, 간격을 늘리면 로그 저장량보다 에이전트의 작업과 송신 트래픽이 더 많이 줄어듭니다. OpenShift의 ClusterOperator와 ClusterVersion은 경고를 위해 읽을 때마다 저장됩니다.
+- `resourceSpecs.watch`(기본값 `true`)는 에이전트가 대신 Role, ClusterRole과 그 바인딩, ServiceAccount, NetworkPolicy, PersistentVolume을 감시하게 합니다. 각 변경은 일어나는 즉시 전송되고, 삭제된 객체는 삭제 소식이 도착하는 즉시 클러스터 페이지에서 사라지며, 전부 `resourceSpecs.watchResyncInterval`(기본값 `1h`)마다 다시 읽습니다. 다른 종류는 `resourceSpecs.interval`에 그대로 남습니다. 5분 동안 Pending인 Pod처럼, 어떤 상황이 얼마나 오래 이어졌는지로 상태를 판단하기 때문입니다. 자체 호스팅 OneUptime에서는 에이전트보다 서버를 먼저 업그레이드하거나 `resourceSpecs.watch=false`로 설정하세요. 이전 서버는 두 번의 읽기 사이에 감시 대상 객체를 클러스터 페이지에서 빼 버립니다.
 - 선택적 스크레이퍼에는 자체 간격이 있습니다: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### 메트릭 카디널리티 제한

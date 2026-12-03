@@ -40,7 +40,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - k8s_attributes\n        - resource\n        - transform/severity\n(?:        #[^\n]*\n)*        - batch\n      exporters:\n        - otlp_http$'
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes\n        - resource\n        - transform/severity\n(?:        #[^\n]*\n)*        - batch\n      exporters:\n        - otlp_http$'
 
   - it: runs it nowhere else, since only the logs pipeline carries objects
     template: templates/configmap-deployment.yaml
@@ -59,7 +59,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/openshift\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - k8s_attributes$'
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8s_objects\n        - k8s_objects/openshift\n        - k8s_objects/compliance\n      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes$'
 
   - it: still trims the watched Events when the resource specs are not pulled
     template: templates/configmap-deployment.yaml
@@ -83,7 +83,7 @@ tests:
           pattern: '(?m)^          - delete_key\(body\["object"\]\["metadata"\]\["annotations"\], "kubectl\.kubernetes\.io/last-applied-configuration"\) where IsMap\(body\) and IsMap\(body\["object"\]\) and IsMap\(body\["object"\]\["metadata"\]\) and IsMap\(body\["object"\]\["metadata"\]\["annotations"\]\)$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^    logs:\n      receivers:\n        - k8sobjects\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - k8sattributes$'
+          pattern: '(?m)^    logs:\n      receivers:\n        - k8sobjects\n      processors:\n        - memory_limiter\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8sattributes$'
 
   - it: leaves the node collector alone, whose logs are pod log lines, not objects
     template: templates/configmap-daemonset.yaml

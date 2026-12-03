@@ -269,7 +269,7 @@ SCC の作成には cluster-admin 権限が必要です。プリセットなし�
 | Kubernetes イベント | すべての Namespace とあらゆる種類のオブジェクトのすべてのイベント (Warning と Normal): [Kubernetes イベント](#kubernetes-イベント) を参照 |
 | Pod のログ | すべてのコンテナの stdout と stderr (標準のクラスターでは `hostPath` 経由、Autopilot と Fargate では Kubernetes API 経由) |
 | OpenShift のオブジェクト (OpenShift プリセット) | ClusterOperator、ClusterVersion、Route、DeploymentConfig、Service: [OpenShift](#openshift) を参照 |
-| RBAC、サービスアカウント、NetworkPolicy | Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy (読み取り専用、`resourceSpecs.interval` ごと)。クラスターのセキュリティ強化のスコア算出に使います: [クラスターのセキュリティ強化](#クラスターのセキュリティ強化) を参照。Secret は一切読み取りません |
+| RBAC、サービスアカウント、NetworkPolicy | Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy (読み取り専用、変更があるたびにすぐ、さらに `resourceSpecs.watchResyncInterval` ごとにすべて)。クラスターのセキュリティ強化のスコア算出に使います: [クラスターのセキュリティ強化](#クラスターのセキュリティ強化) を参照。Secret は一切読み取りません |
 | アプリケーションのトレース (eBPF、デフォルトで無効) | すべての Pod からの HTTP、gRPC、SQL、Redis のスパン (SDK もコードの変更も不要) |
 | HTTP の RED メトリクス (eBPF) | サービスごとの `http.server.request.duration`、およびリクエストとレスポンスのボディサイズ |
 | サービスグラフ (eBPF) | 呼び出し元から呼び出し先へのリクエストレート、レイテンシ、エラーのエッジ。これがサービスマップを描きます |
@@ -379,7 +379,7 @@ kube-bench は、クラスターの Kubernetes バージョンから判断した
 
 ### エージェントが読み取るもの
 
-`resourceSpecs.compliance` (デフォルトで有効) は、Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy を `resourceSpecs.interval` ごとに読み取ります。これらに対する権限は `get`、`list`、`watch` だけで、それ以上はありません。Secret は一切読み取りません。ServiceAccount はトークンの Secret の名前を示すだけで、OneUptime はその名前さえ破棄します。オフにすると (`--set resourceSpecs.compliance=false`)、ベンチマークの RBAC、サービスアカウント、NetworkPolicy のコントロールは *未評価* になり、Pod セキュリティ標準のスコアは引き続き Pod から算出されます。
+`resourceSpecs.compliance` (デフォルトで有効) は、Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy を読み取ります。これらに対する権限は `get`、`list`、`watch` だけで、それ以上はありません。エージェントはこれらを監視するため、変更は起きたときすぐに OneUptime に届き、さらに `resourceSpecs.watchResyncInterval` ごとにすべてを読み直します。`resourceSpecs.watch=false` の場合は、代わりに `resourceSpecs.interval` ごとに読み取ります。Secret は一切読み取りません。ServiceAccount はトークンの Secret の名前を示すだけで、OneUptime はその名前さえ破棄します。オフにすると (`--set resourceSpecs.compliance=false`)、ベンチマークの RBAC、サービスアカウント、NetworkPolicy のコントロールは *未評価* になり、Pod セキュリティ標準のスコアは引き続き Pod から算出されます。
 
 ### エージェント自身の権限
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval` (既定 `30s`) は、ノード、Pod、コンテナのメトリクス (`kubeletstats`) とクラスターの状態のメトリクス (`k8s_cluster`) を決め、メトリクスの量の大半を占めます。
 - `hostMetrics.collectionInterval` と `cadvisor.scrapeInterval` は、ノードの OS メトリクスと、スロットリングや OOM のカウンターを対象にします (どちらも既定で無効です)。
 - `resourceSpecs.interval` (既定 `300s`) は、リソースの完全な仕様 (ラベル、アノテーション、ステータス) を読み取る頻度を決めます。仕様の変更をすぐに表示する必要がなければ、長くしてください。前回の読み取りから変わっていないオブジェクトは、ログレコードとして最大で 1 時間に 1 回しか保存されません。そのため、間隔を長くして減るのは、ログの保存量よりもエージェントの処理と送信トラフィックです。OpenShift の ClusterOperator と ClusterVersion は、アラートのために読み取りのたびに保存されます。
+- `resourceSpecs.watch` (既定 `true`) により、エージェントは代わりに Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy、PersistentVolume を監視します。変更は起きたときすぐに送信され、削除されたオブジェクトは削除の通知が届いた時点でクラスターのページから消え、すべてのオブジェクトが `resourceSpecs.watchResyncInterval` (既定 `1h`) ごとに読み直されます。ほかの種類は `resourceSpecs.interval` のままです。Pod が 5 分間 Pending のままといった、状態の継続時間でヘルスを判定するためです。セルフホストの OneUptime では、エージェントより先にサーバーをアップグレードするか、`resourceSpecs.watch=false` を設定してください。古いサーバーは、監視対象のオブジェクトを 2 回の読み取りの間にクラスターのページから外してしまいます。
 - オプションのスクレイパーには独自の間隔があります: `kubeStateMetrics.scrapeInterval`、`serviceMesh.*.scrapeInterval`、`coreDns.scrapeInterval`、`csi.scrapeInterval`。
 
 ### メトリクスのカーディナリティを抑える

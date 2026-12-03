@@ -269,7 +269,7 @@ Om ze terug te krijgen, stap je bij een upgrade als cluster-admin over op `opens
 | Kubernetes-events | Elk event, Warning en Normal, uit elke namespace en van elk soort object: zie [Kubernetes-events](#kubernetes-events) |
 | Podlogs | De stdout en stderr van elke container (via `hostPath` op standaardclusters, via de Kubernetes-API op Autopilot en Fargate) |
 | OpenShift-objecten (de OpenShift-presets) | ClusterOperators, de ClusterVersion, Routes, DeploymentConfigs en Services: zie [OpenShift](#openshift) |
-| RBAC, serviceaccounts en NetworkPolicies | Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, alleen-lezen, elke `resourceSpecs.interval`, om de hardening van het cluster te beoordelen: zie [Clusterhardening](#clusterhardening). Er wordt nooit een Secret gelezen |
+| RBAC, serviceaccounts en NetworkPolicies | Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, alleen-lezen, elke wijziging zodra die gebeurt en allemaal opnieuw elke `resourceSpecs.watchResyncInterval`, om de hardening van het cluster te beoordelen: zie [Clusterhardening](#clusterhardening). Er wordt nooit een Secret gelezen |
 | Applicatietraces (eBPF, standaard uit) | HTTP-, gRPC-, SQL- en Redis-spans van elke pod, zonder SDK of codewijzigingen |
 | HTTP RED-metrics (eBPF) | `http.server.request.duration`, en de groottes van request- en responsebody's, per service |
 | Servicegraaf (eBPF) | Randen met requestrate, latentie en fouten tussen aanroeper en aangeroepene, die de servicemap tekenen |
@@ -379,7 +379,7 @@ Schakel uit wat niet op een cluster van toepassing is. Elke schakelaar hoort all
 
 ### Wat de agent ervoor leest
 
-`resourceSpecs.compliance` (standaard aan) leest elke `resourceSpecs.interval` Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, met alleen `get`, `list` en `watch` daarop. Er wordt nooit een Secret gelezen: een ServiceAccount noemt alleen de namen van zijn token-Secrets, en OneUptime laat zelfs die namen weg. Staat het uit (`--set resourceSpecs.compliance=false`), dan zijn de RBAC-, serviceaccount- en NetworkPolicy-controles van de benchmark *niet geëvalueerd*, en worden de Pod Security Standards nog steeds op basis van de pods beoordeeld.
+`resourceSpecs.compliance` (standaard aan) leest Roles, ClusterRoles en hun rolbindingen, ServiceAccounts en NetworkPolicies, met alleen `get`, `list` en `watch` daarop. De agent houdt ze in de gaten, zodat elke wijziging OneUptime bereikt zodra die gebeurt, en leest ze allemaal opnieuw elke `resourceSpecs.watchResyncInterval`; met `resourceSpecs.watch=false` leest hij ze in plaats daarvan elke `resourceSpecs.interval`. Er wordt nooit een Secret gelezen: een ServiceAccount noemt alleen de namen van zijn token-Secrets, en OneUptime laat zelfs die namen weg. Staat het uit (`--set resourceSpecs.compliance=false`), dan zijn de RBAC-, serviceaccount- en NetworkPolicy-controles van de benchmark *niet geëvalueerd*, en worden de Pod Security Standards nog steeds op basis van de pods beoordeeld.
 
 ### De eigen rechten van de agent
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval` (standaard `30s`) stuurt de node-, pod- en containermetrics (`kubeletstats`) en de clusterstatusmetrics (`k8s_cluster`) aan: het grootste deel van het metricvolume.
 - `hostMetrics.collectionInterval` en `cadvisor.scrapeInterval` dekken de OS-metrics van de nodes en de tellers voor throttling en OOM, die standaard uit staan.
 - `resourceSpecs.interval` (standaard `300s`) bepaalt hoe vaak volledige resourcespecificaties (labels, annotaties, status) worden gelezen: verhoog hem als specificatiewijzigingen niet snel zichtbaar hoeven te worden. Een object dat sinds de vorige keer lezen niet is veranderd, wordt hoogstens eens per uur als logrecord opgeslagen, dus een langer interval bespaart meer werk van de agent en uitgaand verkeer dan logopslag. De ClusterOperators en de ClusterVersion van OpenShift worden bij elke keer lezen opgeslagen, voor hun waarschuwingen.
+- `resourceSpecs.watch` (standaard `true`) laat de agent in plaats daarvan Roles, ClusterRoles en hun rolbindingen, ServiceAccounts, NetworkPolicies en PersistentVolumes in de gaten houden: elke wijziging wordt verzonden zodra die gebeurt, een verwijderd object verdwijnt van de pagina's van het cluster zodra de verwijdering binnenkomt, en ze worden allemaal opnieuw gelezen elke `resourceSpecs.watchResyncInterval` (standaard `1h`). De andere soorten blijven op `resourceSpecs.interval`, omdat hun gezondheid wordt beoordeeld op hoe lang een toestand al duurt, zoals een pod die al vijf minuten in afwachting is. Upgrade op een zelf-gehoste OneUptime de server vóór de agent, of stel `resourceSpecs.watch=false` in: een oudere server haalt bewaakte objecten tussen twee van die leesbeurten van de pagina's van het cluster.
 - De optionele scrapers hebben hun eigen: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Metric-kardinaliteit begrensd houden

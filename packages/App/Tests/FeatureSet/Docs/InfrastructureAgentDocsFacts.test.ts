@@ -1101,6 +1101,12 @@ describe("the Kubernetes agent page, against the setup guide and the chart", () 
     expect(page).toContain(
       `\`resourceSpecs.interval\` (default \`${at(chartValues, "resourceSpecs.interval")}\`)`,
     );
+    expect(page).toContain(
+      `\`resourceSpecs.watch\` (default \`${at(chartValues, "resourceSpecs.watch")}\`)`,
+    );
+    expect(page).toContain(
+      `\`resourceSpecs.watchResyncInterval\` (default \`${at(chartValues, "resourceSpecs.watchResyncInterval")}\`)`,
+    );
     expect(at(chartValues, "filters.metrics.matchType")).toBe("strict");
     expect(rowOf(KUBERNETES_PAGE, "`filters.metrics.matchType`")[1]).toContain(
       "`strict` (the exact name, the default)",

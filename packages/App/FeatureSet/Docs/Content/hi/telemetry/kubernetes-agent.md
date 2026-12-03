@@ -269,7 +269,7 @@ SCC बनाने के लिए cluster-admin अधिकार चाह�
 | Kubernetes इवेंट | हर नेमस्पेस और हर तरह के ऑब्जेक्ट का हर इवेंट, Warning और Normal दोनों: देखें [Kubernetes इवेंट](#kubernetes-इवेंट) |
 | पॉड लॉग | हर कंटेनर का stdout और stderr (मानक क्लस्टर पर `hostPath` के ज़रिए, Autopilot और Fargate पर Kubernetes API के ज़रिए) |
 | OpenShift ऑब्जेक्ट (OpenShift प्रीसेट) | ClusterOperators, ClusterVersion, Routes, DeploymentConfigs और Services: देखें [OpenShift](#openshift) |
-| RBAC, सेवा खाते और NetworkPolicies | Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies, केवल-पढ़ने वाली पहुँच से, हर `resourceSpecs.interval` पर, क्लस्टर की हार्डनिंग स्कोर करने के लिए: देखें [क्लस्टर हार्डनिंग](#क्लस्टर-हार्डनिंग)। कोई Secret कभी नहीं पढ़ा जाता |
+| RBAC, सेवा खाते और NetworkPolicies | Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies, केवल-पढ़ने वाली पहुँच से, हर बदलाव होते ही और सभी को फिर से हर `resourceSpecs.watchResyncInterval` पर, क्लस्टर की हार्डनिंग स्कोर करने के लिए: देखें [क्लस्टर हार्डनिंग](#क्लस्टर-हार्डनिंग)। कोई Secret कभी नहीं पढ़ा जाता |
 | एप्लिकेशन ट्रेस (eBPF, डिफ़ॉल्ट रूप से बंद) | हर पॉड से HTTP, gRPC, SQL और Redis स्पैन, बिना SDK या कोड बदलाव के |
 | HTTP RED मेट्रिक्स (eBPF) | `http.server.request.duration`, और हर सेवा के अनुरोध और प्रतिक्रिया बॉडी के आकार |
 | सेवा ग्राफ़ (eBPF) | कॉल करने वाले से कॉल पाने वाले तक अनुरोध दर, लेटेंसी और त्रुटि वाले किनारे, जो सेवा मैप बनाते हैं |
@@ -379,7 +379,7 @@ kube-bench क्लस्टर के प्लेटफ़ॉर्म का
 
 ### एजेंट इसके लिए क्या पढ़ता है
 
-`resourceSpecs.compliance` (डिफ़ॉल्ट रूप से चालू) हर `resourceSpecs.interval` पर Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies पढ़ता है, उन पर केवल `get`, `list` और `watch` के साथ, इससे ज़्यादा कुछ नहीं। कोई Secret कभी नहीं पढ़ा जाता: ServiceAccount अपने टोकन वाले Secrets का सिर्फ़ नाम बताता है, और OneUptime वे नाम भी हटा देता है। इसके बंद होने पर (`--set resourceSpecs.compliance=false`), बेंचमार्क के RBAC, सेवा खाते और NetworkPolicy नियंत्रणों का *मूल्यांकन नहीं होता*, और पॉड सुरक्षा मानक फिर भी पॉड के आधार पर स्कोर किए जाते हैं।
+`resourceSpecs.compliance` (डिफ़ॉल्ट रूप से चालू) Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts और NetworkPolicies पढ़ता है, उन पर केवल `get`, `list` और `watch` के साथ, इससे ज़्यादा कुछ नहीं। एजेंट उन पर नज़र रखता है, इसलिए हर बदलाव होते ही OneUptime तक पहुँचता है, और वह हर `resourceSpecs.watchResyncInterval` पर उन सभी को फिर से पढ़ता है; `resourceSpecs.watch=false` होने पर वह उन्हें इसके बजाय हर `resourceSpecs.interval` पर पढ़ता है। कोई Secret कभी नहीं पढ़ा जाता: ServiceAccount अपने टोकन वाले Secrets का सिर्फ़ नाम बताता है, और OneUptime वे नाम भी हटा देता है। इसके बंद होने पर (`--set resourceSpecs.compliance=false`), बेंचमार्क के RBAC, सेवा खाते और NetworkPolicy नियंत्रणों का *मूल्यांकन नहीं होता*, और पॉड सुरक्षा मानक फिर भी पॉड के आधार पर स्कोर किए जाते हैं।
 
 ### एजेंट की अपनी अनुमतियाँ
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval` (डिफ़ॉल्ट `30s`) नोड, पॉड और कंटेनर मेट्रिक्स (`kubeletstats`) और क्लस्टर स्थिति मेट्रिक्स (`k8s_cluster`) को चलाता है: मेट्रिक मात्रा का ज़्यादातर हिस्सा।
 - `hostMetrics.collectionInterval` और `cadvisor.scrapeInterval` नोड के OS मेट्रिक्स और थ्रॉटलिंग और OOM काउंटर को कवर करते हैं, जो डिफ़ॉल्ट रूप से बंद हैं।
 - `resourceSpecs.interval` (डिफ़ॉल्ट `300s`) तय करता है कि पूरे संसाधन स्पेसिफ़िकेशन (लेबल, एनोटेशन, स्थिति) कितनी बार पढ़े जाएँ: अगर स्पेसिफ़िकेशन बदलाव जल्दी दिखने ज़रूरी नहीं हैं तो इसे बढ़ाएँ। जो ऑब्जेक्ट पिछली बार पढ़े जाने के बाद से नहीं बदला, वह घंटे में अधिक से अधिक एक बार लॉग रिकॉर्ड के रूप में सहेजा जाता है, इसलिए लंबा अंतराल लॉग स्टोरेज से ज़्यादा एजेंट का काम और बाहर जाने वाला ट्रैफ़िक बचाता है। OpenShift के ClusterOperators और ClusterVersion उनके अलर्ट के लिए हर बार पढ़े जाने पर सहेजे जाते हैं।
+- `resourceSpecs.watch` (डिफ़ॉल्ट `true`) एजेंट से इसके बजाय Roles, ClusterRoles और उनकी बाइंडिंग, ServiceAccounts, NetworkPolicies और PersistentVolumes पर नज़र रखवाता है: हर बदलाव होते ही भेजा जाता है, हटाया गया ऑब्जेक्ट उसके हटने की सूचना पहुँचते ही क्लस्टर के पेजों से हट जाता है, और हर `resourceSpecs.watchResyncInterval` (डिफ़ॉल्ट `1h`) पर सभी फिर से पढ़े जाते हैं। बाकी प्रकार `resourceSpecs.interval` पर ही रहते हैं, क्योंकि उनका स्वास्थ्य इस आधार पर आँका जाता है कि कोई स्थिति कितनी देर से बनी हुई है, जैसे पाँच मिनट से पेंडिंग पॉड। सेल्फ़-होस्टेड OneUptime पर एजेंट से पहले सर्वर अपग्रेड करें, या `resourceSpecs.watch=false` सेट करें: पुराना सर्वर ऐसी दो रीड के बीच नज़र रखे गए ऑब्जेक्ट को क्लस्टर के पेजों से हटा देता है।
 - वैकल्पिक स्क्रैपर के अपने अंतराल हैं: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`।
 
 ### मेट्रिक कार्डिनैलिटी सीमित रखें

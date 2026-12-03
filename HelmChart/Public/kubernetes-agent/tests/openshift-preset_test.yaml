@@ -791,7 +791,7 @@ tests:
           pattern: '(?m)^  transform/openshift-route-tls:\n    error_mode: ignore\n    log_statements:\n      - context: log\n        statements:\n          - set\(body\["spec"\]\["tls"\]\["key"\], "REDACTED"\) where IsMap\(body\) and body\["kind"\] == "Route" and body\["spec"\]\["tls"\]\["key"\] != nil$'
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - k8s_attributes$'
+          pattern: '(?m)^      processors:\n        - memory_limiter\n        # First, so no other processor holds a Route''s key\.\n        - transform/openshift-route-tls\n        # Before the rest, so none of them carries what it drops\.\n        - transform/k8s-object-trim\n        - transform/k8s-object-refresh\n        - k8s_attributes$'
 
   - it: pulls none of them, and replaces nothing, on the standard preset
     template: templates/configmap-deployment.yaml

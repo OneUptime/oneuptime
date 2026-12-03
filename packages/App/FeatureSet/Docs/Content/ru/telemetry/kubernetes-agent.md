@@ -269,7 +269,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 | События Kubernetes | Каждое событие, Warning и Normal, из каждого пространства имён и о любом виде объекта: см. [События Kubernetes](#события-kubernetes) |
 | Логи подов | stdout и stderr каждого контейнера (через `hostPath` в стандартных кластерах, через API Kubernetes в Autopilot и Fargate) |
 | Объекты OpenShift (пресеты OpenShift) | ClusterOperators, ClusterVersion, Routes, DeploymentConfigs и Services: см. [OpenShift](#openshift) |
-| RBAC, сервисные аккаунты и NetworkPolicies | Roles, ClusterRoles и их привязки, ServiceAccounts и NetworkPolicies в режиме только для чтения, каждые `resourceSpecs.interval`, для оценки усиления защиты кластера: см. [Усиление защиты кластера](#усиление-защиты-кластера). Ни один Secret никогда не читается |
+| RBAC, сервисные аккаунты и NetworkPolicies | Roles, ClusterRoles и их привязки, ServiceAccounts и NetworkPolicies в режиме только для чтения, каждое изменение сразу, как оно происходит, и все целиком каждые `resourceSpecs.watchResyncInterval`, для оценки усиления защиты кластера: см. [Усиление защиты кластера](#усиление-защиты-кластера). Ни один Secret никогда не читается |
 | Трассировки приложений (eBPF, выключены по умолчанию) | Спаны HTTP, gRPC, SQL и Redis от каждого пода, без SDK и изменений в коде |
 | HTTP-метрики RED (eBPF) | `http.server.request.duration`, а также размеры тел запросов и ответов по каждому сервису |
 | Граф сервисов (eBPF) | Частота запросов, задержка и ошибки на связях от вызывающего к вызываемому, по которым строится карта сервисов |
@@ -379,7 +379,7 @@ kube-bench запускает бенчмарк платформы кластер
 
 ### Что агент читает для оценки
 
-`resourceSpecs.compliance` (включён по умолчанию) читает Roles, ClusterRoles и их привязки, ServiceAccounts и NetworkPolicies каждые `resourceSpecs.interval`, имея на них только права `get`, `list` и `watch`. Ни один Secret никогда не читается: ServiceAccount лишь ссылается по имени на свои Secret с токенами, а OneUptime отбрасывает даже эти имена. Если он выключен (`--set resourceSpecs.compliance=false`), меры контроля бенчмарка для RBAC, сервисных аккаунтов и NetworkPolicies *не оцениваются*, а Стандарты безопасности подов по-прежнему оцениваются по подам.
+`resourceSpecs.compliance` (включён по умолчанию) читает Roles, ClusterRoles и их привязки, ServiceAccounts и NetworkPolicies, имея на них только права `get`, `list` и `watch`. Агент следит за ними, поэтому каждое изменение попадает в OneUptime сразу, как оно происходит, а каждые `resourceSpecs.watchResyncInterval` агент заново читает их все; с `resourceSpecs.watch=false` он вместо этого читает их каждые `resourceSpecs.interval`. Ни один Secret никогда не читается: ServiceAccount лишь ссылается по имени на свои Secret с токенами, а OneUptime отбрасывает даже эти имена. Если он выключен (`--set resourceSpecs.compliance=false`), меры контроля бенчмарка для RBAC, сервисных аккаунтов и NetworkPolicies *не оцениваются*, а Стандарты безопасности подов по-прежнему оцениваются по подам.
 
 ### Собственные права агента
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval` (по умолчанию `30s`) управляет метриками узлов, подов и контейнеров (`kubeletstats`) и метриками состояния кластера (`k8s_cluster`): это большая часть объёма метрик.
 - `hostMetrics.collectionInterval` и `cadvisor.scrapeInterval` охватывают метрики ОС узлов и счётчики троттлинга и OOM, которые по умолчанию выключены.
 - `resourceSpecs.interval` (по умолчанию `300s`) задаёт, как часто читаются полные спецификации ресурсов (метки, аннотации, статус): увеличьте его, если изменения спецификаций не нужно видеть быстро. Объект, который не изменился с последнего чтения, сохраняется как запись лога не чаще раза в час, поэтому более длинный интервал экономит скорее работу агента и исходящий трафик, чем хранилище логов. ClusterOperators и ClusterVersion в OpenShift сохраняются при каждом чтении, для их оповещений.
+- `resourceSpecs.watch` (по умолчанию `true`) заставляет агент вместо этого следить за Roles, ClusterRoles и их привязками, ServiceAccounts, NetworkPolicies и PersistentVolumes: каждое изменение отправляется сразу, как оно происходит, удалённый объект исчезает со страниц кластера, как только приходит его удаление, а все они заново читаются каждые `resourceSpecs.watchResyncInterval` (по умолчанию `1h`). Остальные виды остаются на `resourceSpecs.interval`, так как их состояние оценивается по тому, как долго длится ситуация, например под, который пять минут ожидает запуска. В самостоятельно размещённом OneUptime обновите сервер раньше агента или задайте `resourceSpecs.watch=false`: более старый сервер убирает отслеживаемые объекты со страниц кластера между двумя такими чтениями.
 - У дополнительных сборщиков свои интервалы: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Ограничивайте кардинальность метрик

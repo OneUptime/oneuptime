@@ -57,7 +57,10 @@ data:
             mode: watch
             group: events.k8s.io
           {{- if .Values.resourceSpecs.enabled }}
-          # Pull full resource specs for dashboard detail views
+          # Pull full resource specs for dashboard detail views. Each is
+          # pulled every interval, PersistentVolumes aside: they are watched,
+          # and pulled again every watchResyncInterval, while
+          # resourceSpecs.watch is on (kubernetes-agent.watchSpecs).
           - name: pods
             mode: pull
             interval: {{ .Values.resourceSpecs.interval }}
@@ -90,9 +93,7 @@ data:
           - name: persistentvolumeclaims
             mode: pull
             interval: {{ .Values.resourceSpecs.interval }}
-          - name: persistentvolumes
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "persistentvolumes" "watchable" true) | nindent 10 }}
           - name: horizontalpodautoscalers
             mode: pull
             interval: {{ .Values.resourceSpecs.interval }}
@@ -144,41 +145,26 @@ data:
 
       # What the CIS Kubernetes Benchmark's policy controls read, for the
       # cluster's Compliance page: RBAC (Roles, ClusterRoles and their
-      # bindings), ServiceAccounts and NetworkPolicies. Pulled with the other
-      # resource specs, never watched, as inventory keeps an object only while
-      # its snapshots arrive; read-only, and never a Secret. OneUptime keeps
-      # only what the controls read: a role's rules, a binding's role and
-      # subjects, whether a service account mounts its token, which pods a
-      # NetworkPolicy selects. A receiver of their own, with error_mode:
-      # ignore, so a cluster that refuses one of them skips it instead of
-      # stopping the events and every other spec
+      # bindings), ServiceAccounts and NetworkPolicies, read-only, and never a
+      # Secret. OneUptime keeps only what the controls read: a role's rules, a
+      # binding's role and subjects, whether a service account mounts its
+      # token, which pods a NetworkPolicy selects. Their verdicts read nothing
+      # of elapsed time, so while resourceSpecs.watch is on each is watched,
+      # and pulled again every watchResyncInterval for OneUptime to keep the
+      # rows of the objects that did not change (kubernetes-agent.watchSpecs);
+      # off, they are pulled with the other resource specs. A receiver of
+      # their own, with error_mode: ignore, so a cluster that refuses one of
+      # them skips it instead of stopping the events and every other spec
       # (kubernetes-agent.complianceObjectsEnabled).
       {{ $k8sObjects }}/compliance:
         error_mode: ignore
         objects:
-          - name: roles
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: rolebindings
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: clusterroles
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: clusterrolebindings
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: rbac.authorization.k8s.io
-          - name: serviceaccounts
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-          - name: networkpolicies
-            mode: pull
-            interval: {{ .Values.resourceSpecs.interval }}
-            group: networking.k8s.io
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "roles" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "rolebindings" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "clusterroles" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "clusterrolebindings" "group" "rbac.authorization.k8s.io" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "serviceaccounts" "watchable" true) | nindent 10 }}
+          {{- include "kubernetes-agent.specObjects" (dict "root" . "name" "networkpolicies" "group" "networking.k8s.io" "watchable" true) | nindent 10 }}
       {{- end }}
 
       {{- if or (eq (include "kubernetes-agent.controlPlaneScrapes" .) "true") .Values.serviceMesh.enabled .Values.csi.enabled .Values.coreDns.enabled .Values.kubeStateMetrics.enabled (eq (include "kubernetes-agent.costMetricsEnabled" .) "true") }}
@@ -721,6 +707,27 @@ data:
               - delete_key(body["metadata"]["annotations"], "kubectl.kubernetes.io/last-applied-configuration") where IsMap(body) and IsMap(body["metadata"]) and IsMap(body["metadata"]["annotations"])
               - delete_key(body["object"]["metadata"], "managedFields") where IsMap(body) and IsMap(body["object"]) and IsMap(body["object"]["metadata"])
               - delete_key(body["object"]["metadata"]["annotations"], "kubectl.kubernetes.io/last-applied-configuration") where IsMap(body) and IsMap(body["object"]) and IsMap(body["object"]["metadata"]) and IsMap(body["object"]["metadata"]["annotations"])
+      {{- if eq (include "kubernetes-agent.watchSpecs" .) "true" }}
+
+      # How often a watched kind's objects that did not change are sent
+      # again (resourceSpecs.watchResyncInterval), on each of their records,
+      # the watch's and the resync pull's, by the resource the k8sobjects
+      # receiver names on each (kubernetes-agent.watchedSpecResources).
+      # OneUptime keeps such a row three of those intervals instead of three
+      # pulls, so the stale sweep never takes it between two resyncs
+      # (oneuptime.k8s.object.refresh_interval, KubernetesObjectRefresh).
+      transform/k8s-object-refresh:
+        error_mode: ignore
+        log_statements:
+          - context: log
+            statements:
+              {{- $resources := include "kubernetes-agent.watchedSpecResources" . | fromJsonArray }}
+              {{- $conditions := list }}
+              {{- range $resources }}
+              {{- $conditions = append $conditions (printf "attributes[\"k8s.resource.name\"] == %q" .) }}
+              {{- end }}
+              - set(attributes["oneuptime.k8s.object.refresh_interval"], {{ include "kubernetes-agent.watchResyncInterval" . | quote }}) where {{ join " or " $conditions }}
+      {{- end }}
 
       # The k8sobjects receiver emits LogRecords without a severity, so
       # Kubernetes events and resource snapshots arrive at OneUptime with
@@ -733,9 +740,11 @@ data:
       # own type is body["object"]["type"]. Reading body["type"] - the
       # watch's verb - never matched, and every OOMKilling,
       # FailedGetResourceMetric and BackOff warning went out as INFO
-      # (issue #5179). Only Events are watched here; the resource specs are
-      # pulled, and a pulled object's body is the object itself, so the
-      # last two statements cover an Event pulled instead of watched.
+      # (issue #5179). Events are watched here, and so are the compliance
+      # kinds and PersistentVolumes while resourceSpecs.watch is on; none of
+      # those has a type of its own. A pulled object's body is the object
+      # itself, so the last two statements cover an Event pulled instead of
+      # watched.
       # OneUptime's ingest applies the same rule from the body, for agents
       # that still send INFO.
       transform/severity:
@@ -1087,6 +1096,9 @@ data:
             {{- end }}
             # Before the rest, so none of them carries what it drops.
             - transform/k8s-object-trim
+            {{- if eq (include "kubernetes-agent.watchSpecs" .) "true" }}
+            - transform/k8s-object-refresh
+            {{- end }}
             - {{ $k8sAttributes }}
             - resource
             {{- if eq (include "kubernetes-agent.openshift" .) "true" }}
