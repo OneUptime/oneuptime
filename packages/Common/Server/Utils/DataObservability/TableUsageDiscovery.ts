@@ -25,11 +25,14 @@ import ServiceService from "../../Services/ServiceService";
 import SpanService from "../../Services/SpanService";
 import { Results } from "../../Services/AnalyticsDatabaseService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import GlobalCache from "../../Infrastructure/GlobalCache";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
+import { granulesWithAnyAttributeKey } from "../AnalyticsDatabase/AttributeKeyPrefilter";
 import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../AnalyticsDatabase/QuerySettingsHelper";
+import { DATABASE_SYSTEM_ATTRIBUTES } from "../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 import { getClickhouseDatabaseName } from "../AnalyticsDatabase/ClusterConfig";
 import logger from "../Logger";
 import { readTableHealthTarget, TableHealthTarget } from "./TableHealthTarget";
@@ -46,16 +49,128 @@ import { ResponseJSON } from "@clickhouse/client";
 /*
  * WHICH SERVICES READ AND WRITE EACH TABLE, FROM THEIR DATABASE SPANS.
  *
- * Every ten minutes, for each project whose databases Data Observability
+ * Every fifteen minutes, for each project whose databases Data Observability
  * reads, the last hour of client spans to a database is grouped by service,
- * database, table and operation (one ClickHouse read), each group is tied to
- * a table (TableUsageMatching), and the result is kept as DataAssetUsage
- * rows: one per table, service and way. A row not seen for
- * USAGE_RETENTION_IN_DAYS days is dropped.
+ * database, table and operation, each group is tied to a table
+ * (TableUsageMatching), and the result is kept as DataAssetUsage rows: one
+ * per table, service and way. A row not seen for USAGE_RETENTION_IN_DAYS
+ * days is dropped.
+ *
+ * The hour is read a quarter at a time, each quarter once (#12348): a run
+ * reads the quarter that ended last, and takes the three before it as the
+ * runs before kept them (readSpanRows). Reading the whole hour on every run
+ * read each span four times. And only the granules holding a span that
+ * names a database system are read: the index over the spans' attribute
+ * keys skips the rest (granulesWithAnyAttributeKey), whose attribute maps
+ * are never decoded.
  */
 
 export const TABLE_USAGE_WINDOW_IN_MINUTES: number = 60;
 export const USAGE_RETENTION_IN_DAYS: number = 30;
+
+// The part of the hour one read covers: the cron's interval.
+export const TABLE_USAGE_SLICE_IN_MINUTES: number = 15;
+
+/*
+ * How long after a quarter ends it is read. A span is written when it ends,
+ * through the ingest queue, and a quarter is read once: its spans must have
+ * come in by then.
+ */
+export const TABLE_USAGE_SLICE_LAG_IN_MINUTES: number = 5;
+
+/*
+ * Where a quarter's span groups are kept, and for how long. A quarter is
+ * first read by a run at least TABLE_USAGE_SLICE_LAG_IN_MINUTES after it
+ * ends, and counts in no run's hour 80 minutes after it starts: at most an
+ * hour after it was read. The rest is room for a late run.
+ */
+const SLICE_CACHE_NAMESPACE: string = "table-usage-slice";
+export const TABLE_USAGE_SLICE_KEPT_FOR_SECONDS: number = 75 * 60;
+
+/*
+ * The most a kept quarter may take, as text: about 4,000 span groups. The
+ * cache refuses writes once full (noeviction), and holds the queues: a
+ * project with more groups than this reads its quarters every run, as it
+ * read the hour.
+ */
+export const MAX_KEPT_SLICE_LENGTH: number = 1024 * 1024;
+
+// The server span's attribute that names the endpoint (buildTableUsageEndpointsStatement).
+const ENDPOINT_ROUTE_ATTRIBUTE: string = "http.route";
+
+// One quarter of the hour: [since, until).
+export interface TableUsageSlice {
+  since: Date;
+  until: Date;
+}
+
+// The hour a run's counts cover, as the quarters it is read in.
+export interface TableUsageWindow {
+  since: Date;
+  until: Date;
+  slices: Array<TableUsageSlice>;
+}
+
+/*
+ * The hour a run at `now` counts: the four quarters, on the clock's quarter
+ * hours, that ended at least TABLE_USAGE_SLICE_LAG_IN_MINUTES ago. Every run
+ * in one quarter hour counts the same hour, so a quarter is read by the
+ * first run that counts it and kept for the three after.
+ */
+export function getTableUsageWindow(now: Date): TableUsageWindow {
+  const sliceInMs: number = TABLE_USAGE_SLICE_IN_MINUTES * 60 * 1000;
+  const untilInMs: number =
+    Math.floor(
+      (now.getTime() - TABLE_USAGE_SLICE_LAG_IN_MINUTES * 60 * 1000) /
+        sliceInMs,
+    ) * sliceInMs;
+  const sliceCount: number =
+    TABLE_USAGE_WINDOW_IN_MINUTES / TABLE_USAGE_SLICE_IN_MINUTES;
+  const slices: Array<TableUsageSlice> = [];
+
+  for (let index: number = sliceCount; index > 0; index--) {
+    slices.push({
+      since: new Date(untilInMs - index * sliceInMs),
+      until: new Date(untilInMs - (index - 1) * sliceInMs),
+    });
+  }
+
+  return {
+    since: slices[0]!.since,
+    until: new Date(untilInMs),
+    slices,
+  };
+}
+
+// Whether a run counting this hour also reads the endpoints and the services calling a model.
+export function isEndpointsRun(window: TableUsageWindow): boolean {
+  return window.until.getUTCMinutes() === 0;
+}
+
+// Where one project's groups of one quarter are kept.
+export function getTableUsageSliceKey(
+  projectId: ObjectID,
+  slice: TableUsageSlice,
+): string {
+  return `${projectId.toString()}-${slice.since.toISOString()}`;
+}
+
+// A quarter's groups as they were kept: null when they were not, or cannot be read.
+export function readKeptTableUsageSlice(
+  kept: string | null | undefined,
+): Array<JSONObject> | null {
+  if (!kept) {
+    return null;
+  }
+
+  try {
+    const rows: unknown = JSON.parse(kept);
+
+    return Array.isArray(rows) ? (rows as Array<JSONObject>) : null;
+  } catch {
+    return null;
+  }
+}
 
 // The most span groups one project's read hands back.
 export const MAX_USAGE_ROWS_PER_PROJECT: number = 10_000;
@@ -204,12 +319,17 @@ export function readSpanTableUsageRow(
   };
 }
 
-// What a client span says about one call, as the reads below group it.
+/*
+ * What a client span says about one call, as the reads below group it.
+ * The span's name is Nullable(String), and ClickHouse before 26.7 refuses
+ * splitByChar over one (an array cannot be nullable): read as text, the
+ * reads run on every version a self-hosted install may.
+ */
 export function usageColumns(): Statement {
-  return SQL`primaryEntityId AS serviceId, lower(multiIf(attributes['db.system.name'] != '', attributes['db.system.name'], attributes['db.system'])) AS dbSystem, multiIf(attributes['db.namespace'] != '', attributes['db.namespace'], attributes['db.name']) AS dbNamespace, multiIf(attributes['server.address'] != '', attributes['server.address'], attributes['net.peer.name']) AS serverAddress, multiIf(attributes['db.collection.name'] != '', attributes['db.collection.name'], attributes['db.sql.table'] != '', attributes['db.sql.table'], attributes['db.mongodb.collection'] != '', attributes['db.mongodb.collection'], match(name, ${{
+  return SQL`primaryEntityId AS serviceId, lower(multiIf(attributes['db.system.name'] != '', attributes['db.system.name'], attributes['db.system'])) AS dbSystem, multiIf(attributes['db.namespace'] != '', attributes['db.namespace'], attributes['db.name']) AS dbNamespace, multiIf(attributes['server.address'] != '', attributes['server.address'], attributes['net.peer.name']) AS serverAddress, multiIf(attributes['db.collection.name'] != '', attributes['db.collection.name'], attributes['db.sql.table'] != '', attributes['db.sql.table'], attributes['db.mongodb.collection'] != '', attributes['db.mongodb.collection'], match(ifNull(name, ''), ${{
     type: TableColumnType.Text,
     value: NAMED_STATEMENT_PATTERN,
-  }}), splitByChar(' ', name)[2], '') AS collection, multiIf(attributes['db.operation.name'] != '', attributes['db.operation.name'], attributes['db.operation'] != '', attributes['db.operation'], splitByChar(' ', name)[1]) AS operation`;
+  }}), splitByChar(' ', ifNull(name, ''))[2], '') AS collection, multiIf(attributes['db.operation.name'] != '', attributes['db.operation.name'], attributes['db.operation'] != '', attributes['db.operation'], splitByChar(' ', ifNull(name, ''))[1]) AS operation`;
 }
 
 // The read: a project's client spans to a database in the window, grouped.
@@ -240,7 +360,12 @@ export function buildTableUsageStatement(data: {
     }} AND startTime < ${{
       type: TableColumnType.Date,
       value: data.until,
-    }}) WHERE dbSystem != '' AND collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation ORDER BY callCount DESC LIMIT ${{
+    }} AND `,
+  );
+  // A span that names no database system is no call to a database (dbSystem).
+  statement.append(granulesWithAnyAttributeKey(DATABASE_SYSTEM_ATTRIBUTES));
+  statement.append(
+    SQL`) WHERE dbSystem != '' AND collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation ORDER BY callCount DESC LIMIT ${{
       type: TableColumnType.Number,
       value: MAX_USAGE_ROWS_PER_PROJECT,
     }}`,
@@ -278,7 +403,11 @@ export function buildTableUsageEndpointsStatement(data: {
     }} AND startTime < ${{
       type: TableColumnType.Date,
       value: data.until,
-    }}) c ANY INNER JOIN (SELECT traceId, primaryEntityId AS serviceId, any(attributes['http.route']) AS route FROM `,
+    }} AND `,
+  );
+  statement.append(granulesWithAnyAttributeKey(DATABASE_SYSTEM_ATTRIBUTES));
+  statement.append(
+    `) c ANY INNER JOIN (SELECT traceId, primaryEntityId AS serviceId, any(attributes['http.route']) AS route FROM `,
   );
   statement.append(table);
   statement.append(
@@ -294,7 +423,12 @@ export function buildTableUsageEndpointsStatement(data: {
     }} AND startTime < ${{
       type: TableColumnType.Date,
       value: data.until,
-    }} AND attributes['http.route'] != '' GROUP BY traceId, serviceId) s ON c.traceId = s.traceId AND c.serviceId = s.serviceId WHERE c.dbSystem != '' AND c.collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation, route ORDER BY callCount DESC LIMIT ${{
+    }} AND `,
+  );
+  // Only a server span with a route says which endpoint made the call.
+  statement.append(granulesWithAnyAttributeKey([ENDPOINT_ROUTE_ATTRIBUTE]));
+  statement.append(
+    SQL` AND attributes['http.route'] != '' GROUP BY traceId, serviceId) s ON c.traceId = s.traceId AND c.serviceId = s.serviceId WHERE c.dbSystem != '' AND c.collection != '' GROUP BY serviceId, dbSystem, dbNamespace, serverAddress, collection, operation, route ORDER BY callCount DESC LIMIT ${{
       type: TableColumnType.Number,
       value: MAX_USAGE_ROWS_PER_PROJECT,
     }}`,
@@ -376,14 +510,11 @@ export default class TableUsageDiscovery {
     }
 
     const assets: Array<UsageAsset> = await this.readAssets(data.projectId);
-    const rows: Array<SpanTableUsageRow> = await this.readSpanRows({
-      projectId: data.projectId,
-      since: OneUptimeDate.addRemoveMinutes(
-        data.now,
-        -TABLE_USAGE_WINDOW_IN_MINUTES,
-      ),
-      until: data.now,
-    });
+    const window: TableUsageWindow = getTableUsageWindow(data.now);
+    const rows: Array<SpanTableUsageRow> = await this.readSpanRows(
+      data.projectId,
+      window,
+    );
     const drafts: Map<string, UsageDraft> = new Map();
 
     for (const row of rows) {
@@ -398,17 +529,20 @@ export default class TableUsageDiscovery {
       }
     }
 
-    // The endpoints are extra, and read at the first run of each hour.
-    if (data.now.getUTCMinutes() < 10) {
+    /*
+     * The endpoints are extra, and read once an hour: by the run whose hour
+     * ends on the hour (isEndpointsRun). "A run in the first ten minutes of
+     * the hour" missed the hour whenever the run started late: the cron's
+     * start is staggered into the quarter hour (staggerCronSchedule), to :08
+     * for this one.
+     */
+    if (isEndpointsRun(window)) {
       try {
         const aiServices: Results = await SpanService.executeQuery(
           buildAiServicesStatement({
             projectId: data.projectId,
-            since: OneUptimeDate.addRemoveMinutes(
-              data.now,
-              -TABLE_USAGE_WINDOW_IN_MINUTES,
-            ),
-            until: data.now,
+            since: window.since,
+            until: window.until,
           }),
         );
         const answer: ResponseJSON<JSONObject> =
@@ -437,11 +571,8 @@ export default class TableUsageDiscovery {
         const result: Results = await SpanService.executeQuery(
           buildTableUsageEndpointsStatement({
             projectId: data.projectId,
-            since: OneUptimeDate.addRemoveMinutes(
-              data.now,
-              -TABLE_USAGE_WINDOW_IN_MINUTES,
-            ),
-            until: data.now,
+            since: window.since,
+            until: window.until,
           }),
         );
         const response: ResponseJSON<JSONObject> =
@@ -536,26 +667,107 @@ export default class TableUsageDiscovery {
       });
   }
 
-  private static async readSpanRows(data: {
-    projectId: ObjectID;
-    since: Date;
-    until: Date;
-  }): Promise<Array<SpanTableUsageRow>> {
-    const result: Results = await SpanService.executeQuery(
-      buildTableUsageStatement(data),
+  /*
+   * The hour's span groups, a quarter at a time (#12348). A quarter a run
+   * before read is taken as that run kept it; the rest are read, and kept
+   * for the runs after. In the steady state a run reads one quarter, so
+   * each span is read once; with nothing kept (the first run, or the cache
+   * gone) it reads all four, as the whole hour was read before.
+   *
+   * The groups of the four quarters are the hour's groups split by when
+   * they ran: each one's calls and errors add up to the hour's, and its
+   * last call is the latest of them (addUsageMatch). A quarter that cannot
+   * be kept is read again by the next run; one that cannot be read fails
+   * the run, as the hour's read did.
+   */
+  private static async readSpanRows(
+    projectId: ObjectID,
+    window: TableUsageWindow,
+  ): Promise<Array<SpanTableUsageRow>> {
+    const keys: Array<string> = window.slices.map(
+      (slice: TableUsageSlice): string => {
+        return getTableUsageSliceKey(projectId, slice);
+      },
     );
-    const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
+    const kept: Array<string | null> = await this.readKeptSlices(keys);
     const rows: Array<SpanTableUsageRow> = [];
 
-    for (const row of (response.data || []) as Array<JSONObject>) {
-      const usage: SpanTableUsageRow | null = readSpanTableUsageRow(row);
+    for (const [index, slice] of window.slices.entries()) {
+      let groups: Array<JSONObject> | null = readKeptTableUsageSlice(
+        kept[index],
+      );
 
-      if (usage) {
-        rows.push(usage);
+      if (!groups) {
+        groups = await this.readSlice(projectId, slice);
+        await this.keepSlice(keys[index]!, groups);
+      }
+
+      for (const group of groups) {
+        const usage: SpanTableUsageRow | null = readSpanTableUsageRow(group);
+
+        if (usage) {
+          rows.push(usage);
+        }
       }
     }
 
     return rows;
+  }
+
+  // One quarter's span groups, as ClickHouse hands them back.
+  private static async readSlice(
+    projectId: ObjectID,
+    slice: TableUsageSlice,
+  ): Promise<Array<JSONObject>> {
+    const result: Results = await SpanService.executeQuery(
+      buildTableUsageStatement({
+        projectId,
+        since: slice.since,
+        until: slice.until,
+      }),
+    );
+    const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
+
+    return (response.data || []) as Array<JSONObject>;
+  }
+
+  // What the runs before kept of these quarters: nothing, if the cache cannot be read.
+  private static async readKeptSlices(
+    keys: Array<string>,
+  ): Promise<Array<string | null>> {
+    try {
+      return await GlobalCache.getStrings(SLICE_CACHE_NAMESPACE, keys);
+    } catch (error) {
+      logger.debug(
+        `Data Observability: the table usage kept from earlier runs could not be read; the hour is read again. ${error}`,
+      );
+
+      return keys.map((): null => {
+        return null;
+      });
+    }
+  }
+
+  // A quarter's groups, kept for the runs after: best effort, as they can be read again.
+  private static async keepSlice(
+    key: string,
+    groups: Array<JSONObject>,
+  ): Promise<void> {
+    const kept: string = JSON.stringify(groups);
+
+    if (kept.length > MAX_KEPT_SLICE_LENGTH) {
+      return;
+    }
+
+    try {
+      await GlobalCache.setString(SLICE_CACHE_NAMESPACE, key, kept, {
+        expiresInSeconds: TABLE_USAGE_SLICE_KEPT_FOR_SECONDS,
+      });
+    } catch (error) {
+      logger.debug(
+        `Data Observability: a quarter of table usage could not be kept; the next run reads it again. ${error}`,
+      );
+    }
   }
 
   private static async readServiceNames(

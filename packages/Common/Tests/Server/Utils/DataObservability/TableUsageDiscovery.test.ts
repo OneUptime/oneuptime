@@ -1,12 +1,46 @@
-import { describe, expect, test } from "@jest/globals";
-import ObjectID from "../../../../Types/ObjectID";
-import { DataAssetAccessKind } from "../../../../Types/DataObservability/DataAssetUsage";
 import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  test,
+} from "@jest/globals";
+import ObjectID from "../../../../Types/ObjectID";
+import OneUptimeDate from "../../../../Types/Date";
+import { JSONObject } from "../../../../Types/JSON";
+import { DataAssetAccessKind } from "../../../../Types/DataObservability/DataAssetUsage";
+import { DataStoreKind } from "../../../../Types/DataSecurity/DataStoreKind";
+import { DATABASE_SYSTEM_ATTRIBUTES } from "../../../../Types/DatabaseServer/DatabaseTelemetryResolver";
+import DataAsset from "../../../../Models/DatabaseModels/DataAsset";
+import DataAssetUsage from "../../../../Models/DatabaseModels/DataAssetUsage";
+import DataStore from "../../../../Models/DatabaseModels/DataStore";
+import Service from "../../../../Models/DatabaseModels/Service";
+import DataAssetService from "../../../../Server/Services/DataAssetService";
+import DataAssetUsageService from "../../../../Server/Services/DataAssetUsageService";
+import DataStoreService from "../../../../Server/Services/DataStoreService";
+import ServiceService from "../../../../Server/Services/ServiceService";
+import SpanService from "../../../../Server/Services/SpanService";
+import GlobalCache from "../../../../Server/Infrastructure/GlobalCache";
+import logger from "../../../../Server/Utils/Logger";
+import TableUsageDiscovery, {
   addUsageMatch,
+  buildTableUsageEndpointsStatement,
   buildTableUsageStatement,
+  getTableUsageSliceKey,
+  getTableUsageWindow,
   getUsageKey,
+  isEndpointsRun,
+  MAX_KEPT_SLICE_LENGTH,
   readClickhouseDate,
+  readKeptTableUsageSlice,
   readSpanTableUsageRow,
+  TABLE_USAGE_SLICE_IN_MINUTES,
+  TABLE_USAGE_SLICE_KEPT_FOR_SECONDS,
+  TABLE_USAGE_SLICE_LAG_IN_MINUTES,
+  TABLE_USAGE_WINDOW_IN_MINUTES,
+  TableUsageSlice,
+  TableUsageWindow,
   UsageDraft,
 } from "../../../../Server/Utils/DataObservability/TableUsageDiscovery";
 import {
@@ -181,5 +215,710 @@ describe("addUsageMatch", () => {
         accessKind: DataAssetAccessKind.Read,
       }),
     ).toBe(`${SERVICE_ID}:Read`);
+  });
+});
+
+// The key lists the statement's index hints name, in order.
+function keysAskedFor(statement: Statement): Array<unknown> {
+  return Array.from(
+    statement.query.matchAll(
+      /indexHint\(hasAny\(attributeKeys, \{(p\d+):Array\(String\)\}\)\)/g,
+    ),
+    (found: RegExpMatchArray): unknown => {
+      return statement.query_params[found[1]!];
+    },
+  );
+}
+
+/*
+ * #12348: a span's attributes['x'] decodes its whole attribute map. Only a
+ * span that names a database system can be a call to a table, and only a
+ * server span with a route names an endpoint, so the reads ask for those by
+ * key: the index over the attribute keys skips the granules with none.
+ */
+describe("the reads ask only for the spans they can use", () => {
+  const window: { projectId: ObjectID; since: Date; until: Date } = {
+    projectId: ObjectID.generate(),
+    since: new Date("2026-11-03T11:00:00.000Z"),
+    until: new Date("2026-11-03T11:15:00.000Z"),
+  };
+
+  test("the table usage read: spans naming a database system", () => {
+    const statement: Statement = buildTableUsageStatement(window);
+
+    expect(keysAskedFor(statement)).toEqual([[...DATABASE_SYSTEM_ATTRIBUTES]]);
+    // dbSystem is read from these keys and no other: a span with neither is dropped anyway.
+    expect(statement.query).toContain(
+      "lower(multiIf(attributes['db.system.name'] != '', attributes['db.system.name'], attributes['db.system'])) AS dbSystem",
+    );
+    expect(statement.query).toContain("WHERE dbSystem != ''");
+  });
+
+  test("the endpoints read: calls naming a database system, server spans with a route", () => {
+    const statement: Statement = buildTableUsageEndpointsStatement(window);
+    const [calls, servers] = statement.query.split("ANY INNER JOIN") as [
+      string,
+      string,
+    ];
+
+    expect(keysAskedFor(statement)).toEqual([
+      [...DATABASE_SYSTEM_ATTRIBUTES],
+      ["http.route"],
+    ]);
+    expect(calls).toContain("indexHint(hasAny(attributeKeys");
+    expect(servers).toContain("indexHint(hasAny(attributeKeys");
+    expect(servers).toContain("attributes['http.route'] != ''");
+  });
+
+  /*
+   * The hints narrow the granules read, never the rows: each read still
+   * tests the attribute itself, so it finds what it found without them.
+   */
+  test("every read still tests the attributes it names", () => {
+    expect(buildTableUsageStatement(window).query).toContain(
+      "WHERE dbSystem != '' AND collection != ''",
+    );
+    expect(buildTableUsageEndpointsStatement(window).query).toContain(
+      "WHERE c.dbSystem != '' AND c.collection != ''",
+    );
+  });
+
+  /*
+   * A span's name is Nullable(String), and ClickHouse before 26.7 refuses
+   * splitByChar over one ("Nested type Array(String) cannot be inside
+   * Nullable type"): every read of the table usage failed there.
+   */
+  test("the span's name is split as text, which every ClickHouse version takes", () => {
+    for (const statement of [
+      buildTableUsageStatement(window),
+      buildTableUsageEndpointsStatement(window),
+    ]) {
+      expect(statement.query).not.toMatch(/splitByChar\(' ', name\)/);
+      expect(statement.query).not.toMatch(/match\(name,/);
+      expect(statement.query).toContain(
+        "splitByChar(' ', ifNull(name, ''))[2]",
+      );
+      expect(statement.query).toContain(
+        "splitByChar(' ', ifNull(name, ''))[1]",
+      );
+    }
+  });
+});
+
+describe("getTableUsageWindow", () => {
+  function slicesOf(window: TableUsageWindow): Array<Array<string>> {
+    return window.slices.map((slice: TableUsageSlice): Array<string> => {
+      return [slice.since.toISOString(), slice.until.toISOString()];
+    });
+  }
+
+  test("the hour of the four quarters on the clock that ended at least the lag ago", () => {
+    const window: TableUsageWindow = getTableUsageWindow(
+      new Date("2026-11-03T12:08:54.000Z"),
+    );
+
+    expect(window.since.toISOString()).toBe("2026-11-03T11:00:00.000Z");
+    expect(window.until.toISOString()).toBe("2026-11-03T12:00:00.000Z");
+    expect(slicesOf(window)).toEqual([
+      ["2026-11-03T11:00:00.000Z", "2026-11-03T11:15:00.000Z"],
+      ["2026-11-03T11:15:00.000Z", "2026-11-03T11:30:00.000Z"],
+      ["2026-11-03T11:30:00.000Z", "2026-11-03T11:45:00.000Z"],
+      ["2026-11-03T11:45:00.000Z", "2026-11-03T12:00:00.000Z"],
+    ]);
+  });
+
+  test("a quarter that ended less than the lag ago is left to the next run", () => {
+    expect(
+      getTableUsageWindow(
+        new Date("2026-11-03T12:04:59.999Z"),
+      ).until.toISOString(),
+    ).toBe("2026-11-03T11:45:00.000Z");
+    expect(
+      getTableUsageWindow(
+        new Date(Date.UTC(2026, 10, 3, 12, TABLE_USAGE_SLICE_LAG_IN_MINUTES)),
+      ).until.toISOString(),
+    ).toBe("2026-11-03T12:00:00.000Z");
+  });
+
+  test("the quarters tile the hour end to end, and every run of a quarter hour counts the same hour", () => {
+    for (let second: number = 0; second < 3 * 60 * 60; second += 37) {
+      const now: Date = new Date(Date.UTC(2026, 10, 3, 12, 0, second));
+      const window: TableUsageWindow = getTableUsageWindow(now);
+
+      expect(window.until.getTime() - window.since.getTime()).toBe(
+        TABLE_USAGE_WINDOW_IN_MINUTES * 60_000,
+      );
+      expect(window.slices).toHaveLength(
+        TABLE_USAGE_WINDOW_IN_MINUTES / TABLE_USAGE_SLICE_IN_MINUTES,
+      );
+      expect(window.slices[0]!.since).toEqual(window.since);
+      expect(window.slices[window.slices.length - 1]!.until).toEqual(
+        window.until,
+      );
+
+      for (const [index, slice] of window.slices.entries()) {
+        expect(slice.until.getTime() - slice.since.getTime()).toBe(
+          TABLE_USAGE_SLICE_IN_MINUTES * 60_000,
+        );
+        expect(
+          slice.since.getTime() % (TABLE_USAGE_SLICE_IN_MINUTES * 60_000),
+        ).toBe(0);
+
+        if (index > 0) {
+          expect(slice.since).toEqual(window.slices[index - 1]!.until);
+        }
+      }
+
+      // Ended at least the lag ago, and the newest quarter that did.
+      const lagAgo: number =
+        now.getTime() - TABLE_USAGE_SLICE_LAG_IN_MINUTES * 60_000;
+
+      expect(window.until.getTime()).toBeLessThanOrEqual(lagAgo);
+      expect(
+        window.until.getTime() + TABLE_USAGE_SLICE_IN_MINUTES * 60_000,
+      ).toBeGreaterThan(lagAgo);
+    }
+  });
+
+  test("one run an hour reads the endpoints, wherever in the quarter hour the cron starts", () => {
+    for (let phase: number = 0; phase < 15 * 60; phase += 13) {
+      const endpointRuns: Array<Date> = [];
+
+      // Two hours of runs, one every quarter hour, `phase` seconds in.
+      for (let quarter: number = 0; quarter < 8; quarter++) {
+        const now: Date = new Date(
+          Date.UTC(2026, 10, 3, 12, quarter * 15, phase),
+        );
+
+        if (isEndpointsRun(getTableUsageWindow(now))) {
+          endpointRuns.push(now);
+        }
+      }
+
+      expect(endpointRuns).toHaveLength(2);
+      expect(endpointRuns[1]!.getTime() - endpointRuns[0]!.getTime()).toBe(
+        60 * 60_000,
+      );
+    }
+  });
+
+  test("a run that starts late still reads the endpoints of its hour", () => {
+    /*
+     * This cron starts 8 minutes 54 seconds into each quarter hour
+     * (staggered): "a run in the first ten minutes of the hour" missed the
+     * hour's endpoints whenever its run started 67 seconds late.
+     */
+    for (let late: number = 0; late < 11 * 60; late += 10) {
+      expect(
+        isEndpointsRun(
+          getTableUsageWindow(
+            new Date(Date.UTC(2026, 10, 3, 13, 8, 54 + late)),
+          ),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  test("a quarter is kept for as long as any run counts it, and a late run", () => {
+    const slice: TableUsageSlice = {
+      since: new Date("2026-11-03T11:00:00.000Z"),
+      until: new Date("2026-11-03T11:15:00.000Z"),
+    };
+    const counting: Array<number> = [];
+
+    for (let minute: number = 0; minute < 3 * 60; minute++) {
+      const now: Date = new Date(slice.since.getTime() + minute * 60_000);
+      const window: TableUsageWindow = getTableUsageWindow(now);
+
+      if (
+        window.slices.some((counted: TableUsageSlice): boolean => {
+          return counted.since.getTime() === slice.since.getTime();
+        })
+      ) {
+        counting.push(minute);
+      }
+    }
+
+    const firstRead: number = counting[0]!;
+    const lastCount: number = counting[counting.length - 1]!;
+
+    expect(firstRead).toBe(
+      TABLE_USAGE_SLICE_IN_MINUTES + TABLE_USAGE_SLICE_LAG_IN_MINUTES,
+    );
+    // Kept from the first run that reads it past the last run that counts it.
+    expect(TABLE_USAGE_SLICE_KEPT_FOR_SECONDS / 60).toBeGreaterThan(
+      lastCount - firstRead,
+    );
+  });
+});
+
+describe("readKeptTableUsageSlice", () => {
+  test("a quarter kept as JSON is its groups; anything else is not kept", () => {
+    expect(readKeptTableUsageSlice('[{"serviceId":"a"}]')).toEqual([
+      { serviceId: "a" },
+    ]);
+    expect(readKeptTableUsageSlice("[]")).toEqual([]);
+    expect(readKeptTableUsageSlice(null)).toBe(null);
+    expect(readKeptTableUsageSlice(undefined)).toBe(null);
+    expect(readKeptTableUsageSlice("")).toBe(null);
+    expect(readKeptTableUsageSlice("[{")).toBe(null);
+    expect(readKeptTableUsageSlice('{"serviceId":"a"}')).toBe(null);
+  });
+});
+
+/*
+ * #12348: every run read the last hour, so each span four times. Now a run
+ * reads the quarter that ended last and takes the three before it as the
+ * runs before kept them. Each run's counts must still be the hour's: the
+ * calls of its four quarters added up, its last call the latest of them.
+ */
+describe("discoverProject: the hour, a quarter at a time", () => {
+  const PROJECT_ID: ObjectID = ObjectID.generate();
+  const STORE_ID: ObjectID = ObjectID.generate();
+  const ASSET_ID: ObjectID = ObjectID.generate();
+  const QUARTER_IN_MS: number = 15 * 60_000;
+  // A date as a statement sends it.
+  const CLICKHOUSE_DATE: RegExp = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+  interface Read {
+    kind: string;
+    since: string;
+    until: string;
+  }
+
+  let kept: Map<string, string>;
+  let reads: Array<Read>;
+  let made: Array<DataAssetUsage>;
+  let failToKeep: boolean;
+
+  // The calls to the orders table in the quarter starting at `since`: a few, never the same as the quarter before.
+  function callsIn(since: Date): number {
+    return (since.getTime() / QUARTER_IN_MS) % 97;
+  }
+
+  // The project's span groups of a quarter, as ClickHouse hands them back.
+  function groupsOf(since: Date): Array<JSONObject> {
+    const calls: number = callsIn(since);
+
+    if (calls === 0) {
+      return [];
+    }
+
+    return [
+      {
+        serviceId: SERVICE_ID,
+        dbSystem: "postgresql",
+        dbNamespace: "shop",
+        serverAddress: "db",
+        collection: "orders",
+        operation: "SELECT",
+        callCount: String(calls),
+        errorCount: String(calls % 3),
+        lastSeenAt: OneUptimeDate.toClickhouseDateTime(
+          new Date(since.getTime() + (calls % 15) * 60_000),
+        ),
+      },
+      // A call to a table the project does not watch: read, kept, never counted.
+      {
+        serviceId: SERVICE_ID,
+        dbSystem: "postgresql",
+        dbNamespace: "shop",
+        serverAddress: "db",
+        collection: "not_watched",
+        operation: "SELECT",
+        callCount: "1000",
+        errorCount: "0",
+        lastSeenAt: OneUptimeDate.toClickhouseDateTime(since),
+      },
+    ];
+  }
+
+  // What the read of the whole hour counted: the calls of its four quarters.
+  function hourOf(window: TableUsageWindow): {
+    callCount: number;
+    errorCount: number;
+    lastSeenAt: Date;
+  } {
+    let callCount: number = 0;
+    let errorCount: number = 0;
+    let lastSeenAt: Date = new Date(0);
+
+    for (const slice of window.slices) {
+      for (const group of groupsOf(slice.since)) {
+        if (group["collection"] !== "orders") {
+          continue;
+        }
+
+        callCount += Number(group["callCount"]);
+        errorCount += Number(group["errorCount"]);
+
+        const at: Date = readClickhouseDate(group["lastSeenAt"])!;
+
+        if (at > lastSeenAt) {
+          lastSeenAt = at;
+        }
+      }
+    }
+
+    return { callCount, errorCount, lastSeenAt };
+  }
+
+  // The window a statement reads: its first two dates.
+  function windowOf(statement: Statement): { since: string; until: string } {
+    const dates: Array<string> = Object.values(statement.query_params).filter(
+      (value: unknown): value is string => {
+        return typeof value === "string" && CLICKHOUSE_DATE.test(value);
+      },
+    );
+
+    return { since: dates[0]!, until: dates[1]! };
+  }
+
+  function usageReads(): Array<Read> {
+    return reads.filter((read: Read): boolean => {
+      return read.kind === "usage";
+    });
+  }
+
+  beforeEach(() => {
+    kept = new Map();
+    reads = [];
+    made = [];
+    failToKeep = false;
+
+    jest.spyOn(logger, "debug").mockImplementation(() => {
+      return undefined;
+    });
+    jest.spyOn(DataStoreService, "findBy").mockImplementation((async () => {
+      const store: DataStore = new DataStore(STORE_ID);
+      store.kind = DataStoreKind.PostgreSql;
+      store.tableHealthTarget = { databaseName: "shop", host: "db" };
+
+      return [store];
+    }) as never);
+    jest.spyOn(DataAssetService, "findBy").mockImplementation((async (data: {
+      query: JSONObject;
+    }) => {
+      // A read noted on the table (noteReads) is not what is tested here.
+      if (data.query["_id"]) {
+        return [];
+      }
+
+      const asset: DataAsset = new DataAsset(ASSET_ID);
+      asset.dataStoreId = STORE_ID;
+      asset.schemaName = "public";
+      asset.name = "orders";
+
+      return [asset];
+    }) as never);
+    jest.spyOn(ServiceService, "findBy").mockImplementation((async () => {
+      const service: Service = new Service(new ObjectID(SERVICE_ID));
+      service.name = "checkout";
+
+      return [service];
+    }) as never);
+    jest
+      .spyOn(DataAssetUsageService, "findBy")
+      .mockImplementation((async () => {
+        return [];
+      }) as never);
+    jest
+      .spyOn(DataAssetUsageService, "create")
+      .mockImplementation((async (data: { data: DataAssetUsage }) => {
+        made.push(data.data);
+
+        return data.data;
+      }) as never);
+    jest
+      .spyOn(DataAssetUsageService, "deleteBy")
+      .mockImplementation((async () => {
+        return 0;
+      }) as never);
+    jest.spyOn(SpanService, "executeQuery").mockImplementation((async (
+      statement: Statement,
+    ) => {
+      const read: { since: string; until: string } = windowOf(statement);
+      let kind: string = "usage";
+      let data: Array<JSONObject> = [];
+
+      if (statement.query.includes("isLlmSpan")) {
+        kind = "ai";
+      } else if (statement.query.includes("ANY INNER JOIN")) {
+        kind = "endpoints";
+      } else {
+        data = groupsOf(readClickhouseDate(read.since)!);
+      }
+
+      reads.push({ kind, ...read });
+
+      return {
+        json: async () => {
+          return { data };
+        },
+      };
+    }) as never);
+    jest
+      .spyOn(GlobalCache, "getStrings")
+      .mockImplementation(async (_namespace: string, keys: Array<string>) => {
+        return keys.map((key: string): string | null => {
+          return kept.get(key) ?? null;
+        });
+      });
+    jest
+      .spyOn(GlobalCache, "setString")
+      .mockImplementation(
+        async (_namespace: string, key: string, value: string) => {
+          if (failToKeep) {
+            throw new Error("Cache is not connected");
+          }
+
+          kept.set(key, value);
+        },
+      );
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  async function runAt(now: Date): Promise<DataAssetUsage> {
+    made = [];
+    await TableUsageDiscovery.discoverProject({ projectId: PROJECT_ID, now });
+
+    expect(made).toHaveLength(1);
+
+    return made[0]!;
+  }
+
+  test("the first run reads the hour's four quarters; every run after, the one quarter that ended", async () => {
+    await runAt(new Date("2026-11-03T12:08:54.000Z"));
+
+    expect(usageReads()).toEqual([
+      {
+        kind: "usage",
+        since: "2026-11-03 11:00:00",
+        until: "2026-11-03 11:15:00",
+      },
+      {
+        kind: "usage",
+        since: "2026-11-03 11:15:00",
+        until: "2026-11-03 11:30:00",
+      },
+      {
+        kind: "usage",
+        since: "2026-11-03 11:30:00",
+        until: "2026-11-03 11:45:00",
+      },
+      {
+        kind: "usage",
+        since: "2026-11-03 11:45:00",
+        until: "2026-11-03 12:00:00",
+      },
+    ]);
+
+    for (const at of [
+      "2026-11-03T12:23:54.000Z",
+      "2026-11-03T12:38:54.000Z",
+      "2026-11-03T12:53:54.000Z",
+      "2026-11-03T13:08:54.000Z",
+    ]) {
+      reads = [];
+      await runAt(new Date(at));
+
+      expect(usageReads()).toEqual([
+        {
+          kind: "usage",
+          since: OneUptimeDate.toClickhouseDateTime(
+            new Date(
+              getTableUsageWindow(new Date(at)).until.getTime() - QUARTER_IN_MS,
+            ),
+          ),
+          until: OneUptimeDate.toClickhouseDateTime(
+            getTableUsageWindow(new Date(at)).until,
+          ),
+        },
+      ]);
+    }
+  });
+
+  test("each run counts its hour as one read of the whole hour did: calls and errors added up, the latest call", async () => {
+    // Three hours of runs, every quarter hour, some a minute or two late.
+    for (let quarter: number = 0; quarter < 12; quarter++) {
+      const now: Date = new Date(
+        Date.UTC(
+          2026,
+          10,
+          3,
+          12,
+          quarter * 15 + 8,
+          quarter % 4 === 1 ? 54 + 90 : 54,
+        ),
+      );
+      const usage: DataAssetUsage = await runAt(now);
+      const hour: { callCount: number; errorCount: number; lastSeenAt: Date } =
+        hourOf(getTableUsageWindow(now));
+
+      expect(hour.callCount).toBeGreaterThan(0);
+      expect(usage.callCount).toBe(hour.callCount);
+      expect(usage.errorCount).toBe(hour.errorCount);
+      expect(usage.lastSeenAt).toEqual(hour.lastSeenAt);
+      expect(usage.dataAssetId?.toString()).toBe(ASSET_ID.toString());
+      expect(usage.serviceId?.toString()).toBe(SERVICE_ID);
+    }
+
+    // The first run read four quarters, each run after one: no quarter twice.
+    expect(usageReads()).toHaveLength(4 + 11);
+    expect(
+      new Set(
+        usageReads().map((read: Read): string => {
+          return read.since;
+        }),
+      ).size,
+    ).toBe(usageReads().length);
+  });
+
+  test("a second run in the same quarter hour reads nothing again", async () => {
+    await runAt(new Date("2026-11-03T12:08:54.000Z"));
+    reads = [];
+
+    await runAt(new Date("2026-11-03T12:14:00.000Z"));
+
+    expect(usageReads()).toEqual([]);
+  });
+
+  test("with nothing kept - the cache cannot be read - a run reads its hour, as before", async () => {
+    await runAt(new Date("2026-11-03T12:08:54.000Z"));
+    reads = [];
+    jest
+      .spyOn(GlobalCache, "getStrings")
+      .mockRejectedValue(new Error("Cache is not connected"));
+
+    const now: Date = new Date("2026-11-03T12:23:54.000Z");
+    const usage: DataAssetUsage = await runAt(now);
+
+    expect(usageReads()).toHaveLength(4);
+    expect(usage.callCount).toBe(hourOf(getTableUsageWindow(now)).callCount);
+  });
+
+  test("a quarter that could not be kept is read again by the next run, and counted once", async () => {
+    failToKeep = true;
+    await runAt(new Date("2026-11-03T12:08:54.000Z"));
+    failToKeep = false;
+    reads = [];
+
+    const now: Date = new Date("2026-11-03T12:23:54.000Z");
+    const usage: DataAssetUsage = await runAt(now);
+
+    expect(usageReads()).toHaveLength(4);
+    expect(usage.callCount).toBe(hourOf(getTableUsageWindow(now)).callCount);
+  });
+
+  test("a quarter kept as something unreadable is read again", async () => {
+    await runAt(new Date("2026-11-03T12:08:54.000Z"));
+
+    for (const key of kept.keys()) {
+      kept.set(key, "not json");
+    }
+
+    reads = [];
+    await runAt(new Date("2026-11-03T12:23:54.000Z"));
+
+    expect(usageReads()).toHaveLength(4);
+  });
+
+  test("a quarter with no calls is kept too, and not read again", async () => {
+    // A quarter whose calls come to 0 (callsIn) holds no group.
+    const quiet: Date = new Date(97 * QUARTER_IN_MS * 20_000);
+    const now: Date = new Date(quiet.getTime() + 23 * 60_000);
+
+    expect(groupsOf(quiet)).toEqual([]);
+
+    await runAt(now);
+    reads = [];
+    await runAt(now);
+
+    expect(usageReads()).toEqual([]);
+    expect(
+      kept.get(
+        getTableUsageSliceKey(PROJECT_ID, {
+          since: quiet,
+          until: new Date(quiet.getTime() + QUARTER_IN_MS),
+        }),
+      ),
+    ).toBe("[]");
+  });
+
+  test("a quarter too big to keep is not kept: read again, never written to the cache", async () => {
+    const huge: Array<JSONObject> = [];
+
+    for (
+      let index: number = 0;
+      huge.length * 200 < MAX_KEPT_SLICE_LENGTH;
+      index++
+    ) {
+      huge.push({
+        ...groupsOf(new Date(QUARTER_IN_MS))[1]!,
+        collection: `t${index}`,
+      });
+    }
+
+    jest.spyOn(SpanService, "executeQuery").mockImplementation((async () => {
+      return {
+        json: async () => {
+          return { data: huge };
+        },
+      };
+    }) as never);
+
+    await TableUsageDiscovery.discoverProject({
+      projectId: PROJECT_ID,
+      now: new Date("2026-11-03T12:23:54.000Z"),
+    });
+
+    expect(JSON.stringify(huge).length).toBeGreaterThan(MAX_KEPT_SLICE_LENGTH);
+    expect(kept.size).toBe(0);
+  });
+
+  test("the endpoints and the services calling a model are read for the same hour, by one run an hour", async () => {
+    await runAt(new Date("2026-11-03T12:08:54.000Z"));
+
+    expect(
+      reads.filter((read: Read): boolean => {
+        return read.kind !== "usage";
+      }),
+    ).toEqual([
+      {
+        kind: "ai",
+        since: "2026-11-03 11:00:00",
+        until: "2026-11-03 12:00:00",
+      },
+      {
+        kind: "endpoints",
+        since: "2026-11-03 11:00:00",
+        until: "2026-11-03 12:00:00",
+      },
+    ]);
+
+    for (const at of [
+      "2026-11-03T12:23:54.000Z",
+      "2026-11-03T12:38:54.000Z",
+      "2026-11-03T12:53:54.000Z",
+    ]) {
+      reads = [];
+      await runAt(new Date(at));
+
+      expect(usageReads()).toHaveLength(1);
+      expect(reads).toHaveLength(1);
+    }
+
+    // Started late, past ten minutes into the hour: the endpoints are still read.
+    reads = [];
+    await runAt(new Date("2026-11-03T13:11:30.000Z"));
+
+    expect(
+      reads.map((read: Read): string => {
+        return read.kind;
+      }),
+    ).toEqual(["usage", "ai", "endpoints"]);
   });
 });
