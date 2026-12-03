@@ -182,13 +182,13 @@ const TRANSLATION: SetupGuideTranslation = {
     "عنقود خاطئ؟ بدّله باستخدام `kubectl config use-context <context-name>`.",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "استبدل `my-cluster` باسم لهذا العنقود، مثل `prod-us-east-1`. بهذا الاسم يظهر العنقود في OneUptime، لذا أبقه ثابتًا: الاسم الجديد يسجّل عنقودًا جديدًا.",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "يفعّل `--set aiAgent.enabled=true` **تحقيقات الذكاء الاصطناعي** كما يفعل الـ chart افتراضيًا: يحقق الذكاء الاصطناعي من OneUptime في حوادث هذا العنقود وتنبيهاته باستخدام kubectl للقراءة فقط، عبر وكيل الذكاء الاصطناعي في Kubernetes.",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "يفعّل `--set aiAgent.enabled=true` **تحقيقات الذكاء الاصطناعي**: يحقق الذكاء الاصطناعي من OneUptime في حوادث هذا العنقود وتنبيهاته باستخدام kubectl للقراءة فقط، عبر وكيل الذكاء الاصطناعي في Kubernetes، الذي يتركه الـ chart معطّلًا من دون هذا الإعداد.",
   "You should see:": "يُفترض أن ترى:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "المجمّع ووكيل الذكاء الاصطناعي في Kubernetes، إضافةً إلى Pod واحد من `-logs` وPod واحد من `-ebpf` على كل عقدة. حين تصبح في حالة `Running` يظهر العنقود تلقائيًا في قسم **Kubernetes**، عادةً خلال دقيقة أو دقيقتين.",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**وكيل الذكاء الاصطناعي في Kubernetes (مفعّل افتراضيًا، للقراءة فقط).** يتيح الـ Pod المسمّى `kubernetes-agent-ai-agent` للذكاء الاصطناعي من OneUptime التحقيق في حوادث هذا العنقود وتنبيهاته باستخدام kubectl للقراءة فقط (`get`، `describe`، `logs`، `events`، `top`) وبمفتاح الاستيعاب نفسه، ولا يمكنه تغيير أي شيء ما لم تمنحه لاحقًا صلاحية الكتابة. لرؤيته افتح العنقود وانتقل إلى **الذكاء الاصطناعي ← الوكيل**. لا تريده؟ ثبّت باستخدام `--set aiAgent.enabled=false` بدلًا من `--set aiAgent.enabled=true`.",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "المجمّع ووكيل الذكاء الاصطناعي في Kubernetes، إضافةً إلى Pod واحد من `-logs` على كل عقدة. حين تصبح في حالة `Running` يظهر العنقود تلقائيًا في قسم **Kubernetes**، عادةً خلال دقيقة أو دقيقتين.",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**وكيل الذكاء الاصطناعي في Kubernetes (للقراءة فقط).** يتيح الـ Pod المسمّى `kubernetes-agent-ai-agent` للذكاء الاصطناعي من OneUptime التحقيق في حوادث هذا العنقود وتنبيهاته باستخدام kubectl للقراءة فقط (`get`، `describe`، `logs`، `events`، `top`) وبمفتاح الاستيعاب نفسه، ولا يمكنه تغيير أي شيء ما لم تمنحه لاحقًا صلاحية الكتابة. لرؤيته افتح العنقود وانتقل إلى **الذكاء الاصطناعي ← الوكيل**. لا تريده؟ ثبّت باستخدام `--set aiAgent.enabled=false` بدلًا من `--set aiAgent.enabled=true`.",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "تحدد قواعد مساحات الأسماء ما يجمعه الوكيل من كل مساحة أسماء. لجمع سجلات الـ Pod وبيانات eBPF من `default` و`production` و`staging` فقط:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -225,24 +225,22 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** يقدّم مقاييسه عبر HTTP عادي على `--listen-metrics-urls` الخاص بـ kubeadm (المنفذ 2381، المربوط بـ `127.0.0.1` حتى تضيف عنوان العقدة)، كما سبق. أو اجمع من منفذ عميل HTTPS الخاص به، 2379، بشهادة العميل التي يطلبها: ضع `ca.crt` و`tls.crt` و`tls.key` في Secret ضمن `oneuptime-agent` وسمِّه في `controlPlane.etcd.clientCertSecret`.",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "للعناقيد ذاتية الإدارة فقط: لا تكشف الخدمات المُدارة (EKS، GKE، AKS) مقاييس مستوى التحكم لديها.",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "مراقبة التكاليف مفعّلة افتراضيًا: يتضمن الوكيل محرك OpenCost مفتوح المصدر (إضافةً إلى Prometheus الصغير الذي يحتاجه)، ويسعّر عُقدك ووحدات التخزين لديك وفق قوائم الأسعار العامة لمزوّد السحابة، دون أي بيانات اعتماد، ويرسل تكلفة كل مساحة أسماء وكل حمل عمل. تظهر أولى البيانات في صفحتَي «نظرة عامة» و«التكاليف» للعنقود بعد مرور أول ساعة كاملة.",
-  "On an agent installed before it was on by default, upgrade it:":
-    "إذا كان الوكيل مثبّتًا قبل أن تصبح مراقبة التكاليف مفعّلة افتراضيًا، فنفّذ ترقيته:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **لإيقافها:** أضف `--set cost.enabled=false` إلى الترقية نفسها.",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "مراقبة التكاليف معطّلة افتراضيًا. فعّلها بترقية واحدة:",
+  "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
+    "هذا وحده تثبيت كامل: يتضمن الـ chart محرك OpenCost مفتوح المصدر (إضافةً إلى Prometheus الصغير الذي يحتاجه) ويسعّر عُقدك ووحدات التخزين لديك وفق قوائم الأسعار العامة لمزوّد السحابة، دون أي بيانات اعتماد. يضيف ثلاث وحدات Pod صغيرة؛ وتظهر أولى البيانات بعد مرور أول ساعة كاملة.",
   "- **Already running Kubecost or OpenCost?** The agent finds it and reads it instead of the bundled engine, and the cluster's overview says so: add `--set cost.engine.url=auto` to stop bundling a second one.":
     "- **هل تشغّل Kubecost أو OpenCost بالفعل؟** يعثر عليه الوكيل ويقرأ منه بدلًا من المحرك الذي يتضمنه الـ chart، وتذكر صفحة «نظرة عامة» للعنقود ذلك: أضف `--set cost.engine.url=auto` لإيقاف تضمين محرك ثانٍ.",
   "- **On-prem or bare metal?** Set a rate card with `--set cost.opencost.customPricing.enabled=true` (USD per resource-hour — see the chart's `values.yaml`).":
     "- **محلي أو bare metal؟** اضبط جدول أسعار باستخدام `--set cost.opencost.customPricing.enabled=true` (بالدولار لكل ساعة مورد؛ راجع `values.yaml` في الـ chart).",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "الدليل الكامل: [قابلية ملاحظة تكاليف Kubernetes](/docs/telemetry/kubernetes-cost).",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "يشغّل الوكيل [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) على كل عقدة. يلتقط حركة HTTP/HTTPS وgRPC وSQL/Redis من خدمات Go و.NET وJava وNode.js وPython وRuby وRust، بلا SDK وبلا sidecar، ويرسل التتبعات ومقاييس الطلبات (RED) وبيانات مخطط الخدمات عبر المجمّع.",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "عند تفعيل eBPF، يشغّل الوكيل [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) على كل عقدة. يلتقط حركة HTTP/HTTPS وgRPC وSQL/Redis من خدمات Go و.NET وJava وNode.js وPython وRuby وRust، بلا SDK وبلا sidecar، ويرسل التتبعات ومقاييس الطلبات (RED) وبيانات مخطط الخدمات عبر المجمّع.",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**المتطلبات:** نواة Linux **5.8+** مع BTF (الافتراضي في Debian 11+ وUbuntu 20.10+ وFedora 34+ وRHEL 9+). تعمل وحدات Pod الخاصة بـ eBPF **بامتيازات**، تحتاجها لتحميل برامج eBPF.",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "**أوقفه** إذا كانت عُقدك تعمل بنواة أقدم، أو إذا لم يكن مسموحًا بوحدات Pod ذات الامتيازات، أو إذا كانت خدماتك ترسل التتبعات بالفعل عبر حزم OpenTelemetry SDK ولا تريد تكرارًا:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "**فعّله** إلا إذا كانت عُقدك تعمل بنواة أقدم، أو لم يكن مسموحًا بوحدات Pod ذات الامتيازات، أو كانت خدماتك ترسل التتبعات بالفعل عبر حزم OpenTelemetry SDK ولا تريد تكرارًا:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**اختر الإشارات.** تُشغَّل كل عائلة أو تُوقَف باستخدام `--set ebpf.features.<name>=false` (أو `=true`):",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -282,14 +280,14 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **أحداث Kubernetes** | التحذيرات والأخطاء وأحداث الجدولة |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **سجلات الـ Pod** | stdout/stderr لكل حاوية، مقروءة من كل عقدة |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **تتبعات التطبيقات** *(eBPF)* | spans لـ HTTP وgRPC وSQL/Redis من كل Pod، دون SDK أو تغييرات في الكود |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **مقاييس الطلبات ومخطط الخدمات** *(eBPF)* | معدل الطلبات والأخطاء وزمن الاستجابة لكل خدمة، وحواف المستدعي ← المستدعى لخريطة الخدمات |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **تدفقات الشبكة** *(eBPF)* | عدّادات البايتات والحزم في TCP/UDP بين وحدات Pod |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **تكاليف أحمال العمل** *(مفعّلة افتراضيًا)* | الإنفاق لكل مساحة أسماء وحمل عمل وPod، مع السعة الخاملة والكفاءة، وكذلك كمقاييس يمكن التنبيه عليها |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **تتبعات التطبيقات** *(اختياري، `ebpf.enabled=true`)* | spans لـ HTTP وgRPC وSQL/Redis من كل Pod، دون SDK أو تغييرات في الكود |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **مقاييس الطلبات ومخطط الخدمات** *(اختياري، `ebpf.enabled=true`)* | معدل الطلبات والأخطاء وزمن الاستجابة لكل خدمة، وحواف المستدعي ← المستدعى لخريطة الخدمات |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **تدفقات الشبكة** *(اختياري، `ebpf.enabled=true`)* | عدّادات البايتات والحزم في TCP/UDP بين وحدات Pod |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **تكاليف أحمال العمل** *(اختياري، `cost.enabled=true`)* | الإنفاق لكل مساحة أسماء وحمل عمل وPod، مع السعة الخاملة والكفاءة، وكذلك كمقاييس يمكن التنبيه عليها |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "يحظر عنقودك وحدات تخزين `hostPath` أو وحدات Pod ذات الامتيازات. هذا طبيعي على **GKE Autopilot** و **EKS Fargate**: اختر تلك المنصة في أعلى هذا الدليل واتبع خطواتها. أما على **OpenShift** فينجح التثبيت، لكن وحدات Pod الخاصة بعُقد الوكيل لا تبدأ أبدًا: اختر **Red Hat OpenShift**.",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":
