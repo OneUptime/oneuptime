@@ -592,6 +592,56 @@ export default class Project extends TenantModel {
   })
   public meteredBillingStartsAt?: Date = undefined;
 
+  /*
+   * Whether the project's payment provider customer has a payment method on
+   * file, as the provider last answered, and when that read started
+   * (paymentProviderPaymentMethodReadAt). The telemetry admission check
+   * answers a Free project from it, rather than every server asking the
+   * provider again every minute (PayAsYouGoBillingService, #12353). Kept by
+   * every read of the provider's: the billing page's, the live checks before
+   * usage is charged, and Stripe's payment method webhooks - a read that
+   * started earlier never overwrites one that started later. Null until the
+   * first read. Internal: no one reads or writes it through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Boolean,
+    title: "Payment Provider Has Payment Method",
+    description:
+      "Internal: whether the project's payment provider customer had a payment method on file when it was last read.",
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: true,
+    unique: false,
+  })
+  public paymentProviderHasPaymentMethod?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Payment Provider Payment Method Read At",
+    description:
+      "Internal: when the read of the payment provider that paymentProviderHasPaymentMethod holds started.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public paymentProviderPaymentMethodReadAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [Permission.User],
     read: [

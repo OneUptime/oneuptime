@@ -7,6 +7,7 @@ import { SubscriptionStatusUtil } from "../../Types/Billing/SubscriptionStatus";
 import PaymentRequiredException from "../../Types/Exception/PaymentRequiredException";
 import ObjectID from "../../Types/ObjectID";
 import { getAllEnvVars } from "../EnvironmentConfig";
+import GlobalCache from "../Infrastructure/GlobalCache";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import type { LiveUsageAuthorization } from "../Types/Billing/LiveUsageAuthorization";
 import type { MeteredReportAuthorization } from "../Types/Billing/MeteredReportAuthorization";
@@ -31,6 +32,14 @@ type PaymentAuthorization =
 
 type NotAuthorized = "none";
 const NOT_AUTHORIZED: NotAuthorized = "none";
+
+const VERDICTS: ReadonlyArray<PaymentAuthorization | NotAuthorized> = [
+  "payment-method",
+  "paid-plan",
+  "reseller",
+  "marketplace",
+  NOT_AUTHORIZED,
+];
 
 /*
  * A denial is the expensive answer. An authorized project answers from the
@@ -67,6 +76,95 @@ const LIVE_AUTHORIZATION_REUSE_WINDOW_IN_MS: number =
   AUTHORIZATION_CACHE_TTL_IN_MS;
 
 /*
+ * EVERY SERVER SHARES ONE ANSWER PER PROJECT (#12353).
+ *
+ * The caches above are each server's own, and so is the single-flight
+ * check behind them: every ingest server a project's telemetry reaches
+ * asked Postgres - and, for a Free project, Stripe - again every minute
+ * (every ten seconds for a refusal). Twenty servers and a thousand Free
+ * projects with a card were over three hundred Stripe reads a second,
+ * past Stripe's limit for the whole account.
+ *
+ * So the answer is also kept in Valkey, for every server: the cached path
+ * reads it there before working it out, and keeps what it worked out
+ * there. A project's answer changes when its payment setup does, and what
+ * changes it says so (invalidate): it moves the project's generation on,
+ * and an answer is believed only under the generation it was worked out
+ * in. An answer worked out while the setup was changing is kept under the
+ * generation before, so it is never believed after - where deleting the
+ * answer alone would let a check that started before the change put its
+ * old answer back.
+ *
+ * A refusal is kept a minute, an approval ten: what turns a refusal into
+ * an approval - a card added, a plan bought, a reseller license or a
+ * marketplace purchase - says so, and the minute covers anything that
+ * does not. Each server still keeps its own copy (AUTHORIZATION_CACHE_TTL
+ * _IN_MS, DENIAL_CACHE_TTL_IN_MS above) in front of Valkey, so a card added
+ * on one server is honoured by the others within the ten seconds a refusal
+ * is kept there.
+ */
+const SHARED_VERDICT_NAMESPACE: string = "billing-admission";
+export const SHARED_APPROVAL_TTL_IN_SECONDS: number = 10 * 60;
+export const SHARED_DENIAL_TTL_IN_SECONDS: number = 60;
+/*
+ * Longer than any answer is kept: an answer is never older than the
+ * generation it was worked out in, so one kept before a generation that
+ * since lapsed reads as another generation, and is worked out again.
+ */
+const SHARED_GENERATION_TTL_IN_SECONDS: number = 24 * 60 * 60;
+const SHARED_VERDICT_SEPARATOR: string = "|";
+
+/*
+ * THE PROVIDER'S LAST ANSWER TO "HAS THIS CUSTOMER A PAYMENT METHOD?",
+ * KEPT ON THE PROJECT (#12353).
+ *
+ * Project.paymentProviderHasPaymentMethod, and when the read that answered
+ * it started (paymentProviderPaymentMethodReadAt). Every read of the
+ * provider's keeps it - the billing page's, the live checks before usage is
+ * charged, Stripe's payment method webhooks, and the cached path's own when
+ * it had none to go on - and a read that started earlier never overwrites
+ * one that started later (keepPaymentMethod).
+ *
+ * The admission check (allowStaleDenial) answers from it either way; any
+ * other cached check only from a card on file, reading a refusal through as
+ * it always has; a live check never. A card is only ever added on the
+ * billing page, which reads the methods again at once, and OneUptime never
+ * removes the last one (BillingService.deletePaymentMethod): what it does
+ * not see is a change made in Stripe's own dashboard, which its webhook
+ * reports, or a page closed before it read the new card. The ages below are
+ * for those: a card on file is read again after a day - the daily usage
+ * report's live check reads it every day anyway - and none on file after an
+ * hour.
+ */
+export const KEPT_PAYMENT_METHOD_MAX_AGE_IN_MS: number = 24 * 60 * 60 * 1000;
+export const KEPT_NO_PAYMENT_METHOD_MAX_AGE_IN_MS: number = 60 * 60 * 1000;
+
+// Which of the kept answers a check may answer from.
+type KeptPaymentMethodUse =
+  // A live check: none, it reads the provider.
+  | "none"
+  // Any other cached check: a card on file, but a refusal is read through.
+  | "card-on-file"
+  // The admission check: either.
+  | "either";
+
+// The kept answer, as the project row holds it.
+export interface KeptPaymentMethod {
+  hasPaymentMethod: boolean | null;
+  readAt: Date | null;
+}
+
+/*
+ * A check under way for a project, which a cached check arriving meanwhile
+ * waits for rather than starting its own - unless the one under way may
+ * answer a refusal from what is kept and the arrival may not.
+ */
+interface AuthorizationCheck {
+  promise: Promise<boolean>;
+  mayAnswerFromKeptDenial: boolean;
+}
+
+/*
  * The token authorizeUsageNow mints (Types/Billing/LiveUsageAuthorization):
  * exported here as it always was, for the services, plans and tests that
  * read it from this service.
@@ -84,7 +182,7 @@ export class Service {
    * under concurrent telemetry ingest, every arrival shares one Postgres +
    * Stripe round trip instead of stampeding both backends.
    */
-  private inFlightAuthorizationChecks: Map<string, Promise<boolean>> =
+  private inFlightAuthorizationChecks: Map<string, AuthorizationCheck> =
     new Map();
 
   /*
@@ -106,6 +204,11 @@ export class Service {
    * `allowStaleDenial` additionally lets a recent denial answer without going
    * back to the provider. Only admission control should pass it - see
    * DENIAL_CACHE_TTL_IN_MS above.
+   *
+   * A cached check reads this server's copy, then the one every server
+   * shares (SHARED_VERDICT_NAMESPACE), then works the answer out, from the
+   * payment method kept on the project where it may (KEPT_PAYMENT_METHOD_*).
+   * `useCache: false` reads none of them, and asks the provider.
    */
   public async canUsePayAsYouGo(
     projectId: ObjectID,
@@ -117,6 +220,8 @@ export class Service {
 
     const cacheKey: string = projectId.toString();
     const useCache: boolean = options?.useCache !== false;
+    const allowStaleDenial: boolean =
+      useCache && Boolean(options?.allowStaleDenial);
 
     if (useCache) {
       const cached: PaymentAuthorization | NotAuthorized | undefined =
@@ -126,29 +231,51 @@ export class Service {
         return true;
       }
 
-      if (cached === NOT_AUTHORIZED && options?.allowStaleDenial) {
+      if (cached === NOT_AUTHORIZED && allowStaleDenial) {
         return false;
       }
 
-      const inFlight: Promise<boolean> | undefined =
+      const inFlight: AuthorizationCheck | undefined =
         this.inFlightAuthorizationChecks.get(cacheKey);
 
       if (inFlight) {
-        return await inFlight;
+        const isAuthorized: boolean = await inFlight.promise;
+
+        /*
+         * An admission check's refusal may come from what was kept, which a
+         * caller that has to read a refusal through cannot take: it checks
+         * for itself below.
+         */
+        if (
+          isAuthorized ||
+          allowStaleDenial ||
+          !inFlight.mayAnswerFromKeptDenial
+        ) {
+          return isAuthorized;
+        }
       }
     }
 
-    let checkPromise: Promise<boolean> | undefined = undefined;
-    const runPromise: Promise<boolean> = (async (): Promise<boolean> => {
-      const authorization: PaymentAuthorization | null =
-        await this.checkPaymentAuthorization(projectId);
+    const check: AuthorizationCheck = {
+      promise: Promise.resolve(false),
+      mayAnswerFromKeptDenial: allowStaleDenial,
+    };
+
+    check.promise = (async (): Promise<boolean> => {
+      const authorization: PaymentAuthorization | null = useCache
+        ? await this.checkThroughSharedVerdict(projectId, {
+            allowStaleDenial: allowStaleDenial,
+          })
+        : await this.checkPaymentAuthorization(projectId, {
+            keptPaymentMethod: "none",
+          });
 
       /*
        * Only cache the answer if this lookup is still the active single-flight
        * check for this project (i.e. not invalidated or superseded by a fresh
        * live check while in flight).
        */
-      if (this.inFlightAuthorizationChecks.get(cacheKey) === checkPromise) {
+      if (this.inFlightAuthorizationChecks.get(cacheKey) === check) {
         if (authorization) {
           this.authorizedProjects.set(
             cacheKey,
@@ -166,15 +293,108 @@ export class Service {
 
       return Boolean(authorization);
     })().finally(() => {
-      if (this.inFlightAuthorizationChecks.get(cacheKey) === checkPromise) {
+      if (this.inFlightAuthorizationChecks.get(cacheKey) === check) {
         this.inFlightAuthorizationChecks.delete(cacheKey);
       }
     });
 
-    checkPromise = runPromise;
-    this.inFlightAuthorizationChecks.set(cacheKey, checkPromise);
+    this.inFlightAuthorizationChecks.set(cacheKey, check);
 
-    return await checkPromise;
+    return await check.promise;
+  }
+
+  /*
+   * The answer every server shares (SHARED_VERDICT_NAMESPACE), when there is
+   * one under the project's generation that this check may take; otherwise
+   * worked out, and kept there for the others. Valkey being out of reach
+   * costs the check its shortcut, never its answer: it is worked out, and
+   * nothing is kept.
+   */
+  private async checkThroughSharedVerdict(
+    projectId: ObjectID,
+    options: { allowStaleDenial: boolean },
+  ): Promise<PaymentAuthorization | null> {
+    const key: string = projectId.toString();
+
+    // Null when Valkey could not be read: nothing is kept there then.
+    let generation: string | null = null;
+
+    try {
+      // The answer and the generation in one round trip.
+      const kept: Array<string | null> = await GlobalCache.getStrings(
+        SHARED_VERDICT_NAMESPACE,
+        [key, this.getSharedGenerationKey(key)],
+      );
+
+      generation = kept[1] || "0";
+
+      const verdict: PaymentAuthorization | NotAuthorized | null =
+        this.parseSharedVerdict(kept[0] || null, generation);
+
+      if (verdict && verdict !== NOT_AUTHORIZED) {
+        return verdict;
+      }
+
+      if (verdict === NOT_AUTHORIZED && options.allowStaleDenial) {
+        return null;
+      }
+    } catch (err) {
+      logger.debug(
+        `Could not read project ${key}'s shared pay-as-you-go answer; working it out: ${err}`,
+      );
+    }
+
+    const authorization: PaymentAuthorization | null =
+      await this.checkPaymentAuthorization(projectId, {
+        keptPaymentMethod: options.allowStaleDenial ? "either" : "card-on-file",
+      });
+
+    if (generation !== null) {
+      try {
+        await GlobalCache.setString(
+          SHARED_VERDICT_NAMESPACE,
+          key,
+          `${authorization || NOT_AUTHORIZED}${SHARED_VERDICT_SEPARATOR}${generation}`,
+          {
+            expiresInSeconds: authorization
+              ? SHARED_APPROVAL_TTL_IN_SECONDS
+              : SHARED_DENIAL_TTL_IN_SECONDS,
+          },
+        );
+      } catch (err) {
+        logger.debug(
+          `Could not share project ${key}'s pay-as-you-go answer: ${err}`,
+        );
+      }
+    }
+
+    return authorization;
+  }
+
+  private getSharedGenerationKey(key: string): string {
+    return `${key}-generation`;
+  }
+
+  // A shared answer, when it was worked out under `generation`.
+  private parseSharedVerdict(
+    value: string | null,
+    generation: string,
+  ): PaymentAuthorization | NotAuthorized | null {
+    if (!value) {
+      return null;
+    }
+
+    const separatorAt: number = value.lastIndexOf(SHARED_VERDICT_SEPARATOR);
+
+    if (separatorAt < 0 || value.slice(separatorAt + 1) !== generation) {
+      return null;
+    }
+
+    const verdict: string = value.slice(0, separatorAt);
+
+    return VERDICTS.includes(verdict as PaymentAuthorization | NotAuthorized)
+      ? (verdict as PaymentAuthorization | NotAuthorized)
+      : null;
   }
 
   /**
@@ -301,13 +521,136 @@ export class Service {
    * agreement. Called when the payment methods on file are re-read and when
    * one is removed, so a card added a moment ago is honoured on the next
    * admission check rather than at the end of the denial TTL.
+   *
+   * On this server at once, and on every other through the shared answer:
+   * the project's generation moves on, so no server believes an answer
+   * worked out before now (SHARED_VERDICT_NAMESPACE), and each drops its
+   * own copy within the time it keeps one. Never throws: Valkey out of reach
+   * leaves the shared answer to lapse on its own, and is logged.
    */
-  public invalidate(projectId: ObjectID): void {
+  public async invalidate(projectId: ObjectID): Promise<void> {
     const cacheKey: string = projectId.toString();
     this.authorizedProjects.delete(cacheKey);
     this.inFlightAuthorizationChecks.delete(cacheKey);
     this.noCutoffAgreements.delete(cacheKey);
     this.inFlightNoCutoffChecks.delete(cacheKey);
+
+    if (!BillingService.isBillingEnabled()) {
+      return;
+    }
+
+    try {
+      await GlobalCache.incrementWithExpiry(
+        SHARED_VERDICT_NAMESPACE,
+        this.getSharedGenerationKey(cacheKey),
+        { expiresInSeconds: SHARED_GENERATION_TTL_IN_SECONDS },
+      );
+      await GlobalCache.deleteKey(SHARED_VERDICT_NAMESPACE, cacheKey);
+    } catch (err) {
+      logger.warn(
+        `Could not tell every server that project ${cacheKey}'s payment setup changed; their shared answer lapses within ${SHARED_APPROVAL_TTL_IN_SECONDS} seconds: ${err}`,
+      );
+    }
+  }
+
+  /**
+   * Keeps the provider's answer to "has the project's customer a payment
+   * method?" on the project, from a read that started at `readStartedAt`
+   * (KEPT_PAYMENT_METHOD_* above) - unless a read that started later is kept
+   * already. `kept` is what the caller read from the row before asking the
+   * provider; without it the row is read here. Tells every server when the
+   * answer changed (invalidate). Never throws: what could not be kept is
+   * read from the provider again next time.
+   */
+  public async keepPaymentMethod(data: {
+    projectId: ObjectID;
+    hasPaymentMethod: boolean;
+    readStartedAt: Date;
+    kept?: KeptPaymentMethod | undefined;
+  }): Promise<void> {
+    try {
+      let kept: KeptPaymentMethod | null =
+        data.kept || (await this.readKeptPaymentMethod(data.projectId));
+
+      /*
+       * A compare-and-set on when the kept answer's read started: another
+       * writer between this one's read of the row and its write makes it
+       * look again, and give way if that read started later.
+       */
+      for (let attempt: number = 0; attempt < 3 && kept; attempt++) {
+        if (
+          kept.readAt &&
+          kept.readAt.getTime() >= data.readStartedAt.getTime()
+        ) {
+          return;
+        }
+
+        const written: boolean =
+          await ProjectService.compareAndSetColumnsByIdWithoutHooks({
+            id: data.projectId,
+            data: {
+              paymentProviderHasPaymentMethod: data.hasPaymentMethod,
+              paymentProviderPaymentMethodReadAt: data.readStartedAt,
+            },
+            expectedData: {
+              paymentProviderPaymentMethodReadAt: kept.readAt,
+            } as never,
+            // Bookkeeping, not a change anyone made to the project.
+            skipUpdateDateColumn: true,
+          });
+
+        if (written) {
+          if (kept.hasPaymentMethod !== data.hasPaymentMethod) {
+            await this.invalidate(data.projectId);
+          }
+
+          return;
+        }
+
+        kept = await this.readKeptPaymentMethod(data.projectId);
+      }
+    } catch (err) {
+      logger.warn(
+        `Could not keep whether project ${data.projectId.toString()} has a payment method; it is read from the payment provider again next time: ${err}`,
+      );
+    }
+  }
+
+  /**
+   * Reads whether the customer has a payment method from the provider, and
+   * keeps it on its project (keepPaymentMethod): what Stripe's payment method
+   * webhooks do, so a card added or removed in Stripe's own dashboard is
+   * honoured at once. False when no project has that customer. A provider
+   * failure propagates.
+   */
+  public async refreshKeptPaymentMethod(customerId: string): Promise<boolean> {
+    const project: Project | null = await ProjectService.findOneBy({
+      query: { paymentProviderCustomerId: customerId },
+      select: {
+        _id: true,
+        paymentProviderHasPaymentMethod: true,
+        paymentProviderPaymentMethodReadAt: true,
+      },
+      props: { isRoot: true, ignoreHooks: true },
+    });
+
+    if (!project?.id) {
+      return false;
+    }
+
+    const readStartedAt: Date = new Date(Date.now());
+
+    const hasPaymentMethod: boolean =
+      await BillingService.hasPaymentMethods(customerId);
+
+    await this.keepPaymentMethod({
+      projectId: project.id,
+      hasPaymentMethod: hasPaymentMethod,
+      readStartedAt: readStartedAt,
+      kept: this.toKeptPaymentMethod(project),
+    });
+
+    return true;
   }
 
   public async requirePayAsYouGo(
@@ -415,6 +758,7 @@ export class Service {
 
   private async checkPaymentAuthorization(
     projectId: ObjectID,
+    options: { keptPaymentMethod: KeptPaymentMethodUse },
   ): Promise<PaymentAuthorization | null> {
     const project: Project | null = await this.findBillingSetup(projectId);
 
@@ -463,13 +807,84 @@ export class Service {
       return null;
     }
 
-    if (
-      await BillingService.hasPaymentMethods(project.paymentProviderCustomerId)
-    ) {
-      return "payment-method";
+    const kept: KeptPaymentMethod = this.toKeptPaymentMethod(project);
+
+    const keptAnswer: boolean | undefined = this.getUsableKeptPaymentMethod(
+      kept,
+      options.keptPaymentMethod,
+    );
+
+    if (keptAnswer !== undefined) {
+      return keptAnswer ? "payment-method" : null;
     }
 
-    return null;
+    const readStartedAt: Date = new Date(Date.now());
+
+    const hasPaymentMethod: boolean = await BillingService.hasPaymentMethods(
+      project.paymentProviderCustomerId,
+    );
+
+    await this.keepPaymentMethod({
+      projectId: projectId,
+      hasPaymentMethod: hasPaymentMethod,
+      readStartedAt: readStartedAt,
+      kept: kept,
+    });
+
+    return hasPaymentMethod ? "payment-method" : null;
+  }
+
+  // The kept answer a check may take, or undefined when it has to ask.
+  private getUsableKeptPaymentMethod(
+    kept: KeptPaymentMethod,
+    use: KeptPaymentMethodUse,
+  ): boolean | undefined {
+    if (use === "none" || kept.hasPaymentMethod === null || !kept.readAt) {
+      return undefined;
+    }
+
+    const ageInMs: number = Date.now() - kept.readAt.getTime();
+
+    if (kept.hasPaymentMethod) {
+      return ageInMs <= KEPT_PAYMENT_METHOD_MAX_AGE_IN_MS ? true : undefined;
+    }
+
+    if (use !== "either") {
+      return undefined;
+    }
+
+    return ageInMs <= KEPT_NO_PAYMENT_METHOD_MAX_AGE_IN_MS ? false : undefined;
+  }
+
+  private toKeptPaymentMethod(project: Project): KeptPaymentMethod {
+    const hasPaymentMethod: unknown = project.paymentProviderHasPaymentMethod;
+
+    return {
+      hasPaymentMethod:
+        typeof hasPaymentMethod === "boolean" ? hasPaymentMethod : null,
+      readAt:
+        this.toStoredDate(
+          project.paymentProviderPaymentMethodReadAt as
+            | Date
+            | string
+            | undefined,
+        ) || null,
+    };
+  }
+
+  private async readKeptPaymentMethod(
+    projectId: ObjectID,
+  ): Promise<KeptPaymentMethod | null> {
+    const project: Project | null = await ProjectService.findOneById({
+      id: projectId,
+      select: {
+        paymentProviderHasPaymentMethod: true,
+        paymentProviderPaymentMethodReadAt: true,
+      },
+      props: { isRoot: true, ignoreHooks: true },
+    });
+
+    return project ? this.toKeptPaymentMethod(project) : null;
   }
 
   /*
@@ -584,6 +999,8 @@ export class Service {
         paymentProviderCustomerId: true,
         paymentProviderSubscriptionId: true,
         paymentProviderSubscriptionStatus: true,
+        paymentProviderHasPaymentMethod: true,
+        paymentProviderPaymentMethodReadAt: true,
         billingMarketplace: true,
         resellerId: true,
         resellerPlanId: true,

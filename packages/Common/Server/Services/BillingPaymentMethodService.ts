@@ -71,6 +71,9 @@ export class Service extends DatabaseService<Model> {
     projectId: ObjectID;
     customerId: string;
   }): Promise<Array<PaymentMethod>> {
+    // Stamped before the read: what the kept answer is as fresh as.
+    const readStartedAt: Date = new Date(Date.now());
+
     const paymentMethods: Array<PaymentMethod> =
       await BillingService.getPaymentMethods(data.customerId);
 
@@ -143,8 +146,18 @@ export class Service extends DatabaseService<Model> {
      * cache safe: the billing page reads this table immediately after a card
      * is added, so ingest stops being denied on the very next batch instead of
      * at the end of the denial TTL.
+     *
+     * Kept on the project first, as the admission check answers from it
+     * (#12353): a card added a moment ago is on the row before any server
+     * is told to look again.
      */
-    PayAsYouGoBillingService.invalidate(data.projectId);
+    await PayAsYouGoBillingService.keepPaymentMethod({
+      projectId: data.projectId,
+      hasPaymentMethod: paymentMethods.length > 0,
+      readStartedAt: readStartedAt,
+    });
+
+    await PayAsYouGoBillingService.invalidate(data.projectId);
 
     return paymentMethods;
   }

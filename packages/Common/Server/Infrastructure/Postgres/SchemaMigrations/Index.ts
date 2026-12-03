@@ -1264,6 +1264,7 @@ import { AddNotificationAndRunLogRetention1809188440000 } from "./1809188440000-
 import { AddKubernetesInventoryFingerprints1809188450000 } from "./1809188450000-AddKubernetesInventoryFingerprints";
 import { AddProjectPaymentProviderIdIndexes1809188460000 } from "./1809188460000-AddProjectPaymentProviderIdIndexes";
 import { SetKubernetesInventoryFillfactor1809188470000 } from "./1809188470000-SetKubernetesInventoryFillfactor";
+import { AddProjectKeptPaymentMethod1809188480000 } from "./1809188480000-AddProjectKeptPaymentMethod";
 
 export default [
   InitialMigration,
@@ -2532,4 +2533,5 @@ export default [
   AddKubernetesInventoryFingerprints1809188450000,
   AddProjectPaymentProviderIdIndexes1809188460000,
   SetKubernetesInventoryFillfactor1809188470000,
+  AddProjectKeptPaymentMethod1809188480000,
 ];

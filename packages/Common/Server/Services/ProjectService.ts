@@ -3160,7 +3160,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     this.forgetCurrentPlan(project.id!);
-    PayAsYouGoBillingService.invalidate(project.id!);
+    await PayAsYouGoBillingService.invalidate(project.id!);
 
     await PlanDowngradeOwnerNotice.notifyIfStopped({
       projectId: project.id!,
@@ -3266,7 +3266,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     this.forgetCurrentPlan(data.projectId);
-    PayAsYouGoBillingService.invalidate(data.projectId);
+    await PayAsYouGoBillingService.invalidate(data.projectId);
 
     await this.sendSubscriptionChangeWebhookSlackNotification(data.projectId);
   }
@@ -3318,7 +3318,7 @@ export class ProjectService extends ProjectReferencesService<Model> {
     });
 
     this.forgetCurrentPlan(data.projectId);
-    PayAsYouGoBillingService.invalidate(data.projectId);
+    await PayAsYouGoBillingService.invalidate(data.projectId);
 
     await this.sendSubscriptionChangeWebhookSlackNotification(data.projectId);
   }
@@ -3539,6 +3539,13 @@ export class ProjectService extends ProjectReferencesService<Model> {
      * and SCIM connections may do turns on it (PlanCutoffCredentialAccess).
      */
     this.forgetCurrentPlan(project.id!);
+
+    /*
+     * And whether it may incur usage charges turns on it too: every server
+     * works that out again (#12353), rather than keeping the old plan's
+     * answer for as long as it keeps an answer.
+     */
+    await PayAsYouGoBillingService.invalidate(project.id!);
 
     /*
      * Raised after the row is written, because the row is what makes these ids

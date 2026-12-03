@@ -1478,6 +1478,14 @@ describe("PayAsYouGoBillingService", () => {
 
       const cachedCheck: Promise<boolean> =
         service.canUsePayAsYouGo(PROJECT_ID);
+
+      /*
+       * Older: its payment-method read is under way (the cached path asks
+       * the shared answer first, #12353) before the live check starts.
+       */
+      await flushAsyncWork();
+      expect(callCount).toBe(1);
+
       const freshCheck: Promise<boolean> = service.canUsePayAsYouGo(
         PROJECT_ID,
         { useCache: false },

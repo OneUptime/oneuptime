@@ -271,8 +271,13 @@ async function resolveAuthContext(
         throw new ProjectBlockedException();
       }
 
+      /*
+       * Admission, like every other ingest path's: a refusal a moment old
+       * answers again rather than asking Stripe on every connect (#12353).
+       */
       await PayAsYouGoBillingService.requirePayAsYouGo(
         new ObjectID(context.projectId),
+        { allowStaleDenial: true },
       );
 
       return {
@@ -557,7 +562,10 @@ async function handleAuthorizePublish(
     throw new ProjectBlockedException();
   }
 
-  await PayAsYouGoBillingService.requirePayAsYouGo(projectId);
+  // Admission: on every publish, so a refusal a moment old answers again.
+  await PayAsYouGoBillingService.requirePayAsYouGo(projectId, {
+    allowStaleDenial: true,
+  });
 
   const payload: Buffer = Buffer.isBuffer(packet.payload)
     ? packet.payload

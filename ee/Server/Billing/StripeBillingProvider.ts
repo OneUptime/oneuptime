@@ -77,6 +77,21 @@ const PAYMENT_METHOD_TYPES: Array<Stripe.PaymentMethodListParams.Type> = [
   "us_bank_account",
   "bacs_debit",
 ];
+
+/*
+ * The Stripe events that add or remove one of a customer's payment methods.
+ * Each has its project's kept answer to "has it a payment method?" read
+ * again (PayAsYouGoBillingService.refreshKeptPaymentMethod), so a card added
+ * or removed in Stripe's own dashboard is honoured by every server at once
+ * rather than when the kept answer ages out (#12353). Stripe sends only the
+ * events ticked on the endpoint: the docs list these
+ * (Docs/analytics/marketing-event-webhooks.md), and a test fails if one is
+ * missing there.
+ */
+export const PAYMENT_METHOD_STRIPE_WEBHOOK_EVENTS: ReadonlyArray<string> = [
+  "payment_method.attached",
+  "payment_method.detached",
+];
 /*
  * Four attempts spread over 1s+2s+4s was the whole budget, and CI showed it
  * spent: every failing read took 9-10s and then 500'd, which is this ladder
@@ -3254,6 +3269,49 @@ export class StripeBillingProvider implements BillingProvider {
     }
   }
 
+  /*
+   * A payment method attached to or detached from a customer: whether the
+   * customer's project has one is read again from Stripe - not taken from
+   * the event, which may be older than the last change - and kept on the
+   * project (#12353). A detached method no longer names its customer: the
+   * event's previous attributes do. Like every event here, a failure is
+   * logged and the webhook still answers Stripe; the kept answer is read
+   * again once it ages out.
+   */
+  private async refreshKeptPaymentMethod(event: Stripe.Event): Promise<void> {
+    const paymentMethod: Stripe.PaymentMethod | undefined = event.data
+      .object as Stripe.PaymentMethod | undefined;
+    const previous: { customer?: string | Stripe.Customer | null } = (event.data
+      .previous_attributes || {}) as {
+      customer?: string | Stripe.Customer | null;
+    };
+
+    const customer: string | Stripe.Customer | null =
+      paymentMethod?.customer || previous.customer || null;
+    const customerId: string | null =
+      typeof customer === "string" ? customer : customer?.id || null;
+
+    if (!customerId) {
+      this.recordBillingWebhookMetric(event.type, "ignored");
+      return;
+    }
+
+    try {
+      const isProjectCustomer: boolean =
+        await PayAsYouGoBillingService.refreshKeptPaymentMethod(customerId);
+
+      this.recordBillingWebhookMetric(
+        event.type,
+        isProjectCustomer ? "processed" : "ignored",
+      );
+    } catch (err) {
+      this.recordBillingWebhookMetric(event.type, "error");
+      logger.error(
+        `Could not read again whether customer ${customerId} has a payment method, for Stripe event ${event.id} (${event.type}); it is read again when the kept answer ages out: ${err}`,
+      );
+    }
+  }
+
   @CaptureSpan()
   public async handleWebhookEvent(event: Stripe.Event): Promise<void> {
     logger.debug(
@@ -3278,6 +3336,11 @@ export class StripeBillingProvider implements BillingProvider {
 
     if (SubscriptionStatusSync.isStatusEvent(event.type)) {
       await this.syncSubscriptionStatuses(event);
+      return;
+    }
+
+    if (PAYMENT_METHOD_STRIPE_WEBHOOK_EVENTS.includes(event.type)) {
+      await this.refreshKeptPaymentMethod(event);
       return;
     }
 
