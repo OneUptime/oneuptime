@@ -71401,5 +71401,9 @@
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} 出现 {{severity}}。{{title}}。",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。",
+  "Compressed Recording": "压缩的录制",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "此提供商更小、更便宜的模型，用于 OneUptime AI 的简短调用，例如为调查分类或为对话起标题。留空则使用模型名称。",
+  "Fast Model Name": "快速模型名称",
+  "Same as the Model Name": "与模型名称相同"
 }

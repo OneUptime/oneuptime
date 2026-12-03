@@ -684,6 +684,38 @@ export default class AIAgentTaskPullRequest extends BaseModel {
   })
   public ciStatusAt?: Date = undefined;
 
+  /*
+   * When AIAgent:SyncPullRequestStates next reads this open pull request
+   * from its host (#12368). Empty - never read, or from before - is due
+   * now. On GitHub, whose pull request webhook says when one merges,
+   * closes or gets new commits (GitHubFixPullRequestEvents), a day after a
+   * read, or the next run while its CI runs; on other hosts, the next run.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.ReadProjectAIAgentTask,
+    ],
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    required: false,
+    type: TableColumnType.Date,
+    title: "Next Sync At",
+    description:
+      "When OneUptime next reads this open pull request's state and CI from its host. Empty: on the next sync. Written by OneUptime, never by users.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public nextSyncAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [

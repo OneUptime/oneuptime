@@ -1281,6 +1281,10 @@ import { AddProbeMonitorSteps1809188610000 } from "./1809188610000-AddProbeMonit
 import { AddProjectPaymentProviderActiveMonitorsCount1809188620000 } from "./1809188620000-AddProjectPaymentProviderActiveMonitorsCount";
 import { AddTelemetryUsageBillingVisitIndexes1809188630000 } from "./1809188630000-AddTelemetryUsageBillingVisitIndexes";
 import { AddProjectCallMessageTemplate1809188640000 } from "./1809188640000-AddProjectCallMessageTemplate";
+import { CompressInvestigationRecordings1809188650000 } from "./1809188650000-CompressInvestigationRecordings";
+import { AddLlmProviderFastModelName1809188660000 } from "./1809188660000-AddLlmProviderFastModelName";
+import { AddFixPullRequestNextSyncAt1809188670000 } from "./1809188670000-AddFixPullRequestNextSyncAt";
+import { AddGitHubRunsAwaitingReportIndex1809188680000 } from "./1809188680000-AddGitHubRunsAwaitingReportIndex";
 import { AddDataStoreWatchedTables1809188642552 } from "./1809188642552-AddDataStoreWatchedTables";
 
 export default [
@@ -2567,5 +2571,9 @@ export default [
   AddProjectPaymentProviderActiveMonitorsCount1809188620000,
   AddTelemetryUsageBillingVisitIndexes1809188630000,
   AddProjectCallMessageTemplate1809188640000,
+  CompressInvestigationRecordings1809188650000,
+  AddLlmProviderFastModelName1809188660000,
+  AddFixPullRequestNextSyncAt1809188670000,
+  AddGitHubRunsAwaitingReportIndex1809188680000,
   AddDataStoreWatchedTables1809188642552,
 ];

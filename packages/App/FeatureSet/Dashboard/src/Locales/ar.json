@@ -71401,5 +71401,9 @@
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "هذه الجداول في قواعد بيانات يراقبها OneUptime، لكنها غير مراقَبة: {{tables}}. ربما استُبعدت من فحص قاعدة البيانات، أو لم تُجمع بعد. ويُراقَب جدول Dataverse حالما يُسمّى في إعدادات قاعدة بياناته.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} في {{resourcesAffected}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ليس شيئًا يمكن للمكالمة قوله. اختر متغيرًا من «متغيرات القالب»، أو احذفه."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ليس شيئًا يمكن للمكالمة قوله. اختر متغيرًا من «متغيرات القالب»، أو احذفه.",
+  "Compressed Recording": "التسجيل المضغوط",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "نموذج أصغر وأرخص من هذا المزوّد لاستدعاءات OneUptime AI القصيرة، مثل تصنيف تحقيق أو وضع عنوان لمحادثة. اتركه فارغًا لاستخدام اسم النموذج.",
+  "Fast Model Name": "اسم النموذج السريع",
+  "Same as the Model Name": "مثل اسم النموذج"
 }

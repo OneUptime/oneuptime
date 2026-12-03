@@ -71401,5 +71401,9 @@
   "msdyn_workorder\nmsdyn_customerasset": "msdyn_workorder\nmsdyn_customerasset",
   "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.": "These tables are in databases OneUptime watches, but are not watched: {{tables}}. They may be left out of the database's scan, or not collected yet. A Dataverse table is watched once it is named on its database's Settings.",
   "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} är inget som ett samtal kan säga. Välj en variabel under Mallvariabler, eller ta bort den."
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} är inget som ett samtal kan säga. Välj en variabel under Mallvariabler, eller ta bort den.",
+  "Compressed Recording": "Komprimerad inspelning",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigare modell från den här leverantören för OneUptime AI:s korta anrop, som att klassificera en undersökning eller ge en konversation en titel. Lämna tomt för att använda modellnamnet.",
+  "Fast Model Name": "Namn på snabb modell",
+  "Same as the Model Name": "Samma som modellnamnet"
 }

@@ -20,10 +20,17 @@ the database.
 
 ## What is recorded
 
-Every incident and alert investigation keeps a recording (`AIRunRecording`) once it completes: the context it started
-from, and every tool call it made with the text the tool returned. The text is what the model was shown, so it was
-already redacted and cut to size by the toolbox. A recording is:
+An incident or alert investigation keeps a recording (`AIRunRecording`) once it completes, when the server's sample
+takes it: the context it started from, and every tool call it made with the text the tool returned. The text is what
+the model was shown, so it was already redacted and cut to size by the toolbox. A recording is:
 
+- **off until the server's operator turns it on**: `AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT`, a whole number from 0
+  to 100, is the percent of completed incident and alert investigations that keep one, each picked by its run's id.
+  Unset or 0, as it ships, no investigation keeps one: a recording is up to a megabyte of telemetry text that nothing
+  in the product reads. Set it where the investigations run: in `config.env` with Docker Compose, or in `extraEnv` of
+  the Helm chart. A replay can use only the investigations that complete after that;
+- **compressed**: kept as Brotli (`compressedRecording`), about half of what the same recording took as jsonb, which
+  Postgres compresses on its own. Recordings written before are jsonb (`recording`), and the replay reads both;
 - **readable only by the server**: the table has no API and no page, and no user can read or write a row;
 - **kept for 30 days** (`INVESTIGATION_RECORDING_RETENTION_IN_DAYS`), and deleted with its run or its project;
 - **capped**: 300 tool calls, 100,000 characters of one result, 1,000,000 characters of results in all
@@ -115,10 +122,11 @@ AI_EVAL_LLM_API_KEY=... npm run ai-eval -- --replay --llm-type=Anthropic --model
 ```
 
 The replay takes the most recent recorded investigations (20 by default, `--limit=<n>`, one project with
-`--project=<id>`), and skips those whose incident or alert has no root cause written yet: there is nothing to grade
-against. A root cause that is still what OneUptime wrote when it opened the record, such as the criteria a monitor
-matched (`**Created because the following criteria was met**`), counts as none: graded against it, a right analysis
-reads as a miss. Responders write one as they resolve an incident or alert (**Add the root cause** in the Resolve
+`--project=<id>`; none until the server records some, see [What is recorded](#what-is-recorded)), and skips those
+whose incident or alert has no root cause written yet: there is nothing to grade against. A root cause that is still
+what OneUptime wrote when it opened the record, such as the criteria a monitor matched
+(`**Created because the following criteria was met**`), counts as none: graded against it, a right analysis reads as
+a miss. Responders write one as they resolve an incident or alert (**Add the root cause** in the Resolve
 dialog), or on its **Root Cause** page. For each of the others, it builds today's prompt around the recorded context,
 runs the model you name, and answers each tool call from the recording: never from live data, which has moved on by
 then. A call the original run never made is answered _not recorded_; the report counts those, since the more a case

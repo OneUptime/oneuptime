@@ -1,6 +1,16 @@
 import logger from "../../Logger";
 import ObjectID from "../../../../Types/ObjectID";
-import AIRunStatus from "../../../../Types/AI/AIRunStatus";
+import AIRunStatus, {
+  AIRunStatusHelper,
+} from "../../../../Types/AI/AIRunStatus";
+import AIRunType from "../../../../Types/AI/AIRunType";
+import CodeFixTaskType, {
+  CodeFixTaskTypeHelper,
+} from "../../../../Types/AI/CodeFixTaskType";
+import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
+import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
+import QueryHelper from "../../../Types/Database/QueryHelper";
+import { Raw } from "typeorm";
 import GitHubCommandType, {
   GitHubCommentKind,
 } from "../../../../Types/CodeRepository/GitHubCommand";
@@ -22,6 +32,34 @@ import GitHubConversation, { GitHubReaction } from "./GitHubConversation";
 import GitHubReplyComposer from "./GitHubReplyComposer";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
+
+/*
+ * A GitHub run still owed its answer, as SQL (#12369): a GitHub task
+ * (CodeFixTaskTypeHelper.getGitHubTaskTypes) whose context has no
+ * reportedToGitHubAt, which markReported and markUnreportable both write.
+ * Literal SQL with nothing of a caller's in it, and word for word the
+ * predicate of the partial index of exactly these runs (AIRun's @Index,
+ * built by AddGitHubRunsAwaitingReportIndex): Postgres reads a partial index
+ * only for a query whose conditions include the index's own.
+ */
+export function gitHubTaskTypeSql(codeFixTaskType: string): string {
+  return `${codeFixTaskType} IN (${CodeFixTaskTypeHelper.getGitHubTaskTypes()
+    .map((taskType: CodeFixTaskType): string => {
+      return `'${taskType}'`;
+    })
+    .join(", ")})`;
+}
+
+export function gitHubRunAwaitingReportSql(taskContext: string): string {
+  return `(${taskContext} -> 'github') IS NOT NULL AND (${taskContext} #>> '{github,reportedToGitHubAt}') IS NULL`;
+}
+
+// One of the SQL conditions above as a column's condition in a find's query.
+function sqlCondition(sql: (column: string) => string): FindWhereProperty<any> {
+  return Raw((column: string): string => {
+    return `(${sql(column)})`;
+  });
+}
 
 /*
  * A pull request on github.com and nothing more: an owner, a repository, a
@@ -555,6 +593,47 @@ export default class GitHubRunReply {
         },
       } as never,
       props: { isRoot: true },
+    });
+  }
+
+  /*
+   * The finished GitHub runs whose thread is still owed its answer, the
+   * longest waiting first (#12369): finished since `since`, and marked
+   * neither reported nor unreportable. Decided in SQL, so an answered run is
+   * not read again, and a busy day's answered runs cannot fill the batch
+   * ahead of one still waiting. Before, the sweep read the first `limit` runs
+   * that finished in the day, in no order, every minute, and skipped the
+   * answered ones in code: past `limit` GitHub runs a day, the batch could
+   * hold only answered runs, and a new one was never answered.
+   */
+  @CaptureSpan()
+  public static async findRunsAwaitingReport(data: {
+    since: Date;
+    limit: number;
+  }): Promise<Array<AIRun>> {
+    return await AIRunService.findBy({
+      query: {
+        runType: AIRunType.CodeFix,
+        codeFixTaskType: sqlCondition(gitHubTaskTypeSql),
+        status: QueryHelper.any(AIRunStatusHelper.terminalStatuses()),
+        completedAt: QueryHelper.greaterThan(data.since),
+        taskContext: sqlCondition(gitHubRunAwaitingReportSql),
+      },
+      select: {
+        _id: true,
+        projectId: true,
+        status: true,
+        errorMessage: true,
+        taskContext: true,
+      },
+      sort: {
+        completedAt: SortOrder.Ascending,
+      },
+      limit: data.limit,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
     });
   }
 
