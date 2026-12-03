@@ -7,8 +7,8 @@ import BadDataException from "Common/Types/Exception/BadDataException";
 /*
  * A PROBE'S BATCH, GZIP-COMPRESSED OR NOT (#12304).
  *
- * A probe sends its check results, device polls, syslog and flows
- * gzip-compressed once a batch's JSON reaches 8 KB (Probe/Utils/
+ * A probe sends its check results, device polls, syslog, flows and SNMP
+ * traps gzip-compressed once a batch's JSON reaches 8 KB (Probe/Utils/
  * ProbeUploadBody): they compress five to ten times. StartServer inflates
  * a gzip body before routing - held to the route's limit on both sides,
  * and a JSON body's values counted as it inflates (GzipRequestBody) - and
