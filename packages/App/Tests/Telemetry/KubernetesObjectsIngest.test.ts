@@ -29,7 +29,10 @@ import logger from "Common/Server/Utils/Logger";
 import ObjectID from "Common/Types/ObjectID";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { JSONObject } from "Common/Types/JSON";
-import { ParsedKubernetesResource } from "Common/Types/Kubernetes/KubernetesInventoryExtractor";
+import {
+  KUBECTL_LAST_APPLIED_ANNOTATION,
+  ParsedKubernetesResource,
+} from "Common/Types/Kubernetes/KubernetesInventoryExtractor";
 import {
   PlainValue,
   toOtlpAnyValue,
@@ -56,7 +59,10 @@ import { afterEach, describe, expect, test } from "@jest/globals";
  *     keeps no Log row - but a ClusterOperator's or ClusterVersion's, which
  *     the OpenShift alert templates count, always does;
  *   - a watched kind's record says how often its agent sends it, which its
- *     row keeps for the stale sweep; any other kind's is ignored.
+ *     row keeps for the stale sweep; any other kind's is ignored;
+ *   - an object from an agent not yet upgraded is stored, and written to
+ *     the inventory, without its managedFields and kubectl's last-applied
+ *     copy, as an upgraded agent's is (#12489); no other log is changed.
  */
 
 const PROJECT_ID: ObjectID = ObjectID.generate();
@@ -699,5 +705,138 @@ describe("how often the agent says it sends a watched kind (#12488)", () => {
     await OtelLogsIngestService.processLogsFromQueue(request);
 
     expect(captured.upserted[0]!.refreshIntervalMinutes).toBe(60);
+  });
+});
+
+// A pod as an agent from before #12451 sends it: with managedFields and kubectl's last-applied copy.
+function podAsServed(name: string): { [key: string]: PlainValue } {
+  const object: { [key: string]: PlainValue } = pod(name);
+  const metadata: { [key: string]: PlainValue } = {
+    ...(object["metadata"] as { [key: string]: PlainValue }),
+  };
+  metadata["annotations"] = {
+    "kubernetes.io/psp": "restricted",
+    [KUBECTL_LAST_APPLIED_ANNOTATION]: JSON.stringify({
+      kind: "Pod",
+      metadata: { name: name },
+    }),
+  };
+  metadata["managedFields"] = [
+    {
+      manager: "kubectl-client-side-apply",
+      operation: "Update",
+      apiVersion: "v1",
+      time: "2026-12-01T08:00:00Z",
+      fieldsType: "FieldsV1",
+      fieldsV1: { "f:metadata": { "f:annotations": {} } },
+    },
+  ];
+  return { ...object, metadata: metadata };
+}
+
+// The same pod as an upgraded agent sends it (transform/k8s-object-trim).
+function podAsTrimmed(name: string): { [key: string]: PlainValue } {
+  const object: { [key: string]: PlainValue } = pod(name);
+  const metadata: { [key: string]: PlainValue } = {
+    ...(object["metadata"] as { [key: string]: PlainValue }),
+  };
+  metadata["annotations"] = { "kubernetes.io/psp": "restricted" };
+  return { ...object, metadata: metadata };
+}
+
+describe("a Kubernetes object from an agent not yet upgraded (#12489)", () => {
+  test("is stored as an upgraded agent's: no managedFields, no kubectl last-applied copy, everything else as it came", async () => {
+    const captured: Captured = setupIngestMocks();
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([
+        pulled("pods", podAsServed("checkout-0")),
+        watched("pods", "MODIFIED", podAsServed("checkout-1")),
+      ]),
+    );
+
+    expect(
+      captured.rows.map((row: JSONObject): string => {
+        return String(row["body"]);
+      }),
+    ).toEqual([
+      JSON.stringify(toOtlpAnyValue(podAsTrimmed("checkout-0"))),
+      JSON.stringify(
+        toOtlpAnyValue({
+          type: "MODIFIED",
+          object: podAsTrimmed("checkout-1"),
+        }),
+      ),
+    ]);
+  });
+
+  test("is written to the inventory as an upgraded agent's is", async () => {
+    const old: Captured = setupIngestMocks();
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([pulled("pods", podAsServed("checkout-0"))]),
+    );
+    const oldUpserted: Array<ParsedKubernetesResource> = old.upserted;
+    jest.restoreAllMocks();
+
+    const upgraded: Captured = setupIngestMocks();
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([pulled("pods", podAsTrimmed("checkout-0"))]),
+    );
+
+    // Each batch is seen when it is processed: everything else is the same.
+    const withoutSeenAt: (
+      rows: Array<ParsedKubernetesResource>,
+    ) => Array<Omit<ParsedKubernetesResource, "lastSeenAt">> = (
+      rows: Array<ParsedKubernetesResource>,
+    ): Array<Omit<ParsedKubernetesResource, "lastSeenAt">> => {
+      return rows.map(
+        (
+          row: ParsedKubernetesResource,
+        ): Omit<ParsedKubernetesResource, "lastSeenAt"> => {
+          const rest: Partial<ParsedKubernetesResource> = { ...row };
+          delete rest.lastSeenAt;
+          return rest as Omit<ParsedKubernetesResource, "lastSeenAt">;
+        },
+      );
+    };
+
+    expect(oldUpserted).toHaveLength(1);
+    expect(upgraded.upserted).toHaveLength(1);
+    expect(withoutSeenAt(oldUpserted)).toEqual(
+      withoutSeenAt(upgraded.upserted),
+    );
+    expect(oldUpserted[0]!.annotations).toEqual({
+      "kubernetes.io/psp": "restricted",
+    });
+  });
+
+  test("an upgraded agent's record is stored byte for byte as it arrived", async () => {
+    const captured: Captured = setupIngestMocks();
+
+    await OtelLogsIngestService.processLogsFromQueue(
+      agentRequest([pulled("pods", podAsTrimmed("checkout-0"))]),
+    );
+
+    expect(String(captured.rows[0]!["body"])).toBe(
+      JSON.stringify(toOtlpAnyValue(podAsTrimmed("checkout-0"))),
+    );
+  });
+
+  test("a log that is no Kubernetes object's record keeps its managedFields", async () => {
+    const captured: Captured = setupIngestMocks();
+    const appRecord: JSONObject = {
+      observedTimeUnixNano: OBSERVED_TIME_NANO,
+      severityNumber: 9,
+      severityText: "INFO",
+      attributes: [stringAttribute("k8s.pod.name", "checkout-0")],
+      body: toOtlpAnyValue(podAsServed("checkout-0")),
+    };
+
+    await OtelLogsIngestService.processLogsFromQueue(agentRequest([appRecord]));
+
+    expect(String(captured.rows[0]!["body"])).toBe(
+      JSON.stringify(toOtlpAnyValue(podAsServed("checkout-0"))),
+    );
+    expect(captured.upserted).toEqual([]);
   });
 });

@@ -122,6 +122,10 @@ import {
 import KubernetesInventoryBatch from "../Utils/KubernetesInventoryBatch";
 import { getKubernetesObjectRefreshIntervalAttribute } from "Common/Types/Kubernetes/KubernetesObjectRefresh";
 import {
+  isKubernetesObjectLogRecord,
+  trimKubernetesObjectLogBody,
+} from "Common/Types/Kubernetes/KubernetesObjectTrim";
+import {
   extractDockerInventoryResource,
   ExtractedDockerInventoryRecord,
   INVENTORY_KIND_ATTRIBUTE as DOCKER_INVENTORY_KIND_ATTRIBUTE,
@@ -1062,6 +1066,21 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
                     logSeverityNumber = this.severityNumberFromText(
                       log["severityText"],
                     );
+                  }
+
+                  /*
+                   * A Kubernetes object's record from an agent not yet
+                   * upgraded: stored, and read into the inventory, without
+                   * its managedFields and kubectl's last-applied copy, as
+                   * an upgraded agent sends it (#12489). Any other log
+                   * costs one attribute lookup.
+                   */
+                  if (isKubernetesObjectLogRecord(attributesObject)) {
+                    try {
+                      trimKubernetesObjectLogBody(log["body"]);
+                    } catch {
+                      // A body the trim cannot read is stored as it came.
+                    }
                   }
 
                   let body: string = "";
