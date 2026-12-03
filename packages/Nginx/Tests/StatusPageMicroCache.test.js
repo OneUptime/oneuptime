@@ -29,24 +29,16 @@
  */
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const http = require("node:http");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { spawn, spawnSync } = require("node:child_process");
 
 const {
-  NGINX_DIRECTORY,
-  readNginxConf,
-  readTemplate,
-} = require("./NginxConfigParser");
-const { reservePorts } = require("./ReservePorts");
-
-const template = readTemplate();
-const nginxConf = readNginxConf();
-const SCRIPT_PATH = path.join(NGINX_DIRECTORY, "envsubst-on-templates.sh");
+  nginxSkipReason,
+  startNginx: startRealNginx,
+  wait,
+} = require("./RealNginx");
 
 // The hosts a status page is read on: one of its custom domains, and OneUptime's own.
 const CUSTOM_DOMAIN = "status.acme.example";
@@ -58,80 +50,6 @@ const PUBLIC_CACHE_CONTROL = `public, max-age=${PUBLIC_SECONDS.sMaxAge}, s-maxag
 
 // What any other page answers (Response.setNoCacheHeaders).
 const NO_STORE = "no-store, no-cache, must-revalidate";
-
-function isOnPath(binary, args = ["--version"]) {
-  const probe = spawnSync(binary, args, { encoding: "utf8" });
-
-  return !probe.error && probe.status === 0;
-}
-
-const scriptSkipReason =
-  isOnPath("sh", ["-c", "exit 0"]) && isOnPath("envsubst")
-    ? false
-    : "sh or envsubst not on PATH";
-
-// The config uses `http2 on;`, which nginx before 1.25.1 refuses.
-const MINIMUM_NGINX_VERSION = [1, 27, 4];
-
-const nginxSkipReason = (() => {
-  if (scriptSkipReason) {
-    return scriptSkipReason;
-  }
-
-  const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
-  const match = probe.error
-    ? null
-    : /nginx\/(\d+)\.(\d+)\.(\d+)/.exec(
-        `${probe.stderr || ""}${probe.stdout || ""}`,
-      );
-
-  if (!match) {
-    return "nginx binary not on PATH";
-  }
-
-  const version = match.slice(1, 4).map(Number);
-  const decidingIndex = MINIMUM_NGINX_VERSION.findIndex((floor, index) => {
-    return version[index] !== floor;
-  });
-
-  return decidingIndex !== -1 &&
-    version[decidingIndex] < MINIMUM_NGINX_VERSION[decidingIndex]
-    ? `nginx ${version.join(".")} predates ${MINIMUM_NGINX_VERSION.join(".")}, which the shipped config requires`
-    : false;
-})();
-
-// The real envsubst-on-templates.sh over the template, as the container runs it.
-function runScript(environment) {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-cache-"));
-
-  try {
-    const templateDirectory = path.join(directory, "templates");
-    const outputDirectory = path.join(directory, "out");
-
-    fs.mkdirSync(templateDirectory);
-    fs.mkdirSync(outputDirectory);
-    fs.writeFileSync(
-      path.join(templateDirectory, "default.conf.template"),
-      template,
-    );
-
-    const result = spawnSync("sh", [SCRIPT_PATH], {
-      encoding: "utf8",
-      env: {
-        PATH: process.env.PATH,
-        NGINX_ENVSUBST_TEMPLATE_DIR: templateDirectory,
-        NGINX_ENVSUBST_OUTPUT_DIR: outputDirectory,
-        ...environment,
-      },
-    });
-
-    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
-
-    return fs.readFileSync(path.join(outputDirectory, "default.conf"), "utf8");
-  } finally {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
-}
 
 // A stock install's container environment, the micro-cache on, IPv4 only.
 function containerEnvironment(overrides = {}) {
@@ -152,51 +70,6 @@ function containerEnvironment(overrides = {}) {
     ),
     ...overrides,
   };
-}
-
-// nginx.conf with what depends on the image moved into `prefix`.
-function mainConfIn(prefix) {
-  return nginxConf
-    .replace(/^load_module .*\n/m, "")
-    .replace(/^user\s+.*\n/m, "")
-    .replace(/^worker_processes\s+.*\n/m, "worker_processes 1;\n")
-    .replace(/^\s*include\s+\/etc\/nginx\/mime\.types;\n/m, "")
-    .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`)
-    .replace(/\/var\/run\/nginx\.pid/g, `${prefix}/logs/nginx.pid`)
-    .replace(
-      "include /etc/nginx/conf.d/default.conf;",
-      `include ${prefix}/conf.d/default.conf;`,
-    )
-    .replace(/^http\s*\{/m, (match) => {
-      return [
-        match,
-        `    client_body_temp_path ${prefix}/client_temp;`,
-        `    proxy_temp_path ${prefix}/proxy_temp;`,
-        `    fastcgi_temp_path ${prefix}/fastcgi_temp;`,
-        `    uwsgi_temp_path ${prefix}/uwsgi_temp;`,
-        `    scgi_temp_path ${prefix}/scgi_temp;`,
-      ].join("\n");
-    });
-}
-
-function wait(milliseconds) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
-  });
-}
-
-function canConnect(port) {
-  return new Promise((resolve) => {
-    const socket = net.connect({ host: "127.0.0.1", port });
-
-    socket.once("connect", () => {
-      socket.destroy();
-      resolve(true);
-    });
-    socket.once("error", () => {
-      resolve(false);
-    });
-  });
 }
 
 /*
@@ -243,101 +116,18 @@ async function startApp() {
 }
 
 /*
- * A real nginx on the rendered config, the micro-cache's folder in a
- * temporary prefix, its port 7849 on loopback, in front of `app`.
+ * A real nginx on the rendered config (RealNginx.js), the micro-cache's
+ * folder in its temporary prefix, in front of `app`.
  */
-async function startNginx(app) {
-  const prefix = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-cache-"));
-  // The workers may run as another user than the one that made it.
-  fs.chmodSync(prefix, 0o755);
-  fs.mkdirSync(path.join(prefix, "conf.d"));
-  fs.mkdirSync(path.join(prefix, "logs"));
-  fs.writeFileSync(path.join(prefix, "nginx.conf"), mainConfIn(prefix));
-
-  const [httpPort, tlsPort] = await reservePorts(2);
-
-  const rendered = runScript(
-    containerEnvironment({ APP_PORT: String(app.port) }),
-  )
-    .replace(/^(\s*listen\s+)7849\b/gm, `$1127.0.0.1:${httpPort}`)
-    .replace(/^(\s*listen\s+)7850\b/gm, `$1127.0.0.1:${tlsPort}`)
-    .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`)
-    .replace(
-      "proxy_cache_path /var/cache/nginx/status-page ",
-      `proxy_cache_path ${prefix}/status-page-cache `,
-    );
-
-  assert.ok(
-    rendered.includes(`proxy_cache_path ${prefix}/status-page-cache `),
-    "the micro-cache is rendered",
-  );
-
-  fs.writeFileSync(path.join(prefix, "conf.d", "default.conf"), rendered);
-
-  const nginx = spawn(
-    "nginx",
-    [
-      "-p",
-      prefix,
-      "-e",
-      path.join(prefix, "logs", "startup-error.log"),
-      "-c",
-      path.join(prefix, "nginx.conf"),
-      "-g",
-      "daemon off;",
-    ],
-    { stdio: ["ignore", "pipe", "pipe"] },
-  );
-  let output = "";
-  nginx.stdout.on("data", (chunk) => {
-    output += chunk;
-  });
-  nginx.stderr.on("data", (chunk) => {
-    output += chunk;
-  });
-
-  const deadline = Date.now() + 15000;
-  let listening = false;
-
-  while (Date.now() < deadline && nginx.exitCode === null) {
-    if (await canConnect(httpPort)) {
-      listening = true;
-      break;
-    }
-
-    await wait(50);
-  }
-
-  assert.ok(listening, `nginx did not start: ${output}`);
-
-  return {
-    port: httpPort,
-    stop: async () => {
-      if (nginx.exitCode === null) {
-        const exited = new Promise((resolve) => {
-          nginx.once("exit", resolve);
-        });
-
-        nginx.kill("SIGTERM");
-
-        const stopped = await Promise.race([
-          exited.then(() => {
-            return true;
-          }),
-          wait(5000).then(() => {
-            return false;
-          }),
-        ]);
-
-        if (!stopped) {
-          nginx.kill("SIGKILL");
-          await exited;
-        }
-      }
-
-      fs.rmSync(prefix, { recursive: true, force: true });
+function startNginx(app) {
+  return startRealNginx(containerEnvironment({ APP_PORT: String(app.port) }), {
+    checkRendered: (rendered, prefix) => {
+      assert.ok(
+        rendered.includes(`proxy_cache_path ${prefix}/status-page-cache `),
+        "the micro-cache is rendered",
+      );
     },
-  };
+  });
 }
 
 /*
