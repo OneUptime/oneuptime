@@ -1,10 +1,21 @@
 import AlertLabelRule from "../../../../Models/DatabaseModels/AlertLabelRule";
 import BaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import WhatsAppLog from "../../../../Models/DatabaseModels/WhatsAppLog";
+import WorkflowLog from "../../../../Models/DatabaseModels/WorkflowLog";
 import DatabaseService from "../../../../Server/Services/DatabaseService";
 import Services from "../../../../Server/Services/Index";
+import OnCallDutyPolicyExecutionLogService, {
+  ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
+} from "../../../../Server/Services/OnCallDutyPolicyExecutionLogService";
 import UserSessionService from "../../../../Server/Services/UserSessionService";
+import WorkflowLogService, {
+  WORKFLOW_RUN_IN_FLIGHT_STATUSES,
+} from "../../../../Server/Services/WorkflowLogService";
 import DeleteBy from "../../../../Server/Types/Database/DeleteBy";
+import Query from "../../../../Server/Types/Database/Query";
+import QueryHelper from "../../../../Server/Types/Database/QueryHelper";
+import OnCallDutyPolicyStatus from "../../../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
+import WorkflowStatus from "../../../../Types/Workflow/WorkflowStatus";
 import JobDeadline from "../../../../Server/Utils/JobDeadline";
 import logger from "../../../../Server/Utils/Logger";
 import OlderRowsPurge, {
@@ -672,5 +683,160 @@ describe("a run", () => {
     expect((errorLog.mock.calls[1]![0] as Error).message).toBe(
       "connection reset",
     );
+  });
+});
+
+/*
+ * ROWS STILL IN FLIGHT STAY, HOWEVER OLD: a table that says
+ * which rows the purge by age may take (onlyPurgeByAgeRowsWhere) has every
+ * batch narrowed to them, on every installation - a workflow run waiting on
+ * a Sleep, an on-call run still paging.
+ */
+describe("rows still in flight", () => {
+  class RunsInFlight extends DatabaseService<BaseModel> {
+    public constructor(getQuery: () => Record<string, unknown>) {
+      super(WorkflowLog as unknown as { new (): BaseModel });
+      this.hardDeleteItemsOlderThanInDays("createdAt", 30);
+      this.onlyPurgeByAgeRowsWhere(getQuery as () => Query<BaseModel>);
+    }
+  }
+
+  const inFlight: (getQuery: () => Record<string, unknown>) => FakeService = (
+    getQuery: () => Record<string, unknown>,
+  ): FakeService => {
+    const service: FakeService = new RunsInFlight(getQuery) as FakeService;
+    service.hardDeleteBy = jest.fn<HardDeleteBy>(async (): Promise<number> => {
+      return 3;
+    });
+    return service;
+  };
+
+  const workflowRunsInFlight: () => Record<string, unknown> = (): Record<
+    string,
+    unknown
+  > => {
+    return {
+      workflowStatus: QueryHelper.notInOrNull([
+        ...WORKFLOW_RUN_IN_FLIGHT_STATUSES,
+      ]),
+    };
+  };
+
+  test("a batch takes only the rows the table lets the purge take, older than its window", async () => {
+    const service: FakeService = inFlight(workflowRunsInFlight);
+
+    expect(await OlderRowsPurge.purgeBatch(service)).toBe(3);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(Object.keys(request.query)).toEqual(["createdAt", "workflowStatus"]);
+    expect(cutoffOf(request, "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+
+    const status: FindOperator<unknown> = operatorOf(request, "workflowStatus");
+
+    expect(status.getSql!("status")).toMatch(
+      /^\(status NOT IN \(:\.\.\.\w+\) or status IS NULL\)$/,
+    );
+    expect(Object.values(status.objectLiteralParameters!)[0]).toEqual([
+      "Scheduled",
+      "Running",
+      "Waiting",
+    ]);
+  });
+
+  test("each batch gets operators of its own", async () => {
+    let calls: number = 0;
+    const service: FakeService = inFlight(() => {
+      calls += 1;
+      return workflowRunsInFlight();
+    });
+
+    await OlderRowsPurge.purgeBatch(service);
+    await OlderRowsPurge.purgeBatch(service);
+
+    expect(calls).toBe(2);
+    expect(operatorOf(requestOf(service, 0), "workflowStatus")).not.toBe(
+      operatorOf(requestOf(service, 1), "workflowStatus"),
+    );
+  });
+
+  test("never narrows the age away: a condition on the window's own column is left out", async () => {
+    const service: FakeService = inFlight(() => {
+      return {
+        createdAt: QueryHelper.greaterThan(new Date(0)),
+        workflowStatus: QueryHelper.notInOrNull(["Waiting"]),
+      };
+    });
+
+    await OlderRowsPurge.purgeBatch(service);
+
+    const request: DeleteBy<BaseModel> = requestOf(service);
+
+    expect(operatorOf(request, "createdAt").getSql!("created")).toMatch(
+      /^\(created < :\w+\)$/,
+    );
+    expect(cutoffOf(request, "createdAt")).toEqual(
+      new Date(START.getTime() - 30 * DAY_MS),
+    );
+  });
+
+  test("a workflow run scheduled, running or waiting, and an on-call run waiting or paging, are in flight", () => {
+    expect([...WORKFLOW_RUN_IN_FLIGHT_STATUSES]).toEqual([
+      WorkflowStatus.Scheduled,
+      WorkflowStatus.Running,
+      WorkflowStatus.Waiting,
+    ]);
+    expect([...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES]).toEqual([
+      OnCallDutyPolicyStatus.Waiting,
+      OnCallDutyPolicyStatus.Scheduled,
+      OnCallDutyPolicyStatus.Started,
+      OnCallDutyPolicyStatus.Executing,
+    ]);
+  });
+
+  test("the workflow runs and on-call runs the job walks say so; every other table lets it take every row due", () => {
+    const workflowRuns: Record<
+      string,
+      FindOperator<unknown>
+    > = (WorkflowLogService.getRowsPurgedByAge() || {}) as Record<
+      string,
+      FindOperator<unknown>
+    >;
+    const onCallRuns: Record<
+      string,
+      FindOperator<unknown>
+    > = (OnCallDutyPolicyExecutionLogService.getRowsPurgedByAge() ||
+      {}) as Record<string, FindOperator<unknown>>;
+
+    expect(Object.keys(workflowRuns)).toEqual(["workflowStatus"]);
+    expect(
+      Object.values(
+        workflowRuns["workflowStatus"]!.objectLiteralParameters!,
+      )[0],
+    ).toEqual(["Scheduled", "Running", "Waiting"]);
+    expect(Object.keys(onCallRuns)).toEqual(["status"]);
+    expect(
+      Object.values(onCallRuns["status"]!.objectLiteralParameters!)[0],
+    ).toEqual(["Waiting", "Scheduled", "Started", "Executing"]);
+
+    const narrowed: Array<string> = [];
+
+    for (const service of Services) {
+      if (
+        service instanceof DatabaseService &&
+        (service as DatabaseService<BaseModel>).getRowsPurgedByAge() !== null
+      ) {
+        narrowed.push(
+          (service as DatabaseService<BaseModel>).getModel().tableName!,
+        );
+      }
+    }
+
+    expect(narrowed.sort()).toEqual([
+      "OnCallDutyPolicyExecutionLog",
+      "WorkflowLog",
+    ]);
   });
 });

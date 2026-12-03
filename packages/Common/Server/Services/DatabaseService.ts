@@ -783,6 +783,26 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     this.hardDeleteItemsOlderThanDays = olderThan;
   }
 
+  // The rows the purge by age may take, when it may not take every one.
+  private rowsPurgedByAge: (() => Query<TBaseModel>) | null = null;
+
+  /*
+   * Declared by a service whose table holds rows the purge by age
+   * (OlderRowsPurge) must leave however old they are: a workflow run still
+   * waiting on a Sleep, an on-call run still paging. `getQuery` names the
+   * rows it may take - those no longer in flight - and is called for each
+   * batch, so every statement has operators of its own. Only the purge by
+   * age is narrowed: a delete somebody asks for takes what it names.
+   */
+  protected onlyPurgeByAgeRowsWhere(getQuery: () => Query<TBaseModel>): void {
+    this.rowsPurgedByAge = getQuery;
+  }
+
+  // The rows the purge by age may take, or null when it may take every row due.
+  public getRowsPurgedByAge(): Query<TBaseModel> | null {
+    return this.rowsPurgedByAge ? this.rowsPurgedByAge() : null;
+  }
+
   // The rows a delete by query leaves, when the table keeps some. See below.
   private rowsKeptOnDeleteByQuery: RowsKeptOnDeleteRule | null = null;
 

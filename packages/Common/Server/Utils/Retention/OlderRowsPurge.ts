@@ -1,6 +1,7 @@
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import OneUptimeDate from "../../../Types/Date";
 import DatabaseService from "../../Services/DatabaseService";
+import Query from "../../Types/Database/Query";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import JobDeadline from "../JobDeadline";
 import logger from "../Logger";
@@ -27,6 +28,11 @@ import TablePurgeWalk, {
  * attached and custom field files), a table that keeps some rows from a
  * delete by query keeps them (a state timeline's current row), and nobody
  * is notified. The windows are the services' own; nothing here changes one.
+ *
+ * A table that holds rows still in flight - a workflow run waiting on a
+ * Sleep, an on-call run still paging - says which rows the purge may take
+ * (DatabaseService.onlyPurgeByAgeRowsWhere), and every batch takes only
+ * those: a run in flight stays however old it is, on every installation.
  *
  * WHICH TABLES
  *
@@ -105,19 +111,30 @@ export default class OlderRowsPurge {
 
   /*
    * One batch of a table: up to OLDER_ROWS_PURGE_BATCH_SIZE of its rows whose
-   * column is older than its window, deleted for good as OneUptime, from the
-   * first row due. How many went.
+   * column is older than its window - those of them the table lets the
+   * purge take (DatabaseService.onlyPurgeByAgeRowsWhere) - deleted for good
+   * as OneUptime, from the first row due. How many went.
    */
   public static async purgeBatch(
     service: DatabaseService<BaseModel>,
   ): Promise<number> {
+    const columnName: string = service.hardDeleteItemByColumnName;
+    const query: Record<string, unknown> = {
+      [columnName]: QueryHelper.lessThan(this.getCutoff(service)),
+    };
+
+    // Rows still in flight stay; the age is never narrowed away.
+    const purgedRows: Query<BaseModel> | null = service.getRowsPurgedByAge();
+
+    for (const [column, condition] of Object.entries(purgedRows || {})) {
+      if (column !== columnName && condition !== undefined) {
+        query[column] = condition;
+      }
+    }
+
     return readPurgedCount(
       await service.hardDeleteBy({
-        query: {
-          [service.hardDeleteItemByColumnName]: QueryHelper.lessThan(
-            this.getCutoff(service),
-          ),
-        },
+        query: query as Query<BaseModel>,
         props: {
           isRoot: true,
         },

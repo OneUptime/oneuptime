@@ -26,6 +26,7 @@ import UserService from "./UserService";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import PositiveNumber from "../../Types/PositiveNumber";
 import UserNotificationExecutionStatus from "../../Types/UserNotification/UserNotificationExecutionStatus";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import { ON_CALL_POLICY_RUN_WENT_THROUGH_EVERY_RULE_MESSAGE } from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyRunEnding";
 import OnCallDutyPolicyStatus from "../../Types/OnCallDutyPolicy/OnCallDutyPolicyStatus";
@@ -155,12 +156,35 @@ export const ON_CALL_DIRECT_PAGE_STATUSES_STILL_OUT: ReadonlyArray<UserNotificat
     UserNotificationExecutionStatus.AlreadyPaged,
   ];
 
+/*
+ * A policy's run still in flight: Waiting for the hour it starts paging
+ * (OnCallDutyPolicyRunWait), Scheduled, Started, or Executing - paging its
+ * escalation rules, again and again while nobody acknowledges. Its row is
+ * what pages next, so the purge by age leaves it however old it is.
+ */
+export const ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES: ReadonlyArray<OnCallDutyPolicyStatus> =
+  [
+    OnCallDutyPolicyStatus.Waiting,
+    OnCallDutyPolicyStatus.Scheduled,
+    OnCallDutyPolicyStatus.Started,
+    OnCallDutyPolicyStatus.Executing,
+  ];
+
 export class Service extends ProjectReferencesService<Model> {
   public constructor() {
     super(Model);
     if (IsBillingEnabled) {
       this.hardDeleteItemsOlderThanInDays("createdAt", 30);
     }
+
+    // A run still paging stays, however old (ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES).
+    this.onlyPurgeByAgeRowsWhere((): Query<Model> => {
+      return {
+        status: QueryHelper.notInOrNull([
+          ...ON_CALL_POLICY_RUN_IN_FLIGHT_STATUSES,
+        ]),
+      };
+    });
   }
 
   /*
