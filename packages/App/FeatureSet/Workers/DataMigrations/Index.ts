@@ -246,6 +246,7 @@ import DropReplacedHistogramProjections from "./DropReplacedHistogramProjections
 import RoundTtlToDayOnNetworkTrafficTables from "./RoundTtlToDayOnNetworkTrafficTables";
 import MaterializeSecurityScanArrivalIndexes from "./MaterializeSecurityScanArrivalIndexes";
 import DefaultAttributeKeysToMapKeys from "./DefaultAttributeKeysToMapKeys";
+import AddIconsToNetworkDeviceRoles from "./AddIconsToNetworkDeviceRoles";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1948,6 +1949,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * cluster-aware, idempotent; before the two slots kept last.
    */
   new DefaultAttributeKeysToMapKeys(),
+  /*
+   * Gives each network device role that predates role icons (#12555) the
+   * icon its name suggests, or its built-in role's; a role neither names
+   * keeps none. After the schema migration that adds the column; held to
+   * roles still without an icon, so it never replaces one somebody picked,
+   * and idempotent. Before the two slots kept last.
+   */
+  new AddIconsToNetworkDeviceRoles(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

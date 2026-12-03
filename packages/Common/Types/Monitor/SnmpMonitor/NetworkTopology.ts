@@ -1,4 +1,5 @@
 import MonitorNotCheckedReason from "../MonitorNotCheckedReason";
+import { NetworkDeviceRoleIcon } from "../../NetworkDevice/NetworkDeviceRoleIcon";
 
 /*
  * A derived view of the network topology for one project, built server-side
@@ -185,6 +186,13 @@ export interface NetworkTopologyNode {
   roleLabel?: string | undefined;
   // The configured silhouette. Falls back to the built-in shape for `role`.
   roleShape?: NetworkTopologyNodeShape | undefined;
+  /*
+   * The configured icon drawn inside the silhouette (#12555). Absent means no
+   * icon: the node is drawn as its shape alone, as every node was before
+   * roles had icons. There is no built-in fallback, because "no icon" is an
+   * answer a project can give (a Host has none).
+   */
+  roleIcon?: NetworkDeviceRoleIcon | undefined;
   /*
    * Whether devices of this role sit at the top of the network. Load-bearing:
    * the tiered and radial layouts band by it, so a custom role can be placed

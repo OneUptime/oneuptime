@@ -1295,6 +1295,7 @@ import { AddCloudResourceLowerIdentifierAndNameIndexes1809188740000 } from "./18
 import { DropIndexesRepeatingAUniqueKey1809188760000 } from "./1809188760000-DropIndexesRepeatingAUniqueKey";
 import { DropRedundantTimelineAndFeedIndexes1809188770000 } from "./1809188770000-DropRedundantTimelineAndFeedIndexes";
 import { DropIndexesLeadingAnotherIndex1809188780000 } from "./1809188780000-DropIndexesLeadingAnotherIndex";
+import { AddNetworkDeviceRoleTopologyIcon1809188792555 } from "./1809188792555-AddNetworkDeviceRoleTopologyIcon";
 
 export default [
   InitialMigration,
@@ -2594,4 +2595,5 @@ export default [
   DropIndexesRepeatingAUniqueKey1809188760000,
   DropRedundantTimelineAndFeedIndexes1809188770000,
   DropIndexesLeadingAnotherIndex1809188780000,
+  AddNetworkDeviceRoleTopologyIcon1809188792555,
 ];

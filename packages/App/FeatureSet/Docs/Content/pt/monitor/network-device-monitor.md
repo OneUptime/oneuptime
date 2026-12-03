@@ -107,7 +107,7 @@ Os detalhes de um dispositivo — nome, descrição, função, site, rótulos e 
 | Campo | Descrição | Obrigatório |
 | --- | --- | --- |
 | Descrição | Texto livre. | Não |
-| Device Role | Switch de núcleo, switch de acesso, firewall e assim por diante. Define o nível do dispositivo no mapa e delimita as políticas de alertas. | Não |
+| Device Role | Switch de núcleo, switch de acesso, firewall e assim por diante. Define o nível do dispositivo no mapa, a forma e o ícone com que o mapa o desenha, e delimita as políticas de alertas. | Não |
 | Endereço MAC | O MAC do próprio dispositivo. O mapa o usa para colocar um dispositivo que não fala LLDP nem CDP na porta do switch que o aprendeu; veja [Dispositivos só com ping e a porta do switch deles](#dispositivos-só-com-ping-e-a-porta-do-switch-deles). Normalmente é aprendido para você a partir da tabela ARP de um roteador. | Não |
 | Criar também um monitor Ping para incidentes | A sonda já envia ping ao dispositivo e dá um status a ele; um monitor Ping é o que transforma pings com falha em um incidente. Marque e um monitor é criado no nome do host e vinculado ao dispositivo ao salvar. Ele conta para o seu plano, e os incidentes dele ficam desativados até você ativá-los na página do monitor. | Não |
 
@@ -1128,6 +1128,16 @@ Para o mapa se preencher:
 
 Clique em um par não gerenciado e **Adicionar ao monitoramento** o registra como dispositivo consultado pela sonda. Ele assume a sonda em que os vizinhos dele concordam, então recebe ping desde a primeira sondagem, e você pode adicionar credenciais depois se ele tiver SNMP.
 
+### Formas e ícones das funções de dispositivo
+
+Cada função de dispositivo tem uma forma e pode ter um ícone desenhado dentro dela, ambos definidos em **Rede → Configurações → Funções de dispositivo**. A forma diz onde um dispositivo fica na rede e o ícone diz o que ele é, então funções que compartilham uma forma, como uma impressora, um quiosque e um caixa, se distinguem num relance.
+
+Escolha um ícone entre os 29 que o OneUptime desenha: **No mapa** mostra a função como o mapa vai desenhá-la, e **Remover ícone** deixa a função apenas com a sua forma. Uma função nova começa com o ícone que o seu nome sugere, então "Lobby Kiosk" começa com o quiosque. As funções integradas vêm com ícones, e as funções criadas antes dos ícones receberam o que o seu nome sugere, quando sugere um.
+
+O mapa desenha o ícone assim que você aproxima o bastante para ler os nomes, no lugar da contagem de interfaces, que continua na dica e no painel. O ícone também aparece na legenda, na exportação em PDF, na lista de dispositivos e nas páginas de cada dispositivo. Os ícones são desenhados pelo OneUptime, não enviados, então assumem a cor do status do dispositivo, continuam nítidos em qualquer zoom e são impressos como são mostrados.
+
+Pela API, o campo `topologyIcon` de uma função aceita uma destas chaves: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` e `door-access`. Maiúsculas e minúsculas não importam, um valor vazio remove o ícone e qualquer outro valor é recusado.
+
 ### Dispositivos descobertos
 
 **Rede → Topologia → Dispositivos descobertos** lista todos os dispositivos que seus switches, roteadores e controladores de rede viram, monitorados ou não. Ela abre em **Não monitorado**, os dispositivos sobre os quais ainda falta decidir; **Monitorado**, **Oculto no mapa** e **Todos** mostram os demais. O botão **Dispositivos descobertos** do mapa a abre e diz quantos dispositivos não são monitorados; no mapa de um site, ele abre a lista desse site. O **Nome** de um dispositivo é a classificação que você deu a ele com **Editar classificação**, senão o nome do host, o endereço IP ou o endereço MAC dele, nunca o fabricante. Ao lado ficam **Endereço IP**, **Endereço MAC**, **Fornecedor**, **Visto em** (o switch, a porta dele e a VLAN), **Visto pela última vez** e **Estado**: **Monitorado**, com um link para o dispositivo, **Somente descoberto**, **Oculto no mapa** ou **Não visto recentemente**. A busca encontra um dispositivo pelo nome, endereço IP, fornecedor ou endereço MAC, com ou sem separadores. **Visto pela última vez** diz quando um dispositivo esteve lá pela última vez.
@@ -1165,7 +1175,7 @@ Depois que você arrasta dispositivos, um seletor no topo do mapa alterna entre 
 
 O PDF traz:
 
-- O mapa inteiro, não só a parte na tela, desenhado em vetores para continuar nítido em qualquer zoom. Cada dispositivo tem o seu nome, a forma do seu tipo e a cor do seu status (Up, Down ou Unknown). Cada enlace é desenhado no seu estado, e os dispositivos sem enlaces são agrupados em **Not linked to anything**.
+- O mapa inteiro, não só a parte na tela, desenhado em vetores para continuar nítido em qualquer zoom. Cada dispositivo tem o seu nome, a forma do seu tipo com o ícone da sua função dentro, e a cor do seu status (Up, Down ou Unknown). Cada enlace é desenhado no seu estado, e os dispositivos sem enlaces são agrupados em **Not linked to anything**.
 - A sua visão dele: o layout que você escolheu, os dispositivos que você arrastou e os seus filtros — tipos de nó ocultos, a VLAN dos endpoints, um filtro de saúde ou uma busca, que esmaece os dispositivos que não correspondem. O cabeçalho diz quais filtros estavam ativos.
 - A legenda, e um cabeçalho com o projeto, o site e a hora da exportação.
 - Duas tabelas: cada dispositivo (tipo, classe, status, fabricante e modelo, endereço, interfaces e número de enlaces), e cada conexão (a porta em cada ponta, o estado, a utilização e como ela foi encontrada).

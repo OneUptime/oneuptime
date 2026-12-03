@@ -38,9 +38,12 @@ import {
 } from "../NetworkDevice/DeviceStatusUtil";
 import { DeviceMonitorNotCheckedActions } from "../NetworkDevice/DeviceStatusHero";
 import {
+  iconForNode,
   isUnclassifiedNode,
   roleLabelForNode,
 } from "../NetworkDevice/TopologyNodeShape";
+import { NetworkDeviceRoleIcon } from "Common/Types/NetworkDevice/NetworkDeviceRoleIcon";
+import { RoleIconImage } from "../NetworkDevice/RoleIcon";
 import {
   FdbEdgeEnds,
   LearnedAttachment,
@@ -150,6 +153,13 @@ const STATUS_LABELS: Record<string, string> = {
   unknown: translationKey("Unknown"),
 };
 
+// One line of the drawer's Details: what it is, its value, and for the Type a role's icon.
+interface DetailRow {
+  label: string;
+  value: string;
+  icon?: NetworkDeviceRoleIcon | undefined;
+}
+
 const NetworkDeviceDetailPanel: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -194,16 +204,18 @@ const NetworkDeviceDetailPanel: FunctionComponent<ComponentProps> = (
   const isBoundMonitorArchived: boolean =
     monitorNotChecked?.reason === MonitorNotCheckedReason.MonitorArchived;
 
-  const detailRows: Array<{ label: string; value: string }> = [];
+  const detailRows: Array<DetailRow> = [];
   /*
    * First row, because it is what the shape on the map claimed and this
    * drawer is where somebody comes to check that claim. Omitted when the
-   * evidence named no role — "Unknown type" is not worth a row.
+   * evidence named no role — "Unknown type" is not worth a row. The role's
+   * icon goes beside its name, as on the map (#12555).
    */
   if (!isUnclassifiedNode(node)) {
     detailRows.push({
       label: translateString("Type") || "",
       value: roleLabelForNode(node),
+      icon: iconForNode(node),
     });
   }
   if (node.macAddress) {
@@ -442,22 +454,27 @@ const NetworkDeviceDetailPanel: FunctionComponent<ComponentProps> = (
               {translateString("Details")}
             </h3>
             <dl className="mt-2 space-y-1 text-sm text-gray-600">
-              {detailRows.map(
-                (
-                  row: { label: string; value: string },
-                  index: number,
-                ): ReactElement => {
-                  return (
-                    <div key={index} className="flex justify-between gap-4">
-                      <dt>{row.label}</dt>
-                      <dd className="font-medium text-end">
-                        {/* A MAC, a port or "120 Mbps" keeps its own order on an Arabic page. */}
+              {detailRows.map((row: DetailRow, index: number): ReactElement => {
+                return (
+                  <div key={index} className="flex justify-between gap-4">
+                    <dt>{row.label}</dt>
+                    <dd className="font-medium text-end">
+                      {/* A MAC, a port or "120 Mbps" keeps its own order on an Arabic page. */}
+                      {row.icon ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <RoleIconImage
+                            icon={row.icon}
+                            className="shrink-0 text-gray-500"
+                          />
+                          <bdi>{row.value}</bdi>
+                        </span>
+                      ) : (
                         <bdi>{row.value}</bdi>
-                      </dd>
-                    </div>
-                  );
-                },
-              )}
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
             </dl>
           </div>
         ) : (
