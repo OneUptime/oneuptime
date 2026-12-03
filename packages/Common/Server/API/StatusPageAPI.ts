@@ -325,9 +325,10 @@ const SERVED_IMAGE_SELECT: {
 };
 
 /*
- * Lightweight ownership-only image select for GET /master-page (omitting the
- * raw bytea blob so Postgres never ships large images when the client loads
- * them from the ETag-cached binary routes /status-page-api/{logo,...}/:id).
+ * How a page's settings (GET /master-page) read its images: whose each is,
+ * never the bytes - the app loads them from their ETag-cached routes,
+ * /status-page-api/{logo,dark-theme-logo,cover-image,favicon}/:id, so
+ * Postgres never sends a large image for the page's settings (#12390).
  */
 const SERVED_IMAGE_OWNERSHIP_SELECT: {
   _id: true;
@@ -594,7 +595,9 @@ export default class StatusPageAPI extends BaseAPI<
    * A page's settings (/master-page): the same for every visitor on the same
    * kind of host - its own domain, where its custom code is served with
    * them, or OneUptime's, where it never is - so the two are kept apart.
-   * They carry the page's images, so they are bounded by their bytes too.
+   * Those a tab from before #12390 asks for with POST carry the page's
+   * images, so they are bounded by their bytes too; the app's GET carries
+   * none, and is a few KB however large the images are.
    */
   private static masterPageCache: StatusPageReadCache<JSONObject> =
     new StatusPageReadCache<JSONObject>({
@@ -1853,15 +1856,16 @@ export default class StatusPageAPI extends BaseAPI<
           });
 
         /*
-         * POST preserves the full legacy payload with inlined image blobs for
-         * existing SPA clients and rolling deploys. GET omits raw binary blobs
-         * by default (unless ?includeImageFiles=true), returning image IDs and
-         * URLs pointing to the ETag-cached binary image routes so CDN/edge
-         * caches stay tiny.
+         * GET - what the status page app reads (#12390) - names the page's
+         * images and their routes, and never carries their bytes: the app
+         * reads each image from its own route, which a browser keeps with
+         * its ETag (serveStatusPageImage), so the settings stay a few KB a
+         * cache can keep. POST still answers with the bytes inlined, as the
+         * app read them until then: only a tab still running an app from
+         * before asks with POST, and its header draws the logo and cover
+         * from them.
          */
-        const includeImageFiles: boolean = options.isGet
-          ? req.query?.["includeImageFiles"] === "true"
-          : true;
+        const includeImageFiles: boolean = !options.isGet;
 
         const baseVariant: string = allowStatusPageCustomizations
           ? "with-custom-code"
@@ -8910,13 +8914,17 @@ export default class StatusPageAPI extends BaseAPI<
    * whether it signs in with single sign-on - its custom code only when
    * allowStatusPageCustomizations, which the host decides. The same for
    * every visitor of the page on that kind of host. Throws for no such page.
+   *
+   * Each image is named by its file and its route (logoUrl and the like),
+   * never sent as its bytes - only with includeImageFiles, for a tab still
+   * running the app from before #12390, whose header draws them from these.
    */
   public static async readMasterPage(data: {
     statusPageId: ObjectID;
     allowStatusPageCustomizations: boolean;
     includeImageFiles?: boolean | undefined;
   }): Promise<JSONObject> {
-    const includeImageFiles: boolean = data.includeImageFiles !== false;
+    const includeImageFiles: boolean = data.includeImageFiles === true;
     const imageSelect: Select<File> = includeImageFiles
       ? SERVED_IMAGE_SELECT
       : SERVED_IMAGE_OWNERSHIP_SELECT;
