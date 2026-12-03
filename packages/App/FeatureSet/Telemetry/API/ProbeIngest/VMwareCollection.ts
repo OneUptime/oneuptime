@@ -17,6 +17,7 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import OneUptimeDate from "Common/Types/Date";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import { VMwareCollectionReportOutcome } from "Common/Server/Utils/VMware/VMwareProbeCollectionStore";
 import VMwareProbeMetrics, {
@@ -144,6 +145,9 @@ router.post(
        * could only be thrown away: none is handed out. Tests still run - they
        * ingest nothing.
        */
+      // Before the claims read anything: see ProbePendingWorkState.
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const collections: Array<VMwareCollectionJob> =
         TelemetryIngestionDisabled.isDisabled()
           ? []
@@ -160,16 +164,29 @@ router.post(
         });
 
       const hasWork: boolean = collections.length > 0 || tests.length > 0;
-      if (
-        hasWork ||
-        collectionClaimLimit > 0 ||
-        TelemetryIngestionDisabled.isDisabled()
-      ) {
+      if (hasWork || TelemetryIngestionDisabled.isDisabled()) {
         ProbePendingWorkHints.recordPollOutcome(
           probeId,
           ProbePendingWorkFeature.VMware,
           hasWork,
+          { pollStartedAt: pollStartedAt },
         ).catch(() => {});
+      } else if (collectionClaimLimit > 0) {
+        /*
+         * Nothing to do: the hints say when the next vCenter comes due, so
+         * the probe asks then, not only at its fallback poll (#12300).
+         */
+        ProbePendingWorkHints.recordEmptyPoll({
+          probeId: probeId,
+          feature: ProbePendingWorkFeature.VMware,
+          pollStartedAt: pollStartedAt,
+          readNextDueAt: async (): Promise<Date | null> => {
+            return await VMwareVCenterService.getNextCollectionDueAt({
+              probeId: probeId,
+              after: pollStartedAt,
+            });
+          },
+        }).catch(() => {});
       }
 
       return Response.sendJsonObjectResponse(req, res, {

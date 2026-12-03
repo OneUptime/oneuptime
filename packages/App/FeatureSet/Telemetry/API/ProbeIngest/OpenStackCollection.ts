@@ -24,6 +24,7 @@ import OpenStackProbeLogs, {
 } from "Common/Server/Utils/OpenStack/OpenStackProbeLogs";
 import Response from "Common/Server/Utils/Response";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import OneUptimeDate from "Common/Types/Date";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
@@ -84,6 +85,11 @@ export interface OpenStackProbeWorkStore {
     probeId: ObjectID;
     report: OpenStackConnectionTestReport;
   }) => Promise<boolean>;
+  // When the probe's next cloud comes due, after a claim found none (#12300).
+  getNextCollectionDueAt?: (data: {
+    probeId: ObjectID;
+    after: Date;
+  }) => Promise<Date | null>;
 }
 
 export const OPENSTACK_PROBE_WORK_STORE: OpenStackProbeWorkStore = {
@@ -111,6 +117,12 @@ export const OPENSTACK_PROBE_WORK_STORE: OpenStackProbeWorkStore = {
     report: OpenStackConnectionTestReport;
   }): Promise<boolean> => {
     return await OpenStackCloudConnectionTestService.recordTestReport(data);
+  },
+  getNextCollectionDueAt: async (data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> => {
+    return await OpenStackCloudService.getNextCollectionDueAt(data);
   },
 };
 
@@ -202,6 +214,9 @@ export function createOpenStackCollectionRouter(
          * With telemetry ingestion switched off on this instance, a collection could only
          * be thrown away, so none is handed out. Tests still run: they ingest nothing.
          */
+        // Before the claims read anything: see ProbePendingWorkState.
+        const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
         const collections: Array<OpenStackCollectionJob> =
           TelemetryIngestionDisabled.isDisabled()
             ? []
@@ -218,16 +233,34 @@ export function createOpenStackCollectionRouter(
           });
 
         const hasWork: boolean = collections.length > 0 || tests.length > 0;
-        if (
-          hasWork ||
-          collectionClaimLimit > 0 ||
-          TelemetryIngestionDisabled.isDisabled()
-        ) {
+        if (hasWork || TelemetryIngestionDisabled.isDisabled()) {
           ProbePendingWorkHints.recordPollOutcome(
             probeId,
             ProbePendingWorkFeature.OpenStackWork,
             hasWork,
+            { pollStartedAt: pollStartedAt },
           ).catch(() => {});
+        } else if (collectionClaimLimit > 0) {
+          /*
+           * Nothing to do: the hints say when the next cloud comes due, so the probe asks
+           * then, not only at its fallback poll (#12300).
+           */
+          const getNextCollectionDueAt: OpenStackProbeWorkStore["getNextCollectionDueAt"] =
+            store.getNextCollectionDueAt;
+
+          ProbePendingWorkHints.recordEmptyPoll({
+            probeId: probeId,
+            feature: ProbePendingWorkFeature.OpenStackWork,
+            pollStartedAt: pollStartedAt,
+            readNextDueAt: async (): Promise<Date | null> => {
+              return getNextCollectionDueAt
+                ? await getNextCollectionDueAt({
+                    probeId: probeId,
+                    after: pollStartedAt,
+                  })
+                : null;
+            },
+          }).catch(() => {});
         }
 
         return Response.sendJsonObjectResponse(req, res, {

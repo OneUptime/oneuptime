@@ -65,6 +65,17 @@ export class Service extends ProjectReferencesService<Model> {
     );
   }
 
+  // When this probe's next connection comes due, after a claim found none (#12300).
+  public async getNextCollectionDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    return await StorageArrayProbeCollectionStore.getNextCollectionDueAt(
+      this,
+      data,
+    );
+  }
+
   // Record what a probe found for a connection it collected.
   @CaptureSpan()
   public async recordCollectionReport(data: {

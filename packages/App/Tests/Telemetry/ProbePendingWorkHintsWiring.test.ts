@@ -130,6 +130,7 @@ jest.mock("Common/Server/Services/NetworkDeviceService", () => {
     default: {
       claimDevicesForPolling: jest.fn(),
       findBy: jest.fn(),
+      getNextPollDueAt: jest.fn(),
     },
   };
 });
@@ -181,6 +182,7 @@ jest.mock("Common/Server/Services/VMwareVCenterService", () => {
     default: {
       claimForCollection: jest.fn(),
       recordCollectionReport: jest.fn(),
+      getNextCollectionDueAt: jest.fn(),
     },
   };
 });
@@ -201,6 +203,7 @@ jest.mock("Common/Server/Services/XcpNgConnectionService", () => {
     default: {
       claimForCollection: jest.fn(),
       recordCollectionReport: jest.fn(),
+      getNextCollectionDueAt: jest.fn(),
     },
   };
 });
@@ -221,6 +224,7 @@ jest.mock("Common/Server/Services/StorageArrayConnectionService", () => {
     default: {
       claimForCollection: jest.fn(),
       recordCollectionReport: jest.fn(),
+      getNextCollectionDueAt: jest.fn(),
     },
   };
 });
@@ -241,6 +245,7 @@ jest.mock("Common/Server/Services/OpenStackCloudService", () => {
     default: {
       claimForCollection: jest.fn(),
       recordCollectionReport: jest.fn(),
+      getNextCollectionDueAt: jest.fn(),
     },
   };
 });
@@ -262,6 +267,7 @@ jest.mock("Common/Server/Services/OpenStackCloudCheckService", () => {
       claimApiChecks: jest.fn(),
       claimLifecycleChecks: jest.fn(),
       recordReport: jest.fn(),
+      getNextCheckDueAt: jest.fn(),
     },
   };
 });
@@ -365,6 +371,41 @@ async function invokeHandler(
   expect(next).not.toHaveBeenCalled();
 }
 
+// An empty poll's hint is written once its due-time read settles.
+async function flushPromises(): Promise<void> {
+  for (let i: number = 0; i < 10; i++) {
+    await Promise.resolve();
+  }
+}
+
+/*
+ * A periodic route that claimed nothing: it reads when the probe's next
+ * work comes due, from the time the poll started, and records that with
+ * the empty outcome (#12300).
+ */
+async function expectEmptyPollWithNextDue(data: {
+  recordSpy: SpyInstance<typeof ProbePendingWorkHints.recordPollOutcome>;
+  readNextDueAt: jest.Mock;
+  probeId: ObjectID;
+  feature: ProbePendingWorkFeature;
+  nextDueAt: Date;
+}): Promise<void> {
+  await flushPromises();
+
+  expect(data.readNextDueAt).toHaveBeenCalledTimes(1);
+  const read: { probeId: ObjectID; after: Date } = data.readNextDueAt.mock
+    .calls[0]![0] as { probeId: ObjectID; after: Date };
+  expect(read.probeId.toString()).toBe(data.probeId.toString());
+  expect(read.after).toBeInstanceOf(Date);
+
+  expect(data.recordSpy).toHaveBeenLastCalledWith(
+    data.probeId,
+    data.feature,
+    false,
+    { pollStartedAt: read.after, nextDueAt: data.nextDueAt },
+  );
+}
+
 describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)", () => {
   const probeId: ObjectID = ObjectID.generate();
   let recordSpy: SpyInstance<typeof ProbePendingWorkHints.recordPollOutcome>;
@@ -425,16 +466,23 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
     }
   });
 
-  test("NetworkDevices (/probe/network-device/list) records false when empty and true when claimed", async () => {
+  test("NetworkDevices (/probe/network-device/list) records false with the next device's due time when empty, and true when claimed", async () => {
+    const nextDueAt: Date = new Date("2026-12-03T10:02:00.000Z");
     (
       NetworkDeviceService.claimDevicesForPolling as unknown as jest.Mock
     ).mockResolvedValueOnce([] as never);
+    (
+      NetworkDeviceService.getNextPollDueAt as unknown as jest.Mock
+    ).mockResolvedValueOnce(nextDueAt as never);
     await invokeHandler("/probe/network-device/list", probeId, { limit: 25 });
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt:
+        NetworkDeviceService.getNextPollDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.NetworkDevices,
-      false,
-    );
+      feature: ProbePendingWorkFeature.NetworkDevices,
+      nextDueAt,
+    });
 
     (
       NetworkDeviceService.claimDevicesForPolling as unknown as jest.Mock
@@ -444,7 +492,10 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.NetworkDevices,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
+    // A poll that handed devices out reads no due time.
+    expect(NetworkDeviceService.getNextPollDueAt).toHaveBeenCalledTimes(1);
   });
 
   test("DiscoveryScans (/probe/discovery-scan/list) records false when empty, skips false when excludeScanIds is non-empty, and records true when scans exist", async () => {
@@ -541,12 +592,19 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
     (
       VMwareVCenterConnectionTestService.claimPendingTests as unknown as jest.Mock
     ).mockResolvedValueOnce([] as never);
+    const nextDueAt: Date = new Date("2026-12-03T10:02:00.000Z");
+    (
+      VMwareVCenterService.getNextCollectionDueAt as unknown as jest.Mock
+    ).mockResolvedValueOnce(nextDueAt as never);
     await invokeHandler("/probe/vmware/work", probeId, {});
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt:
+        VMwareVCenterService.getNextCollectionDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.VMware,
-      false,
-    );
+      feature: ProbePendingWorkFeature.VMware,
+      nextDueAt,
+    });
 
     recordSpy.mockClear();
     const saturatedIds: Array<string> = Array.from(
@@ -577,6 +635,11 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.VMware,
       true,
+      { pollStartedAt: expect.any(Date) },
+    );
+    // Only the poll that found nothing read a due time.
+    expect(VMwareVCenterService.getNextCollectionDueAt).toHaveBeenCalledTimes(
+      1,
     );
   });
 
@@ -587,12 +650,19 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
     (
       XcpNgConnectionTestService.claimPendingTests as unknown as jest.Mock
     ).mockResolvedValueOnce([] as never);
+    const nextDueAt: Date = new Date("2026-12-03T10:02:00.000Z");
+    (
+      XcpNgConnectionService.getNextCollectionDueAt as unknown as jest.Mock
+    ).mockResolvedValueOnce(nextDueAt as never);
     await invokeHandler("/probe/xcp-ng/work", probeId, {});
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt:
+        XcpNgConnectionService.getNextCollectionDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.XcpNg,
-      false,
-    );
+      feature: ProbePendingWorkFeature.XcpNg,
+      nextDueAt,
+    });
 
     recordSpy.mockClear();
     const saturatedIds: Array<string> = Array.from(
@@ -623,6 +693,11 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.XcpNg,
       true,
+      { pollStartedAt: expect.any(Date) },
+    );
+    // Only the poll that found nothing read a due time.
+    expect(XcpNgConnectionService.getNextCollectionDueAt).toHaveBeenCalledTimes(
+      1,
     );
   });
 
@@ -633,12 +708,19 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
     (
       StorageArrayConnectionTestService.claimPendingTests as unknown as jest.Mock
     ).mockResolvedValueOnce([] as never);
+    const nextDueAt: Date = new Date("2026-12-03T10:02:00.000Z");
+    (
+      StorageArrayConnectionService.getNextCollectionDueAt as unknown as jest.Mock
+    ).mockResolvedValueOnce(nextDueAt as never);
     await invokeHandler("/probe/storage-array/work", probeId, {});
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt:
+        StorageArrayConnectionService.getNextCollectionDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.StorageArray,
-      false,
-    );
+      feature: ProbePendingWorkFeature.StorageArray,
+      nextDueAt,
+    });
 
     recordSpy.mockClear();
     const saturatedIds: Array<string> = Array.from(
@@ -669,7 +751,12 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.StorageArray,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
+    // Only the poll that found nothing read a due time.
+    expect(
+      StorageArrayConnectionService.getNextCollectionDueAt,
+    ).toHaveBeenCalledTimes(1);
   });
 
   test("OpenStackWork (/probe/openstack/work) records false when idle, skips false at max concurrency, and records true when work exists", async () => {
@@ -679,12 +766,19 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
     (
       OpenStackCloudConnectionTestService.claimPendingTests as unknown as jest.Mock
     ).mockResolvedValueOnce([] as never);
+    const nextDueAt: Date = new Date("2026-12-03T10:02:00.000Z");
+    (
+      OpenStackCloudService.getNextCollectionDueAt as unknown as jest.Mock
+    ).mockResolvedValueOnce(nextDueAt as never);
     await invokeHandler("/probe/openstack/work", probeId, {});
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt:
+        OpenStackCloudService.getNextCollectionDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.OpenStackWork,
-      false,
-    );
+      feature: ProbePendingWorkFeature.OpenStackWork,
+      nextDueAt,
+    });
 
     recordSpy.mockClear();
     const saturatedIds: Array<string> = Array.from(
@@ -715,6 +809,11 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.OpenStackWork,
       true,
+      { pollStartedAt: expect.any(Date) },
+    );
+    // Only the poll that found nothing read a due time.
+    expect(OpenStackCloudService.getNextCollectionDueAt).toHaveBeenCalledTimes(
+      1,
     );
   });
 
@@ -725,12 +824,19 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
     (
       OpenStackCloudCheckService.claimLifecycleChecks as unknown as jest.Mock
     ).mockResolvedValueOnce([] as never);
+    const nextDueAt: Date = new Date("2026-12-03T10:02:00.000Z");
+    (
+      OpenStackCloudCheckService.getNextCheckDueAt as unknown as jest.Mock
+    ).mockResolvedValueOnce(nextDueAt as never);
     await invokeHandler("/probe/openstack/checks/work", probeId, {});
-    expect(recordSpy).toHaveBeenLastCalledWith(
+    await expectEmptyPollWithNextDue({
+      recordSpy,
+      readNextDueAt:
+        OpenStackCloudCheckService.getNextCheckDueAt as unknown as jest.Mock,
       probeId,
-      ProbePendingWorkFeature.OpenStackChecks,
-      false,
-    );
+      feature: ProbePendingWorkFeature.OpenStackChecks,
+      nextDueAt,
+    });
 
     recordSpy.mockClear();
     const saturatedApi: Array<string> = Array.from(
@@ -768,6 +874,7 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.OpenStackChecks,
       true,
+      { pollStartedAt: expect.any(Date) },
     );
 
     jest.spyOn(TelemetryIngestionDisabled, "isDisabled").mockReturnValue(true);
@@ -776,6 +883,10 @@ describe("ProbePendingWorkHints wiring across all ProbeIngest endpoints (#12027)
       probeId,
       ProbePendingWorkFeature.OpenStackChecks,
       false,
+    );
+    // Nothing is handed out with ingestion off: no due time is read.
+    expect(OpenStackCloudCheckService.getNextCheckDueAt).toHaveBeenCalledTimes(
+      1,
     );
   });
 

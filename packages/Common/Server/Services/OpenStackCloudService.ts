@@ -145,6 +145,17 @@ export class Service extends ProjectReferencesService<Model> {
     return await OpenStackProbeCollectionStore.claimDueClouds(this, data);
   }
 
+  // When this probe's next cloud comes due, after a claim found none (#12300).
+  public async getNextCollectionDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    return await OpenStackProbeCollectionStore.getNextCollectionDueAt(
+      this,
+      data,
+    );
+  }
+
   // Record what a probe found for a cloud it collected.
   public async recordCollectionReport(data: {
     probeId: ObjectID;

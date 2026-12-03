@@ -125,6 +125,14 @@ export class Service extends ProjectReferencesService<Model> {
     return await VMwareProbeCollectionStore.claimDueVCenters(this, data);
   }
 
+  // When this probe's next vCenter comes due, after a claim found none (#12300).
+  public async getNextCollectionDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    return await VMwareProbeCollectionStore.getNextCollectionDueAt(this, data);
+  }
+
   // Record what a probe found for a vCenter it collected.
   public async recordCollectionReport(data: {
     probeId: ObjectID;

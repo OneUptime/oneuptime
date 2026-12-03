@@ -38,11 +38,10 @@ import ProbeReportIdentity, {
 import ProbeInterfaceAddressesUtil, {
   PROBE_INTERFACE_ADDRESSES_FIELD,
 } from "Common/Types/Probe/ProbeInterfaceAddresses";
-import {
-  PROBE_PENDING_WORK_FIELD,
-  ProbePendingWorkFlags,
-} from "Common/Types/Probe/ProbePendingWork";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import ProbePendingWorkState, {
+  ProbePendingWork,
+} from "Common/Server/Utils/Probe/ProbePendingWorkState";
 import {
   PROBE_REPLICA_DIAGNOSTICS_FIELD,
   ProbeReplicaDiagnostics,
@@ -219,21 +218,24 @@ router.post(
 
       /*
        * Optionally include lightweight Redis-cached pendingWork hints so idle
-       * probes can skip redundant 10s auxiliary feature polls (#11745). Zero
-       * Postgres queries: returns null when Redis has no hints or is
-       * unreachable, preserving an empty `{}` response for older probes.
+       * probes can skip redundant 10s auxiliary feature polls (#11745), and
+       * when each feature's next work comes due (#12300). Zero Postgres
+       * queries: returns null when Redis has no hints or is unreachable,
+       * preserving an empty `{}` response for older probes.
        */
       const probeId: ObjectID | null = ProbeRequest.getProbeId(
         req as ProbeExpressRequest,
       );
-      const pendingWork: ProbePendingWorkFlags | null = probeId
-        ? await ProbePendingWorkHints.getHintsForProbe(probeId)
+      const pendingWork: ProbePendingWork | null = probeId
+        ? await ProbePendingWorkHints.getPendingWorkForProbe(probeId)
         : null;
 
       if (pendingWork) {
-        return Response.sendJsonObjectResponse(req, res, {
-          [PROBE_PENDING_WORK_FIELD]: pendingWork as unknown as JSONObject,
-        });
+        return Response.sendJsonObjectResponse(
+          req,
+          res,
+          ProbePendingWorkState.toResponse(pendingWork, Date.now()),
+        );
       }
 
       return Response.sendEmptySuccessResponse(req, res);

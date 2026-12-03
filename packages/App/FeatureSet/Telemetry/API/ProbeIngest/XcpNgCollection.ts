@@ -17,6 +17,7 @@ import Express, {
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import OneUptimeDate from "Common/Types/Date";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import XcpNgProbeEvents, {
   XcpNgProbeEventsOutcome,
@@ -147,6 +148,9 @@ router.post(
        * With telemetry ingestion switched off on this instance, a read could
        * only be thrown away: none is handed out. Tests still run.
        */
+      // Before the claims read anything: see ProbePendingWorkState.
+      const pollStartedAt: Date = OneUptimeDate.getCurrentDate();
+
       const collections: Array<XcpNgCollectionJob> =
         TelemetryIngestionDisabled.isDisabled()
           ? []
@@ -163,16 +167,29 @@ router.post(
         });
 
       const hasWork: boolean = collections.length > 0 || tests.length > 0;
-      if (
-        hasWork ||
-        collectionClaimLimit > 0 ||
-        TelemetryIngestionDisabled.isDisabled()
-      ) {
+      if (hasWork || TelemetryIngestionDisabled.isDisabled()) {
         ProbePendingWorkHints.recordPollOutcome(
           probeId,
           ProbePendingWorkFeature.XcpNg,
           hasWork,
+          { pollStartedAt: pollStartedAt },
         ).catch(() => {});
+      } else if (collectionClaimLimit > 0) {
+        /*
+         * Nothing to do: the hints say when the next connection comes due, so
+         * the probe asks then, not only at its fallback poll (#12300).
+         */
+        ProbePendingWorkHints.recordEmptyPoll({
+          probeId: probeId,
+          feature: ProbePendingWorkFeature.XcpNg,
+          pollStartedAt: pollStartedAt,
+          readNextDueAt: async (): Promise<Date | null> => {
+            return await XcpNgConnectionService.getNextCollectionDueAt({
+              probeId: probeId,
+              after: pollStartedAt,
+            });
+          },
+        }).catch(() => {});
       }
 
       return Response.sendJsonObjectResponse(req, res, {

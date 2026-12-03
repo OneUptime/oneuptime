@@ -90,6 +90,11 @@ import {
   SET_ASIDE_SPREAD_IN_MINUTES,
 } from "../Utils/Probe/ClaimSetAside";
 import {
+  getClaimNextDueParameters,
+  getClaimNextDueStatement,
+  readClaimNextDue,
+} from "../Utils/Probe/ClaimNextDue";
+import {
   isDiscoveredDetailsKey,
   readNetworkDeviceDiscoveredDetails,
   sanitizeDiscoveredDetailsOnWrite,
@@ -4034,6 +4039,43 @@ export class Service extends ProjectReferencesService<Model> {
       : undefined;
 
     return Number(count) || 0;
+  }
+
+  /*
+   * When the first device this probe may poll comes due after `after`, by
+   * claimDevicesForPolling's own rule (getPollableSql); null when none of
+   * the next ones read may be (Utils/Probe/ClaimNextDue). Read after a
+   * claim that handed out nothing, so the probe's pending-work hints can
+   * say when to ask again (#12300).
+   */
+  @CaptureSpan()
+  public async getNextPollDueAt(data: {
+    probeId: ObjectID;
+    after: Date;
+  }): Promise<Date | null> {
+    const rows: unknown = await this.getRepository().manager.query(
+      getClaimNextDueStatement({
+        due: `nd."nextPollAt"`,
+        sources: [
+          {
+            from: `"NetworkDevice" nd
+            INNER JOIN "Project" p ON nd."projectId" = p."_id"
+            INNER JOIN "Probe" pr ON nd."probeId" = pr."_id"`,
+            where: `nd."probeId" = $1`,
+          },
+        ],
+        claimable: Service.getPollableSql("$4"),
+      }),
+      getClaimNextDueParameters({
+        probeId: data.probeId,
+        after: data.after,
+        ruleParameters: [
+          SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+        ],
+      }),
+    );
+
+    return readClaimNextDue(rows);
   }
 
   /*
