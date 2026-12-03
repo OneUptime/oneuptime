@@ -49,7 +49,7 @@ Under **Test** klikker du på **Test tilkoblingen**. OneUptime leser forbruket f
 Klikk på **Koble til**. Den første lesingen starter innen ett minutt og henter de siste 30 dagene.
 :::
 
-Tilkoblede kontoer står under flisene, med **Status** og **Sist lest**. **Les nå** leser med en gang, **Test** sjekker de lagrede innstillingene på nytt, **Slå av** stopper lesingen og beholder det som er lest, og **Rediger** endrer innstillingene: en hemmelighet som står tom, beholder den lagrede. **Vis feil** viser hvorfor en lesing feilet, uten noen hemmelighet. Statusen til en konto som fungerer, nevner den siste dagen med bruk eller, når lesingene ikke fant noen, den første leste dagen; en Azure-tilkobling som ikke finner noen ressurs, sier fra.
+Tilkoblede kontoer står under flisene, med **Status** og **Sist lest**. **Les nå** leser med en gang, **Test** sjekker de lagrede innstillingene på nytt, **Slå av** stopper lesingen og beholder det som er lest, og **Rediger** endrer innstillingene: en hemmelighet som står tom, beholder den lagrede. **Vis feil** viser hvorfor en lesing feilet, uten noen hemmelighet. Statusen til en konto som fungerer, nevner den siste dagen med bruk eller, når lesingene ikke fant noen, den første leste dagen. En Azure-tilkobling der appen ikke kan lese noen Azure OpenAI- eller Foundry-ressurs, står som **Fungerer ikke** og sier hvilken rolle som må gis. Endrer du innstillingene eller påloggingsinformasjonen til en konto, starter lesingene på nytt, 30 dager tilbake.
 
 ## Hva hver leverandør gir
 
@@ -162,6 +162,8 @@ Med Enterprise-abonnementet kan Cursor også sende forbruket mens det skjer, med
 
 Åpne **Forbruk**, og velg **Leverandørkontoer**. Der ser du kostnadene, tokens og forespørslene kontoene dine rapporterte for tidsrommet, rangert etter **Modell**, **Person**, **Leverandør**, **Prosjekt eller ressurs**, **API-nøkkel** eller **Tilkobling**. Tidsrommet starter ved midnatt UTC den første dagen, fordi leverandørene rapporterer hele dager.
 
+En konto der siste lesing feilet, nevnes over tallene, fordi det den har brukt siden, kan mangle i dem. **Åpne Koble til** viser hvorfor, og hva du skal gjøre.
+
 **Leverandørkontoer** og **AI-kallene dine** legges aldri sammen. Et kall appen din gjør med en nøkkel fra en tilkoblet konto, er med i begge, så å legge dem sammen ville telle det to ganger.
 
 ## Budsjetter og varsler
@@ -183,6 +185,7 @@ Hvert punkt får tidsstempelet for starten av sitt UTC-døgn. Det bærer `oneupt
 | Lesing | Når |
 | --- | --- |
 | Den første | Innen ett minutt etter tilkobling, 30 dager tilbake |
+| Etter endring av innstillinger eller påloggingsinformasjon | Innen ett minutt, 30 dager tilbake |
 | De neste | Hvert 15. minutt |
 | Etter at en nøkkel eller tillatelse er avvist | 60 minutter senere |
 | Etter enhver annen feil | 15 minutter senere |
@@ -205,6 +208,10 @@ Sjekk at du kopierte alt, at den ikke er tilbakekalt, og at det er den typen den
 
 :::details Påloggingen virker, men får ikke lese det tilkoblingen trenger
 Gi den rollen denne siden nevner for leverandøren: Monitoring Reader på Azure-abonnementet, de to CloudWatch-handlingene i AWS, Monitoring Viewer på Google Cloud-prosjektet.
+:::
+
+:::details Azure godtok app-registreringen, men den har ikke tilgang til å lese abonnementets Azure OpenAI- eller Foundry-ressurser
+Appen ser ingen Azure OpenAI- eller Foundry-ressurs i abonnementet: rollen er gitt et annet sted, eller **Abonnements-ID** nevner et annet abonnement. Gi den rollen Monitoring Reader på abonnementet, eller på ressursgruppene som inneholder dem, og klikk så **Les nå**: lesingen henter inn dagene den gikk glipp av.
 :::
 
 :::details Cursor godtok nøkkelen, men den får ikke lese teamets forbruk
