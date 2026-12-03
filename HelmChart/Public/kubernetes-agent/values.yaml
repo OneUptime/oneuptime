@@ -2053,6 +2053,14 @@ auditLogs:
 csi:
   enabled: false
   scrapeInterval: 30s
+  # The metrics kept: each entry is a regular expression for a whole metric
+  # name. The default keeps the ones whose names say csi_: the CSI sidecars'
+  # operation times and failures (csi_sidecar_operations_seconds) and a
+  # driver's own (aws_ebs_csi_*, for example), and drops the Go runtime and
+  # process series every driver pod serves too. Set it to [] to keep every
+  # metric.
+  metricsAllowlist:
+    - "(.*_)?csi_.*"
 
 # CoreDNS metrics. CoreDNS exposes Prometheus metrics on
 # `:9153/metrics` by default (DNS query rate, latency, cache hits,
@@ -2071,14 +2079,47 @@ coreDns:
   scrapeInterval: 30s
 
 # Service mesh observability (Istio / Linkerd sidecar metrics)
+#
+# Every meshed pod's sidecar is scraped, and a sidecar serves hundreds of
+# series: every Envoy statistic, and a series per latency bound for each
+# pair of workloads it talks between. So each mesh keeps only the metrics in
+# its `metricsAllowlist`: the ones the cluster's Service Mesh page charts,
+# and the request latency's buckets, for percentiles. Each entry is a regular
+# expression for a whole metric name as the sidecar writes it, so a
+# histogram's `_bucket`, `_sum` and `_count` are three names. Add an entry to
+# keep more, or set the list to [] to keep every metric:
+#   --set-json 'serviceMesh.istio.metricsAllowlist=[]'
 serviceMesh:
   enabled: false
   # Supported providers: "istio", "linkerd"
   provider: "istio"
   istio:
-    scrapeInterval: 15s
+    scrapeInterval: 30s
+    metricsAllowlist:
+      - istio_requests_total
+      - istio_request_duration_milliseconds_(bucket|sum|count)
+      - istio_request_bytes_(sum|count)
+      - istio_response_bytes_(sum|count)
+      - istio_tcp_sent_bytes_total
+      - istio_tcp_received_bytes_total
+      - istio_tcp_connections_opened_total
+      - istio_tcp_connections_closed_total
+      - envoy_cluster_upstream_cx_total
+      - envoy_cluster_upstream_cx_active
+      - envoy_cluster_upstream_cx_connect_fail
+      - envoy_cluster_upstream_rq_timeout
+      - envoy_cluster_upstream_rq_retry
   linkerd:
-    scrapeInterval: 15s
+    scrapeInterval: 30s
+    metricsAllowlist:
+      - request_total
+      - response_total
+      - response_latency_ms_(bucket|sum|count)
+      - tcp_open_total
+      - tcp_close_total
+      - tcp_open_connections
+      - tcp_read_bytes_total
+      - tcp_write_bytes_total
 
 # Service account configuration
 serviceAccount:

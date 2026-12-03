@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-对于 Istio，它读取每个 `istio-proxy` sidecar 的 Envoy 统计信息（端口 `15090`）；对于 Linkerd，读取每个 `linkerd-proxy` 的管理端口。两种网格的控制平面都不会被抓取：istiod（**Pilot** 卡片）以及 Linkerd 的 identity、destination 和 proxy-injector 组件（**控制平面** 卡片）在它们各自的管理端口上提供指标，因此这些卡片会显示这一说明来代替图表。
+对于 Istio，它读取每个 `istio-proxy` sidecar 的 Envoy 统计信息（端口 `15090`）；对于 Linkerd，读取每个 `linkerd-proxy` 的管理端口。两种网格的控制平面都不会被抓取：istiod（**Pilot** 卡片）以及 Linkerd 的 identity、destination 和 proxy-injector 组件（**控制平面** 卡片）在它们各自的管理端口上提供指标，因此这些卡片会显示这一说明来代替图表。对于每个 sidecar，它每 30 秒只保留该页面绘制图表所用的指标，以及用于百分位数的请求延迟桶：一个 sidecar 提供数百个序列，而网格中的每个 Pod 都有一个。要保留更多，请将它们的名称添加到 `serviceMesh.istio.metricsAllowlist` 或 `serviceMesh.linkerd.metricsAllowlist`，或将列表设为 `[]` 以全部保留。
 
 ### 代理不采集的指标
 
