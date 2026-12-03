@@ -13,6 +13,9 @@ import { TableColumnMetadata } from "../../../Types/Database/TableColumn";
 import TableColumnType from "../../../Types/Database/TableColumnType";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import type { Mock } from "jest-mock";
+import { getMetadataArgsStorage } from "typeorm";
+import { IndexMetadataArgs } from "typeorm/metadata-args/IndexMetadataArgs";
 
 /*
  * WHAT A READ CHANGED ON ITS DEVICES, WRITTEN IN A FEW STATEMENTS (#12359).
@@ -43,12 +46,15 @@ const CHECK_IN: Date = new Date("2026-12-03T10:15:00.000Z");
 
 type QueryCall = [string, Array<unknown>];
 
+// The query runner's query, as a write sends its statement.
+type QueryFunction = (sql: unknown, params: unknown) => Promise<unknown>;
+
 function mockQuery(
   answer: (call: QueryCall) => unknown = () => {
     return [];
   },
-): jest.Mock {
-  const query: jest.Mock = jest.fn(
+): Mock<QueryFunction> {
+  const query: Mock<QueryFunction> = jest.fn(
     async (sql: unknown, params: unknown): Promise<unknown> => {
       return answer([sql as string, params as Array<unknown>]);
     },
@@ -72,7 +78,7 @@ function changesOf(call: QueryCall): Array<JSONObject> {
   });
 }
 
-function calls(query: jest.Mock): Array<QueryCall> {
+function calls(query: Mock<QueryFunction>): Array<QueryCall> {
   return query.mock.calls as unknown as Array<QueryCall>;
 }
 
@@ -92,7 +98,7 @@ afterEach(() => {
 
 describe("a read's changed devices, a few statements at a time", () => {
   test("a fleet of 1,000 whose check-ins all moved is two statements, not one a device", async () => {
-    const query: jest.Mock = mockQuery();
+    const query: Mock<QueryFunction> = mockQuery();
 
     await write(
       Array.from(
@@ -135,7 +141,7 @@ describe("a read's changed devices, a few statements at a time", () => {
       [1001, 3],
       [0, 0],
     ] as Array<[number, number]>) {
-      const query: jest.Mock = mockQuery();
+      const query: Mock<QueryFunction> = mockQuery();
 
       await write(
         Array.from(
@@ -152,7 +158,7 @@ describe("a read's changed devices, a few statements at a time", () => {
   });
 
   test("a statement names only the columns its devices change, and keeps every other", async () => {
-    const query: jest.Mock = mockQuery();
+    const query: Mock<QueryFunction> = mockQuery();
 
     await write([
       { id: deviceId(1), columns: { lastCheckInAt: CHECK_IN } },
@@ -181,7 +187,7 @@ describe("a read's changed devices, a few statements at a time", () => {
   });
 
   test("a column a read does not write is refused before anything is sent", async () => {
-    const query: jest.Mock = mockQuery();
+    const query: Mock<QueryFunction> = mockQuery();
 
     await expect(
       write([
@@ -203,7 +209,7 @@ describe("a read's changed devices, a few statements at a time", () => {
   });
 
   test("two writes of one device are one, the later's columns over the earlier's", async () => {
-    const query: jest.Mock = mockQuery();
+    const query: Mock<QueryFunction> = mockQuery();
 
     await write([
       { id: deviceId(1), columns: { batteryLevel: 80, osVersion: "14" } },
@@ -219,7 +225,7 @@ describe("a read's changed devices, a few statements at a time", () => {
   });
 
   test("a write with nothing to write sends nothing", async () => {
-    const query: jest.Mock = mockQuery();
+    const query: Mock<QueryFunction> = mockQuery();
 
     await write([{ id: deviceId(1), columns: { batteryLevel: undefined } }]);
     await write([]);
@@ -255,7 +261,7 @@ describe("a read's changed devices, a few statements at a time", () => {
 
 describe("each value, as its column keeps it", () => {
   test("text is cut to its column's width, with no half of an emoji on the cut", async () => {
-    const query: jest.Mock = mockQuery();
+    const query: Mock<QueryFunction> = mockQuery();
     // 99 letters and an emoji: the cut at 100 falls between its two halves.
     const name: string = `${"a".repeat(99)}\u{1F525}`;
 
@@ -282,7 +288,7 @@ describe("each value, as its column keeps it", () => {
   });
 
   test("empty text and null clear a column; an absent column is kept", async () => {
-    const query: jest.Mock = mockQuery();
+    const query: Mock<QueryFunction> = mockQuery();
 
     await write([
       {
@@ -456,6 +462,60 @@ describe("the statement", () => {
         column,
         kind,
       });
+    }
+  });
+});
+
+/*
+ * The columns a read moves on every device that checked in since the last
+ * one: its check-in, and with it its battery, its memory (details), its
+ * service's state and its addresses, and every write's updatedAt and
+ * version. An UPDATE that changes a column an index names cannot be HOT:
+ * it writes an entry into every index on the table and leaves a dead one
+ * in each for vacuum - at every read, for every device in service. The
+ * index on "lastCheckInAt" went for this (#12359); ManagedDeviceWritesPostgres
+ * measures the reads' updates on the migrated table.
+ */
+describe("the columns a read moves at every read", () => {
+  const MOVED_AT_EVERY_READ: ReadonlyArray<string> = [
+    "lastCheckInAt",
+    "batteryLevel",
+    "details",
+    "providerState",
+    "ipAddresses",
+    "updatedAt",
+    "version",
+  ];
+
+  test("no index of the table names one, so a read's writes of them are HOT", () => {
+    const indexes: Array<IndexMetadataArgs> =
+      getMetadataArgsStorage().indices.filter(
+        (index: IndexMetadataArgs): boolean => {
+          return index.target === ManagedDevice;
+        },
+      );
+
+    // The table's indexes are read: its unique key, among them.
+    expect(
+      indexes.some((index: IndexMetadataArgs): boolean => {
+        return (
+          Array.isArray(index.columns) &&
+          index.columns.join(",") === "connectionId,providerDeviceId"
+        );
+      }),
+    ).toBe(true);
+
+    for (const index of indexes) {
+      const columns: Array<string> = Array.isArray(index.columns)
+        ? (index.columns as Array<string>)
+        : [];
+
+      expect({
+        index: columns.join(","),
+        moved: columns.filter((column: string): boolean => {
+          return MOVED_AT_EVERY_READ.includes(column);
+        }),
+      }).toEqual({ index: columns.join(","), moved: [] });
     }
   });
 });

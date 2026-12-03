@@ -406,6 +406,15 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
   "packages/Common/Server/Services/KubernetesClusterService.ts": {
     "Service.attachLabels KubernetesCluster": Why.Reported,
   },
+  /*
+   * What a device management read found changed on its devices (#12359):
+   * what Esper or Intune reports of each - its check-in, battery, memory,
+   * names, group and versions - one UPDATE per 500 devices. Nobody edits a
+   * device; OneUptime alone writes them.
+   */
+  "packages/Common/Server/Services/ManagedDeviceService.ts": {
+    "getDeviceColumnsUpdateSql ManagedDevice": Why.Reported,
+  },
   "packages/Common/Server/Services/MessageQueueService.ts": {
     "Service.autoArchiveStaleMessageQueues MessageQueue": Why.Bookkeeping,
     "Service.findOrCreateByIdentity MessageQueue": Why.Reported,
