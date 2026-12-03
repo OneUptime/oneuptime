@@ -275,6 +275,10 @@ export default abstract class Realtime {
     string,
     number
   >();
+  private static activeRoomWriteQueue: Map<string, Promise<void>> = new Map<
+    string,
+    Promise<void>
+  >();
   private static activeRoomRefreshTimer: ReturnType<typeof setInterval> | null =
     null;
   private static fallbackPresencePodId: string = ObjectID.generate().toString();
@@ -864,6 +868,7 @@ export default abstract class Realtime {
     logger.debug(`Joining room with ID: ${data.roomId}`, listenLogAttributes);
 
     await socket.join(data.roomId);
+    await this.waitForActiveRoomPresence(data.roomId);
 
     // Ended while it joined: it leaves again, as every room of an ended session does.
     if (RealtimeSessions.hasEnded(socket)) {
@@ -1792,6 +1797,7 @@ export default abstract class Realtime {
 
       RealtimeSessions.begin(socket, session);
       await socket.join(membership.roomId);
+      await this.waitForActiveRoomPresence(membership.roomId);
 
       if (RealtimeSessions.hasEnded(socket)) {
         await socket.leave(membership.roomId);
@@ -2452,6 +2458,54 @@ export default abstract class Realtime {
     }
   }
 
+  private static enqueueActiveRoomScopeWrite(
+    scope: string,
+    task: () => Promise<void>,
+  ): Promise<void> {
+    const previous: Promise<void> =
+      this.activeRoomWriteQueue.get(scope) || Promise.resolve();
+
+    const tracked: Promise<void> = previous
+      .catch((): void => {
+        // Prior Redis errors are already logged and never block later updates.
+      })
+      .then(task)
+      .finally((): void => {
+        if (this.activeRoomWriteQueue.get(scope) === tracked) {
+          this.activeRoomWriteQueue.delete(scope);
+        }
+      });
+
+    this.activeRoomWriteQueue.set(scope, tracked);
+    return tracked;
+  }
+
+  /*
+   * Waits until pending Redis active-room presence writes for `room` (or for
+   * every scope when omitted) have completed, so a writer on another pod
+   * checking hasActiveRemoteListeners right after a join never short-circuits
+   * ahead of the joining pod's HSET.
+   */
+  public static async waitForActiveRoomPresence(room?: string): Promise<void> {
+    if (room !== undefined) {
+      const scope: string | null = this.parseRoomScope(room);
+      if (!scope) {
+        return;
+      }
+
+      const pending: Promise<void> | undefined =
+        this.activeRoomWriteQueue.get(scope);
+      if (pending) {
+        await pending;
+      }
+      return;
+    }
+
+    while (this.activeRoomWriteQueue.size > 0) {
+      await Promise.all(Array.from(this.activeRoomWriteQueue.values()));
+    }
+  }
+
   private static recordRoomScopeJoin(room: string): void {
     const scope: string | null = this.parseRoomScope(room);
     if (!scope) {
@@ -2462,7 +2516,9 @@ export default abstract class Realtime {
     this.activeRoomScopeCounts.set(scope, nextCount);
 
     if (nextCount === 1) {
-      void this.writeActiveRoomScopeToRedis(scope);
+      void this.enqueueActiveRoomScopeWrite(scope, async (): Promise<void> => {
+        await this.writeActiveRoomScopeToRedis(scope);
+      });
     }
   }
 
@@ -2475,7 +2531,9 @@ export default abstract class Realtime {
     const currentCount: number = this.activeRoomScopeCounts.get(scope) || 0;
     if (currentCount <= 1) {
       this.activeRoomScopeCounts.delete(scope);
-      void this.removeActiveRoomScopeFromRedis(scope);
+      void this.enqueueActiveRoomScopeWrite(scope, async (): Promise<void> => {
+        await this.removeActiveRoomScopeFromRedis(scope);
+      });
     } else {
       this.activeRoomScopeCounts.set(scope, currentCount - 1);
     }
@@ -2484,6 +2542,10 @@ export default abstract class Realtime {
   private static async writeActiveRoomScopeToRedis(
     scope: string,
   ): Promise<void> {
+    if ((this.activeRoomScopeCounts.get(scope) || 0) <= 0) {
+      return;
+    }
+
     if (!Redis.isConnected()) {
       return;
     }
@@ -2507,6 +2569,10 @@ export default abstract class Realtime {
   private static async removeActiveRoomScopeFromRedis(
     scope: string,
   ): Promise<void> {
+    if ((this.activeRoomScopeCounts.get(scope) || 0) > 0) {
+      return;
+    }
+
     if (!Redis.isConnected()) {
       return;
     }
@@ -2602,6 +2668,7 @@ export default abstract class Realtime {
 
   public static clearActiveRoomPresenceForTests(): void {
     this.activeRoomScopeCounts.clear();
+    this.activeRoomWriteQueue.clear();
     if (this.activeRoomRefreshTimer) {
       clearInterval(this.activeRoomRefreshTimer);
       this.activeRoomRefreshTimer = null;

@@ -506,5 +506,91 @@ describe("Realtime Pub/Sub scoping, active-room short-circuit, and batched broad
         Realtime.hasActiveRemoteListeners(TENANT_ID, "Incident"),
       ).resolves.toBe(true);
     });
+
+    test("waitForActiveRoomPresence waits for the pod's HSET and serializes rapid leave/join writes", async () => {
+      const operations: Array<string> = [];
+      let releaseFirstHset: (() => void) | null = null;
+      let markFirstHsetStarted: (() => void) | null = null;
+      const firstHsetStarted: Promise<void> = new Promise<void>(
+        (resolve: () => void) => {
+          markFirstHsetStarted = resolve;
+        },
+      );
+      let blockedOnce: boolean = false;
+      const store: Map<string, Record<string, string>> = new Map<
+        string,
+        Record<string, string>
+      >();
+
+      jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+      jest.spyOn(Redis, "getClient").mockReturnValue({
+        hset: jest.fn(async (key: string, field: string, value: string) => {
+          operations.push("hset:start");
+          if (!blockedOnce) {
+            blockedOnce = true;
+            await new Promise<void>((resolve: () => void) => {
+              releaseFirstHset = resolve;
+              markFirstHsetStarted?.();
+            });
+          }
+          const hash: Record<string, string> = store.get(key) || {};
+          hash[field] = value;
+          store.set(key, hash);
+          operations.push("hset:done");
+        }),
+        expire: jest.fn(async () => {
+          operations.push("expire");
+          return 1;
+        }),
+        hdel: jest.fn(async (key: string, field: string) => {
+          operations.push("hdel");
+          const hash: Record<string, string> | undefined = store.get(key);
+          if (hash) {
+            delete hash[field];
+          }
+          return 1;
+        }),
+      } as never);
+
+      const room: string = RealtimeUtil.getRoomId(
+        TENANT_ID,
+        "Incident",
+        ModelEventType.Create,
+      );
+      const realtimeInternals: {
+        recordRoomScopeJoin: (r: string) => void;
+        recordRoomScopeLeave: (r: string) => void;
+      } = Realtime as unknown as {
+        recordRoomScopeJoin: (r: string) => void;
+        recordRoomScopeLeave: (r: string) => void;
+      };
+
+      // Trigger first join: HSET is in flight.
+      realtimeInternals.recordRoomScopeJoin(room);
+      let waited: boolean = false;
+      const waitPromise: Promise<void> = Realtime.waitForActiveRoomPresence(
+        room,
+      ).then(() => {
+        waited = true;
+      });
+
+      await firstHsetStarted;
+      expect(waited).toBe(false);
+
+      // Complete the HSET: waitForActiveRoomPresence now resolves after HSET+EXPIRE.
+      releaseFirstHset!();
+      await waitPromise;
+      expect(waited).toBe(true);
+      expect(operations).toEqual(["hset:start", "hset:done", "expire"]);
+
+      // Rapid leave followed immediately by re-join must NOT delete the active pod entry.
+      realtimeInternals.recordRoomScopeLeave(room);
+      realtimeInternals.recordRoomScopeJoin(room);
+      await Realtime.waitForActiveRoomPresence(room);
+
+      const key: string = Realtime.getActiveRoomScopeKey(TENANT_ID, "Incident");
+      expect(Object.keys(store.get(key) || {}).length).toBe(1);
+      expect(operations).not.toContain("hdel");
+    });
   });
 });
