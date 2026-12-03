@@ -1,3 +1,10 @@
+/*
+ * FIRST, before any other import: sizes libuv's threadpool for this pod's
+ * CPUs. libuv reads the size once, when something first uses the pool (a
+ * zlib stream, scrypt, a file read, a DNS lookup), and any module below
+ * may. Common's Tests/Server/Utils/LibuvThreadpool.test.ts keeps it first.
+ */
+import ThreadpoolSizing from "Common/Server/Utils/SizeLibuvThreadpool";
 import APIReferenceRoutes from "./FeatureSet/APIReference/Index";
 import BaseAPIRoutes from "./FeatureSet/BaseAPI/Index";
 import DocsRoutes from "./FeatureSet/Docs/Index";
@@ -37,6 +44,7 @@ import Queue from "Common/Server/Infrastructure/Queue";
 import Redis from "Common/Server/Infrastructure/Redis";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
 import logger from "Common/Server/Utils/Logger";
+import { describeThreadpoolSizing } from "Common/Server/Utils/LibuvThreadpool";
 import {
   getServerTwilioCallVoice,
   getServerTwilioEnvironment,
@@ -136,6 +144,8 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     Profiling.init({
       serviceName: APP_NAME,
     });
+
+    logger.info(describeThreadpoolSizing(ThreadpoolSizing));
 
     const readyCheck: PromiseVoidFunction = async (): Promise<void> => {
       /*
