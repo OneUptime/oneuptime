@@ -1,6 +1,7 @@
 import { PROBE_INGEST_URL } from "../../Config";
 import SnmpTrapReceiver from "../../Services/SnmpTrapReceiver";
 import ProbeAPIRequest from "../../Utils/ProbeAPIRequest";
+import ProbeInstance from "../../Utils/ProbeInstance";
 import ProbeCronJitter, {
   PROBE_CRON_JITTER_30S_MAX_MS,
 } from "../../Utils/ProbeCronJitter";
@@ -105,6 +106,11 @@ export async function syncSnmpTrapReceiver(
       url: url,
       body: {
         ...ProbeAPIRequest.getDefaultRequestBody(),
+        /*
+         * Which of the probe's replicas this is: OneUptime keeps each
+         * replica's report and shows them together, not the last one's.
+         */
+        probeInstanceId: ProbeInstance.getId(),
         snmpTrapReceiver: report as unknown as JSONObject,
       },
     });
