@@ -11,7 +11,7 @@ A Ping monitor checks that a host answers ping (ICMP echo requests), and measure
 
 ## How it works
 
-On each check, a probe sends five echo requests to the host. If at least one reply comes back, the host is online, and the probe records the average round-trip time as the response time, along with the packet loss, the jitter and the fastest and slowest replies. If no reply comes back, the probe tries again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
+On each check, a probe sends five echo requests to the host, a fifth of a second apart. If at least one reply comes back, the host is online, and the probe records the average round-trip time as the response time, along with the packet loss, the jitter and the fastest and slowest replies. If no reply comes back, the probe tries again, up to the number of retries you allow. OneUptime then runs the result through the monitor's criteria.
 
 ```mermaid title="One check of a host"
 flowchart TB
@@ -68,7 +68,7 @@ Keep or change the **Probes** and the **Monitoring Interval** (it starts at **Ev
 | Field | Default | What to enter |
 | --- | --- | --- |
 | **Hostname or IP Address** | None | The host to ping, such as `example.com`, `192.168.1.1` or `2001:db8::1`. A host name is resolved on every check, so the monitor follows DNS changes. |
-| **Request Timeout (seconds)** (under **More fields**) | `60` | How long to wait for a reply on each attempt. The maximum is 60 seconds. |
+| **Request Timeout (seconds)** (under **More fields**) | `5` | How long to wait for a reply on each attempt, after its last echo request. The maximum is 60 seconds. |
 | **Retries on Failure** (under **More fields**) | Probe default, usually `3` | How many times to retry a failed attempt. The maximum is 3. |
 
 **Retries on Failure** counts retries _after_ the first attempt, so `0` runs the check once and `2` runs it up to three times. Left blank, it uses the probe's default: 3, unless the probe's `PROBE_MONITOR_RETRY_LIMIT` says otherwise. Every failure is retried, timeouts included, with a one-second pause between attempts. A successful check whose replies took longer than 10 seconds is checked again too.

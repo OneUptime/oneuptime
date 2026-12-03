@@ -343,7 +343,7 @@ function createDeferred<T>(): Deferred<T> {
 function renderPanel(data?: {
   subjectType?: InvestigationSubjectType | undefined;
   subjectId?: ObjectID | undefined;
-  onAnalysisAvailable?: (() => void) | undefined;
+  onAnalysisAvailable?: ((runId: string) => void) | undefined;
   onStatusChange?: ((status: AIRunStatus | null) => void) | undefined;
   onReportSummaryChange?: ((summary: string | null) => void) | undefined;
   onVerdictChange?: ((verdict: AIRunHumanVerdict | null) => void) | undefined;
@@ -4375,6 +4375,74 @@ describe("InvestigationPanel verdict callback", () => {
 
     expect(reportedVerdicts(second)).toEqual([AIRunHumanVerdict.Rejected]);
     expect(first).toHaveBeenCalledTimes(firstCallCount);
+  });
+});
+
+/*
+ * #12512: the card mounts when "Telemetry & AI" is first opened. Until then
+ * the page's own read (InvestigationHeaderReader) put the status, summary
+ * and verdict in the header, so the card hands on nothing before its first
+ * read - the header is not cleared for the moment the card takes to read the
+ * same - and from then on reports as it always did.
+ */
+describe("InvestigationPanel takes the header over from the page's read", () => {
+  test("hands the header nothing until its first read is answered, then what it read", async () => {
+    const onStatusChange: MockFunction = getJestMockFunction();
+    const onReportSummaryChange: MockFunction = getJestMockFunction();
+    const onVerdictChange: MockFunction = getJestMockFunction();
+    const firstRead: Deferred<ApiResponse> = createDeferred<ApiResponse>();
+    postMock.mockReturnValueOnce(firstRead.promise as never);
+
+    renderPanel({ onStatusChange, onReportSummaryChange, onVerdictChange });
+    await flush();
+
+    expect(postMock).toHaveBeenCalledTimes(1);
+    expect(onStatusChange).not.toHaveBeenCalled();
+    expect(onReportSummaryChange).not.toHaveBeenCalled();
+    expect(onVerdictChange).not.toHaveBeenCalled();
+
+    await resolveDeferred(
+      firstRead,
+      structuredResponse({
+        analysisTldr: TLDR,
+        humanVerdict: AIRunHumanVerdict.Confirmed,
+      }),
+    );
+
+    expect(onStatusChange.mock.calls).toEqual([[AIRunStatus.Completed]]);
+    expect(onReportSummaryChange.mock.calls).toEqual([[TLDR]]);
+    expect(onVerdictChange.mock.calls).toEqual([[AIRunHumanVerdict.Confirmed]]);
+  });
+
+  test("a first read that finds no report hands on that there is none", async () => {
+    const onReportSummaryChange: MockFunction = getJestMockFunction();
+    const onVerdictChange: MockFunction = getJestMockFunction();
+    postMock.mockResolvedValue(
+      successfulResponse(
+        investigationPayload({ status: AIRunStatus.Running }),
+      ) as never,
+    );
+
+    renderPanel({ onReportSummaryChange, onVerdictChange });
+    await flush();
+
+    expect(onReportSummaryChange.mock.calls).toEqual([[null]]);
+    expect(onVerdictChange.mock.calls).toEqual([[null]]);
+  });
+
+  test("tells the page its report is out with the run's id, once per run", async () => {
+    const onAnalysisAvailable: MockFunction = getJestMockFunction();
+    postMock
+      .mockResolvedValueOnce(completedResponse() as never)
+      .mockResolvedValueOnce(completedResponse() as never)
+      .mockResolvedValue(completedResponse({ runId: NEXT_RUN_ID }) as never);
+
+    renderPanel({ onAnalysisAvailable });
+    await flush();
+    await tick(SETTLED_POLL_INTERVAL_MS);
+    await tick(SETTLED_POLL_INTERVAL_MS);
+
+    expect(onAnalysisAvailable.mock.calls).toEqual([[RUN_ID], [NEXT_RUN_ID]]);
   });
 });
 

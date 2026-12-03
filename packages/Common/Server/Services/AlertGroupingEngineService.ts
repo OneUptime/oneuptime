@@ -32,7 +32,10 @@ import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import AlertEpisodeFeedService from "./AlertEpisodeFeedService";
 import { AlertEpisodeFeedEventType } from "../../Models/DatabaseModels/AlertEpisodeFeed";
-import { Green500 } from "../../Types/BrandColors";
+import { Green500, Red500 } from "../../Types/BrandColors";
+import AlertFeedService from "./AlertFeedService";
+import { AlertFeedEventType } from "../../Models/DatabaseModels/AlertFeed";
+import { getEpisodeNotOpenedFeedMarkdown } from "../Utils/Rules/GroupingRuleEpisodeNotOpened";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import Select from "../Types/Database/Select";
@@ -44,6 +47,7 @@ import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
+  fitEpisodeTitle,
   replaceAllLiterally,
 } from "../Utils/Rules/GroupingRuleEpisodeTemplate";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
@@ -1381,12 +1385,17 @@ class AlertGroupingEngineServiceClass {
     const templateValues: EpisodeTemplateValues =
       this.getEpisodeTemplateValues(alert);
 
-    // Generate episode title from template (with initial alertCount of 1)
-    const title: string = this.generateEpisodeTitle(
-      alert,
-      rule,
-      templateValues,
-      1, // Initial alert count
+    /*
+     * Generate episode title from template (with initial alertCount of 1),
+     * held to the length a title holds (fitEpisodeTitle).
+     */
+    const title: string = fitEpisodeTitle(
+      this.generateEpisodeTitle(
+        alert,
+        rule,
+        templateValues,
+        1, // Initial alert count
+      ),
     );
 
     // Generate episode description from template (with initial alertCount of 1)
@@ -1620,10 +1629,55 @@ class AlertGroupingEngineServiceClass {
 
       return createdEpisode;
     } catch (error) {
-      logger.error(`Error creating new episode: ${error}`, {
-        projectId: alert.projectId?.toString(),
-      } as LogAttributes);
+      logger.error(
+        `Error creating new episode for alert ${alert.id?.toString()} by grouping rule ${rule.id?.toString()}: ${error}`,
+        {
+          projectId: alert.projectId?.toString(),
+        } as LogAttributes,
+      );
+
+      await this.announceEpisodeNotOpened({
+        alert: alert,
+        rule: rule,
+        error: error,
+      });
+
       return null;
+    }
+  }
+
+  /*
+   * The alert's feed says its rule could not open an episode for it, and
+   * why (GroupingRuleEpisodeNotOpened): a failure here was only logged,
+   * and a rule that opened no episode looked like one that worked (#12125).
+   * Never throws: the alert is grouped, or left alone, as before.
+   */
+  private async announceEpisodeNotOpened(data: {
+    alert: Alert;
+    rule: AlertGroupingRule;
+    error: unknown;
+  }): Promise<void> {
+    try {
+      if (!data.alert.id || !data.alert.projectId) {
+        return;
+      }
+
+      await AlertFeedService.createAlertFeedItem({
+        alertId: data.alert.id,
+        projectId: data.alert.projectId,
+        alertFeedEventType: AlertFeedEventType.EpisodeNotOpened,
+        displayColor: Red500,
+        feedInfoInMarkdown: getEpisodeNotOpenedFeedMarkdown({
+          recordNoun: "alert",
+          ruleName: data.rule.name,
+          error: data.error,
+        }),
+      });
+    } catch (feedError) {
+      logger.error(
+        `Error recording that grouping rule ${data.rule.id?.toString()} opened no episode for alert ${data.alert.id?.toString()}: ${feedError}`,
+        { projectId: data.alert.projectId?.toString() } as LogAttributes,
+      );
     }
   }
 
@@ -1689,6 +1743,9 @@ class AlertGroupingEngineServiceClass {
    * episode's to show (getEpisodeTemplateValues); the alerts that come later
    * find the episode by that form too (getGroupingKeysToMatch). Any other
    * alert's key is stored as built, as before.
+   * Either is fitted to the key's column (EpisodeGroupingKey.fitToColumn),
+   * as every key the alerts that come later match it by is: a key that
+   * fits is stored as it is.
    */
   private getGroupingKeyToStore(
     alert: Alert,
@@ -1696,10 +1753,12 @@ class AlertGroupingEngineServiceClass {
     groupingKey: string,
   ): string {
     if (alert.isPrivate !== true) {
-      return groupingKey;
+      return EpisodeGroupingKey.fitToColumn(groupingKey);
     }
 
-    return this.getGroupingKeyWithTitleHashed(alert, rule, groupingKey);
+    return EpisodeGroupingKey.fitToColumn(
+      this.getGroupingKeyWithTitleHashed(alert, rule, groupingKey),
+    );
   }
 
   /*
@@ -1721,11 +1780,18 @@ class AlertGroupingEngineServiceClass {
       groupingKey,
     );
 
+    /*
+     * Each fitted to the key's column, as the episode's own key was stored
+     * (getGroupingKeyToStore).
+     */
     if (keyWithTitleHashed === groupingKey) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
-    return [groupingKey, keyWithTitleHashed];
+    return [
+      EpisodeGroupingKey.fitToColumn(groupingKey),
+      EpisodeGroupingKey.fitToColumn(keyWithTitleHashed),
+    ];
   }
 
   // The key as built, with the alert's title in it hashed.

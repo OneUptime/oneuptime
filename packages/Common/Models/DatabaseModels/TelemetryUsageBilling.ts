@@ -370,6 +370,34 @@ export default class TelemetryUsageBilling extends BaseModel {
   })
   public reportedToBillingProviderAt?: Date = undefined;
 
+  /*
+   * The usage report this row was claimed for: set, with
+   * isReportedToBillingProvider, by the one statement that claims a
+   * report's rows before the payment provider is written to, and cleared
+   * again if the provider refuses the write. It is the idempotency key of
+   * the provider's usage record, so a row can always be traced to the
+   * charge it is in (TelemetryMeteredPlan, #12373).
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.ObjectID,
+    title: "Billing Report ID",
+    description:
+      "The usage report to the billing provider (eg Stripe) this usage was claimed for. It is the idempotency key of the usage record written to the provider.",
+    example: "b3c4d5e6-f7a8-4b9c-8d0e-1f2a3b4c5d6e",
+  })
+  @Column({
+    type: ColumnType.ObjectID,
+    nullable: true,
+    transformer: ObjectID.getDatabaseTransformer(),
+  })
+  public billingReportId?: ObjectID = undefined;
+
   @ColumnAccessControl({
     create: [],
     read: [...USAGE_READ_PERMISSIONS],

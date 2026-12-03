@@ -23,8 +23,9 @@ export interface ComponentProps {
  * panel. So it reads nothing for a tab nobody opened, and does not read
  * again each time its tab comes back. The rest of the panel mounts with the
  * page, as keepPanelsMounted mounts it, for what has to run while its tab
- * is hidden: an incident's AI investigation keeps the header's status up to
- * date (#12429).
+ * is hidden: an incident's header reads its AI investigation's status
+ * there, until the AI card on that tab is drawn and reads it instead
+ * (#12429, #12512).
  *
  * Outside a kept-mounted panel it draws its children at once.
  */

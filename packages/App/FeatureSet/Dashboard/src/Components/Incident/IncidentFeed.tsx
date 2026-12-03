@@ -140,6 +140,8 @@ export const INCIDENT_FEED_KINDS: Record<IncidentFeedEventType, FeedEntryKind> =
       SHARED_FEED_ENTRY_KINDS.PrivacyRuleExecuted,
     [IncidentFeedEventType.OnCallRuleExecuted]:
       SHARED_FEED_ENTRY_KINDS.OnCallRuleExecuted,
+    [IncidentFeedEventType.EpisodeNotOpened]:
+      SHARED_FEED_ENTRY_KINDS.EpisodeNotOpened,
     [IncidentFeedEventType.AutoRemediation]:
       SHARED_FEED_ENTRY_KINDS.AutoRemediation,
     [IncidentFeedEventType.VideoCallStarted]:

@@ -55,6 +55,7 @@ import DataObservabilityDatabaseAgents, {
 import { DATA_OBSERVABILITY_KINDS } from "./DataObservabilityEngines";
 import { DATA_OBSERVABILITY_CONNECT_PERMISSIONS } from "./DataObservabilityPermissions";
 import { queueTableHealthCollection } from "./DataObservabilityJobs";
+import ProjectCatalogs from "./ProjectCatalogCache";
 
 /*
  * A DATABASE'S WHOLE LIFE IN DATA OBSERVABILITY (#11147).
@@ -479,12 +480,22 @@ export default class DataObservabilityStoreSettings {
     });
 
     // Its tables take their checks, history, lineage and alerts' causes with them.
-    await DataAssetService.deleteBy({
-      query,
-      limit: LIMIT_MAX,
-      skip: 0,
-      props: { isRoot: true },
-    });
+    try {
+      await DataAssetService.deleteBy({
+        query,
+        limit: LIMIT_MAX,
+        skip: 0,
+        props: { isRoot: true },
+      });
+    } finally {
+      /*
+       * The store, stopped, and the tables gone are matched against no
+       * more, on any server (ProjectCatalogCache) - even when a delete
+       * failed part way.
+       */
+      await ProjectCatalogs.forgetProjects([data.projectId]);
+    }
+
     await DataAlertService.deleteBy({
       query,
       limit: LIMIT_MAX,

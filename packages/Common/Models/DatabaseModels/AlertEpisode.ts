@@ -1120,9 +1120,20 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
+  /*
+   * The grouping rule's templates as the episode keeps them, with its first
+   * alert's values filled in (the grouping engines' preprocessTemplate) - a
+   * whole description, where a template holds {{alertDescription}}.
+   * Held to no length: both columns were made without one, and Postgres
+   * keeps a varchar of any length. Held to 500 characters, as LongText
+   * holds a column, the episode a rule opened for an alert with a longer
+   * description was refused after its number was taken, and the rule opened
+   * none (#12125). The title written from the template is held to its own
+   * column's length (fitEpisodeTitle).
+   */
   @TableColumn({
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "Title Template",
     description:
       "Template used to generate the episode title. Stored for dynamic variable updates.",
@@ -1155,9 +1166,10 @@ export default class AlertEpisode extends BaseModel {
     ],
     update: [],
   })
+  // Held to no length, as titleTemplate is.
   @TableColumn({
     required: false,
-    type: TableColumnType.LongText,
+    type: TableColumnType.VeryLongText,
     title: "Description Template",
     description:
       "Template used to generate the episode description. Stored for dynamic variable updates.",

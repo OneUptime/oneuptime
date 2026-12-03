@@ -11,13 +11,14 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 /*
  * #12429: A KEPT-MOUNTED TAB PANEL'S PARTS THAT WAIT FOR THE READER.
  *
- * The incident and alert pages keep their tab panels mounted, so the AI
- * investigation on "Telemetry & AI" keeps the header's status live while
- * the reader is on "Overview & Timeline". That also mounted the tab's
- * telemetry charts, the monitor's summary and the Runbooks tab's list on
- * every open, each reading what it shows, for tabs most readers never
- * open. A MountWhenTabOpened part is drawn the first time its tab is shown,
- * and kept from then on.
+ * The incident and alert pages keep their tab panels mounted, so what
+ * reads the AI investigation's status on "Telemetry & AI" keeps the
+ * header live while the reader is on "Overview & Timeline". That also
+ * mounted the tab's telemetry charts, the monitor's summary and the
+ * Runbooks tab's list on every open, each reading what it shows, for tabs
+ * most readers never open - and the AI card itself (#12512). A
+ * MountWhenTabOpened part is drawn the first time its tab is shown, and
+ * kept from then on.
  */
 
 // Each part's mounts and unmounts, by its name.
@@ -53,7 +54,7 @@ function telemetryTabs(): Array<Tab> {
       name: "Telemetry & AI",
       children: (
         <div className="space-y-6">
-          <Part name="ai-investigation" />
+          <Part name="ai-status-reader" />
           <MountWhenTabOpened>
             <Part name="telemetry-snapshot" />
             <Part name="monitor-summary" />
@@ -114,9 +115,9 @@ describe("a kept-mounted tab panel's parts that wait for the reader", () => {
       feed: 1,
       "overview-extra": 1,
       // Hidden, and mounted with the page: it keeps the header live.
-      "ai-investigation": 1,
+      "ai-status-reader": 1,
     });
-    expect(screen.getByTestId("part-ai-investigation")).not.toBeVisible();
+    expect(screen.getByTestId("part-ai-status-reader")).not.toBeVisible();
     expect(screen.queryByTestId("part-telemetry-snapshot")).toBeNull();
     expect(screen.queryByTestId("part-monitor-summary")).toBeNull();
     expect(screen.queryByTestId("part-runbooks")).toBeNull();
@@ -145,7 +146,7 @@ describe("a kept-mounted tab panel's parts that wait for the reader", () => {
     expect(mounts).toEqual({
       feed: 1,
       "overview-extra": 1,
-      "ai-investigation": 1,
+      "ai-status-reader": 1,
       "telemetry-snapshot": 1,
       "monitor-summary": 1,
       runbooks: 1,
@@ -182,10 +183,17 @@ describe("a kept-mounted tab panel's parts that wait for the reader", () => {
 
   test("a tab the page selects mounts its parts before onTabChange runs, so an action waiting for the tab finds them", () => {
     const foundWhenChanged: Array<string> = [];
+    /*
+     * And their effects have run: a part drawn then is already listening
+     * for what the action announces, as the AI card listens for its report
+     * to be opened by the header's "View report" (#12512).
+     */
+    const mountedWhenChanged: Array<number> = [];
     const onTabChange: (changed: Tab) => void = (changed: Tab): void => {
       foundWhenChanged.push(
         `${changed.name}: ${document.querySelector('[data-testid="part-monitor-summary"]') ? "summary" : "nothing"}`,
       );
+      mountedWhenChanged.push(mounts["monitor-summary"] || 0);
     };
 
     const { rerender } = renderTabs({ onTabChange });
@@ -204,6 +212,7 @@ describe("a kept-mounted tab panel's parts that wait for the reader", () => {
       "Overview & Timeline: nothing",
       "Telemetry & AI: summary",
     ]);
+    expect(mountedWhenChanged).toEqual([0, 1]);
   });
 
   test("outside a kept-mounted panel, the parts are drawn at once", () => {

@@ -16,6 +16,7 @@ import SecurityEventStoreOnce, {
   STAMPED_WHEN_STORED_PRODUCT_NAMES,
   SharedRecordGroup,
   getStoredUidsOf,
+  isStoredAlready,
 } from "../../../../Server/Utils/SecurityEvent/SecurityEventStoreOnce";
 import ObjectID from "../../../../Types/ObjectID";
 import NormalizedSecurityEvent from "../../../../Types/SecurityEvent/NormalizedSecurityEvent";
@@ -369,6 +370,189 @@ describe("SecurityEventStoreOnce.storeNew", () => {
       "azure-activity:7c1d",
       "azure-activity:e5f6-never-stored",
     ]);
+  });
+
+  /*
+   * #12484: every change of a Microsoft Entra ID risky user's risk was
+   * stored under the user's id alone, so a later change was taken for a
+   * copy of the first and dropped. Each change is now an event of its own,
+   * its id saying when the risk changed, the user's id looked up beside it:
+   * a copy under the user's id is a change's only at that change's time.
+   */
+  test("a risky user's later change of risk is stored; the same change, stored under the user's id before, is not", async () => {
+    installLock();
+
+    const stored: Array<NormalizedSecurityEvent> = [];
+    const asked: Array<boolean> = [];
+
+    // The table, as the look-up reads it: the ids found, and when each was stored.
+    getJestSpyOn(
+      SecurityEventDedupe,
+      "findExistingEventUids",
+    ).mockImplementation((async (data: {
+      ids: Array<string>;
+      storedAt?: Map<string, Array<Date>> | undefined;
+    }) => {
+      asked.push(Boolean(data.storedAt));
+
+      const found: Set<string> = new Set();
+
+      for (const copy of stored) {
+        if (data.ids.includes(copy.eventUid)) {
+          found.add(copy.eventUid);
+          data.storedAt?.set(copy.eventUid, [
+            ...(data.storedAt.get(copy.eventUid) || []),
+            copy.time,
+          ]);
+        }
+      }
+
+      return found;
+    }) as never);
+
+    const firstAt: Date = new Date(Date.now() - 3 * 60 * 60 * 1000);
+    const laterAt: Date = new Date(Date.now() - 60 * 60 * 1000);
+    const change: (at: Date) => NormalizedSecurityEvent = (
+      at: Date,
+    ): NormalizedSecurityEvent => {
+      return event({
+        eventUid: `entra:risk:u1:${at.toISOString()}`,
+        eventUidAliases: ["entra:risk:u1"],
+        time: at,
+        classUid: 2004,
+      });
+    };
+    const storeOnce: (
+      events: Array<NormalizedSecurityEvent>,
+    ) => Promise<Array<string>> = async (
+      events: Array<NormalizedSecurityEvent>,
+    ): Promise<Array<string>> => {
+      const fresh: Array<NormalizedSecurityEvent> =
+        await SecurityEventStoreOnce.storeNew({
+          projectId: PROJECT_ID,
+          group: group(events),
+          insert: async (
+            inserted: Array<NormalizedSecurityEvent>,
+          ): Promise<void> => {
+            stored.push(...inserted);
+          },
+        });
+
+      return fresh.map((one: NormalizedSecurityEvent): string => {
+        return one.eventUid;
+      });
+    };
+
+    // The first change, stored before #12484 under the user's id.
+    stored.push(
+      event({ eventUid: "entra:risk:u1", time: firstAt, classUid: 2004 }),
+    );
+
+    // The first change exported again, and the later one, in one batch.
+    expect(await storeOnce([change(firstAt), change(laterAt)])).toEqual([
+      `entra:risk:u1:${laterAt.toISOString()}`,
+    ]);
+    // Both again: each is stored.
+    expect(await storeOnce([change(firstAt), change(laterAt)])).toEqual([]);
+    expect(asked).toEqual([true, true]);
+    expect(stored).toHaveLength(2);
+  });
+
+  test("an older id is a record's copy where a copy of the record can be; one found at times the look-up did not say is stored, as before", () => {
+    const now: Date = new Date("2026-10-30T12:00:00.000Z");
+    const risky: NormalizedSecurityEvent = event({
+      eventUid: "entra:risk:u1:2026-10-30T10:00:00.000Z",
+      eventUidAliases: ["entra:risk:u1"],
+      time: new Date("2026-10-30T10:00:00.000Z"),
+    });
+    const storedAt: (time: string) => Map<string, Array<Date>> = (
+      time: string,
+    ): Map<string, Array<Date>> => {
+      return new Map([["entra:risk:u1", [new Date(time)]]]);
+    };
+    const stored: (
+      record: NormalizedSecurityEvent,
+      at: Map<string, Array<Date>>,
+      options?: { existing?: Array<string>; storedUntilNow?: boolean },
+    ) => boolean = (
+      record: NormalizedSecurityEvent,
+      at: Map<string, Array<Date>>,
+      options?: { existing?: Array<string>; storedUntilNow?: boolean },
+    ): boolean => {
+      return isStoredAlready({
+        event: record,
+        existing: new Set(options?.existing || ["entra:risk:u1"]),
+        storedAt: at,
+        now,
+        storedUntilNow: options?.storedUntilNow || false,
+      });
+    };
+
+    // At this record's time, give or take the slack: its copy.
+    expect(stored(risky, storedAt("2026-10-30T10:00:30.000Z"))).toBe(true);
+    // At another change's: not this one's.
+    expect(stored(risky, storedAt("2026-10-30T09:00:00.000Z"))).toBe(false);
+    expect(
+      stored(
+        risky,
+        new Map([
+          [
+            "entra:risk:u1",
+            [
+              new Date("2026-10-30T08:00:00.000Z"),
+              new Date("2026-10-30T09:59:45.000Z"),
+            ],
+          ],
+        ]),
+      ),
+    ).toBe(true);
+    // Found, at times the look-up did not say: as before.
+    expect(stored(risky, new Map())).toBe(true);
+    // Its own id found anywhere: stored.
+    expect(
+      stored(risky, storedAt("2026-10-30T09:00:00.000Z"), {
+        existing: ["entra:risk:u1:2026-10-30T10:00:00.000Z"],
+      }),
+    ).toBe(true);
+    // Not found at all: not stored.
+    expect(stored(risky, new Map(), { existing: [] })).toBe(false);
+
+    // A record whose copy can be anywhere (no time of its own): any copy is its.
+    expect(
+      stored(
+        { ...risky, storedTimeRange: null },
+        storedAt("2026-10-29T10:00:00.000Z"),
+      ),
+    ).toBe(true);
+
+    /*
+     * #10032: an Azure Activity Log record Cloud audit logs stored by its
+     * eventDataId, stamped with when it stored it: from the record's time
+     * on to now.
+     */
+    const activity: NormalizedSecurityEvent = event({
+      vendorName: "Microsoft",
+      productName: "Azure Activity Log",
+      eventUid: "azure-activity:3f9a",
+      eventUidAliases: ["azure-activity:a0b1-old"],
+      time: new Date("2026-10-30T10:00:00.000Z"),
+    });
+    const stamped: Map<string, Array<Date>> = new Map([
+      ["azure-activity:a0b1-old", [new Date("2026-10-30T11:30:00.000Z")]],
+    ]);
+
+    expect(
+      stored(activity, stamped, {
+        existing: ["azure-activity:a0b1-old"],
+        storedUntilNow: true,
+      }),
+    ).toBe(true);
+    expect(
+      stored(activity, stamped, {
+        existing: ["azure-activity:a0b1-old"],
+        storedUntilNow: false,
+      }),
+    ).toBe(false);
   });
 
   test("looks the group's ids up and inserts only the new ones, under the product's lock", async () => {
