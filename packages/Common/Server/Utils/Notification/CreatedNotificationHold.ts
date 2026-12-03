@@ -17,12 +17,12 @@ import logger from "../Logger";
  *   - the create itself, as it returns: its creator, made its owner
  *     (DatabaseService.autoOwnerOnCreate) - Create;
  *   - the create's onCreateSuccess chain, which the create does not wait
- *     for: the owners handed over with it (an incident form's template's),
- *     and the project's owner rules - Chain;
- *   - the code that made it, once the create has returned: the owners a
- *     monitor's criteria names and those of the network device it watches
- *     (MonitorIncident, MonitorAlert), an SLO rule's (EvaluateSlos) -
- *     Caller.
+ *     for: the owners handed over with it (an incident form's template's,
+ *     and those a monitor's criteria names with those of the network device
+ *     it watches: MonitorIncident, MonitorAlert, #12533), and the project's
+ *     owner rules - Chain;
+ *   - the code that made it, once the create has returned: an SLO rule's
+ *     (EvaluateSlos), a network site's (NetworkSiteService) - Caller.
  *
  * A run of the job in between found no owners and told the project's
  * owners, and the incident's owners - the people it is for - never heard

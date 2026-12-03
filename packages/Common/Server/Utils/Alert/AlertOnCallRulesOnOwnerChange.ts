@@ -48,10 +48,13 @@ import CaptureSpan from "../Telemetry/CaptureSpan";
  * elsewhere in that moment is safe too: a policy is attached to the alert
  * once, and only the run that attached it pages it.
  *
+ * A monitor hands the people and teams its criteria names, and the owners
+ * of the network device it watches, over with the create (#12533): its
+ * chain adds them before its on-call rules run.
+ *
  * So are the owners added outside its create chain (#9407): its creator,
  * made an owner as the create returns, and those the code that made it adds
- * once the create has returned - the people and teams a monitor's criteria
- * names, the owners of the network device it watches, an SLO rule's. Nothing
+ * once the create has returned - an SLO rule's, a network site's. Nothing
  * orders the chain after them, so in a project with a rule that asks who
  * owns an alert, its on-call rules wait for them first - a moment, and
  * OWNERS_WAITED_FOR_AT_MOST_MS at most (waitForOwnersOfCreate). An owner

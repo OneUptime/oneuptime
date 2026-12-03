@@ -3,6 +3,7 @@ import Redis, { ClientType } from "../../Infrastructure/Redis";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import logger, { LogAttributes } from "../Logger";
+import { CreatedFollowUpProgress } from "./CreatedFollowUpSteps";
 
 /*
  * WHAT A NEW INCIDENT OR ALERT SETS OFF, RUN AS A DURABLE, BOUNDED QUEUE JOB
@@ -112,6 +113,9 @@ export class RecordCreatedFollowUpHandle {
   private handedOver: Promise<HandOverResult> | null = null;
   // The job once it is added; null when there is none to hand over to.
   private readonly queued: Promise<QueueJob | null>;
+  // The first steps done here, as the job is told (saveFirstStepsProgress).
+  private readonly firstStepsDone: Set<string> = new Set<string>();
+  private readonly firstStepsValues: JSONObject = {};
 
   public constructor(
     adding: Promise<QueueJob> | null,
@@ -128,6 +132,50 @@ export class RecordCreatedFollowUpHandle {
   // Whether the record's steps can be handed to a job. Never throws.
   public async isQueued(): Promise<boolean> {
     return (await this.queued) !== null;
+  }
+
+  /*
+   * Tells the job which first steps are done here (CreatedFollowUpSteps), so
+   * a job that takes over from them skips those (#12533). What each part of
+   * the first steps says is kept together, so one does not undo another's.
+   * Not waited for, as no first step waits on Valkey. Without a job there is
+   * nothing to tell, and once the rest is handed over the job keeps its own.
+   * A job that could not be told does the step again.
+   */
+  public saveFirstStepsProgress(
+    progress: CreatedFollowUpProgress,
+  ): Promise<void> {
+    if (this.handedOver) {
+      return Promise.resolve();
+    }
+
+    for (const name of progress.done) {
+      this.firstStepsDone.add(name);
+    }
+
+    Object.assign(this.firstStepsValues, progress.values);
+
+    const told: CreatedFollowUpProgress = {
+      done: Array.from(this.firstStepsDone),
+      values: { ...this.firstStepsValues },
+    };
+
+    this.queued
+      .then(async (job: QueueJob | null): Promise<void> => {
+        if (!job || this.handedOver) {
+          return;
+        }
+
+        await job.updateProgress(told);
+      })
+      .catch((err: unknown): void => {
+        logger.debug(
+          `Could not tell a new record's follow-up job which of its first steps are done. A job that takes over from them does those again: ${err}`,
+          this.logAttributes,
+        );
+      });
+
+    return Promise.resolve();
   }
 
   /*

@@ -96,7 +96,6 @@ import AlertOnCallRulesOnOwnerChange from "../../../Server/Utils/Alert/AlertOnCa
 import CreatedNotificationHold, {
   OwnersAddedBy,
 } from "../../../Server/Utils/Notification/CreatedNotificationHold";
-import OpenStackScopedRules from "../../../Server/Utils/OpenStack/OpenStackScopedRules";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
 import VideoCallRuleExecutor from "../../../Server/Utils/VideoCall/VideoCallRuleExecutor";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -144,20 +143,22 @@ import { FindOperator } from "typeorm";
  * AlertOwner:SendCreatedResourceEmail): it takes every record not marked as
  * notified, marks it, and tells its owners - or, finding none, the
  * project's owners. A monitor's incident gets its owners after it is
- * written: the criteria's and the network device's once the create has
- * returned (MonitorIncident), the project's owner rules' in the create's
- * chain, which nobody waits for. A run of the job in between told the
- * project's owners, and the people the incident is for heard nothing.
+ * written, in the create's chain, which nobody waits for: the criteria's
+ * and the network device's, which the monitor hands over with the create
+ * (MonitorIncident, #12533 - it added them itself once the create had
+ * returned), then the project's owner rules'. A run of the job in between
+ * told the project's owners, and the people the incident is for heard
+ * nothing.
  *
  * Here the real MonitorIncident (MonitorAlert) opens the record through the
  * real IncidentService.create and its real hooks, the database's insert
  * held in memory between them; the real owner rule engine and the real
  * OwnerRuleAssignment write its owner rows, and the real jobs - read off
  * RunCron - send the email, to whom the real findOwners reads. The job is
- * run right after the insert, while the monitor is still adding its owners,
- * while the chain is still on its way to the owner rules, and once
- * everything is done: whenever it runs, the email goes to every owner, and
- * nobody else, once.
+ * run right after the insert, while the chain is still adding the
+ * monitor's owners, while it is still on its way to the owner rules, and
+ * once everything is done: whenever it runs, the email goes to every
+ * owner, and nobody else, once.
  *
  * AND WHEREVER THE PROCESS THAT HOLDS IT STOPS (#7571), AND WHOEVER ADDS AN
  * OWNER A MOMENT LATER (#7573). The hold is written on the record with the
@@ -166,7 +167,7 @@ import { FindOperator } from "typeorm";
  * - and the job runs on a clock the tests move: a hold nobody lets go is
  * taken once it is five minutes old, and a record let go is taken a minute
  * after its create. The process stops before its chain starts, before the
- * monitor says its owners are in, and after the hold is let go; the release
+ * chain says its owners are in, and after the hold is let go; the release
  * fails; the release and the job race; an owner is added by a request of
  * its own. Each time the email goes out once, to whoever owns the record
  * then.
@@ -331,11 +332,13 @@ class Gate {
 
 /*
  * Where a test holds the record on its way: the create's chain at its
- * first state (before any owner it adds), the monitor's code once the
- * create has returned (before the criteria's and the device's owners), and
- * a create before its creator is made an owner.
+ * first state (before any owner it adds), the chain at the owners the
+ * monitor handed over with the create (before the criteria's and the
+ * device's owners, and so before its owner rules'), the chain at its owner
+ * rules (the monitor's owners in, the owner rule's not yet), and a create
+ * before its creator is made an owner.
  */
-let gates: { chain: Gate; monitor: Gate; creator: Gate };
+let gates: { chain: Gate; monitor: Gate; ownerRules: Gate; creator: Gate };
 
 function idOf(value: unknown): string {
   return value ? String(value).toLowerCase() : "";
@@ -790,17 +793,34 @@ function stubMonitorReads(): void {
   }) as never);
   jest.spyOn(DataAlertCause, "getSubject").mockResolvedValue(null);
 
-  // The monitor's code, once the create has returned: held at its first step.
-  jest
-    .spyOn(OpenStackScopedRules, "finishIncident")
-    .mockImplementation((async (): Promise<void> => {
+  holdHandedOverOwners(IncidentService as unknown as OwnersAdder);
+  holdHandedOverOwners(AlertService as unknown as OwnersAdder);
+}
+
+// IncidentService or AlertService, by the one method held here.
+interface OwnersAdder {
+  addOwners: (...args: Array<unknown>) => Promise<unknown>;
+}
+
+/*
+ * The owners the monitor hands over with the create - its criteria's and
+ * its device's (#12533) - as the create's chain adds them: held there. Its
+ * owner rules' come after, through the same addOwners, and are not.
+ */
+function holdHandedOverOwners(service: OwnersAdder): void {
+  const addOwners: (...args: Array<unknown>) => Promise<unknown> =
+    service.addOwners.bind(service);
+
+  jest.spyOn(service, "addOwners").mockImplementation((async (
+    ...args: Array<unknown>
+  ) => {
+    // Only the owners handed over with a create are added on its creator's behalf.
+    if (args[6] === true) {
       await gates.monitor.pass();
-    }) as never);
-  jest
-    .spyOn(OpenStackScopedRules, "finishAlert")
-    .mockImplementation((async (): Promise<void> => {
-      await gates.monitor.pass();
-    }) as never);
+    }
+
+    return await addOwners(...args);
+  }) as never);
 }
 
 // The project's one owner rule, when the test gives it one: it matches everything.
@@ -852,7 +872,10 @@ function stubOwnerRules(): void {
     });
   }) as never);
 
-  // The real engines; a test waits for them through ownerRulesRan.
+  /*
+   * The real engines, once a test lets them through (gates.ownerRules); a
+   * test waits for them through ownerRulesRan.
+   */
   const incidentRules: typeof IncidentOwnerRuleEngineService.applyRulesToIncident =
     IncidentOwnerRuleEngineService.applyRulesToIncident.bind(
       IncidentOwnerRuleEngineService,
@@ -860,6 +883,7 @@ function stubOwnerRules(): void {
   jest
     .spyOn(IncidentOwnerRuleEngineService, "applyRulesToIncident")
     .mockImplementation((async (...args: Array<unknown>) => {
+      await gates.ownerRules.pass();
       const result: unknown = await (
         incidentRules as unknown as (
           ...args: Array<unknown>
@@ -876,6 +900,7 @@ function stubOwnerRules(): void {
   jest
     .spyOn(AlertOwnerRuleEngineService, "applyRulesToAlert")
     .mockImplementation((async (...args: Array<unknown>) => {
+      await gates.ownerRules.pass();
       const result: unknown = await (
         alertRules as unknown as (...args: Array<unknown>) => Promise<unknown>
       )(...args);
@@ -1414,6 +1439,7 @@ beforeEach(() => {
   gates = {
     chain: new Gate(true),
     monitor: new Gate(true),
+    ownerRules: new Gate(true),
     creator: new Gate(true),
   };
 
@@ -1482,6 +1508,7 @@ beforeEach(() => {
 afterEach(() => {
   gates.chain.open();
   gates.monitor.open();
+  gates.ownerRules.open();
   gates.creator.open();
   jest.restoreAllMocks();
 });
@@ -1489,22 +1516,41 @@ afterEach(() => {
 describe.each(["incident", "alert"] as Array<Kind>)(
   "the Created email of an %s a monitor opens",
   (kind: Kind) => {
-    test("reaches the criteria's, the device's and the owner rule's owners, and nobody else, when the monitor adds its owners last", async () => {
+    test("reaches the criteria's, the device's and the owner rule's owners, and nobody else: its chain adds the monitor's, handed over with the create, ahead of the owner rule's", async () => {
       gates.monitor = new Gate(false);
 
-      const opening: Promise<unknown> = openFromMonitor(kind);
+      // The create returns: the monitor has nothing left to add (#12533).
+      await openFromMonitor(kind);
 
-      // The chain has run its owner rules; the monitor has not added its owners yet.
+      // The chain is adding the owners the monitor handed over; its owner rules have not run.
       await waitUntil((): boolean => {
-        return gates.monitor.reached && ownerRulesRan.includes(kind);
+        return gates.monitor.reached;
       });
       await settle();
+      expect(ownerRulesRan).toEqual([]);
       await runJob(kind);
 
       expect(notified(kind)).toEqual([]);
 
       gates.monitor.open();
-      await opening;
+      await waitUntil((): boolean => {
+        return !records.get(onlyRecord(kind))!.isNotified;
+      });
+
+      // The monitor's owners went in first, then the owner rule's.
+      const written: Array<string> = ownerRows
+        .filter((row: OwnerRow): boolean => {
+          return row.recordId === onlyRecord(kind);
+        })
+        .map((row: OwnerRow): string => {
+          return row.userId || row.teamId || "";
+        });
+      expect([...written].sort()).toEqual(
+        [ANA, BEN, CARA, PLATFORM_TEAM].sort(),
+      );
+      expect(Math.max(written.indexOf(ANA), written.indexOf(BEN))).toBeLessThan(
+        Math.min(written.indexOf(CARA), written.indexOf(PLATFORM_TEAM)),
+      );
 
       // Let go, but not a minute old: an owner a request of its own adds is still to come.
       await runJob(kind);
@@ -1530,9 +1576,10 @@ describe.each(["incident", "alert"] as Array<Kind>)(
 
       await openFromMonitor(kind);
 
-      // The monitor has added its owners; the chain is still on its way to the owner rules.
+      // The chain is still on its way to the monitor's owners and the owner rules.
       expect(gates.chain.reached).toBe(true);
       expect(ownerRulesRan).toEqual([]);
+      expect(ownerRows).toEqual([]);
       await runJob(kind);
 
       expect(notified(kind)).toEqual([]);
@@ -1554,8 +1601,9 @@ describe.each(["incident", "alert"] as Array<Kind>)(
 
       const opening: Promise<unknown> = openFromMonitor(kind);
 
+      // Held at its first state, ahead of every owner it adds.
       await waitUntil((): boolean => {
-        return gates.chain.reached && gates.monitor.reached;
+        return gates.chain.reached;
       });
 
       // Written held - the flag and when the hold began, in the insert itself.
@@ -1752,12 +1800,13 @@ describe.each(["incident", "alert"] as Array<Kind>)(
 
 /*
  * An incident written, but not read back by its chain - the database away
- * a moment: its chain never starts, so it adds nobody, and its create fails.
- * It is still let go once its create and the monitor are done, never held
- * for good: the email goes out, to the project's owners.
+ * a moment: its chain never starts, so it adds nobody - not even the owners
+ * the monitor handed over - and its create fails. It is still let go once
+ * its chain stops short, never held for good: the email goes out, to the
+ * project's owners.
  */
 describe("the Created email of an incident its chain can't read back", () => {
-  test("goes out once its create has failed and the monitor is done", async () => {
+  test("goes out once its create has failed", async () => {
     jest
       .spyOn(IncidentService, "findOneById")
       .mockRejectedValue(new Error("The database is away") as never);
@@ -1767,7 +1816,7 @@ describe("the Created email of an incident its chain can't read back", () => {
       return !records.get(onlyRecord("incident"))!.isNotified;
     });
 
-    // The chain never got to its owner rules, and the monitor added nobody.
+    // The chain never got to the monitor's owners, nor to its owner rules.
     expect(ownerRulesRan).toEqual([]);
     expect(ownerRows).toEqual([]);
 
@@ -1827,18 +1876,34 @@ function takesOf(kind: Kind): Array<{ isWritten: boolean }> {
   );
 }
 
-// The monitor's own code never gets past its first step: the process stopped there.
-function monitorNeverFinishes(kind: Kind): void {
-  jest
-    .spyOn(
-      OpenStackScopedRules,
-      kind === "incident" ? "finishIncident" : "finishAlert",
-    )
-    .mockImplementation((() => {
-      return new Promise<never>(() => {
-        // never settles
-      });
-    }) as never);
+/*
+ * The chain never gets past its owner rules - the process stopped there -
+ * once the owners the monitor handed over are in. Says when they began.
+ */
+function ownerRulesNeverFinish(kind: Kind): { started: () => boolean } {
+  let started: boolean = false;
+  const never: () => Promise<never> = (): Promise<never> => {
+    started = true;
+    return new Promise<never>(() => {
+      // never settles
+    });
+  };
+
+  if (kind === "incident") {
+    jest
+      .spyOn(IncidentOwnerRuleEngineService, "applyRulesToIncident")
+      .mockImplementation(never as never);
+  } else {
+    jest
+      .spyOn(AlertOwnerRuleEngineService, "applyRulesToAlert")
+      .mockImplementation(never as never);
+  }
+
+  return {
+    started: (): boolean => {
+      return started;
+    },
+  };
 }
 
 function serviceOf(kind: Kind): {
@@ -1885,14 +1950,15 @@ const RELEASE_FAILED: Record<Kind, string> = {
 describe.each(["incident", "alert"] as Array<Kind>)(
   "the Created email of an %s whose process stops",
   (kind: Kind) => {
-    test("before the monitor says its owners are in: held until the hold runs out, then sent once, to the owners it has by then", async () => {
-      monitorNeverFinishes(kind);
+    test("before its chain says its owners are in: held until the hold runs out, then sent once, to the owners it has by then", async () => {
+      const ownerRules: { started: () => boolean } =
+        ownerRulesNeverFinish(kind);
 
       void openFromMonitor(kind);
 
-      // The chain has run its owner rules; the monitor never adds its owners.
+      // The chain has added the monitor's owners; its owner rules never finish.
       await waitUntil((): boolean => {
-        return ownerRulesRan.includes(kind);
+        return ownerRules.started();
       });
       await settle();
 
@@ -1916,8 +1982,8 @@ describe.each(["incident", "alert"] as Array<Kind>)(
       at(5);
       await runJob(kind);
 
-      // The owner rule's owners, whom the chain added: the monitor's never were.
-      expect(notified(kind)).toEqual([CARA, DAN]);
+      // The monitor's owners, whom the chain added: the owner rule's never were.
+      expect(notified(kind)).toEqual([ANA, BEN]);
       expect(stored(kind).isNotified).toBe(true);
       expect(stored(kind).heldAt).toBeNull();
 
@@ -1926,7 +1992,7 @@ describe.each(["incident", "alert"] as Array<Kind>)(
         await runJob(kind);
       }
 
-      expect(notified(kind)).toEqual([CARA, DAN]);
+      expect(notified(kind)).toEqual([ANA, BEN]);
       expect(takesOf(kind)).toEqual([
         expect.objectContaining({ isWritten: true }),
       ]);
@@ -2013,17 +2079,21 @@ describe.each(["incident", "alert"] as Array<Kind>)(
     });
 
     test("when the hold runs out while the chain is still adding owners: told once, to whoever owns it then, and the chain's late release lets nothing go", async () => {
-      gates.chain = new Gate(false);
+      gates.ownerRules = new Gate(false);
 
       await openFromMonitor(kind);
 
-      // The monitor has added its owners; the chain is still on its way to the owner rules.
+      // The chain has added the monitor's owners, handed over with the create; its owner rules are still to run.
+      await waitUntil((): boolean => {
+        return gates.ownerRules.reached;
+      });
+
       at(5);
       await runJob(kind);
 
       expect(notified(kind)).toEqual([ANA, BEN]);
 
-      gates.chain.open();
+      gates.ownerRules.open();
       await waitUntil((): boolean => {
         return ownerRulesRan.includes(kind) && releasesOf(kind).length === 1;
       });
@@ -2552,10 +2622,11 @@ describe("the Created email of an alert a form creates", () => {
 });
 
 /*
- * #7571 as it was reported: a create made the way MonitorIncident makes
- * one - its caller says it adds owners before the create starts - whose
- * caller never says they are in, as when its process stops. Before, the
- * incident was never picked and nobody was emailed.
+ * #7571 as it was reported: a create made the way MonitorIncident made one
+ * then - its caller says it adds owners before the create starts, as an SLO
+ * rule's still does - whose caller never says they are in, as when its
+ * process stops. Before, the incident was never picked and nobody was
+ * emailed.
  */
 describe("an incident whose create's caller never says its owners are in", () => {
   test("is held no longer than a hold lasts, and its owners are then told once", async () => {
@@ -2592,11 +2663,13 @@ describe("an incident whose create's caller never says its owners are in", () =>
  * AN ALERT'S ON-CALL RULES SEE ITS OWNERS TOO (#9407). A rule with an Alert
  * Owner condition ("Alert Owner is any of Payments") is matched on the
  * alert's owner rows as its create chain runs its on-call rules. The
- * criteria's and the device's owners are written by the monitor once the
- * create has returned, the creator's as it returns, and nothing ordered the
- * chain after them: "is any of" missed them, and "is none of" paged. In a
- * project with such a rule, the chain's on-call rules wait for them - a
- * moment at most - and in one without, they run at once, as before.
+ * creator's owners are written as the create returns, an SLO rule's once
+ * it has returned, and nothing ordered the chain after them: "is any of"
+ * missed them, and "is none of" paged. In a project with such a rule, the
+ * chain's on-call rules wait for them - a moment at most - and in one
+ * without, they run at once, as before. A monitor's criteria's and device's
+ * owners need no wait: it hands them over with the create, and the chain
+ * adds them first (#12533).
  */
 describe("an alert's on-call rules, as the alert is created", () => {
   // The alert's owners, as each run of its on-call rules read them.
@@ -2656,46 +2729,44 @@ describe("an alert's on-call rules, as the alert is created", () => {
       }) as never);
   });
 
-  test("wait for the criteria's and the device's owners, which the monitor adds once the create has returned", async () => {
+  test("see the criteria's and the device's owners, which the monitor hands over with the create: in before them, with nothing to wait for", async () => {
+    const waited: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      CreatedNotificationHold,
+      "whenOwnersAreIn",
+    );
+
     gates.monitor = new Gate(false);
 
-    const opening: Promise<unknown> = openFromMonitor("alert");
+    await openFromMonitor("alert");
 
-    // The chain has run its owner rules; the monitor has not added its owners yet.
+    // The chain is adding the monitor's owners: its on-call rules have not run.
     await waitUntil((): boolean => {
-      return gates.monitor.reached && ownerRulesRan.includes("alert");
+      return gates.monitor.reached;
     });
     await settle();
-
     expect(ownersSeen).toEqual([]);
 
     gates.monitor.open();
-    await opening;
     await waitUntil((): boolean => {
       return ownersSeen.length > 0;
     });
 
     // Every owner: the criteria's Ana, the device's Ben, the owner rule's Cara and Platform.
     expect(ownersSeen).toEqual([sorted([ANA, BEN, CARA, PLATFORM_TEAM])]);
+    // Nobody outside the chain was adding owners to wait for.
+    expect(waited).not.toHaveBeenCalled();
     expect(errorsLogged()).toEqual([]);
   });
 
-  test("run at once in a project with no rule that asks who owns an alert", async () => {
+  test("run at once in a project with no rule that asks who owns an alert, with the monitor's owners in", async () => {
     asksWhoOwns = false;
-    gates.monitor = new Gate(false);
 
-    const opening: Promise<unknown> = openFromMonitor("alert");
-
+    await openFromMonitor("alert");
     await waitUntil((): boolean => {
       return ownersSeen.length > 0;
     });
 
-    // Nothing asks about the monitor's owners: only the owner rule's are in.
-    expect(ownersSeen).toEqual([sorted([CARA, PLATFORM_TEAM])]);
-
-    gates.monitor.open();
-    await opening;
-
+    expect(ownersSeen).toEqual([sorted([ANA, BEN, CARA, PLATFORM_TEAM])]);
     expect(ownersSeen).toHaveLength(1);
   });
 
@@ -2724,7 +2795,7 @@ describe("an alert's on-call rules, as the alert is created", () => {
     expect(ownersSeen).toEqual([[ADA]]);
   });
 
-  test("wait a moment at most for a monitor that never says its owners are in", async () => {
+  test("wait a moment at most for a caller that never says its owners are in", async () => {
     const target: { OWNERS_WAITED_FOR_AT_MOST_MS: number } =
       AlertOnCallRulesOnOwnerChange as unknown as {
         OWNERS_WAITED_FOR_AT_MOST_MS: number;
@@ -2739,16 +2810,20 @@ describe("an alert's on-call rules, as the alert is created", () => {
     target.OWNERS_WAITED_FOR_AT_MOST_MS = 20;
 
     try {
-      monitorNeverFinishes("alert");
+      // A caller that adds owners once the create returns - an SLO rule - and stops first.
+      const createBy: CreateBy<BaseModel> = {
+        data: newRecordOf("alert"),
+        props: { isRoot: true },
+      };
+      CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
 
-      // Never settles: the monitor's code stopped at its first step.
-      void openFromMonitor("alert");
+      await serviceOf("alert").create(createBy);
 
       await waitUntil((): boolean => {
         return ownersSeen.length > 0;
       });
 
-      // The rules ran without the monitor's owners, and said why.
+      // The rules ran without the caller's owners, and said why.
       expect(ownersSeen).toEqual([sorted([CARA, PLATFORM_TEAM])]);
       expect(
         warnings.mock.calls.some((call: Array<unknown>): boolean => {

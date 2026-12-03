@@ -69,7 +69,7 @@ const SECOND_CREATED_AT: Date = new Date("2026-09-18T08:45:00.000Z");
 const CHECK_AT: Date = new Date("2026-09-18T10:32:00.000Z");
 const NEXT_CHECK_AT: Date = new Date("2026-09-18T10:37:00.000Z");
 const DATABASE_CREATED_AT: Date = new Date("2026-09-18T10:32:03.000Z");
-const AFTER_OWNERS_AT: Date = new Date("2026-09-18T10:32:30.000Z");
+const AFTER_CREATE_AT: Date = new Date("2026-09-18T10:32:30.000Z");
 const CRITERIA_ID: string = "criteria-high-cpu";
 const TEMPLATE_ID: string = "template-high-cpu";
 
@@ -190,6 +190,8 @@ describe.each(ENTITY_KINDS)(
     let currentDate: Date = CHECK_AT;
     let databaseCreatedAt: Date | undefined = DATABASE_CREATED_AT;
     let seriesCreatedAt: Dictionary<Date> = {};
+    // What each create handed over with its record (#12533).
+    let createdWith: Array<JSONObject> = [];
 
     async function evaluate(
       input: {
@@ -266,6 +268,7 @@ describe.each(ENTITY_KINDS)(
       currentDate = CHECK_AT;
       databaseCreatedAt = DATABASE_CREATED_AT;
       seriesCreatedAt = {};
+      createdWith = [];
 
       jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
         return currentDate;
@@ -308,11 +311,21 @@ describe.each(ENTITY_KINDS)(
       jest
         .spyOn(NetworkDeviceOwnerUserService, "getDeviceOwnersForMonitor")
         .mockResolvedValue({ ownerUserIds: [], ownerTeamIds: [] });
+      /*
+       * A create returns after the insert that dates its row: its hooks run
+       * on either side of it, so it returns deliberately later than the
+       * database's createdAt timestamp. The criteria's owners go with it
+       * (#12533): nothing is added once it has returned.
+       */
       jest
         .spyOn(AlertService, "create")
         .mockImplementation(async (createBy: unknown): Promise<Alert> => {
           const entity: Alert = (createBy as { data: Alert }).data;
           recordCreation(entity);
+          createdWith.push(
+            (createBy as { miscDataProps?: JSONObject }).miscDataProps || {},
+          );
+          currentDate = AFTER_CREATE_AT;
           return entity;
         });
       jest
@@ -320,20 +333,18 @@ describe.each(ENTITY_KINDS)(
         .mockImplementation(async (createBy: unknown): Promise<Incident> => {
           const entity: Incident = (createBy as { data: Incident }).data;
           recordCreation(entity);
+          createdWith.push(
+            (createBy as { miscDataProps?: JSONObject }).miscDataProps || {},
+          );
+          currentDate = AFTER_CREATE_AT;
           return entity;
         });
-      /*
-       * Owner assignment happens after persistence. Its completion time is
-       * deliberately later than the database's createdAt timestamp.
-       */
-      jest.spyOn(AlertService, "addOwners").mockImplementation(async () => {
-        currentDate = AFTER_OWNERS_AT;
-        return OwnerRuleAssignment.noOwnersAdded();
-      });
-      jest.spyOn(IncidentService, "addOwners").mockImplementation(async () => {
-        currentDate = AFTER_OWNERS_AT;
-        return OwnerRuleAssignment.noOwnersAdded();
-      });
+      jest
+        .spyOn(AlertService, "addOwners")
+        .mockResolvedValue(OwnerRuleAssignment.noOwnersAdded());
+      jest
+        .spyOn(IncidentService, "addOwners")
+        .mockResolvedValue(OwnerRuleAssignment.noOwnersAdded());
       jest
         .spyOn(AlertStateTimelineService, "getResolvedStateIdForProject")
         .mockResolvedValue(RESOLVED_STATE_ID);
@@ -467,28 +478,38 @@ describe.each(ENTITY_KINDS)(
       expect(createdEntities).toHaveLength(0);
     });
 
-    it("timestamps new creation with the database date even when owner assignment finishes later", async () => {
+    it("timestamps new creation with the database date even when its create returns later", async () => {
       const result: MonitorEvaluationSummary = await evaluate();
 
+      // The criteria's owner goes with the create, notified; none is added after it (#12533).
+      expect(createdWith).toHaveLength(1);
+      expect(
+        (createdWith[0]!["ownerUsers"] as Array<ObjectID>).map(
+          (id: ObjectID): string => {
+            return id.toString();
+          },
+        ),
+      ).toEqual([OWNER_ID.toString()]);
+      expect(createdWith[0]!["notifyOwners"]).toBe(true);
       expect(
         kind === "alert" ? AlertService.addOwners : IncidentService.addOwners,
-      ).toHaveBeenCalledTimes(1);
-      expect(currentDate).toEqual(AFTER_OWNERS_AT);
+      ).not.toHaveBeenCalled();
+      expect(currentDate).toEqual(AFTER_CREATE_AT);
       expect(result.events).toHaveLength(1);
       expect(result.events[0]!.type).toBe(`${kind}-created`);
       expect(result.events[0]!.at).toEqual(DATABASE_CREATED_AT);
       expect(result.events[0]!.at).not.toEqual(CHECK_AT);
-      expect(result.events[0]!.at).not.toEqual(AFTER_OWNERS_AT);
+      expect(result.events[0]!.at).not.toEqual(AFTER_CREATE_AT);
     });
 
-    it("falls back to the current action time when creation returns no database date", async () => {
+    it("falls back to the time its create returned when creation returns no database date", async () => {
       databaseCreatedAt = undefined;
 
       const result: MonitorEvaluationSummary = await evaluate();
 
       expect(result.events).toHaveLength(1);
       expect(result.events[0]!.type).toBe(`${kind}-created`);
-      expect(result.events[0]!.at).toEqual(AFTER_OWNERS_AT);
+      expect(result.events[0]!.at).toEqual(AFTER_CREATE_AT);
     });
 
     it("uses each new series' database timestamp independently", async () => {
