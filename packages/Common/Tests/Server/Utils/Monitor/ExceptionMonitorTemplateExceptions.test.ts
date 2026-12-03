@@ -11,7 +11,9 @@ import ExceptionMonitorTemplateExceptions, {
   ExceptionMonitorCheck,
   TEMPLATE_EXCEPTION_CANDIDATE_LIMIT,
 } from "../../../../Server/Utils/Monitor/ExceptionMonitorTemplateExceptions";
-import ExceptionMonitorMeasureReader from "../../../../Server/Utils/Monitor/ExceptionMonitorMeasures";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "../../../../Server/Utils/Monitor/ExceptionMonitorExclusion";
 import TelemetryExceptionService from "../../../../Server/Services/TelemetryExceptionService";
 import ExceptionInstanceService from "../../../../Server/Services/ExceptionInstanceService";
 import logger from "../../../../Server/Utils/Logger";
@@ -27,7 +29,6 @@ import DataToProcess from "../../../../Server/Utils/Monitor/DataToProcess";
 import TelemetryException from "../../../../Models/DatabaseModels/TelemetryException";
 import InBetween from "../../../../Types/BaseDatabase/InBetween";
 import Includes from "../../../../Types/BaseDatabase/Includes";
-import IncludesNone from "../../../../Types/BaseDatabase/IncludesNone";
 import { JSONObject } from "../../../../Types/JSON";
 import { CheckOn, FilterType } from "../../../../Types/Monitor/CriteriaFilter";
 import ExceptionMonitorResponse from "../../../../Types/Monitor/ExceptionMonitor/ExceptionMonitorResponse";
@@ -161,15 +162,31 @@ function config(
   };
 }
 
+// The window's occurrences of the project per fingerprint, as the check reads them.
+function windowCountsOf(rows: Array<OccurrenceRow>): Map<string, number> {
+  const counts: Map<string, number> = new Map<string, number>();
+
+  for (const row of rows) {
+    if (row.projectId.toString() === PROJECT_ID.toString()) {
+      counts.set(row.fingerprint, (counts.get(row.fingerprint) || 0) + 1);
+    }
+  }
+
+  return counts;
+}
+
 /*
  * A check of the monitor, as the worker answers it and registers what it
- * counted beside the answer.
+ * counted beside the answer: its count query, leaving out the resolved and
+ * archived exceptions its window holds, those it leaves out, and the
+ * window's occurrences per fingerprint its count read (#12264).
  */
 function check(
   data: {
     config?: Partial<MonitorStepExceptionMonitor>;
     excludedFingerprints?: Array<string>;
     exceptionCount?: number;
+    windowCounts?: Map<string, number>;
   } = {},
 ): ExceptionMonitorResponse {
   const answer: ExceptionMonitorResponse = {
@@ -178,16 +195,24 @@ function check(
     exceptionCount: data.exceptionCount ?? 7,
     exceptionQuery: {},
   };
+  const excluded: ExcludedExceptions = ExceptionMonitorExclusion.of(
+    data.excludedFingerprints || [],
+  );
+  const windowCounts: Map<string, number> =
+    data.windowCounts || windowCountsOf(occurrences);
   const registered: ExceptionMonitorCheck = {
     projectId: PROJECT_ID,
     config: config(data.config),
-    countQuery: {
-      projectId: PROJECT_ID,
-      time: new InBetween(WINDOW_START, UNTIL),
-      ...(data.excludedFingerprints
-        ? { fingerprint: new IncludesNone(data.excludedFingerprints) }
-        : {}),
-    },
+    countQuery: ExceptionMonitorExclusion.withExcludedOf(
+      {
+        projectId: PROJECT_ID,
+        time: new InBetween(WINDOW_START, UNTIL),
+      },
+      windowCounts,
+      excluded,
+    ),
+    excluded,
+    windowCounts,
     evaluateUntil: UNTIL,
   };
 
@@ -293,6 +318,78 @@ describe("what a record of the check lists", () => {
     ]);
     // The candidates are read with room to spare, and counted together.
     expect(countCalls[0]!.limit).toBe(TEMPLATE_EXCEPTION_CANDIDATE_LIMIT);
+  });
+
+  /*
+   * #12264: the window's occurrences per fingerprint, as the check's count
+   * read them, choose the candidates; the read names those alone, never a
+   * list of what is left out.
+   */
+  test("the candidates are the most frequent of the window's counted occurrences, named and read alone", async () => {
+    groups = Array.from({ length: 30 }, (_: unknown, index: number) => {
+      return group(index + 1, { message: `error ${index + 1}` });
+    });
+    occurrences = groups.flatMap((row: GroupRow, index: number) => {
+      return occur(row.fingerprint, index + 1);
+    });
+
+    const items: Array<JSONObject> = await listed(
+      check({ excludedFingerprints: ["fp-30", "fp-28", "not-in-the-window"] }),
+    );
+
+    expect(typesAndCounts(items)).toEqual([
+      ["error 29", 29],
+      ["error 27", 27],
+      ["error 26", 26],
+      ["error 25", 25],
+      ["error 24", 24],
+    ]);
+
+    const named: Array<string> = valuesOf(countCalls[0]!.query["fingerprint"]);
+    expect(countCalls[0]!.query["fingerprint"]).toBeInstanceOf(Includes);
+    expect(named).toHaveLength(TEMPLATE_EXCEPTION_CANDIDATE_LIMIT);
+    expect(named[0]).toBe("fp-29");
+    expect(named).not.toContain("fp-30");
+    expect(named).not.toContain("fp-28");
+  });
+
+  test("a window of nothing but left-out exceptions lists none and reads none", async () => {
+    groups = [group(1), group(2)];
+    occurrences = [...occur("fp-1", 3), ...occur("fp-2", 1)];
+
+    expect(
+      await listed(check({ excludedFingerprints: ["fp-1", "fp-2"] })),
+    ).toEqual([]);
+    expect(countCalls).toEqual([]);
+  });
+
+  test("the most frequent: the most first, ties by fingerprint, none blank, none left out", () => {
+    expect(
+      ExceptionMonitorTemplateExceptions.getMostFrequent(
+        new Map<string, number>([
+          ["fp-b", 3],
+          ["", 50],
+          ["fp-a", 3],
+          ["fp-left-out", 40],
+          ["fp-c", 7],
+          ["fp-none", 0],
+        ]),
+        ExceptionMonitorExclusion.of(["fp-left-out"]),
+      ),
+    ).toEqual(["fp-c", "fp-a", "fp-b"]);
+
+    const many: Map<string, number> = new Map<string, number>(
+      Array.from({ length: 100 }, (_: unknown, index: number) => {
+        return [`fp-${String(index).padStart(3, "0")}`, 1];
+      }),
+    );
+
+    expect(
+      ExceptionMonitorTemplateExceptions.getMostFrequent(
+        many,
+        ExceptionMonitorExclusion.of([]),
+      ),
+    ).toHaveLength(TEMPLATE_EXCEPTION_CANDIDATE_LIMIT);
   });
 
   test("the environment of each exception's newest occurrence in the window", async () => {
@@ -504,22 +601,83 @@ describe("the new and regressed exceptions a criteria judges", () => {
     groups = [
       group(1, { message: "on the host", firstSeenAt: MINUTE_AGO }),
       group(2, { message: "elsewhere", firstSeenAt: MINUTE_AGO }),
+      group(3, { message: "resolved, on the host", firstSeenAt: MINUTE_AGO }),
     ];
-    occurrences = [...occur("fp-1", 1), ...occur("fp-2", 1)];
+    occurrences = [
+      ...occur("fp-1", 1),
+      ...occur("fp-2", 1),
+      ...occur("fp-3", 1),
+    ];
 
     const fingerprintsRead: SpyInstance<
-      typeof ExceptionMonitorMeasureReader.readOccurrenceFingerprints
-    > = jest
-      .spyOn(ExceptionMonitorMeasureReader, "readOccurrenceFingerprints")
-      .mockResolvedValue(["fp-1"]);
+      typeof ExceptionInstanceService.countByFingerprint
+    > = jest.spyOn(ExceptionInstanceService, "countByFingerprint");
 
+    // The window's occurrences from the host, as the check's own count read them.
     const items: Array<JSONObject> = await listed(
-      check({ config: { entityKeys: ["host:checkout-1"] } }),
+      check({
+        config: { entityKeys: ["host:checkout-1"] },
+        excludedFingerprints: ["fp-3"],
+        windowCounts: new Map<string, number>([
+          ["fp-1", 1],
+          ["fp-3", 1],
+        ]),
+      }),
       [CheckOn.NewExceptionCount],
     );
 
     expect(typesAndCounts(items)).toEqual([["on the host", 1]]);
+    // Not read again: the check's own read is kept with it.
+    expect(fingerprintsRead).not.toHaveBeenCalled();
+    expect(groupFinds[0]!["fingerprint"]).toEqual(new Includes(["fp-1"]));
+  });
+
+  test("a check registered without its window's counts reads them once, with no fingerprint sent", async () => {
+    groups = [
+      group(1, { message: "on the host", firstSeenAt: MINUTE_AGO }),
+      group(2, { message: "elsewhere", firstSeenAt: MINUTE_AGO }),
+    ];
+    occurrences = [...occur("fp-1", 1), ...occur("fp-2", 1)];
+
+    const fingerprintsRead: SpyInstance<
+      typeof ExceptionInstanceService.countByFingerprint
+    > = jest
+      .spyOn(ExceptionInstanceService, "countByFingerprint")
+      .mockResolvedValue(
+        new Map<string, number>([
+          ["fp-1", 1],
+          ["fp-resolved", 4],
+        ]),
+      );
+
+    const answer: ExceptionMonitorResponse = {
+      projectId: PROJECT_ID,
+      monitorId: ObjectID.generate(),
+      exceptionCount: 1,
+      exceptionQuery: {},
+    };
+
+    ExceptionMonitorTemplateExceptions.register(answer, {
+      projectId: PROJECT_ID,
+      config: config({ entityKeys: ["host:checkout-1"] }),
+      countQuery: {
+        projectId: PROJECT_ID,
+        time: new InBetween(WINDOW_START, UNTIL),
+      },
+      excluded: ExceptionMonitorExclusion.of(["fp-resolved"]),
+      evaluateUntil: UNTIL,
+    });
+
+    const items: Array<JSONObject> = await listed(answer, [
+      CheckOn.NewExceptionCount,
+    ]);
+
+    expect(typesAndCounts(items)).toEqual([["on the host", 1]]);
     expect(fingerprintsRead).toHaveBeenCalledTimes(1);
+
+    const query: Record<string, unknown> = fingerprintsRead.mock.calls[0]![0]
+      .query as Record<string, unknown>;
+    expect("fingerprint" in query).toBe(false);
     expect(groupFinds[0]!["fingerprint"]).toEqual(new Includes(["fp-1"]));
   });
 
@@ -582,6 +740,40 @@ describe("merged and resolved exceptions", () => {
     const tally: { query: Record<string, unknown> } = countCalls[1]!;
     expect(valuesOf(tally.query["fingerprint"])).toEqual(["fp-1"]);
     expect(tally.query["time"]).toEqual(new InBetween(WINDOW_START, UNTIL));
+  });
+
+  /*
+   * #12264: a window holding more left-out exceptions than a read names
+   * (WINDOW_FINGERPRINT_LIST_LIMIT) counts with a query that names only
+   * some of them: the rest are still left out of the list.
+   */
+  test("a resolved exception the count query did not name is still not listed", async () => {
+    groups = [
+      group(1, { message: "open" }),
+      group(2, { message: "resolved, the most frequent" }),
+    ];
+    occurrences = [...occur("fp-1", 2), ...occur("fp-2", 5)];
+
+    const answer: ExceptionMonitorResponse = {
+      projectId: PROJECT_ID,
+      monitorId: ObjectID.generate(),
+      exceptionCount: 2,
+      exceptionQuery: {},
+    };
+
+    ExceptionMonitorTemplateExceptions.register(answer, {
+      projectId: PROJECT_ID,
+      config: config(),
+      countQuery: {
+        projectId: PROJECT_ID,
+        time: new InBetween(WINDOW_START, UNTIL),
+      },
+      excluded: ExceptionMonitorExclusion.of(["fp-2"]),
+      windowCounts: windowCountsOf(occurrences),
+      evaluateUntil: UNTIL,
+    });
+
+    expect(typesAndCounts(await listed(answer))).toEqual([["open", 2]]);
   });
 });
 

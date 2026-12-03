@@ -18,10 +18,11 @@ import ExceptionMonitorMeasureReader, {
   ExceptionMonitorMeasures,
 } from "Common/Server/Utils/Monitor/ExceptionMonitorMeasures";
 import ExceptionInstanceService from "Common/Server/Services/ExceptionInstanceService";
-import ExceptionInstance from "Common/Models/AnalyticsModels/ExceptionInstance";
 import ObjectID from "Common/Types/ObjectID";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "Common/Server/Utils/Monitor/ExceptionMonitorExclusion";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
@@ -1125,58 +1126,48 @@ describePostgres("merging exceptions against Postgres", () => {
         };
         const until: Date = new Date();
 
-        // The count query, as the worker builds it.
-        const excluded: Array<string> =
-          await TelemetryExceptionService.getResolvedOrArchivedFingerprints({
-            projectId,
-            resolved: !config.includeResolved,
-            archived: !config.includeArchived,
-          });
+        /*
+         * What the worker leaves out, read from this Postgres, and the count
+         * query it builds: the exceptions left out stay out of it, and are
+         * taken out of what the window's read adds up (#12264).
+         */
+        const excluded: ExcludedExceptions =
+          await ExceptionMonitorExclusion.read({ projectId, config });
         const countQuery: Record<string, unknown> = {
           ...MonitorStepExceptionMonitorUtil.toAnalyticsQuery(config, until),
           projectId,
-          ...(excluded.length > 0
-            ? { fingerprint: new IncludesNone(excluded) }
-            : {}),
         };
 
-        // ClickHouse, played by the occurrences ingested.
+        // ClickHouse, played by the occurrences ingested: per fingerprint.
         jest
-          .spyOn(ExceptionInstanceService, "findBy")
-          .mockImplementation((async (findBy: {
+          .spyOn(ExceptionInstanceService, "countByFingerprint")
+          .mockImplementation((async (read: {
             query: Record<string, unknown>;
-          }) => {
-            const time: InBetween<Date> = findBy.query[
-              "time"
-            ] as InBetween<Date>;
-            const entityKeys: Array<string> | null = findBy.query["entityKeys"]
-              ? ((findBy.query["entityKeys"] as Includes)
-                  .values as Array<string>)
+          }): Promise<Map<string, number>> => {
+            const time: InBetween<Date> = read.query["time"] as InBetween<Date>;
+            const entityKeys: Array<string> | null = read.query["entityKeys"]
+              ? ((read.query["entityKeys"] as Includes).values as Array<string>)
               : null;
-            const leftOut: Array<string> = findBy.query["fingerprint"]
-              ? ((findBy.query["fingerprint"] as IncludesNone)
-                  .values as Array<string>)
-              : [];
-            const found: Set<string> = new Set();
+
+            // No list of the exceptions left out reaches ClickHouse.
+            expect(read.query["fingerprint"]).toBeUndefined();
+
+            const counts: Map<string, number> = new Map<string, number>();
 
             for (const entry of seen) {
               if (
                 entry.time.getTime() >= new Date(time.startValue).getTime() &&
                 entry.time.getTime() <= new Date(time.endValue).getTime() &&
-                (!entityKeys || entityKeys.includes(entry.host)) &&
-                !leftOut.includes(entry.fingerprint)
+                (!entityKeys || entityKeys.includes(entry.host))
               ) {
-                found.add(entry.fingerprint);
+                counts.set(
+                  entry.fingerprint,
+                  (counts.get(entry.fingerprint) || 0) + 1,
+                );
               }
             }
 
-            return Array.from(found).map(
-              (fingerprint: string): ExceptionInstance => {
-                const row: ExceptionInstance = new ExceptionInstance();
-                row.fingerprint = fingerprint;
-                return row;
-              },
-            );
+            return counts;
           }) as never);
 
         const measures: ExceptionMonitorMeasures =
@@ -1188,6 +1179,7 @@ describePostgres("merging exceptions against Postgres", () => {
             ]),
             config,
             countQuery,
+            excluded,
             exceptionCount: 0,
             evaluateUntil: until,
           });
@@ -1229,7 +1221,7 @@ describePostgres("merging exceptions against Postgres", () => {
                 allowed.includes(entry.fingerprint) &&
                 inWindow(entry.time) &&
                 (config.entityKeys || []).includes(entry.host) &&
-                !excluded.includes(entry.fingerprint)
+                !excluded.has(entry.fingerprint)
               );
             });
           };

@@ -280,11 +280,88 @@ describe("A Traces rule's preview", () => {
   });
 });
 
+// The statements of reads streamed row by row, each answering with `rows`.
+function captureStreamedStatements(
+  service: {
+    readRowsAsTheyArrive: (data: {
+      statement: Statement | string;
+      onRow: (row: JSONObject) => void;
+    }) => Promise<unknown>;
+  },
+  rows: Array<JSONObject>,
+): Array<Statement> {
+  const captured: Array<Statement> = [];
+
+  jest
+    .spyOn(service as never, "readRowsAsTheyArrive")
+    .mockImplementation(((data: {
+      statement: Statement;
+      onRow: (row: JSONObject) => void;
+    }): Promise<unknown> => {
+      captured.push(data.statement);
+
+      for (const row of rows) {
+        data.onRow(row);
+      }
+
+      return Promise.resolve({ columns: [], rowCount: rows.length });
+    }) as never);
+
+  return captured;
+}
+
+/*
+ * #12264: the resolved and archived exceptions a monitor leaves out are
+ * never sent with the read - a project with ~1,800 of them made the read
+ * longer than ClickHouse takes a parameter (128 KiB) and failed. The range
+ * is counted per window and fingerprint, and they are left out of each
+ * window's sum.
+ */
 describe("An Exceptions rule's preview", () => {
-  test("leaves out resolved and archived exceptions, as the check does", async () => {
-    const captured: Array<Statement> = captureStatements(
+  const exceptionMonitor: ReturnType<
+    typeof MonitorStepExceptionMonitorUtil.getDefault
+  > = {
+    ...MonitorStepExceptionMonitorUtil.getDefault(),
+    exceptionTypes: ["TypeError"],
+    environments: ["production"],
+    lastXSecondsOfExceptions: 300,
+  };
+
+  test("leaves out resolved and archived exceptions, as the check does, without sending them", async () => {
+    const counted: Array<Statement> = captureStatements(
       ExceptionInstanceService as never,
       [],
+    );
+    const streamed: Array<Statement> = captureStreamedStatements(
+      ExceptionInstanceService as never,
+      [
+        {
+          windowStart: epochSeconds("2026-10-27T11:52:31.000Z"),
+          countedValue: "fingerprint-open-a",
+          windowCount: "3",
+        },
+        {
+          windowStart: epochSeconds("2026-10-27T11:52:31.000Z"),
+          countedValue: "fingerprint-resolved-1",
+          windowCount: "5",
+        },
+        // Only left-out exceptions in this window: it counts none.
+        {
+          windowStart: epochSeconds("2026-10-27T11:57:31.000Z"),
+          countedValue: "fingerprint-archived-2",
+          windowCount: "4",
+        },
+        {
+          windowStart: epochSeconds("2026-10-27T12:02:31.000Z"),
+          countedValue: "fingerprint-open-b",
+          windowCount: "2",
+        },
+        {
+          windowStart: epochSeconds("2026-10-27T12:02:31.000Z"),
+          countedValue: "fingerprint-open-a",
+          windowCount: "1",
+        },
+      ],
     );
     const lookup: jest.SpiedFunction<
       typeof TelemetryExceptionService.getResolvedOrArchivedFingerprints
@@ -292,17 +369,13 @@ describe("An Exceptions rule's preview", () => {
       .spyOn(TelemetryExceptionService, "getResolvedOrArchivedFingerprints")
       .mockResolvedValue(["fingerprint-resolved-1", "fingerprint-archived-2"]);
 
-    await TelemetryRulePreviewService.previewExceptions({
-      projectId: PROJECT_ID,
-      exceptionMonitor: {
-        ...MonitorStepExceptionMonitorUtil.getDefault(),
-        exceptionTypes: ["TypeError"],
-        environments: ["production"],
-        lastXSecondsOfExceptions: 300,
-      },
-      scope: PROJECT_WIDE,
-      now: NOW,
-    });
+    const answer: TelemetryRulePreviewAnswer =
+      await TelemetryRulePreviewService.previewExceptions({
+        projectId: PROJECT_ID,
+        exceptionMonitor,
+        scope: PROJECT_WIDE,
+        now: NOW,
+      });
 
     expect(lookup).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -312,35 +385,132 @@ describe("An Exceptions rule's preview", () => {
       }),
     );
 
-    const sql: string = inline(captured[0]!);
+    expect(
+      answer.buckets.map((bucket: { time: string; value: number }) => {
+        return [new Date(bucket.time).toISOString(), bucket.value];
+      }),
+    ).toEqual([
+      ["2026-10-27T11:52:31.000Z", 3],
+      ["2026-10-27T12:02:31.000Z", 3],
+    ]);
+
+    // One read, per window and fingerprint; no count per window besides it.
+    expect(counted).toHaveLength(0);
+    expect(streamed).toHaveLength(1);
+
+    const sql: string = inline(streamed[0]!);
     expect(sql).toContain("intDiv(toUnixTimestamp(`time`) - ");
     expect(sql).toContain(", 300) * 300 + ");
-    expect(sql).toContain("fingerprint-resolved-1");
-    expect(sql).toContain("fingerprint-archived-2");
+    expect(sql).toContain("`fingerprint` AS countedValue");
+    expect(sql).toContain("GROUP BY windowStart, countedValue");
     expect(sql).toContain("TypeError");
     expect(sql).toContain("production");
+    // Nothing left out is sent.
+    expect(sql).not.toContain("fingerprint-resolved-1");
+    expect(sql).not.toContain("fingerprint-archived-2");
+    expect(sql).not.toContain("NOT IN");
   });
 
-  test("a monitor that counts resolved and archived exceptions looks none up", async () => {
-    captureStatements(ExceptionInstanceService as never, []);
+  test("a project of thousands of resolved exceptions sends none of them", async () => {
+    const streamed: Array<Statement> = captureStreamedStatements(
+      ExceptionInstanceService as never,
+      [],
+    );
+    const resolved: Array<string> = Array.from(
+      { length: 6000 },
+      (_value: unknown, index: number): string => {
+        return `${String(index).padStart(8, "0")}${"f".repeat(56)}`;
+      },
+    );
+
+    jest
+      .spyOn(TelemetryExceptionService, "getResolvedOrArchivedFingerprints")
+      .mockResolvedValue(resolved);
+
+    await TelemetryRulePreviewService.previewExceptions({
+      projectId: PROJECT_ID,
+      exceptionMonitor,
+      scope: PROJECT_WIDE,
+      now: NOW,
+    });
+
+    const statement: Statement = streamed[0]!;
+    const parameters: string = JSON.stringify(statement.query_params);
+
+    expect(statement.query).not.toContain("NOT IN");
+    expect(parameters).not.toContain(resolved[0]!);
+    expect(parameters.length).toBeLessThan(4096);
+  });
+
+  test("a monitor that counts resolved and archived exceptions looks none up, and counts per window as the logs do", async () => {
+    const counted: Array<Statement> = captureStatements(
+      ExceptionInstanceService as never,
+      [
+        {
+          windowStart: epochSeconds("2026-10-27T12:02:31.000Z"),
+          windowCount: "7",
+        },
+      ],
+    );
+    const streamed: Array<Statement> = captureStreamedStatements(
+      ExceptionInstanceService as never,
+      [],
+    );
     const lookup: jest.SpiedFunction<
       typeof TelemetryExceptionService.getResolvedOrArchivedFingerprints
     > = jest
       .spyOn(TelemetryExceptionService, "getResolvedOrArchivedFingerprints")
       .mockResolvedValue([]);
 
+    const answer: TelemetryRulePreviewAnswer =
+      await TelemetryRulePreviewService.previewExceptions({
+        projectId: PROJECT_ID,
+        exceptionMonitor: {
+          ...exceptionMonitor,
+          includeResolved: true,
+          includeArchived: true,
+        },
+        scope: PROJECT_WIDE,
+        now: NOW,
+      });
+
+    expect(lookup).not.toHaveBeenCalled();
+    expect(streamed).toHaveLength(0);
+    expect(counted).toHaveLength(1);
+    expect(inline(counted[0]!)).toContain(
+      "GROUP BY windowStart ORDER BY windowStart ASC",
+    );
+    expect(
+      answer.buckets.map((bucket: { value: number }) => {
+        return bucket.value;
+      }),
+    ).toEqual([7]);
+  });
+
+  test("a project with no resolved or archived exception counts per window as it always did", async () => {
+    const counted: Array<Statement> = captureStatements(
+      ExceptionInstanceService as never,
+      [],
+    );
+    const streamed: Array<Statement> = captureStreamedStatements(
+      ExceptionInstanceService as never,
+      [],
+    );
+
+    jest
+      .spyOn(TelemetryExceptionService, "getResolvedOrArchivedFingerprints")
+      .mockResolvedValue([]);
+
     await TelemetryRulePreviewService.previewExceptions({
       projectId: PROJECT_ID,
-      exceptionMonitor: {
-        ...MonitorStepExceptionMonitorUtil.getDefault(),
-        includeResolved: true,
-        includeArchived: true,
-      },
+      exceptionMonitor,
       scope: PROJECT_WIDE,
       now: NOW,
     });
 
-    expect(lookup).not.toHaveBeenCalled();
+    expect(streamed).toHaveLength(0);
+    expect(counted).toHaveLength(1);
+    expect(inline(counted[0]!)).not.toContain("countedValue");
   });
 });
 

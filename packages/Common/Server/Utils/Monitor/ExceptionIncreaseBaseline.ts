@@ -15,6 +15,10 @@ import AnalyticsDatabaseService, {
 import ExceptionInstanceService from "../../Services/ExceptionInstanceService";
 import AnalyticsQuery from "../../Types/AnalyticsDatabase/Query";
 import logger from "../Logger";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+  NO_EXCLUDED_EXCEPTIONS,
+} from "./ExceptionMonitorExclusion";
 import crypto from "crypto";
 
 /*
@@ -43,7 +47,10 @@ import crypto from "crypto";
  *     before the window.
  *
  * Each part is the window's own query over its own stretch of the day, so
- * together they count the rows one read of the day counts. A check whose
+ * together they count the rows one read of the day counts. The resolved
+ * and archived exceptions it leaves out are never sent with a read: each
+ * part is counted per fingerprint and they are left out of the sum
+ * (ExceptionMonitorExclusion, #12264). A check whose
  * whole buckets are kept reads its two live parts, under half an hour of
  * the day; a bucket that has just settled, or one that is not kept (a check
  * of an earlier moment, a window that starts further back), is counted once
@@ -170,6 +177,8 @@ export default class ExceptionIncreaseBaseline {
   public static async countDayBefore(data: {
     projectId: ObjectID;
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    // The resolved and archived exceptions the monitor leaves out: none, when not given.
+    excluded?: ExcludedExceptions | undefined;
     windowStart: Date;
     // This server's time: now, when not given.
     now?: Date | undefined;
@@ -177,6 +186,8 @@ export default class ExceptionIncreaseBaseline {
     const day: ExceptionIncreaseDay = ExceptionIncreaseBaseline.getDay(
       data.windowStart,
     );
+    const excluded: ExcludedExceptions =
+      data.excluded || NO_EXCLUDED_EXCEPTIONS;
 
     if (
       day.wholeStart.getTime() >= day.wholeEnd.getTime() ||
@@ -184,6 +195,7 @@ export default class ExceptionIncreaseBaseline {
     ) {
       return await ExceptionIncreaseBaseline.countLive({
         countQuery: data.countQuery,
+        excluded,
         from: day.start,
         to: day.end,
       });
@@ -210,6 +222,7 @@ export default class ExceptionIncreaseBaseline {
           async (run: BucketRun): Promise<Map<number, KeptBucket> | number> => {
             return await ExceptionIncreaseBaseline.countRun({
               countQuery: data.countQuery,
+              excluded,
               run,
             });
           },
@@ -217,11 +230,13 @@ export default class ExceptionIncreaseBaseline {
       ),
       ExceptionIncreaseBaseline.countLive({
         countQuery: data.countQuery,
+        excluded,
         from: day.start,
         to: day.wholeStart,
       }),
       ExceptionIncreaseBaseline.countLive({
         countQuery: data.countQuery,
+        excluded,
         from: day.wholeEnd,
         to: day.end,
       }),
@@ -324,12 +339,16 @@ export default class ExceptionIncreaseBaseline {
   public static getCacheKey(data: {
     projectId: ObjectID;
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded?: ExcludedExceptions | undefined;
   }): string {
+    const digest: string = data.excluded ? data.excluded.getDigest() : "";
     const scope: string = JSON.stringify(
       ExceptionIncreaseBaseline.canonical(
         JSONFunctions.anyObjectToJSONObject({
           query: { ...data.countQuery, time: undefined },
           bucketSeconds: EXCEPTION_INCREASE_BUCKET_SECONDS,
+          // The exceptions left out as the counts are added up (#12264).
+          ...(digest ? { excludedFingerprints: digest } : {}),
         }),
       ),
     );
@@ -418,9 +437,14 @@ export default class ExceptionIncreaseBaseline {
    * for a threshold. Otherwise a slow ClickHouse would make any window look
    * like a steep increase (#12513). The check then fails without judging, as
    * the crash-rate reads do.
+   *
+   * With exceptions to leave out, the stretch is counted per fingerprint
+   * and those are left out of the sum (ExceptionMonitorExclusion, #12264): a
+   * grouped read the time limit stops fails too.
    */
   private static async countLive(data: {
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded: ExcludedExceptions;
     from: Date;
     to: Date;
   }): Promise<number> {
@@ -428,11 +452,23 @@ export default class ExceptionIncreaseBaseline {
       return 0;
     }
 
+    const query: AnalyticsQuery<ExceptionInstance> = {
+      ...data.countQuery,
+      time: TelemetryCheckWindow.from(data.from, data.to),
+    };
+
+    if (data.excluded.size > 0) {
+      return ExceptionMonitorExclusion.countKept(
+        await ExceptionInstanceService.countByFingerprint({
+          query,
+          props: { isRoot: true },
+        }),
+        data.excluded,
+      );
+    }
+
     const count: PositiveNumber = await ExceptionInstanceService.countBy({
-      query: {
-        ...data.countQuery,
-        time: TelemetryCheckWindow.from(data.from, data.to),
-      },
+      query,
       // As the window's own count is read (MonitorTelemetryMonitor).
       skip: 0,
       limit: LIMIT_PER_PROJECT,
@@ -454,6 +490,7 @@ export default class ExceptionIncreaseBaseline {
    */
   private static async countRun(data: {
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded: ExcludedExceptions;
     run: BucketRun;
   }): Promise<Map<number, KeptBucket> | number> {
     try {
@@ -470,6 +507,7 @@ export default class ExceptionIncreaseBaseline {
 
       return await ExceptionIncreaseBaseline.countLive({
         countQuery: data.countQuery,
+        excluded: data.excluded,
         from: new Date(data.run.startMs),
         to: new Date(data.run.endMs),
       });
@@ -478,22 +516,22 @@ export default class ExceptionIncreaseBaseline {
 
   private static async readRun(data: {
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded: ExcludedExceptions;
     run: BucketRun;
   }): Promise<Map<number, KeptBucket>> {
     const windows: Array<WindowCount> =
-      await ExceptionInstanceService.countPerWindow({
-        query: {
+      await ExceptionMonitorExclusion.countKeptPerWindow({
+        countQuery: {
           ...data.countQuery,
           time: TelemetryCheckWindow.from(
             new Date(data.run.startMs),
             new Date(data.run.endMs),
           ),
         },
-        timeColumnName: "time",
+        excluded: data.excluded,
         windowInSeconds: EXCEPTION_INCREASE_BUCKET_SECONDS,
         windowsStartAt: new Date(data.run.startMs),
         withVisibleUntil: true,
-        props: { isRoot: true },
       });
 
     // The buckets nothing happened in are kept too: as 0.

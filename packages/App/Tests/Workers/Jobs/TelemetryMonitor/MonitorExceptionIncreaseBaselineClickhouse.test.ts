@@ -29,6 +29,9 @@ import ExceptionIncreaseBaseline, {
   EXCEPTION_INCREASE_CACHE_NAMESPACE,
   ExceptionIncreaseDay,
 } from "Common/Server/Utils/Monitor/ExceptionIncreaseBaseline";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "Common/Server/Utils/Monitor/ExceptionMonitorExclusion";
 import {
   afterAll,
   beforeAll,
@@ -46,8 +49,9 @@ import {
  *
  * The unit suite plays ClickHouse with a model of what each read sees. What
  * it cannot show is that the real reads agree with one another: that the
- * buckets countPerWindow groups, the stretches countBy counts and the one
- * read of the day the monitor always made pick the same rows - filters,
+ * buckets and stretches counted per fingerprint, a resolved exception left
+ * out of their sum (#12264), and the one read of the day the monitor
+ * always made, leaving it out in the read, pick the same rows - filters,
  * left-out exceptions, repeats, the retention filter, rows on the very
  * edge of a bucket or a millisecond before it - and that the earliest
  * retentionDate a bucket reports is the one its rows hold. So this suite
@@ -327,7 +331,11 @@ const monitors: Array<{
   },
 ];
 
-// The count query monitorException reads, for a direct look at the day.
+/*
+ * The count query monitorException reads, for a direct look at the day: the
+ * monitor's filters. The resolved exception it leaves out is left out as
+ * each read is added up, never sent (#12264).
+ */
 function countQueryOf(
   config: Partial<MonitorStepExceptionMonitor>,
   evaluateUntil: Date,
@@ -339,9 +347,30 @@ function countQueryOf(
     );
 
   query.projectId = projectId;
-  query.fingerprint = new IncludesNone(["resolved-1"]);
 
   return query;
+}
+
+const excluded: ExcludedExceptions = ExceptionMonitorExclusion.of([
+  "resolved-1",
+]);
+
+// The stretch's rows the monitor counts, read the way it always read them.
+async function countLeavingOut(
+  query: AnalyticsQuery<ExceptionInstance>,
+  from: Date,
+  to: Date,
+): Promise<number> {
+  const count: PositiveNumber = await ExceptionInstanceService.countBy({
+    query: {
+      ...query,
+      fingerprint: new IncludesNone(excluded.values()),
+      time: TelemetryCheckWindow.from(from, to),
+    },
+    props: { isRoot: true },
+  });
+
+  return count.toNumber();
 }
 
 // What the one read of the day the monitor always made counts.
@@ -351,12 +380,8 @@ async function wholeDay(
 ): Promise<number> {
   const day: ExceptionIncreaseDay =
     ExceptionIncreaseBaseline.getDay(windowStart);
-  const count: PositiveNumber = await ExceptionInstanceService.countBy({
-    query: { ...query, time: TelemetryCheckWindow.from(day.start, day.end) },
-    props: { isRoot: true },
-  });
 
-  return count.toNumber();
+  return await countLeavingOut(query, day.start, day.end);
 }
 
 // What GlobalCache keeps: the JSON it writes, until it expires.
@@ -507,7 +532,7 @@ integration(
       resolvedFingerprints.mockResolvedValue(["resolved-1"] as never);
     });
 
-    test("each bucket countPerWindow reads holds the rows a count of its stretch holds, and the earliest retentionDate among them", async () => {
+    test("each bucket the day is kept in holds the rows a count of its stretch holds, and the earliest retentionDate among them", async () => {
       const query: AnalyticsQuery<ExceptionInstance> = countQueryOf(
         {},
         new Date(anchor),
@@ -515,10 +540,41 @@ integration(
       const from: number = anchor - 7 * HOUR;
       const to: number = anchor - 5 * HOUR;
 
+      // Read per bucket and fingerprint, the resolved one left out of the sum.
       const windows: Array<WindowCount> =
+        await ExceptionMonitorExclusion.countKeptPerWindow({
+          countQuery: {
+            ...query,
+            time: TelemetryCheckWindow.from(new Date(from), new Date(to)),
+          },
+          excluded,
+          windowInSeconds: 600,
+          windowsStartAt: new Date(from),
+          withVisibleUntil: true,
+        });
+
+      expect(windows).toHaveLength(12);
+
+      for (const window of windows) {
+        expect(window.count).toBe(
+          await countLeavingOut(
+            query,
+            window.time,
+            new Date(window.time.getTime() + BUCKET),
+          ),
+        );
+        // Every row here is kept 30 days; to the second, as the column holds it.
+        expect(window.visibleUntil!.getTime()).toBe(
+          Math.floor(keptLong.getTime() / 1000) * 1000,
+        );
+      }
+
+      // The same windows as one count per window that leaves it out itself.
+      const leavingOut: Array<WindowCount> =
         await ExceptionInstanceService.countPerWindow({
           query: {
             ...query,
+            fingerprint: new IncludesNone(excluded.values()),
             time: TelemetryCheckWindow.from(new Date(from), new Date(to)),
           },
           timeColumnName: "time",
@@ -528,38 +584,18 @@ integration(
           props: { isRoot: true },
         });
 
-      expect(windows).toHaveLength(12);
-
-      for (const window of windows) {
-        const stretch: PositiveNumber = await ExceptionInstanceService.countBy({
-          query: {
-            ...query,
-            time: TelemetryCheckWindow.from(
-              window.time,
-              new Date(window.time.getTime() + BUCKET),
-            ),
-          },
-          props: { isRoot: true },
-        });
-
-        expect(window.count).toBe(stretch.toNumber());
-        // Every row here is kept 30 days; to the second, as the column holds it.
-        expect(window.visibleUntil!.getTime()).toBe(
-          Math.floor(keptLong.getTime() / 1000) * 1000,
-        );
-      }
+      expect(windows).toEqual(leavingOut);
 
       // Without asking, as every other caller reads it.
       const plain: Array<WindowCount> =
-        await ExceptionInstanceService.countPerWindow({
-          query: {
+        await ExceptionMonitorExclusion.countKeptPerWindow({
+          countQuery: {
             ...query,
             time: TelemetryCheckWindow.from(new Date(from), new Date(to)),
           },
-          timeColumnName: "time",
+          excluded,
           windowInSeconds: 600,
           windowsStartAt: new Date(from),
-          props: { isRoot: true },
         });
 
       expect(plain).toEqual(
@@ -570,9 +606,10 @@ integration(
     });
 
     test("minute after minute, every monitor's usual count is the one a read of the whole day makes", async () => {
+      // A check's bucket reads: per bucket and fingerprint (#12264).
       const bucketReads: ReturnType<typeof jest.spyOn> = jest.spyOn(
         ExceptionInstanceService,
-        "countPerWindow",
+        "countPerWindowAndValue",
       );
 
       for (let minute: number = 0; minute <= 25; minute++) {
@@ -618,6 +655,7 @@ integration(
             await ExceptionIncreaseBaseline.countDayBefore({
               projectId,
               countQuery: query,
+              excluded,
               windowStart,
             }),
           ).toBe(await wholeDay(query, windowStart));
@@ -665,6 +703,7 @@ integration(
       await ExceptionIncreaseBaseline.countDayBefore({
         projectId,
         countQuery: query,
+        excluded,
         windowStart: windowStarts[0]!,
       });
 
@@ -694,6 +733,7 @@ integration(
           await ExceptionIncreaseBaseline.countDayBefore({
             projectId,
             countQuery: query,
+            excluded,
             windowStart,
           });
         }
@@ -731,6 +771,7 @@ integration(
         await ExceptionIncreaseBaseline.countDayBefore({
           projectId,
           countQuery: query,
+          excluded,
           windowStart,
         }),
       ).toBe(before);
@@ -743,7 +784,7 @@ integration(
       const after: number = await wholeDay(query, windowStart);
       const bucketReads: ReturnType<typeof jest.spyOn> = jest.spyOn(
         ExceptionInstanceService,
-        "countPerWindow",
+        "countPerWindowAndValue",
       );
 
       expect(after).toBe(before - 25);
@@ -751,6 +792,7 @@ integration(
         await ExceptionIncreaseBaseline.countDayBefore({
           projectId,
           countQuery: query,
+          excluded,
           windowStart,
         }),
       ).toBe(after);
@@ -790,6 +832,7 @@ integration(
       const kept: number = await ExceptionIncreaseBaseline.countDayBefore({
         projectId,
         countQuery: query,
+        excluded,
         windowStart,
       });
 
@@ -810,6 +853,7 @@ integration(
         await ExceptionIncreaseBaseline.countDayBefore({
           projectId,
           countQuery: query,
+          excluded,
           windowStart,
         }),
       ).toBe(kept);
@@ -818,6 +862,7 @@ integration(
         await ExceptionIncreaseBaseline.countDayBefore({
           projectId,
           countQuery: query,
+          excluded,
           windowStart,
           now: new Date(Date.now() + HOUR),
         }),
