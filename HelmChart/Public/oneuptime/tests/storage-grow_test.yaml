@@ -1,0 +1,255 @@
+# A StatefulSet's volumeClaimTemplates cannot change once it exists, and the
+# scale profiles change sizes, so raising a data volume's size - by hand or by
+# turning on a profile - failed `helm upgrade` with "updates to statefulset
+# spec ... are forbidden". Now a live StatefulSet keeps the size its template
+# was created with (oneuptime.persistence.state), an explicitly set bigger size
+# grows the existing claims in place from a pre-upgrade hook
+# (templates/storage-grow.yaml), and a profile's size alone grows nothing but
+# says which setting does.
+suite: data volumes keep their size, and grow in place when asked
+templates:
+  - templates/clickhouse-statefulset.yaml
+  - templates/clickhouse-configmap.yaml
+  - templates/postgresql-statefulset.yaml
+  - templates/postgresql-primary-configmap.yaml
+  - templates/postgresql-primary-hba-configmap.yaml
+  - templates/storage-grow.yaml
+  - templates/NOTES.txt
+# An upgrade: the StatefulSets below are already there.
+release:
+  name: ou
+  namespace: oneuptime
+  upgrade: true
+kubernetesProvider:
+  scheme:
+    "apps/v1/StatefulSet":
+      gvr:
+        group: "apps"
+        version: "v1"
+        resource: "statefulsets"
+      namespaced: true
+    "v1/PersistentVolumeClaim":
+      gvr:
+        version: "v1"
+        resource: "persistentvolumeclaims"
+      namespaced: true
+  objects:
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: ou-clickhouse-shard0
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 25Gi
+    - kind: PersistentVolumeClaim
+      apiVersion: v1
+      metadata:
+        name: data-ou-clickhouse-shard0-0
+        namespace: oneuptime
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 25Gi
+    - kind: StatefulSet
+      apiVersion: apps/v1
+      metadata:
+        name: ou-postgresql
+        namespace: oneuptime
+      spec:
+        volumeClaimTemplates:
+          - metadata:
+              name: data
+            spec:
+              accessModes: ["ReadWriteOnce"]
+              resources:
+                requests:
+                  storage: 25Gi
+    - kind: PersistentVolumeClaim
+      apiVersion: v1
+      metadata:
+        name: data-ou-postgresql-0
+        namespace: oneuptime
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 25Gi
+    # Another StatefulSet's claim, whose name only starts the same way.
+    - kind: PersistentVolumeClaim
+      apiVersion: v1
+      metadata:
+        name: data-ou-clickhouse-shard0-extra
+        namespace: oneuptime
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
+tests:
+  - it: keeps the live StatefulSet's size when a profile asks for a bigger one
+    set:
+      scale: small
+    template: templates/clickhouse-statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 25Gi
+
+  - it: grows nothing for a profile's size alone, and says which setting does
+    set:
+      scale: small
+    asserts:
+      - template: templates/storage-grow.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "Note: the small profile gives clickhouse a 50Gi volume, and this install's is 25Gi\\. A profile sizes new volumes only, since a bigger disk costs more and cannot be shrunk again\\. To grow it, set clickhouse\\.persistence\\.size: 50Gi and run helm upgrade: the chart grows it in place\\."
+
+  - it: keeps the template's size, so the upgrade is not refused, when the size is raised by hand
+    set:
+      clickhouse.persistence.size: 100Gi
+    template: templates/clickhouse-statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 25Gi
+
+  - it: grows the existing claim in place from a pre-upgrade hook when the size is raised by hand
+    set:
+      clickhouse.persistence.size: 100Gi
+    template: templates/storage-grow.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - equal:
+          path: metadata.annotations["helm.sh/hook"]
+          value: pre-install,pre-upgrade
+      - equal:
+          path: metadata.name
+          value: ou-storage-grow
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'grow "data-ou-clickhouse-shard0-0" "100Gi" "clickhouse\.persistence\.size" "25Gi"'
+      # Only that StatefulSet's claims: not one whose name merely starts alike.
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'shard0-extra'
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'data-ou-postgresql-0'
+
+  - it: lets the hook patch those claims and nothing else
+    set:
+      clickhouse.persistence.size: 100Gi
+    template: templates/storage-grow.yaml
+    documentSelector:
+      path: kind
+      value: Role
+    asserts:
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["persistentvolumeclaims"]
+              resourceNames: ["data-ou-clickhouse-shard0-0"]
+              verbs: ["get", "patch"]
+
+  - it: says in NOTES which claims grow
+    set:
+      clickhouse.persistence.size: 100Gi
+    template: templates/NOTES.txt
+    asserts:
+      - matchRegexRaw:
+          pattern: "Storage: clickhouse's volume grows to 100Gi \\(clickhouse\\.persistence\\.size\\): this upgrade asked for data-ou-clickhouse-shard0-0 to grow, in place\\."
+
+  - it: grows Postgres the same way
+    set:
+      postgresql.primary.persistence.size: 40Gi
+    template: templates/storage-grow.yaml
+    documentSelector:
+      path: kind
+      value: Job
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].command[2]
+          pattern: 'grow "data-ou-postgresql-0" "40Gi" "postgresql\.primary\.persistence\.size" "25Gi"'
+
+  # Its own release name: a test's objects are added to the suite's.
+  - it: leaves alone a claim that already has the size, so no hook runs
+    release:
+      name: grown
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "v1/PersistentVolumeClaim":
+          gvr:
+            version: "v1"
+            resource: "persistentvolumeclaims"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: grown-clickhouse-shard0
+            namespace: oneuptime
+          spec:
+            volumeClaimTemplates:
+              - metadata:
+                  name: data
+                spec:
+                  accessModes: ["ReadWriteOnce"]
+                  resources:
+                    requests:
+                      storage: 25Gi
+        - kind: PersistentVolumeClaim
+          apiVersion: v1
+          metadata:
+            name: data-grown-clickhouse-shard0-0
+            namespace: oneuptime
+          spec:
+            accessModes: ["ReadWriteOnce"]
+            resources:
+              requests:
+                storage: 100Gi
+    set:
+      clickhouse.persistence.size: 100Gi
+    template: templates/storage-grow.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: does not try to shrink a volume, and says so
+    set:
+      clickhouse.persistence.size: 10Gi
+    asserts:
+      - template: templates/clickhouse-statefulset.yaml
+        equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 25Gi
+      - template: templates/storage-grow.yaml
+        hasDocuments:
+          count: 0
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "Note: clickhouse\\.persistence\\.size is 10Gi, below the 25Gi clickhouse's volume already has\\. A volume cannot shrink, so it stays 25Gi\\."
+
+  - it: says nothing when the size matches
+    template: templates/NOTES.txt
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "volume grows to|A profile sizes new volumes only|A volume cannot shrink"

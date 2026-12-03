@@ -1,15 +1,16 @@
+{{- define "oneuptime.valkey.configMapFor" }}
 {{- $valkey := include "oneuptime.valkey" . | fromYaml }}
 {{- if $valkey.enabled }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Release.Name }}-valkey-config
+  name: {{ $.ValkeyBase }}-config
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ .Release.Name }}-valkey
+    app: {{ $.ValkeyBase }}
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: valkey
+    app.kubernetes.io/component: {{ $.ValkeyComponent }}
     appname: oneuptime
 data:
   valkey.conf.template: |
@@ -81,4 +82,20 @@ data:
     # same setting above.
 {{ . | indent 4 }}
 {{- end }}
+{{- end }}
+{{- end }}
+{{- /*
+  The cache Valkey, then the dedicated queue Valkey (valkey.queue), from one
+  definition: the queue's root carries oneuptime.valkeyQueue as .Values.valkey,
+  so every helper reads its settings, and its objects are named
+  <release>-valkey-queue.
+*/}}
+{{- include "oneuptime.valkey.configMapFor" (dict "Values" .Values "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey" .Release.Name) "ValkeyComponent" "valkey" "ValkeyVolume" "valkey") }}
+{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
+{{- if $queueValkey.enabled }}
+{{- $queueValues := deepCopy .Values }}
+{{- $_ := set $queueValues "valkey" $queueValkey }}
+{{- $_ := set $queueValues "redis" dict }}
+---
+{{- include "oneuptime.valkey.configMapFor" (dict "Values" $queueValues "Release" .Release "Chart" .Chart "Capabilities" .Capabilities "Template" .Template "RealRoot" . "ValkeyBase" (printf "%s-valkey-queue" .Release.Name) "ValkeyComponent" "valkey-queue" "ValkeyVolume" "valkey-queue") }}
 {{- end }}

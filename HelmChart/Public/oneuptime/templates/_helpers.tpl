@@ -327,6 +327,44 @@ Usage:
 {{- end -}}
 
 {{/*
+The dedicated queue Valkey's settings (valkey.queue): the cache Valkey's
+(image, probes, security contexts, service port, resources unless set) with
+valkey.queue's own on top, and none of what belongs to the cache alone - its
+memory cap, its auth and its legacy Service name. Rendered by the same
+templates as the cache Valkey (valkey-configmap.yaml, valkey-service.yaml,
+valkey-statefulset.yaml) under <release>-valkey-queue.
+
+Usage:
+{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
+*/}}
+{{- define "oneuptime.valkeyQueue" -}}
+{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
+{{- $queue := deepCopy ($valkey.queue | default dict) -}}
+{{- $base := omit (deepCopy $valkey) "queue" "enabled" "maxmemory" "maxmemoryPercentOfMemoryLimit" "legacyServiceAlias" "auth" "commonConfiguration" -}}
+{{- $_ := set $base "auth" (dict "password" "" "existingSecret" (dict "name" "" "passwordKey" "")) -}}
+{{- $merged := mergeOverwrite $base $queue -}}
+{{- /*
+  Unset: on for a new install under a scale profile from medium up, and kept
+  on for an install that already runs it. An existing install moves its queues
+  only when valkey.queue.enabled says so.
+*/ -}}
+{{- if or (kindIs "invalid" $queue.enabled) (eq (toString $queue.enabled) "") -}}
+{{- $auto := false -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- if $cfg.queueValkey -}}
+{{- if or .Release.IsInstall (lookup "apps/v1" "StatefulSet" .Release.Namespace (printf "%s-valkey-queue" .Release.Name)) -}}
+{{- $auto = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $merged "enabled" $auto -}}
+{{- end -}}
+{{- $merged | toYaml -}}
+{{- end -}}
+
+{{/*
 Same, for the external (bring-your-own) cache. Any Redis-protocol server is
 valid there, real Redis included -- only the values key changed name.
 
@@ -493,6 +531,15 @@ autoscalingEnabled: false
 databaseMaxOpenConnections: 25
 postgresMaxConnections: 500
 valkeyIoThreads: 0
+# Sizes for the operator-managed databases, used when they are on and their
+# own setting is left at its stock 1 (oneuptime.cnpg.instances,
+# oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
+# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+operators:
+  cnpgInstances: 1
+  altinityReplicas: 1
+  altinityShards: 1
+queueValkey: false
 autoscaling:
   minReplicas: 1
   maxReplicas: 10
@@ -620,6 +667,15 @@ autoscalingEnabled: true
 databaseMaxOpenConnections: 25
 postgresMaxConnections: 500
 valkeyIoThreads: 2
+# Sizes for the operator-managed databases, used when they are on and their
+# own setting is left at its stock 1 (oneuptime.cnpg.instances,
+# oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
+# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+operators:
+  cnpgInstances: 3
+  altinityReplicas: 2
+  altinityShards: 1
+queueValkey: true
 autoscaling:
   minReplicas: 2
   maxReplicas: 20
@@ -746,6 +802,15 @@ autoscalingEnabled: true
 databaseMaxOpenConnections: 20
 postgresMaxConnections: 1000
 valkeyIoThreads: 4
+# Sizes for the operator-managed databases, used when they are on and their
+# own setting is left at its stock 1 (oneuptime.cnpg.instances,
+# oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
+# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+operators:
+  cnpgInstances: 3
+  altinityReplicas: 2
+  altinityShards: 2
+queueValkey: true
 autoscaling:
   minReplicas: 3
   maxReplicas: 50
@@ -870,6 +935,15 @@ autoscalingEnabled: true
 databaseMaxOpenConnections: 15
 postgresMaxConnections: 1500
 valkeyIoThreads: 4
+# Sizes for the operator-managed databases, used when they are on and their
+# own setting is left at its stock 1 (oneuptime.cnpg.instances,
+# oneuptime.altinity.replicas, oneuptime.altinity.shards); shards only for a
+# new ClickHouseInstallation. queueValkey: a new install gets valkey.queue.
+operators:
+  cnpgInstances: 3
+  altinityReplicas: 2
+  altinityShards: 4
+queueValkey: true
 autoscaling:
   minReplicas: 4
   maxReplicas: 100
@@ -1125,6 +1199,184 @@ partial user overrides on top of the profile and keeping request <= limit).
 {{- index ($cfg.persistence | default dict) .Service | default .Configured -}}
 {{- else -}}
 {{- .Configured -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The data volumes of the chart's own StatefulSets that this render creates, as
+YAML: volumes, a list of statefulSet, service, configured, stockDefault and
+sizeKey. Read by oneuptime.persistence.state, templates/storage-grow.yaml and
+NOTES.txt.
+*/}}
+{{- define "oneuptime.persistence.volumes" -}}
+{{- $volumes := list -}}
+{{- if and .Values.postgresql.enabled (not .Values.postgresOperator.cnpg.enabled) -}}
+{{- $volumes = append $volumes (dict "service" "postgresql" "statefulSet" (printf "%s-postgresql" .Release.Name) "configured" (toString .Values.postgresql.primary.persistence.size) "stockDefault" "25Gi" "sizeKey" "postgresql.primary.persistence.size") -}}
+{{- end -}}
+{{- if and .Values.clickhouse.enabled (not .Values.clickhouseOperator.altinity.enabled) -}}
+{{- $volumes = append $volumes (dict "service" "clickhouse" "statefulSet" (printf "%s-clickhouse-shard0" .Release.Name) "configured" (toString .Values.clickhouse.persistence.size) "stockDefault" "25Gi" "sizeKey" "clickhouse.persistence.size") -}}
+{{- end -}}
+{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
+{{- if and $valkey.enabled $valkey.master.persistence.enabled -}}
+{{- $volumes = append $volumes (dict "service" "valkey" "statefulSet" (printf "%s-valkey" .Release.Name) "configured" (toString $valkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.master.persistence.size") -}}
+{{- end -}}
+{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
+{{- if and $queueValkey.enabled (($queueValkey.master).persistence).enabled -}}
+{{- $volumes = append $volumes (dict "service" "valkey-queue" "statefulSet" (printf "%s-valkey-queue" .Release.Name) "configured" (toString $queueValkey.master.persistence.size) "stockDefault" "8Gi" "sizeKey" "valkey.queue.master.persistence.size") -}}
+{{- end -}}
+{{- toYaml (dict "volumes" $volumes) -}}
+{{- end -}}
+
+{{/*
+One data volume of the chart's StatefulSets: the size its volume template
+carries, and which of its existing claims have to grow. Usage:
+  include "oneuptime.persistence.state" (dict "Root" $ "Service" "clickhouse") | fromYaml
+Returns render (the size to put in the volume template), desired (what the
+values ask for), live (the size in the live StatefulSet's template, empty on a
+new install), grow (claims to grow to desired), held (a scale profile's size
+the existing volume stays below) and shrink (an explicit size below the live
+one, which a volume cannot follow).
+
+A StatefulSet's volumeClaimTemplates cannot change once it exists: an upgrade
+that changed one failed with "updates to statefulset spec ... are forbidden",
+and the profiles change sizes (small takes ClickHouse from 25Gi to 50Gi). So a
+live StatefulSet keeps the size it was created with in its template, and an
+explicitly set bigger size grows its existing claims in place instead
+(templates/storage-grow.yaml), which a claim allows when its storage class
+does. A profile's size alone does not grow a volume that exists - a bigger disk
+costs money and cannot be undone - so it applies to new volumes, and NOTES.txt
+says which setting grows the existing one. lookup returns nothing under
+`helm template`, so that renders what the values ask for.
+*/}}
+{{- define "oneuptime.persistence.state" -}}
+{{- $root := .Root -}}
+{{- $volume := dict -}}
+{{- range ((include "oneuptime.persistence.volumes" $root | fromYaml).volumes) -}}
+{{- if eq .service $.Service -}}
+{{- $volume = . -}}
+{{- end -}}
+{{- end -}}
+{{- $desired := include "oneuptime.effectivePersistenceSize" (dict "Values" $root.Values "Service" $volume.service "Configured" $volume.configured "StockDefault" $volume.stockDefault) -}}
+{{- $live := "" -}}
+{{- if $volume.statefulSet -}}
+{{- $statefulSet := lookup "apps/v1" "StatefulSet" $root.Release.Namespace $volume.statefulSet -}}
+{{- range (dig "spec" "volumeClaimTemplates" list $statefulSet) -}}
+{{- if eq (dig "metadata" "name" "" .) "data" -}}
+{{- $live = toString (dig "spec" "resources" "requests" "storage" "" .) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $state := dict "render" $desired "desired" $desired "live" $live "grow" list "held" "" "shrink" "" -}}
+{{- if $live -}}
+{{- $_ := set $state "render" $live -}}
+{{- $liveBytes := include "oneuptime.memoryToBytes" $live | int64 -}}
+{{- $desiredBytes := include "oneuptime.memoryToBytes" $desired | int64 -}}
+{{- $explicit := ne (toString $volume.configured) (toString $volume.stockDefault) -}}
+{{- if and (gt $desiredBytes $liveBytes) $explicit -}}
+{{- $grow := list -}}
+{{- range ((lookup "v1" "PersistentVolumeClaim" $root.Release.Namespace "").items | default list) -}}
+{{- $claim := dig "metadata" "name" "" . -}}
+{{- $size := toString (dig "spec" "resources" "requests" "storage" "" .) -}}
+{{- if and (regexMatch (printf "^data-%s-[0-9]+$" $volume.statefulSet) $claim) $size -}}
+{{- if lt (include "oneuptime.memoryToBytes" $size | int64) $desiredBytes -}}
+{{- $grow = append $grow $claim -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $state "grow" $grow -}}
+{{- else if gt $desiredBytes $liveBytes -}}
+{{- $_ := set $state "held" $desired -}}
+{{- else if and (lt $desiredBytes $liveBytes) $explicit -}}
+{{- $_ := set $state "shrink" $desired -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $state -}}
+{{- end -}}
+
+{{/*
+The CloudNativePG cluster's instances: postgresOperator.cnpg.instances, or,
+left at its stock 1 under a scale profile, the profile's (from medium up, a
+primary and two standbys). Adding standbys copies the data to them online, so
+this applies to an existing cluster too.
+*/}}
+{{- define "oneuptime.cnpg.instances" -}}
+{{- $configured := int (.Values.postgresOperator.cnpg.instances | default 1) -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if and $scale (eq $configured 1) -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- int (($cfg.operators).cnpgInstances | default 1) -}}
+{{- else -}}
+{{- $configured -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The Altinity ClickHouse cluster's replicas per shard:
+clickhouseOperator.altinity.cluster.replicasCount, or, left at its stock 1
+under a scale profile, the profile's (2 from medium up). A new replica fetches
+its shard's data from the others, so this applies to an existing installation
+too.
+*/}}
+{{- define "oneuptime.altinity.replicas" -}}
+{{- $configured := int (.Values.clickhouseOperator.altinity.cluster.replicasCount | default 1) -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if and $scale (eq $configured 1) -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- int (($cfg.operators).altinityReplicas | default 1) -}}
+{{- else -}}
+{{- $configured -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The Altinity ClickHouse cluster's shards: clickhouseOperator.altinity.cluster.shardsCount
+when set above 1. Left at 1, an existing installation keeps the shards it has,
+and a new one under a scale profile gets the profile's (2 for large, 4 for
+petabyte). Shards are planned up front because the data does not move: a shard
+added later starts empty and takes only new rows, and taking one away loses
+what it holds (HelmChart/Docs/IncreaseClickhouseShards.md).
+*/}}
+{{- define "oneuptime.altinity.shards" -}}
+{{- $configured := int (.Values.clickhouseOperator.altinity.cluster.shardsCount | default 1) -}}
+{{- if ne $configured 1 -}}
+{{- $configured -}}
+{{- else -}}
+{{- $live := 0 -}}
+{{- if .Capabilities.APIVersions.Has "clickhouse.altinity.com/v1" -}}
+{{- $installation := lookup "clickhouse.altinity.com/v1" "ClickHouseInstallation" .Release.Namespace (printf "%s-clickhouse-altinity" .Release.Name) -}}
+{{- range (dig "spec" "configuration" "clusters" list $installation) -}}
+{{- $live = int (dig "layout" "shardsCount" 1 .) -}}
+{{- end -}}
+{{- end -}}
+{{- $scale := include "oneuptime.scale" . -}}
+{{- if gt $live 0 -}}
+{{- $live -}}
+{{- else if $scale -}}
+{{- $cfg := include "oneuptime.scale.config" . | fromYaml -}}
+{{- int (($cfg.operators).altinityShards | default 1) -}}
+{{- else -}}
+1
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Whether a tier runs under KEDA: "true" or empty. <tier>.keda.enabled decides
+when it is set. Left unset, the queue-driven tiers a scale profile runs -
+worker, telemetryWriter and ingest - go on KEDA once keda.enabled is on, so
+`scale` plus `keda.enabled: true` puts the whole profile under KEDA. The
+callers still require keda.enabled itself (the global flag gates every
+ScaledObject).
+Usage: include "oneuptime.keda.tierEnabled" (dict "Values" .Values "Tier" "worker")
+*/}}
+{{- define "oneuptime.keda.tierEnabled" -}}
+{{- $V := .Values -}}
+{{- $flag := ((index $V .Tier | default dict).keda | default dict).enabled -}}
+{{- if not (or (kindIs "invalid" $flag) (eq (toString $flag) "")) -}}
+{{- if $flag -}}true{{- end -}}
+{{- else if $V.keda.enabled -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" $V) -}}
+{{- if and $scale (has .Tier (list "worker" "telemetryWriter" "ingest")) -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -3470,6 +3722,106 @@ values are set. Secrets can come from an existing Kubernetes secret.
 {{- end }}
 {{- end }}
 
+{{- /*
+  The queue Valkey: the chart's own (valkey.queue) or one of yours
+  (externalValkey.queue). The app reads VALKEY_QUEUE_* (REDIS_QUEUE_* as the
+  fallback, as for the cache) and puts BullMQ, and the payloads queued jobs
+  read, on that connection; with neither set they share the cache's. The TLS
+  settings above apply to both connections, so the chart's own queue Valkey,
+  which speaks no TLS, cannot sit beside an external cache that requires it.
+*/}}
+{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml }}
+{{- $externalQueue := $externalValkey.queue | default dict }}
+{{- $externalQueueSentinel := $externalQueue.sentinel | default dict }}
+{{- $externalQueueSet := or $externalQueue.host $externalQueueSentinel.enabled }}
+{{- if and $queueValkey.enabled $externalQueueSet }}
+{{- fail "valkey.queue.enabled and externalValkey.queue are both set. Choose one queue Valkey: the chart's own (valkey.queue.enabled) or yours (externalValkey.queue)." }}
+{{- end }}
+{{- if and $queueValkey.enabled (not $valkey.enabled) (($externalValkey.tls).enabled) }}
+{{- fail "valkey.queue.enabled runs a queue Valkey without TLS, but externalValkey.tls is on, and the app uses the cache's TLS settings for the queue connection too, so it could not connect. Use a queue Valkey of your own with TLS instead (externalValkey.queue)." }}
+{{- end }}
+{{- if and $externalQueueSentinel.enabled (not $externalQueueSentinel.nodes) }}
+{{- fail "externalValkey.queue.sentinel.enabled is true, but externalValkey.queue.sentinel.nodes is empty. Set it to your Sentinel endpoints (e.g. [\"sentinel-0:26379\", \"sentinel-1:26379\"])." }}
+{{- end }}
+{{- if and $externalQueueSentinel.enabled (not (trim (toString (default "" $externalQueueSentinel.masterName)))) }}
+{{- fail "externalValkey.queue.sentinel.enabled is true, but externalValkey.queue.sentinel.masterName is empty. Set it to the Sentinel primary group name (e.g. \"mymaster\")." }}
+{{- end }}
+{{- $queuePorts := (($queueValkey.master).service).ports | default dict }}
+{{- range $name := (list "VALKEY" "REDIS") }}
+{{- if $queueValkey.enabled }}
+- name: {{ $name }}_QUEUE_HOST
+  value: {{ include "oneuptime.envValue" (printf "%s-valkey-queue-master.%s.svc.%s" $.Release.Name $.Release.Namespace $.Values.global.clusterDomain) }}
+- name: {{ $name }}_QUEUE_PORT
+  value: {{ $queuePorts.redis | default $queuePorts.valkey | default "6379" | toString | quote }}
+- name: {{ $name }}_QUEUE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      {{- if $queueValkey.auth.existingSecret.name }}
+      name: {{ $queueValkey.auth.existingSecret.name }}
+      key: {{ $queueValkey.auth.existingSecret.passwordKey }}
+      {{- else }}
+      name: {{ $.Release.Name }}-valkey-queue
+      key: valkey-password
+      {{- end }}
+- name: {{ $name }}_QUEUE_DB
+  value: "0"
+- name: {{ $name }}_QUEUE_USERNAME
+  value: "default"
+{{- else if $externalQueueSet }}
+{{- if $externalQueue.host }}
+- name: {{ $name }}_QUEUE_HOST
+  value: {{ include "oneuptime.envValue" (toString $externalQueue.host) }}
+{{- end }}
+{{- if $externalQueue.port }}
+- name: {{ $name }}_QUEUE_PORT
+  value: {{ $externalQueue.port | toString | quote }}
+{{- end }}
+{{- if (($externalQueue.existingSecret).name) }}
+- name: {{ $name }}_QUEUE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $externalQueue.existingSecret.name }}
+      key: {{ $externalQueue.existingSecret.passwordKey }}
+{{- else if $externalQueue.password }}
+- name: {{ $name }}_QUEUE_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ printf "%s-%s" $.Release.Name "external-valkey-queue" }}
+      key: password
+{{- end }}
+{{- if not (kindIs "invalid" $externalQueue.database) }}
+{{- if ne (toString $externalQueue.database) "" }}
+- name: {{ $name }}_QUEUE_DB
+  value: {{ $externalQueue.database | toString | quote }}
+{{- end }}
+{{- end }}
+{{- if $externalQueue.username }}
+- name: {{ $name }}_QUEUE_USERNAME
+  value: {{ include "oneuptime.envValue" (toString $externalQueue.username) }}
+{{- end }}
+{{- if $externalQueueSentinel.enabled }}
+{{- $queueSentinelNodes := $externalQueueSentinel.nodes }}
+- name: {{ $name }}_QUEUE_SENTINELS
+  value: {{ include "oneuptime.envValue" (ternary (join "," $queueSentinelNodes) (toString $queueSentinelNodes) (kindIs "slice" $queueSentinelNodes)) }}
+- name: {{ $name }}_QUEUE_SENTINEL_NAME
+  value: {{ include "oneuptime.envValue" (trim (toString $externalQueueSentinel.masterName)) }}
+{{- if (($externalQueueSentinel.existingSecret).name) }}
+- name: {{ $name }}_QUEUE_SENTINEL_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $externalQueueSentinel.existingSecret.name | quote }}
+      key: {{ ($externalQueueSentinel.existingSecret.passwordKey | default "sentinel-password") | quote }}
+{{- else if $externalQueueSentinel.password }}
+- name: {{ $name }}_QUEUE_SENTINEL_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ printf "%s-%s" $.Release.Name "external-valkey-queue" }}
+      key: sentinel-password
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+
 # Postgres configuration
 {{- $cnpg := $.Values.postgresOperator.cnpg }}
 {{- $pgbouncerEnabled := eq (include "oneuptime.pgbouncer.enabled" (dict "Values" $.Values)) "true" }}
@@ -3497,7 +3849,7 @@ values are set. Secrets can come from an existing Kubernetes secret.
 {{- if not $.DirectPostgres }}
 {{- if $cnpg.enabled }}
 {{- $cnpgReadReplica := $cnpg.readReplica | default dict }}
-{{- $cnpgReadEnabled := gt (int ($cnpg.instances | default 1)) 1 }}
+{{- $cnpgReadEnabled := gt (int (include "oneuptime.cnpg.instances" $)) 1 }}
 {{- if kindIs "bool" $cnpgReadReplica.enabled }}
 {{- $cnpgReadEnabled = $cnpgReadReplica.enabled }}
 {{- end }}
@@ -4423,7 +4775,7 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- $services = append $services (dict "Key" "home" "Override" $V.home.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "home" "Configured" $V.home.resources "StockDefault" $homeStockResources) | fromYaml)) -}}
 {{- end -}}
 {{- /* templates/worker.yaml: KEDA replaces the HPA when it scales the worker */ -}}
-{{- if and (eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true") (not $V.worker.disableAutoscaler) (not (and $V.keda.enabled (($V.worker.keda).enabled))) -}}
+{{- if and (eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true") (not $V.worker.disableAutoscaler) (not (and $V.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "worker")))) -}}
 {{- $services = append $services (dict "Key" "worker" "Override" $V.worker.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "worker" "Configured" $V.worker.resources) | fromYaml)) -}}
 {{- end -}}
 {{- /* templates/probe.yaml: one Deployment and HPA per enabled probe */ -}}
@@ -4433,11 +4785,11 @@ tests/hpa-request-warning_test.yaml checks the two agree.
 {{- end -}}
 {{- end -}}
 {{- /* templates/ingest.yaml: KEDA replaces the HPA when it scales ingest */ -}}
-{{- if and (eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true") (not $V.ingest.disableAutoscaler) (not (and $V.keda.enabled (($V.ingest.keda).enabled))) -}}
+{{- if and (eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true") (not $V.ingest.disableAutoscaler) (not (and $V.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "ingest")))) -}}
 {{- $services = append $services (dict "Key" "ingest" "Override" $V.ingest.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "ingest" "Configured" $V.ingest.resources) | fromYaml)) -}}
 {{- end -}}
 {{- /* templates/telemetry-writer.yaml: explicit opt-in only, and KEDA replaces the HPA */ -}}
-{{- if and (eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true") (($V.telemetryWriter.autoscaling | default dict).enabled) (not (and $V.keda.enabled (($V.telemetryWriter.keda).enabled))) -}}
+{{- if and (eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true") (($V.telemetryWriter.autoscaling | default dict).enabled) (not (and $V.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "telemetryWriter")))) -}}
 {{- $services = append $services (dict "Key" "telemetryWriter" "Override" $V.telemetryWriter.autoscaling "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "telemetryWriter" "Configured" $V.telemetryWriter.resources) | fromYaml)) -}}
 {{- end -}}
 {{- /* templates/test-server.yaml: its Deployment takes testServer.resources as they are */ -}}
@@ -4492,9 +4844,9 @@ tests/single-process-cpu-target-warning_test.yaml checks them.
 {{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true" -}}
 {{- /* KEDA: the ScaledObject's own CPU target, with its service's resources. */ -}}
 {{- $kedaApp := and $V.keda.enabled $V.app.enabled (($V.app.keda).enabled) (not $V.app.disableAutoscaler) -}}
-{{- $kedaWorker := and $V.keda.enabled $workerEnabled (($V.worker.keda).enabled) (not $V.worker.disableAutoscaler) -}}
-{{- $kedaTw := and $V.keda.enabled $twEnabled (($V.telemetryWriter.keda).enabled) -}}
-{{- $kedaIngest := and $V.keda.enabled $ingestEnabled (($V.ingest.keda).enabled) (not $V.ingest.disableAutoscaler) -}}
+{{- $kedaWorker := and $V.keda.enabled $workerEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "worker")) (not $V.worker.disableAutoscaler) -}}
+{{- $kedaTw := and $V.keda.enabled $twEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "telemetryWriter")) -}}
+{{- $kedaIngest := and $V.keda.enabled $ingestEnabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" "ingest")) (not $V.ingest.disableAutoscaler) -}}
 {{- if $kedaApp -}}
 {{- $services = append $services (dict "Key" "app" "Path" "app.keda.targetCPUUtilizationPercentage" "Target" $V.app.keda.targetCPUUtilizationPercentage "Scaler" "KEDA" "Resources" (include "oneuptime.effectiveResources" (dict "Values" $V "Service" "app" "Configured" $V.app.resources) | fromYaml)) -}}
 {{- else if and $V.app.enabled (not $V.app.disableAutoscaler) -}}
@@ -4570,7 +4922,7 @@ autoscaling.enabled gives it an HPA, never the global one.
 {{- $V := .Values -}}
 {{- $svc := .ServiceValues | default dict -}}
 {{- $replicas := int (include "oneuptime.effectiveReplicaCount" (dict "Values" $V "Service" .Key "Configured" $svc.replicaCount "StockDefault" (.StockDefault | default 1) "Fallback" .Fallback)) -}}
-{{- if and .KedaCapable $V.keda.enabled (($svc.keda).enabled) (not $svc.disableAutoscaler) -}}
+{{- if and .KedaCapable $V.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" .Key)) (not $svc.disableAutoscaler) -}}
 {{- int (($svc.keda).maxReplicas | default 100) -}}
 {{- else if $svc.disableAutoscaler -}}
 {{- $replicas -}}
@@ -4587,6 +4939,127 @@ autoscaling.enabled gives it an HPA, never the global one.
 {{- $replicas -}}
 {{- end -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The fewest pods one service runs: its KEDA minReplicas when KEDA scales it,
+its HPA's minReplicas when an HPA does, and its replicas otherwise - the
+counterpart of oneuptime.capacity.maxPods, with the same decisions.
+*/}}
+{{- define "oneuptime.capacity.minPods" -}}
+{{- $V := .Values -}}
+{{- $svc := .ServiceValues | default dict -}}
+{{- $replicas := int (include "oneuptime.effectiveReplicaCount" (dict "Values" $V "Service" .Key "Configured" $svc.replicaCount "StockDefault" (.StockDefault | default 1) "Fallback" .Fallback)) -}}
+{{- if and .KedaCapable $V.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $V "Tier" .Key)) (not $svc.disableAutoscaler) -}}
+{{- int (($svc.keda).minReplicas | default 1) -}}
+{{- else if $svc.disableAutoscaler -}}
+{{- $replicas -}}
+{{- else -}}
+{{- $hpa := false -}}
+{{- if .OwnHpaOnly -}}
+{{- $hpa = (($svc.autoscaling | default dict).enabled) -}}
+{{- else -}}
+{{- $hpa = eq (include "oneuptime.autoscalingEnabled" (dict "Values" $V "Override" $svc.autoscaling)) "true" -}}
+{{- end -}}
+{{- if $hpa -}}
+{{- $g := $V.autoscaling | default dict -}}
+{{- $o := $svc.autoscaling | default dict -}}
+{{- $min := int ($g.minReplicas | default 1) -}}
+{{- $scale := include "oneuptime.scale" (dict "Values" $V) -}}
+{{- if $scale -}}
+{{- $scaleCfg := include "oneuptime.scale.config" (dict "Values" $V) | fromYaml -}}
+{{- if and (eq $min 1) (($scaleCfg.autoscaling).minReplicas) -}}{{- $min = int $scaleCfg.autoscaling.minReplicas -}}{{- end -}}
+{{- end -}}
+{{- if hasKey $o "minReplicas" -}}{{- $min = int $o.minReplicas -}}{{- end -}}
+{{- $min -}}
+{{- else -}}
+{{- $replicas -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+THE SIZING REPORT (sizing.report: true), printed after install or upgrade, or
+with `helm install --dry-run`: what this configuration runs, from the same
+numbers the templates use - pods per service at the least and at full
+scale-out, what each pod requests, the totals a cluster must have room for,
+and the databases' pods and volumes. They are what the configuration is set
+up for, not measured throughput. docs/sizing.md.
+*/}}
+{{- define "oneuptime.sizingReport" -}}
+{{- $V := .Values -}}
+{{- $lines := list -}}
+{{- $workerEnabled := eq (include "oneuptime.worker.enabled" (dict "Values" $V)) "true" -}}
+{{- $twEnabled := eq (include "oneuptime.telemetryWriter.enabled" (dict "Values" $V)) "true" -}}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $V)) "true" -}}
+{{- $services := list -}}
+{{- if not $V.deployment.disableDeployments -}}
+{{- if ($V.nginx).enabled -}}{{- $services = append $services (dict "Key" "nginx" "Svc" $V.nginx "Keda" false "StockDefault" 1) -}}{{- end -}}
+{{- if $V.app.enabled -}}{{- $services = append $services (dict "Key" "app" "Svc" $V.app "Keda" true "StockDefault" 1) -}}{{- end -}}
+{{- if $workerEnabled -}}{{- $services = append $services (dict "Key" "worker" "Svc" $V.worker "Keda" true "StockDefault" 1) -}}{{- end -}}
+{{- if $ingestEnabled -}}{{- $services = append $services (dict "Key" "ingest" "Svc" $V.ingest "Keda" true "StockDefault" 2) -}}{{- end -}}
+{{- if $twEnabled -}}{{- $services = append $services (dict "Key" "telemetryWriter" "Svc" $V.telemetryWriter "Keda" true "OwnHpaOnly" true "StockDefault" 2) -}}{{- end -}}
+{{- end -}}
+{{- $lines = append $lines (printf "  %-16s %-11s %-12s %-15s %s" "Service" "Pods" "CPU request" "Memory request" "Memory limit") -}}
+{{- $minPodsTotal := 0 -}}{{- $maxPodsTotal := 0 -}}
+{{- $minCpu := 0 -}}{{- $maxCpu := 0 -}}
+{{- $minMem := 0 -}}{{- $maxMem := 0 -}}
+{{- range $services -}}
+{{- $args := dict "Values" $V "Key" .Key "ServiceValues" .Svc "KedaCapable" .Keda "OwnHpaOnly" .OwnHpaOnly "StockDefault" .StockDefault "Fallback" $V.deployment.replicaCount -}}
+{{- $min := int (include "oneuptime.capacity.minPods" $args) -}}
+{{- $max := int (include "oneuptime.capacity.maxPods" $args) -}}
+{{- $res := include "oneuptime.effectiveResources" (dict "Values" $V "Service" .Key "Configured" .Svc.resources) | fromYaml -}}
+{{- $cpuReq := toString ((($res).requests).cpu | default "") -}}
+{{- $memReq := toString ((($res).requests).memory | default "") -}}
+{{- $memLim := toString ((($res).limits).memory | default "") -}}
+{{- $cpuM := 0 -}}{{- if $cpuReq -}}{{- $cpuM = int (include "oneuptime.cpuToMillicores" $cpuReq) -}}{{- end -}}
+{{- $memB := 0 -}}{{- if $memReq -}}{{- $memB = int64 (include "oneuptime.memoryToBytes" $memReq) -}}{{- end -}}
+{{- $minPodsTotal = add $minPodsTotal $min -}}{{- $maxPodsTotal = add $maxPodsTotal $max -}}
+{{- $minCpu = add $minCpu (mul $min $cpuM) -}}{{- $maxCpu = add $maxCpu (mul $max $cpuM) -}}
+{{- $minMem = add $minMem (mul $min $memB) -}}{{- $maxMem = add $maxMem (mul $max $memB) -}}
+{{- $pods := ternary (printf "%d" $min) (printf "%d-%d" $min $max) (eq $min $max) -}}
+{{- $lines = append $lines (printf "  %-16s %-11s %-12s %-15s %s" .Key $pods ($cpuReq | default "-") ($memReq | default "-") ($memLim | default "-")) -}}
+{{- end -}}
+{{- $lines = append $lines "" -}}
+{{- $lines = append $lines (printf "  These services request, at their least: %d pods, %.1f CPU, %.1f GiB of memory." $minPodsTotal (divf $minCpu 1000.0) (divf $minMem 1073741824.0)) -}}
+{{- $lines = append $lines (printf "  At full scale-out:                       %d pods, %.1f CPU, %.1f GiB of memory." $maxPodsTotal (divf $maxCpu 1000.0) (divf $maxMem 1073741824.0)) -}}
+{{- $lines = append $lines "" -}}
+{{- /* Databases: where the data lives, and how many copies. */ -}}
+{{- $cnpg := $V.postgresOperator.cnpg -}}
+{{- if $cnpg.enabled -}}
+{{- $lines = append $lines (printf "  Postgres: CloudNativePG, %s instance(s), a %s volume each." (include "oneuptime.cnpg.instances" .) (toString (($cnpg.persistence).size | default "25Gi"))) -}}
+{{- else if $V.postgresql.enabled -}}
+{{- $state := include "oneuptime.persistence.state" (dict "Root" . "Service" "postgresql") | fromYaml -}}
+{{- $lines = append $lines (printf "  Postgres: built in, 1 pod, a %s volume." $state.render) -}}
+{{- else -}}
+{{- $lines = append $lines "  Postgres: your own (externalPostgres)." -}}
+{{- end -}}
+{{- $altinity := $V.clickhouseOperator.altinity -}}
+{{- if $altinity.enabled -}}
+{{- $shards := int (include "oneuptime.altinity.shards" .) -}}
+{{- $replicas := int (include "oneuptime.altinity.replicas" .) -}}
+{{- $lines = append $lines (printf "  ClickHouse: Altinity operator, %d shard(s) x %d replica(s) = %d pods, a %s volume each." $shards $replicas (mul $shards $replicas) (toString (($altinity.persistence).size | default "25Gi"))) -}}
+{{- else if $V.clickhouse.enabled -}}
+{{- $state := include "oneuptime.persistence.state" (dict "Root" . "Service" "clickhouse") | fromYaml -}}
+{{- $lines = append $lines (printf "  ClickHouse: built in, 1 pod, a %s volume." $state.render) -}}
+{{- else -}}
+{{- $lines = append $lines "  ClickHouse: your own (externalClickhouse)." -}}
+{{- end -}}
+{{- $valkey := include "oneuptime.valkey" . | fromYaml -}}
+{{- if $valkey.enabled -}}
+{{- $lines = append $lines (printf "  Valkey (cache): built in, 1 pod, %s." (ternary "persisted to a volume" "in memory only" (not (not (($valkey.master).persistence).enabled)))) -}}
+{{- else -}}
+{{- $lines = append $lines "  Valkey (cache): your own (externalValkey)." -}}
+{{- end -}}
+{{- $queueValkey := include "oneuptime.valkeyQueue" . | fromYaml -}}
+{{- if $queueValkey.enabled -}}
+{{- $lines = append $lines "  Valkey (queues): built in, 1 pod, persisted to a volume (valkey.queue)." -}}
+{{- else if (($V.externalValkey).queue).host -}}
+{{- $lines = append $lines "  Valkey (queues): your own (externalValkey.queue)." -}}
+{{- else -}}
+{{- $lines = append $lines "  Valkey (queues): shares the cache Valkey - see valkey.queue." -}}
+{{- end -}}
+{{- join "\n" $lines -}}
 {{- end -}}
 
 {{/*
@@ -4844,24 +5317,34 @@ nothing). See keda-scaledobjects.yaml.
 {{- end -}}
 
 {{/*
-The post-install/post-upgrade hook that applies the release's KEDA objects once
-the KEDA this release installs serves them (oneuptime.keda.applyAfterInstall):
-a ConfigMap holding them, a ServiceAccount allowed to apply them in this
-namespace only, and a Job that retries until the API server takes them. Helm
-waits for the Job for as long as --timeout allows, so `helm install` returns with
-autoscaling in place, and deletes the hook objects once it succeeds.
+The post-install/post-upgrade hook that applies custom resources once the API
+server serves their CRDs, for an operator this same install brings: KEDA's
+(oneuptime.keda.applyAfterInstall) and CloudNativePG's
+(oneuptime.cnpg.applyAfterInstall). Their subcharts ship the CRDs as templates,
+and Helm maps every object of a release before it applies any, so a custom
+resource cannot be part of the install that brings its CRD. This renders it
+into a ConfigMap, with a ServiceAccount allowed to apply that kind in this
+namespace only, and a Job that retries until the API server takes it. Helm
+waits for the Job for as long as --timeout allows, so `helm install` returns
+with the objects in place, and deletes the hook objects once it succeeds. The
+objects carry Helm's ownership label and annotations, so the next upgrade,
+which can map them, takes them into the release.
 
-The Job needs only KEDA's CRDs, which the install has just created and which
-are served within seconds: KEDA's admission webhook is failurePolicy: Ignore in
-the bundled chart, so its pods need not be up. What takes time is the Job's own
-image, which kubelet pulls after every other image of the install on a new node
-(it pulls one at a time by default) - minutes on a slow network. So --timeout is
-the clock, and the Job's own deadline only stops one Helm has given up on.
-Usage: include "oneuptime.keda.applyJob" (dict "Root" . "Manifest" $manifest)
+What the Job waits for is the CRD being served and, where the operator's
+admission webhook fails closed (CloudNativePG's does), the operator answering
+it. What takes longest is often the Job's own image, which kubelet pulls after
+every other image of the install on a new node (it pulls one at a time by
+default) - minutes on a slow network. So --timeout is the clock, and the Job's
+own deadline only stops one Helm has given up on.
+
+Usage: include "oneuptime.applyWhenServedJob" (dict "Root" . "Key" "keda"
+  "Manifest" $manifest "ApiGroup" "keda.sh" "Resources" (list "scaledobjects")
+  "What" "KEDA's ScaledObjects" "Crd" "scaledobjects.keda.sh")
 */}}
-{{- define "oneuptime.keda.applyJob" }}
+{{- define "oneuptime.applyWhenServedJob" }}
 {{- $root := .Root }}
-{{- $name := printf "%s-keda-apply" $root.Release.Name }}
+{{- $key := .Key }}
+{{- $name := printf "%s-%s-apply" $root.Release.Name $key }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -4891,8 +5374,8 @@ metadata:
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 rules:
-  - apiGroups: ["keda.sh"]
-    resources: ["scaledobjects", "triggerauthentications"]
+  - apiGroups: [{{ .ApiGroup | quote }}]
+    resources: [{{ range $i, $resource := .Resources }}{{ if $i }}, {{ end }}{{ $resource | quote }}{{ end }}]
     verbs: ["get", "list", "create", "update", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -4931,7 +5414,7 @@ metadata:
     "helm.sh/hook-weight": "-5"
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 data:
-  keda.yaml: |
+  {{ $key }}.yaml: |
 {{ .Manifest | indent 4 }}
 ---
 apiVersion: batch/v1
@@ -4974,30 +5457,47 @@ spec:
             - /bin/bash
             - -c
             - |
-              # The KEDA CRDs this release installs have just been created and
-              # take a moment to be served. Apply until the API server takes
-              # the objects.
+              # The CRDs this release installs have just been created and take
+              # a moment to be served, and an operator's webhook a little
+              # longer to answer. Apply until the API server takes the objects.
               give_up_at=$(( $(date +%s) + 1500 ))
               attempt=1
-              until kubectl apply -f /keda/keda.yaml; do
+              until kubectl apply -f /{{ $key }}/{{ $key }}.yaml; do
                 if [ "$(date +%s)" -ge "$give_up_at" ]; then
-                  echo "The API server still does not take KEDA's objects. Check that the KEDA CRDs are there (kubectl get crd scaledobjects.keda.sh), then run helm upgrade again: once they are served, the upgrade applies these objects as part of the release." >&2
+                  echo "The API server still does not take {{ .What }}. Check that the CRD is there (kubectl get crd {{ .Crd }}) and that the operator's pods run, then run helm upgrade again: once the CRD is served, the upgrade applies these objects as part of the release." >&2
                   exit 1
                 fi
-                echo "The API server does not take KEDA's objects yet (attempt ${attempt}); trying again in 5 seconds."
+                echo "The API server does not take {{ .What }} yet (attempt ${attempt}); trying again in 5 seconds."
                 attempt=$((attempt + 1))
                 sleep 5
               done
-              echo "KEDA's ScaledObjects are applied."
+              echo "{{ .What }} are applied."
           volumeMounts:
-            - name: keda
-              mountPath: /keda
+            - name: {{ $key }}
+              mountPath: /{{ $key }}
               readOnly: true
       volumes:
-        - name: keda
+        - name: {{ $key }}
           configMap:
             name: {{ $name }}
 {{- end }}
+
+{{/*
+Whether this release's CloudNativePG objects (the Cluster and its
+ScheduledBackup) have to wait for the operator this install brings: "true"
+when postgresOperator.cnpg.enabled installs the bundled operator, the API
+server does not serve postgresql.cnpg.io/v1 yet, and the chart is rendered
+against a real cluster (lookup reads kube-system; under `helm template` it
+returns nothing). The operator's CRDs ship as templates, so on a cluster
+without them the first install with the operator on used to abort with
+`no matches for kind "Cluster"` and HelmChart/Docs/Postgres.md asked for the
+CRDs to be applied by hand first. See postgresql-cnpg-cluster.yaml.
+*/}}
+{{- define "oneuptime.cnpg.applyAfterInstall" -}}
+{{- if and .Values.postgresOperator.cnpg.enabled (not (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1")) -}}
+{{- if lookup "v1" "Namespace" "" "kube-system" -}}true{{- end -}}
+{{- end -}}
+{{- end -}}
 
 {{/*
 KEDA ScaledObject template for metric-based autoscaling

@@ -1,0 +1,224 @@
+# Turning postgresOperator.cnpg or clickhouseOperator.altinity on or off on an
+# existing install pointed OneUptime at an empty database and left the data in
+# the other layout: no error, just an empty OneUptime. The chart now refuses
+# that switch while the data is still on the other side, lets the migration
+# runbook's cutover through (it creates the operator's database first), and
+# lets allowDatabaseLayoutChange through on purpose.
+suite: an install keeps its database layout until its data has moved
+templates:
+  - templates/database-layout-guard.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: refuses to turn CloudNativePG on while the data is in the built-in Postgres
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "postgresOperator\\.cnpg\\.enabled is true, but this install's Postgres data is in the built-in StatefulSet ou-postgresql, and no CloudNativePG cluster holds it yet\\. This upgrade would start an empty database and point OneUptime at it\\. Move the data first: HelmChart/Docs/MigratePostgresStandaloneToOperator\\.md\\."
+
+  - it: refuses it too in the upgrade that brings the operator, before its API is served
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "no CloudNativePG cluster holds it yet"
+
+  - it: lets the runbook's cutover through - the cluster it imported into already exists
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresOperator.cnpg.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses to turn CloudNativePG off while the data is in its cluster
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    asserts:
+      - failedTemplate:
+          errorPattern: "postgresOperator\\.cnpg\\.enabled is false, but this install's Postgres data is in the CloudNativePG cluster ou-postgresql-cnpg\\. This upgrade would point OneUptime at the built-in Postgres StatefulSet instead"
+
+  - it: does not mind an operator's cluster when OneUptime uses an external Postgres
+    kubernetesProvider:
+      scheme:
+        "postgresql.cnpg.io/v1/Cluster":
+          gvr:
+            group: "postgresql.cnpg.io"
+            version: "v1"
+            resource: "clusters"
+          namespaced: true
+      objects:
+        - kind: Cluster
+          apiVersion: postgresql.cnpg.io/v1
+          metadata:
+            name: ou-postgresql-cnpg
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - postgresql.cnpg.io/v1
+    set:
+      postgresql.enabled: false
+      externalPostgres.host: db.example.com
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: lets one upgrade through with allowDatabaseLayoutChange
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-postgresql
+            namespace: oneuptime
+    set:
+      postgresOperator.cnpg.enabled: true
+      allowDatabaseLayoutChange: true
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: refuses to turn the Altinity operator on while the telemetry is in the built-in ClickHouse
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-clickhouse-shard0
+            namespace: oneuptime
+    set:
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "clickhouseOperator\\.altinity\\.enabled is true, but this install's telemetry is in the built-in ClickHouse StatefulSet ou-clickhouse-shard0, and no ClickHouseInstallation holds it yet"
+
+  - it: refuses to turn the Altinity operator off while the telemetry is in its installation
+    kubernetesProvider:
+      scheme:
+        "clickhouse.altinity.com/v1/ClickHouseInstallation":
+          gvr:
+            group: "clickhouse.altinity.com"
+            version: "v1"
+            resource: "clickhouseinstallations"
+          namespaced: true
+      objects:
+        - kind: ClickHouseInstallation
+          apiVersion: clickhouse.altinity.com/v1
+          metadata:
+            name: ou-clickhouse-altinity
+            namespace: oneuptime
+    capabilities:
+      apiVersions:
+        - clickhouse.altinity.com/v1
+    asserts:
+      - failedTemplate:
+          errorPattern: "clickhouseOperator\\.altinity\\.enabled is false, but this install's telemetry is in the ClickHouseInstallation ou-clickhouse-altinity"
+
+  - it: lets a new install start on the operators
+    set:
+      postgresOperator.cnpg.enabled: true
+      clickhouseOperator.altinity.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 0

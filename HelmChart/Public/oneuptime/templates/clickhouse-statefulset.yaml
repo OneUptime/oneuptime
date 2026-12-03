@@ -289,5 +289,5 @@ spec:
       {{- end }}
       resources:
         requests:
-          storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "clickhouse" "Configured" .Values.clickhouse.persistence.size "StockDefault" "25Gi") }}
+          storage: {{ (include "oneuptime.persistence.state" (dict "Root" $ "Service" "clickhouse") | fromYaml).render }}
 {{- end }}

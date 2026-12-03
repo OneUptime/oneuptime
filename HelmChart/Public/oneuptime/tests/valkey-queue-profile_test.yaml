@@ -1,0 +1,76 @@
+# Under scale medium, large and petabyte a new install gets the dedicated queue
+# Valkey (valkey.queue) without asking, and keeps it on every upgrade after.
+# An existing install moves its queues only when valkey.queue.enabled says so.
+suite: the queue Valkey under a scale profile
+templates:
+  - templates/valkey-statefulset.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: comes with a new medium install
+    set:
+      scale: medium
+    asserts:
+      - hasDocuments:
+          count: 2
+      - equal:
+          path: metadata.name
+          value: ou-valkey-queue
+        documentIndex: 1
+
+  - it: does not come with small
+    set:
+      scale: small
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: is not added to an existing install by the profile alone
+    release:
+      upgrade: true
+    set:
+      scale: large
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: stays on for an install that already runs it
+    release:
+      upgrade: true
+    kubernetesProvider:
+      scheme:
+        "apps/v1/StatefulSet":
+          gvr:
+            group: "apps"
+            version: "v1"
+            resource: "statefulsets"
+          namespaced: true
+      objects:
+        - kind: StatefulSet
+          apiVersion: apps/v1
+          metadata:
+            name: ou-valkey-queue
+            namespace: oneuptime
+    set:
+      scale: large
+    asserts:
+      - hasDocuments:
+          count: 2
+
+  - it: is off when valkey.queue.enabled says so
+    set:
+      scale: petabyte
+      valkey.queue.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 1
+
+  - it: is on for an existing install when valkey.queue.enabled says so
+    release:
+      upgrade: true
+    set:
+      valkey.queue.enabled: true
+    asserts:
+      - hasDocuments:
+          count: 2

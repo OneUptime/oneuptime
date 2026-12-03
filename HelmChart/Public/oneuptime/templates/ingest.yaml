@@ -7,7 +7,7 @@
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $ingestExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.ingest.extraEnv) }}
 {{- $ingestHpaActive := and (not $.Values.ingest.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.ingest.autoscaling)) "true") }}
-{{- $ingestKedaActive := and (not $.Values.ingest.disableAutoscaler) $.Values.keda.enabled (($.Values.ingest.keda).enabled) }}
+{{- $ingestKedaActive := and (not $.Values.ingest.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "ingest")) }}
 # OneUptime dedicated stateless ingest Deployment
 #
 # Runs the App image with APP_ROLE=ingest and DISABLE_QUEUE_WORKERS=true so

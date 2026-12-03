@@ -426,11 +426,18 @@ services:
     # container (via sh -c + exec) ensures overlay files such as
     # docker-compose.low-ram.yml that override environment variables actually
     # take effect instead of being shadowed by host-side interpolation (#11754).
+    #
+    # VALKEY_APPEND_ONLY=yes keeps what Valkey holds across a restart of it, a
+    # reboot or an update: the jobs waiting to run and the telemetry already
+    # accepted, written to an append-only file in the valkey volume (at most
+    # a second of writes lost). Off by default, as before.
     command: >-
       sh -c 'exec valkey-server
       --requirepass "$$VALKEY_PASSWORD"
       --save ""
-      --appendonly no
+      --appendonly "$${VALKEY_APPEND_ONLY:-no}"
+      --appendfsync everysec
+      --dir /data
       --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"
       --maxmemory-policy noeviction
       --lazyfree-lazy-eviction yes
@@ -448,6 +455,9 @@ services:
     environment:
       VALKEY_PASSWORD: ${VALKEY_PASSWORD:-${REDIS_PASSWORD:-}}
       VALKEY_MAX_MEMORY: ${VALKEY_MAX_MEMORY:-2gb}
+      VALKEY_APPEND_ONLY: ${VALKEY_APPEND_ONLY:-no}
+    volumes:
+      - valkey:/data
     healthcheck:
       # Authenticate via REDISCLI_AUTH instead of `-a` argv so the password is
       # never visible in `ps` output, and verify an actual PONG reply.
@@ -1121,6 +1131,7 @@ volumes:
   postgres:
   clickhouse:
   clamav:
+  valkey:
 
 networks:
   oneuptime:
