@@ -750,7 +750,6 @@ export default class Response {
     return this.sendJsonObjectResponse(req, res, response);
   }
 
-  @CaptureSpan()
   public static redirect(
     _req: ExpressRequest,
     res: ExpressResponse,

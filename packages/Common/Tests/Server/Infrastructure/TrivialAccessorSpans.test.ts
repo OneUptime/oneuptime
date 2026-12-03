@@ -32,7 +32,13 @@ import GracefulShutdown from "../../../Server/Utils/GracefulShutdown";
 import CompareCriteria from "../../../Server/Utils/Monitor/Criteria/CompareCriteria";
 import Realtime from "../../../Server/Utils/Realtime";
 import Telemetry from "../../../Server/Utils/Telemetry";
+import CookieUtil from "../../../Server/Utils/Cookie";
+import { ExpressRequest, ExpressResponse } from "../../../Server/Utils/Express";
+import JSONWebToken from "../../../Server/Utils/JsonWebToken";
+import Response from "../../../Server/Utils/Response";
 import Project from "../../../Models/DatabaseModels/Project";
+import ObjectID from "../../../Types/ObjectID";
+import URL from "../../../Types/API/URL";
 
 /*
  * ACCESSORS ARE NOT TRACED.
@@ -196,6 +202,85 @@ describe("Accessors get no span of their own", () => {
           span.end();
         }
       });
+
+    expect(spanNames()).toEqual(["request"]);
+  });
+
+  test("the cookie keys, paths and readers every authenticated request uses (#12167)", () => {
+    const id: ObjectID = ObjectID.generate();
+    const req: ExpressRequest = {
+      cookies: {
+        [CookieUtil.getRefreshTokenKey(id)]: "refresh",
+        [CookieUtil.getSessionSignOutKey()]: "sign-out",
+        [CookieUtil.getStatusPageSessionSignOutKey(id)]: "status-sign-out",
+      },
+    } as unknown as ExpressRequest;
+    exporter.reset();
+
+    inRequest(() => {
+      expect(CookieUtil.getUserTokenKey()).toBeTruthy();
+      expect(CookieUtil.getUserTokenKey(id)).toContain(id.toString());
+      expect(CookieUtil.getRefreshTokenKey()).toBeTruthy();
+      expect(CookieUtil.getUserSSOKey(id)).toBe(`sso-${id.toString()}`);
+      expect(CookieUtil.getSSOKey()).toBe("sso-");
+      expect(CookieUtil.getGlobalSSOKey()).toBeTruthy();
+      expect(CookieUtil.getDashboardMasterPasswordKey(id)).toContain(
+        id.toString(),
+      );
+      expect(CookieUtil.getStatusPageMasterPasswordKey(id)).toContain(
+        id.toString(),
+      );
+      expect(CookieUtil.getFormPrivateUserTokenKey(id)).toContain(
+        id.toString(),
+      );
+      expect(CookieUtil.getStatusPageSessionSignOutPath(id)).toContain(
+        id.toString(),
+      );
+      expect(CookieUtil.getCookiesFromCookieString("a=1; b=2")).toEqual({
+        a: "1",
+        b: "2",
+      });
+      expect(CookieUtil.getAllCookies(req)).toBe(req.cookies);
+      expect(CookieUtil.getRefreshTokenFromExpressRequest(req, id)).toBe(
+        "refresh",
+      );
+      expect(CookieUtil.getSessionSignOutTokenFromExpressRequest(req)).toBe(
+        "sign-out",
+      );
+      expect(
+        CookieUtil.getStatusPageSessionSignOutTokenFromExpressRequest(req, id),
+      ).toBe("status-sign-out");
+    });
+
+    expect(spanNames()).toEqual(["request"]);
+  });
+
+  test("a redirect", () => {
+    const redirect: ReturnType<typeof jest.fn> = jest.fn();
+
+    inRequest(() => {
+      Response.redirect(
+        {} as ExpressRequest,
+        { redirect } as unknown as ExpressResponse,
+        URL.fromString("https://oneuptime.example.com/dashboard"),
+      );
+    });
+
+    expect(redirect).toHaveBeenCalledWith(
+      "https://oneuptime.example.com/dashboard",
+    );
+    expect(spanNames()).toEqual(["request"]);
+  });
+
+  test("a token's signature check, inside decode's span only", () => {
+    const token: string = JSONWebToken.signJsonPayload({ claim: "value" }, 60);
+    exporter.reset();
+
+    inRequest(() => {
+      expect(JSONWebToken.decodeJsonPayload(token)).toEqual(
+        expect.objectContaining({ claim: "value" }),
+      );
+    });
 
     expect(spanNames()).toEqual(["request"]);
   });

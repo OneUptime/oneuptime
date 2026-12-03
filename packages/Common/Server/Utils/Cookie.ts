@@ -97,7 +97,13 @@ export default class CookieUtil {
 
   private static readonly DEFAULT_ACCESS_TOKEN_EXPIRY_SECONDS: number = 15 * 60;
 
-  @CaptureSpan()
+  /*
+   * The cookies' keys and paths, and the readers that take a cookie off a
+   * request, get no span of their own (#12167): each builds a string or
+   * reads a field, several times on every authenticated request, and their
+   * spans said nothing their callers' spans do not.
+   */
+
   public static getCookiesFromCookieString(
     cookieString: string,
   ): Dictionary<string> {
@@ -569,7 +575,6 @@ export default class CookieUtil {
 
   // get cookie with express request
 
-  @CaptureSpan()
   public static getCookieFromExpressRequest(
     req: ExpressRequest,
     name: string,
@@ -581,7 +586,6 @@ export default class CookieUtil {
     return req.cookies?.[name];
   }
 
-  @CaptureSpan()
   public static getRefreshTokenFromExpressRequest(
     req: ExpressRequest,
     id?: ObjectID,
@@ -675,7 +679,6 @@ export default class CookieUtil {
     );
   }
 
-  @CaptureSpan()
   public static getDashboardMasterPasswordKey(id: ObjectID): string {
     return `${CookieName.DashboardMasterPassword}-${id.toString()}`;
   }
@@ -771,19 +774,16 @@ export default class CookieUtil {
     return token;
   }
 
-  @CaptureSpan()
   public static getDashboardPrivateUserTokenKey(dashboardId: ObjectID): string {
     return `${CookieName.DashboardPrivateUserToken}-${dashboardId.toString()}`;
   }
 
-  @CaptureSpan()
   public static getDashboardPrivateUserRefreshTokenKey(
     dashboardId: ObjectID,
   ): string {
     return `${CookieName.DashboardPrivateUserRefreshToken}-${dashboardId.toString()}`;
   }
 
-  @CaptureSpan()
   public static getDashboardPrivateUserSignOutKey(
     dashboardId: ObjectID,
   ): string {
@@ -791,7 +791,6 @@ export default class CookieUtil {
   }
 
   // The only path a dashboard's sign-out cookie is sent to: its own sign-out.
-  @CaptureSpan()
   public static getDashboardPrivateUserSignOutPath(
     dashboardId: ObjectID,
   ): string {
@@ -799,7 +798,6 @@ export default class CookieUtil {
   }
 
   // The access token a browser sent for this dashboard's public link, if any.
-  @CaptureSpan()
   public static getDashboardPrivateUserTokenFromExpressRequest(
     req: ExpressRequest,
     dashboardId: ObjectID,
@@ -810,7 +808,6 @@ export default class CookieUtil {
     );
   }
 
-  @CaptureSpan()
   public static getDashboardPrivateUserRefreshTokenFromExpressRequest(
     req: ExpressRequest,
     dashboardId: ObjectID,
@@ -826,7 +823,6 @@ export default class CookieUtil {
    * only to the dashboard's sign-out. Read from the cookie only: never from
    * a body or a header.
    */
-  @CaptureSpan()
   public static getDashboardPrivateUserSignOutTokenFromExpressRequest(
     req: ExpressRequest,
     dashboardId: ObjectID,
@@ -969,29 +965,24 @@ export default class CookieUtil {
     return token;
   }
 
-  @CaptureSpan()
   public static getFormPrivateUserTokenKey(formId: ObjectID): string {
     return `${CookieName.FormPrivateUserToken}-${formId.toString()}`;
   }
 
-  @CaptureSpan()
   public static getFormPrivateUserRefreshTokenKey(formId: ObjectID): string {
     return `${CookieName.FormPrivateUserRefreshToken}-${formId.toString()}`;
   }
 
-  @CaptureSpan()
   public static getFormPrivateUserSignOutKey(formId: ObjectID): string {
     return `${CookieName.FormPrivateUserSignOut}-${formId.toString()}`;
   }
 
   // The only path a form's sign-out cookie is sent to: its own sign-out.
-  @CaptureSpan()
   public static getFormPrivateUserSignOutPath(formId: ObjectID): string {
     return `${FORM_PRIVATE_USER_SIGN_OUT_COOKIE_PATH_PREFIX}/${formId.toString()}`;
   }
 
   // The access token a browser sent for this form's public link, if any.
-  @CaptureSpan()
   public static getFormPrivateUserTokenFromExpressRequest(
     req: ExpressRequest,
     formId: ObjectID,
@@ -1002,7 +993,6 @@ export default class CookieUtil {
     );
   }
 
-  @CaptureSpan()
   public static getFormPrivateUserRefreshTokenFromExpressRequest(
     req: ExpressRequest,
     formId: ObjectID,
@@ -1018,7 +1008,6 @@ export default class CookieUtil {
    * only to the form's sign-out. Read from the cookie only: never from
    * a body or a header.
    */
-  @CaptureSpan()
   public static getFormPrivateUserSignOutTokenFromExpressRequest(
     req: ExpressRequest,
     formId: ObjectID,
@@ -1071,12 +1060,10 @@ export default class CookieUtil {
   }
 
   // get all cookies with express request
-  @CaptureSpan()
   public static getAllCookies(req: ExpressRequest): Dictionary<string> {
     return req.cookies || {};
   }
 
-  @CaptureSpan()
   public static getUserTokenKey(id?: ObjectID): string {
     if (!id) {
       return CookieName.Token;
@@ -1085,7 +1072,6 @@ export default class CookieUtil {
     return `${CookieName.Token}-${id.toString()}`;
   }
 
-  @CaptureSpan()
   public static getRefreshTokenKey(id?: ObjectID): string {
     if (!id) {
       return CookieName.RefreshToken;
@@ -1095,7 +1081,6 @@ export default class CookieUtil {
   }
 
   // The cookie that says which session a browser holds, for its sign-out.
-  @CaptureSpan()
   public static getSessionSignOutKey(): string {
     return SESSION_SIGN_OUT_COOKIE_NAME;
   }
@@ -1105,7 +1090,6 @@ export default class CookieUtil {
    * POST /identity/logout (SESSION_SIGN_OUT_COOKIE_PATH). Read from the
    * cookie only: never from a body or a header.
    */
-  @CaptureSpan()
   public static getSessionSignOutTokenFromExpressRequest(
     req: ExpressRequest,
   ): string | undefined {
@@ -1126,7 +1110,6 @@ export default class CookieUtil {
   }
 
   // The cookie that says which session a browser holds on one status page, for its sign-out there.
-  @CaptureSpan()
   public static getStatusPageSessionSignOutKey(statusPageId: ObjectID): string {
     return `${SESSION_SIGN_OUT_COOKIE_NAME}-${statusPageId.toString()}`;
   }
@@ -1138,7 +1121,6 @@ export default class CookieUtil {
    * STATUS_PAGE_IDENTITY_API_URL) - and the only path its sign-out cookie
    * is sent to.
    */
-  @CaptureSpan()
   public static getStatusPageSessionSignOutPath(
     statusPageId: ObjectID,
   ): string {
@@ -1150,7 +1132,6 @@ export default class CookieUtil {
    * only to the page's sign-out. Read from the cookie only: never from a
    * body or a header.
    */
-  @CaptureSpan()
   public static getStatusPageSessionSignOutTokenFromExpressRequest(
     req: ExpressRequest,
     statusPageId: ObjectID,
@@ -1196,17 +1177,14 @@ export default class CookieUtil {
     CookieUtil.removeStatusPageMasterPasswordCookie(res, statusPageId);
   }
 
-  @CaptureSpan()
   public static getStatusPageMasterPasswordKey(id: ObjectID): string {
     return `${CookieName.StatusPageMasterPassword}-${id.toString()}`;
   }
 
-  @CaptureSpan()
   public static getUserSSOKey(id: ObjectID): string {
     return `${this.getSSOKey()}${id.toString()}`;
   }
 
-  @CaptureSpan()
   public static getSSOKey(): string {
     return `sso-`;
   }
@@ -1216,7 +1194,6 @@ export default class CookieUtil {
    * start with the per-project `sso-` prefix so the project-scoped cookie
    * parser in UserMiddleware.getSsoTokens never mis-keys it.
    */
-  @CaptureSpan()
   public static getGlobalSSOKey(): string {
     return CookieName.GlobalSSOToken;
   }

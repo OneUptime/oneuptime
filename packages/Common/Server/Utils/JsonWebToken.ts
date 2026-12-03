@@ -489,8 +489,10 @@ class JSONWebToken {
    *
    * This says nothing about what the token is for. A token that names a
    * person is read with decode, which asks.
+   *
+   * No span of its own (#12167): every decode runs it inside decode's span,
+   * and a failure is recorded there, once.
    */
-  @CaptureSpan()
   public static decodeJsonPayload(
     token: string,
     options?: DecodeOptions,
