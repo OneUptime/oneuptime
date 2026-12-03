@@ -33,6 +33,9 @@ import MonitorSteps from "Common/Types/Monitor/MonitorSteps";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import ObjectID from "Common/Types/ObjectID";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
+import ProbeSyntheticClaimLimit, {
+  PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
+} from "Common/Types/Probe/ProbeSyntheticClaimLimit";
 import MonitorRouter from "../../FeatureSet/Telemetry/API/ProbeIngest/Monitor";
 import {
   afterAll,
@@ -329,6 +332,8 @@ interface ListAnswer {
   status: number;
   list: JSONArray;
   count: number | null;
+  // The synthetic limit the answer says the claim was held to (#12299).
+  syntheticLimitApplied: string | null;
 }
 
 // What a probe's HTTP client reads from /monitor/list.
@@ -363,6 +368,9 @@ async function fetchList(
     status: response.status,
     list: (json["data"] as JSONArray | undefined) || [],
     count: typeof json["count"] === "number" ? json["count"] : null,
+    syntheticLimitApplied: response.headers.get(
+      PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER,
+    ),
   };
 }
 
@@ -600,5 +608,95 @@ describe("a probe's monitors are handed out from the claim alone", () => {
     await eventually((): boolean => {
       return ProbeSchedulingLimiterInstance.runningCount() === 0;
     });
+  });
+
+  /*
+   * #12299: a probe sends the room its synthetic lane has; the claim is held
+   * to it, and the answer says so, which tells the probe it may ask on
+   * while that lane is full.
+   */
+  test("a probe's synthetic room goes to the claim, and the answer says the claim was held to it", async () => {
+    const answer: ListAnswer = await fetchList(running!.origin, {
+      limit: 10,
+      syntheticLimit: 3,
+    });
+
+    expect(answer.status).toBe(200);
+    expect(answer.count).toBe(3);
+    expect(answer.syntheticLimitApplied).toBe("3");
+
+    const call: { limit: number; syntheticLimit?: number } = monitorProbeService
+      .claimMonitorProbesForProbing.mock.calls[0]![0] as {
+      limit: number;
+      syntheticLimit?: number;
+    };
+
+    expect(call.limit).toBe(10);
+    expect(call.syntheticLimit).toBe(3);
+    expect(
+      ProbeSyntheticClaimLimit.wasApplied({
+        [PROBE_SYNTHETIC_LIMIT_APPLIED_HEADER]: answer.syntheticLimitApplied!,
+      }),
+    ).toBe(true);
+  });
+
+  test("no synthetic room at all is a limit of 0, and the answer says so even when nothing was due", async () => {
+    monitorProbeService.claimMonitorProbesForProbing.mockResolvedValue(
+      [] as never,
+    );
+
+    const answer: ListAnswer = await fetchList(running!.origin, {
+      limit: 10,
+      syntheticLimit: 0,
+    });
+
+    expect(answer.status).toBe(200);
+    expect(answer.list).toEqual([]);
+    expect(answer.syntheticLimitApplied).toBe("0");
+    expect(
+      (
+        monitorProbeService.claimMonitorProbesForProbing.mock.calls[0]![0] as {
+          syntheticLimit?: number;
+        }
+      ).syntheticLimit,
+    ).toBe(0);
+  });
+
+  test("an older probe sends no synthetic room: it is claimed for as before, and its answer carries no such header", async () => {
+    const answer: ListAnswer = await fetchList(running!.origin, { limit: 10 });
+
+    expect(answer.status).toBe(200);
+    expect(answer.count).toBe(3);
+    expect(answer.syntheticLimitApplied).toBeNull();
+    expect(
+      (
+        monitorProbeService.claimMonitorProbesForProbing.mock.calls[0]![0] as {
+          syntheticLimit?: number;
+        }
+      ).syntheticLimit,
+    ).toBeUndefined();
+  });
+
+  test("a synthetic room that is no count is read as none, and a negative one as no room", async () => {
+    const notACount: ListAnswer = await fetchList(running!.origin, {
+      limit: 10,
+      syntheticLimit: "lots",
+    });
+    const negative: ListAnswer = await fetchList(running!.origin, {
+      limit: 10,
+      syntheticLimit: -4,
+    });
+
+    const calls: Array<Array<unknown>> =
+      monitorProbeService.claimMonitorProbesForProbing.mock.calls;
+
+    expect(notACount.syntheticLimitApplied).toBeNull();
+    expect(
+      (calls[0]![0] as { syntheticLimit?: number }).syntheticLimit,
+    ).toBeUndefined();
+    expect(negative.syntheticLimitApplied).toBe("0");
+    expect((calls[1]![0] as { syntheticLimit?: number }).syntheticLimit).toBe(
+      0,
+    );
   });
 });

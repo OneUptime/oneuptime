@@ -395,6 +395,7 @@ describePostgres(
     async function claimStatement(
       probeId: string,
       limit: number,
+      syntheticLimit?: number | undefined,
     ): Promise<CapturedStatement> {
       const captured: {
         statements: Array<CapturedStatement>;
@@ -407,6 +408,7 @@ describePostgres(
       await MonitorProbeService.claimMonitorProbesForProbing({
         probeId: new ObjectID(probeId),
         limit: limit,
+        syntheticLimit: syntheticLimit,
       });
 
       captured.restore();
@@ -520,6 +522,40 @@ describePostgres(
       expectNoTableReadWhole(hundred);
       // About ten times the batch, far short of the probe's ~10,000 due rows.
       expect(buffersOf(hundred)).toBeLessThan(Math.max(ten * 20, 4000));
+    });
+
+    /*
+     * #12299: a probe whose synthetic lane has room for fewer synthetic
+     * monitors than it asks for sends that room, and the claim reads its
+     * due rows twice - the first batch of any type, for the synthetic ones,
+     * and the first batch of the rest - by the same index, in its order.
+     * On this probe of ~10,000 due Website monitors and no synthetic ones,
+     * that is about two batches' pages, never the backlog; with no room
+     * at all, the synthetic read does not run.
+     */
+    test("a claim held to the probe's synthetic room reads by the same index, about two batches' pages, never the backlog (#12299)", async () => {
+      const unlimited: number = buffersOf(
+        await explain(await claimStatement(probeIds[2]!, 10)),
+      );
+      const held: ExplainedPlan = await explain(
+        await claimStatement(probeIds[2]!, 10, 3),
+      );
+
+      expectNoTableReadWhole(held);
+      expect(indexesOf(held)).toContain(
+        "MonitorProbe:MonitorProbe_probeId_isEnabled_nextPingAt_lastPingAt_idx",
+      );
+      expect(buffersOf(held)).toBeLessThan(
+        Math.max(unlimited * 3, CLAIM_BUFFER_BOUND),
+      );
+      expect(buffersOf(held)).toBeLessThan(CLAIM_BUFFER_BOUND);
+
+      const noRoom: ExplainedPlan = await explain(
+        await claimStatement(probeIds[2]!, 10, 0),
+      );
+
+      expectNoTableReadWhole(noRoom);
+      expect(buffersOf(noRoom)).toBeLessThan(CLAIM_BUFFER_BOUND);
     });
 
     test("with other claims holding the oldest rows, its check for what it stepped over goes by index lookups too", async () => {

@@ -213,10 +213,24 @@ export enum MonitorCheckLane {
  * scripts can never starve fast lightweight checks (#11745). The synthetic lane
  * enforces a bounded waiter queue cap (#12027) so synthetic backlogs never pile
  * up unboundedly in probe memory.
+ *
+ * ROOM IN THE SYNTHETIC LANE (#12299). The lane holds as many synthetic
+ * checks as it has slots and places in its queue. A worker holds room for
+ * the synthetic monitors it may be handed before it asks for monitors, and
+ * sends that room with its request, so the server hands out no more than
+ * that; each synthetic check keeps its place until it settles, and the room
+ * the answer did not use goes back. Workers asking at once each hold their
+ * own room, so together they never take more than the lane has, and a
+ * synthetic monitor the server hands out always has a place.
  */
 export class SplitMonitorCheckSlots {
   public readonly lightweight: MonitorCheckSlots;
   public readonly synthetic: MonitorCheckSlots;
+  /*
+   * The synthetic checks the lane has taken in: room held for a fetch, and
+   * checks waiting for a slot or running.
+   */
+  private syntheticHeld: number = 0;
 
   public constructor(data: {
     lightweightCapacity: number;
@@ -260,6 +274,71 @@ export class SplitMonitorCheckSlots {
     return this.synthetic.getRejectedCount();
   }
 
+  // How many synthetic checks the lane holds at most: its slots and its queue.
+  public getSyntheticLaneSize(): number {
+    return this.synthetic.getCapacity() + (this.synthetic.getMaxWaiters() || 0);
+  }
+
+  // The synthetic checks the lane has taken in (getSyntheticRoom).
+  public getSyntheticHeld(): number {
+    return this.syntheticHeld;
+  }
+
+  /*
+   * Room for more synthetic checks: what the lane holds, less what it has
+   * taken in - and never more than its free slots and free places in its
+   * queue, should a check have taken a slot without holding room.
+   */
+  public getSyntheticRoom(): number {
+    const placesLeft: number =
+      this.synthetic.getFree() +
+      Math.max(
+        0,
+        (this.synthetic.getMaxWaiters() || 0) - this.synthetic.getWaiting(),
+      );
+
+    return Math.max(
+      0,
+      Math.min(this.getSyntheticLaneSize() - this.syntheticHeld, placesLeft),
+    );
+  }
+
+  // Holds up to `want` of the lane's room, and says how much it held.
+  public holdSyntheticRoom(want: number): number {
+    const held: number = Math.min(
+      Math.max(0, Math.floor(want) || 0),
+      this.getSyntheticRoom(),
+    );
+
+    this.syntheticHeld += held;
+
+    return held;
+  }
+
+  /*
+   * Takes `count` of the lane's room, room or not: a server from before
+   * #12299 handed out more synthetic monitors than the room it was sent.
+   * Each still takes a place in the lane if it has one, as before #12299;
+   * the count comes back down as they settle.
+   */
+  public takeSyntheticRoom(count: number): void {
+    this.syntheticHeld += Math.max(0, Math.floor(count) || 0);
+  }
+
+  // Gives back `count` of the room held.
+  public releaseSyntheticRoom(count: number): void {
+    const released: number = Math.max(0, Math.floor(count) || 0);
+
+    this.syntheticHeld = Math.max(0, this.syntheticHeld - released);
+  }
+
+  /*
+   * The lane itself is full: no free slot, and no place in its queue, so a
+   * synthetic check handed out now is skipped (#12027). Room held for a
+   * fetch still out is not counted: a server from before #12299 hands out
+   * synthetic monitors whatever room was held, and each takes a place while
+   * the lane has one.
+   */
   public isSyntheticSaturated(): boolean {
     return !this.synthetic.hasReserveCapacity(1);
   }
@@ -267,5 +346,6 @@ export class SplitMonitorCheckSlots {
   public reset(): void {
     this.lightweight.reset();
     this.synthetic.reset();
+    this.syntheticHeld = 0;
   }
 }

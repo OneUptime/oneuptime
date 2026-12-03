@@ -19,7 +19,9 @@ import QueryHelper from "../Types/Database/QueryHelper";
 import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import MonitorService from "./MonitorService";
 import ProbeService from "./ProbeService";
-import { MonitorTypeHelper } from "../../Types/Monitor/MonitorType";
+import MonitorType, {
+  MonitorTypeHelper,
+} from "../../Types/Monitor/MonitorType";
 import CronTab from "../Utils/CronTab";
 import logger, { EXTERNAL_FAULT, LogAttributes } from "../Utils/Logger";
 import { SubscriptionStatusUtil } from "../../Types/Billing/SubscriptionStatus";
@@ -404,12 +406,23 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
    * holding the request's probe scheduling slot. With every statement 50 ms
    * slower, as on a busy database, that read was 52 of a request's 124 ms.
    *
+   * A probe whose synthetic lane has room for fewer synthetic monitors than
+   * it asks for sends that room as `syntheticLimit` (OneUptime issue
+   * #12299): the claim then hands out at most that many synthetic monitors
+   * and fills the rest of the batch with other monitors, in the same order
+   * (getClaimableSql). The synthetic monitors it does not hand out stay
+   * due, for this probe's next claim. They used to be handed out anyway -
+   * each moved to its next check - and the probe, with no room to run them,
+   * skipped them: no check and no result for that interval.
+   *
    * Returns the MonitorProbe rows it claimed in the order it took them -
    * oldest due first, then longest ago handed out - each with its monitor.
    */
   public async claimMonitorProbesForProbing(data: {
     probeId: ObjectID;
     limit: number;
+    // The most synthetic monitors to hand out; undefined for no such limit.
+    syntheticLimit?: number | undefined;
   }): Promise<Array<ClaimedMonitorProbe>> {
     const currentDate: Date = OneUptimeDate.getCurrentDate();
     const fallbackNextPing: Date = OneUptimeDate.addRemoveMinutes(
@@ -418,6 +431,11 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     );
     const known: KnownSchedules =
       this.schedules.knownSchedules(fallbackNextPing);
+    const claimLimitValue: number = Service.claimLimit(data.limit);
+    const syntheticLimitValue: number | null = Service.syntheticClaimLimit({
+      syntheticLimit: data.syntheticLimit,
+      claimLimit: claimLimitValue,
+    });
 
     /*
      * Claim only lightweight scalar columns under FOR NO KEY UPDATE OF mp SKIP
@@ -427,21 +445,9 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
      * requested batch ((SELECT count(*) FROM "claimable") < $3) (#11746).
      */
     const claimQuery: string = `
-        WITH "claimable" AS (
-          SELECT mp."_id", mp."nextPingAt" AS "dueAt",
-            mp."lastPingAt" AS "lastHandedOutAt", m."monitoringInterval",
-            ${CLAIMABLE_MONITOR_COLUMNS.join(", ")}
-          FROM "MonitorProbe" mp
-          INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
-          INNER JOIN "Project" p ON mp."projectId" = p."_id"
-          WHERE mp."probeId" = $1
-            AND mp."isEnabled" = true
-            AND mp."nextPingAt" <= $2
-            AND ${Service.getProbeableSql("$4")}
-          ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC
-          LIMIT $3
-          FOR NO KEY UPDATE OF mp SKIP LOCKED
-        ),
+        WITH ${Service.getClaimableSql({
+          limitsSynthetic: syntheticLimitValue !== null,
+        })},
         "schedule" AS (
           SELECT * FROM unnest($5::text[], $6::timestamptz[])
             AS s("monitoringInterval", "nextPingAt")
@@ -516,19 +522,24 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
      * [rows, rowCount] instead. One row with no _id when nothing was
      * claimed, for the flag.
      */
-    const claimLimitValue: number = Service.claimLimit(data.limit);
+    const parameters: Array<unknown> = [
+      data.probeId.toString(),
+      currentDate,
+      claimLimitValue,
+      SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
+      known.intervals,
+      known.nextPingAts,
+      fallbackNextPing,
+      SET_ASIDE_PER_CLAIM,
+    ];
+
+    if (syntheticLimitValue !== null) {
+      parameters.push(syntheticLimitValue, MonitorType.SyntheticMonitor);
+    }
+
     const answer: unknown = await this.getRepository().manager.query(
       claimQuery,
-      [
-        data.probeId.toString(),
-        currentDate,
-        claimLimitValue,
-        SubscriptionStatusUtil.getActiveSubscriptionStatuses(),
-        known.intervals,
-        known.nextPingAts,
-        fallbackNextPing,
-        SET_ASIDE_PER_CLAIM,
-      ],
+      parameters,
     );
 
     const rows: Array<ClaimedMonitorProbeRow> = Array.isArray(answer)
@@ -669,6 +680,112 @@ export class Service extends ProjectReferencesService<MonitorProbe> {
     }
 
     return Math.min(asked, MAX_MONITOR_PROBES_PER_CLAIM);
+  }
+
+  /*
+   * How many synthetic monitors one claim may hand out (#12299): what the
+   * probe sent, as a whole number, at least 0 - or null, for no limit of
+   * its own, when it sent none (an older probe), sent something that is no
+   * count, or has room for as many as the whole claim may hand out. Only a
+   * limit below the claim's own changes what the claim hands out, so only
+   * then does the claim read the probe's due rows by type.
+   */
+  public static syntheticClaimLimit(data: {
+    syntheticLimit: unknown;
+    claimLimit: number;
+  }): number | null {
+    if (data.syntheticLimit === undefined || data.syntheticLimit === null) {
+      return null;
+    }
+
+    const asked: number = Math.floor(Number(data.syntheticLimit));
+
+    if (!Number.isFinite(asked)) {
+      return null;
+    }
+
+    const limit: number = Math.max(0, asked);
+
+    return limit < data.claimLimit ? limit : null;
+  }
+
+  /*
+   * The claim's "claimable" rows: the probe's due rows it may hand out,
+   * oldest due first, then longest ago handed out, up to the claim's limit
+   * ($3), locked for the claim (FOR NO KEY UPDATE OF mp SKIP LOCKED).
+   *
+   * With a synthetic limit ($9, the type's name $10; syntheticClaimLimit),
+   * they are the first $3 of those rows once every synthetic row after the
+   * first $9 is left out: two reads, each locking its own rows, merged and
+   * cut to $3 in the same order. One read cannot say it - Postgres refuses
+   * a locking clause beside the window function that would number the
+   * synthetic rows.
+   *
+   *   - "claimableOther": the first $3 rows that are not synthetic.
+   *   - "claimableSynthetic": the synthetic rows among the first $3 rows of
+   *     any type, at most $9 of them. A synthetic row further on can never
+   *     make the answer: every row before it in the answer would have to be
+   *     handed out first, and there are $3 of them already. So the read of
+   *     synthetic rows stops after $3 rows whatever their type, and a probe
+   *     with thousands of due monitors and no synthetic ones reads $3 rows
+   *     for it, not all of them. With $9 = 0 it reads none (LIMIT 0).
+   *
+   * Every row of the answer is one of those two reads' rows, so the answer
+   * is exactly the first $3 rows of the merged order. A row a read locked
+   * that the cut leaves out stays due, untouched, and the lock goes when the
+   * statement ends. The read of other rows steps over due synthetic rows to
+   * reach them: while a probe's synthetic lane is full, its synthetic
+   * monitors wait, due, and its other monitors are handed out as before.
+   */
+  public static getClaimableSql(data: { limitsSynthetic: boolean }): string {
+    const columns: string = `mp."_id", mp."nextPingAt" AS "dueAt",
+            mp."lastPingAt" AS "lastHandedOutAt", m."monitoringInterval",
+            ${CLAIMABLE_MONITOR_COLUMNS.join(", ")}`;
+    const dueRows: string = `FROM "MonitorProbe" mp
+          INNER JOIN "Monitor" m ON mp."monitorId" = m."_id"
+          INNER JOIN "Project" p ON mp."projectId" = p."_id"
+          WHERE mp."probeId" = $1
+            AND mp."isEnabled" = true
+            AND mp."nextPingAt" <= $2
+            AND ${Service.getProbeableSql("$4")}`;
+    const inClaimOrder: string = `ORDER BY mp."nextPingAt" ASC, mp."lastPingAt" ASC
+          LIMIT $3
+          FOR NO KEY UPDATE OF mp SKIP LOCKED`;
+
+    if (!data.limitsSynthetic) {
+      return `"claimable" AS (
+          SELECT ${columns}
+          ${dueRows}
+          ${inClaimOrder}
+        )`;
+    }
+
+    return `"claimableOther" AS (
+          SELECT ${columns}
+          ${dueRows}
+            AND m."monitorType" <> $10
+          ${inClaimOrder}
+        ),
+        "firstDue" AS (
+          SELECT ${columns}
+          ${dueRows}
+          ${inClaimOrder}
+        ),
+        "claimableSynthetic" AS (
+          SELECT f.* FROM "firstDue" f
+          WHERE f."monitorType" = $10
+          ORDER BY f."dueAt" ASC, f."lastHandedOutAt" ASC
+          LIMIT $9
+        ),
+        "claimable" AS (
+          SELECT u.* FROM (
+            SELECT * FROM "claimableOther"
+            UNION ALL
+            SELECT * FROM "claimableSynthetic"
+          ) u
+          ORDER BY u."dueAt" ASC, u."lastHandedOutAt" ASC
+          LIMIT $3
+        )`;
   }
 
   /*

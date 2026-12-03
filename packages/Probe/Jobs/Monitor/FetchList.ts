@@ -30,7 +30,17 @@ import BasicCron from "Common/Server/Utils/BasicCron";
 import ProbeFetchMoments, {
   ProbeFetchMomentKeeper,
 } from "Common/Utils/Probe/ProbeFetchMoments";
+import ProbeSyntheticClaimLimit, {
+  PROBE_SYNTHETIC_LIMIT_FIELD,
+} from "Common/Types/Probe/ProbeSyntheticClaimLimit";
 import Sleep from "Common/Types/Sleep";
+
+// What one fetch of the monitor list hands back.
+interface FetchedMonitors {
+  monitors: Array<Monitor>;
+  // Whether the server held its claim to the synthetic room sent (#12299).
+  syntheticLimitHeld: boolean;
+}
 
 /*
  * HOW THIS PROBE GETS ITS MONITORS CHECKED (OneUptime issue #9488).
@@ -73,7 +83,11 @@ import Sleep from "Common/Types/Sleep";
  *     settles, so one slow check holds one slot, not its whole batch.
  *   - What it asks for: never more monitors than it has room for, and never
  *     more than PROBE_MONITOR_FETCH_LIMIT at a time: the server's work per
- *     request is what it always was.
+ *     request is what it always was. Never more synthetic monitors than its
+ *     synthetic lane has room for either (#12299): it holds that room before
+ *     it asks and sends it, and the server leaves the synthetic monitors past
+ *     it due, so none is handed out without room to run, and a full
+ *     synthetic lane does not stop its other monitors being handed out.
  *   - When the server is busy (429) it asks again only once the answer's
  *     Retry-After has passed (ServerBusy); after any other failed fetch, at
  *     the next minute. Nothing is lost either way: the server claimed
@@ -155,8 +169,18 @@ const checksInProgress: Set<Promise<void>> = new Set<Promise<void>>();
 
 let lastWaitWarningAt: number | null = null;
 let lastSyntheticBackpressureWarnAt: number | null = null;
-let syntheticClaimBackpressureCount: number = 0;
+// Synthetic checks skipped, and asks not made, for want of room (#12027).
+let syntheticRejectedCount: number = 0;
 let syntheticSlotGaugesRegistered: boolean = false;
+
+/*
+ * Whether the server the last answer came from held its claim to the
+ * synthetic room this probe sent (#12299). Until an answer says so - and
+ * whenever one does not: a server from before #12299, which hands out
+ * synthetic monitors whatever room the probe has - the probe asks for no
+ * monitors while its synthetic lane is full, as it always did.
+ */
+let serverHoldsSyntheticLimit: boolean = false;
 
 function ensureSyntheticSlotGaugesRegistered(): void {
   if (syntheticSlotGaugesRegistered) {
@@ -202,8 +226,19 @@ export function resetProbeWorkerRunState(): void {
   checksInProgress.clear();
   lastWaitWarningAt = null;
   lastSyntheticBackpressureWarnAt = null;
-  syntheticClaimBackpressureCount = 0;
+  syntheticRejectedCount = 0;
+  serverHoldsSyntheticLimit = false;
   fetchMoments.reset();
+}
+
+// Exported for tests: whether the last answer held its claim to the synthetic room sent (#12299).
+export function isServerHoldingSyntheticLimit(): boolean {
+  return serverHoldsSyntheticLimit;
+}
+
+// Exported for tests: the probe's lanes, with the synthetic lane's room (#12299).
+export function getSplitMonitorCheckSlots(): SplitMonitorCheckSlots {
+  return splitMonitorCheckSlots;
 }
 
 // Exported for tests: the probe's lightweight check slots.
@@ -221,11 +256,14 @@ export function getSyntheticWaiterCount(): number {
   return syntheticCheckSlots.getWaiting();
 }
 
-// Exported for observability & tests: synthetic checks or claims rejected by backpressure (#12027).
+/*
+ * Exported for observability & tests: synthetic checks or claims rejected by
+ * backpressure (#12027). Against a server that holds its claim to the
+ * synthetic room this probe sends (#12299), none: it hands out no synthetic
+ * monitor the lane has no room for, and the probe asks on while it is full.
+ */
 export function getSyntheticRejectedCount(): number {
-  return (
-    syntheticCheckSlots.getRejectedCount() + syntheticClaimBackpressureCount
-  );
+  return syntheticRejectedCount;
 }
 
 // Exported for tests: how many workers the cron has fetching now.
@@ -408,15 +446,23 @@ export class FetchListAndProbe {
       }
 
       /*
-       * Backpressure (#12027): do not keep claiming monitor batches from the
-       * server while the bounded synthetic lane is already saturated (no free
-       * slots and waiter queue at capacity). Leaving work unclaimed lets
-       * healthy / autoscaled probe replicas pick it up instead of piling up
-       * synthetic monitors in memory until OOM.
+       * Backpressure (#12027), against a server that does not hold its
+       * claim to the synthetic room this probe sends: with the synthetic
+       * lane full - no free slot and its queue full - every synthetic
+       * monitor it handed out would be skipped, so the probe asks for
+       * nothing, and leaves the work to replicas with room. A server that
+       * holds its claim to that room (#12299) is asked on with none: it
+       * hands out the probe's other monitors and leaves its synthetic ones
+       * due, so a full synthetic lane no longer holds up the probe's
+       * Website, API, Ping and Port checks.
        */
       if (splitMonitorCheckSlots.isSyntheticSaturated()) {
-        FetchListAndProbe.noteSyntheticBackpressure("claim_backpressure");
-        return;
+        if (!serverHoldsSyntheticLimit) {
+          FetchListAndProbe.noteSyntheticBackpressure("claim_backpressure");
+          return;
+        }
+
+        FetchListAndProbe.warnSyntheticLaneFull();
       }
 
       const room: number = await this.reserveRoom({ isMoreDue });
@@ -425,21 +471,37 @@ export class FetchListAndProbe {
         return;
       }
 
-      let monitors: Array<Monitor> | null = null;
+      /*
+       * Room in the synthetic lane for this batch - free slots and free
+       * places in its queue - held while the fetch is out, so workers
+       * asking at once never take more than the lane has (#12299).
+       */
+      const syntheticRoom: number =
+        splitMonitorCheckSlots.holdSyntheticRoom(room);
+
+      let fetched: FetchedMonitors | null = null;
 
       try {
-        monitors = await this.fetchMonitors(room);
+        fetched = await this.fetchMonitors({
+          limit: room,
+          syntheticLimit: syntheticRoom,
+        });
       } finally {
-        if (!monitors) {
+        if (!fetched) {
           monitorCheckSlots.release(room);
+          splitMonitorCheckSlots.releaseSyntheticRoom(syntheticRoom);
         }
       }
 
-      if (!monitors) {
+      if (!fetched) {
         return;
       }
 
-      this.startChecks(monitors, room);
+      serverHoldsSyntheticLimit = fetched.syntheticLimitHeld;
+
+      const monitors: Array<Monitor> = fetched.monitors;
+
+      this.startChecks(monitors, room, syntheticRoom);
       handedOut += monitors.length;
 
       /*
@@ -534,9 +596,7 @@ export class FetchListAndProbe {
   private static noteSyntheticBackpressure(
     reason: "waiter_queue_full" | "claim_backpressure",
   ): void {
-    if (reason === "claim_backpressure") {
-      syntheticClaimBackpressureCount++;
-    }
+    syntheticRejectedCount++;
 
     if (
       typeof Telemetry.isMetricsEnabled === "function" &&
@@ -550,15 +610,9 @@ export class FetchListAndProbe {
       }
     }
 
-    const now: number = Date.now();
-    if (
-      lastSyntheticBackpressureWarnAt !== null &&
-      now - lastSyntheticBackpressureWarnAt < MONITOR_WAIT_WARNING_EVERY_MS
-    ) {
+    if (!FetchListAndProbe.isTimeToWarnAboutSyntheticLane()) {
       return;
     }
-
-    lastSyntheticBackpressureWarnAt = now;
 
     logger.warn(
       `Synthetic monitor queue is full (${syntheticCheckSlots.getInUse()}/${syntheticCheckSlots.getCapacity()} running, ${syntheticCheckSlots.getWaiting()}/${syntheticCheckSlots.getMaxWaiters()} waiting); applying backpressure (${reason}) so probe memory stays bounded. Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.`,
@@ -566,11 +620,48 @@ export class FetchListAndProbe {
   }
 
   /*
-   * Up to `limit` of this probe's due monitors, claimed for it by the
-   * server; null when there are none to be had now - the server was busy,
-   * or the fetch failed - and the worker stops until its next tick.
+   * The synthetic lane is full, and the server holds its claim to the room
+   * this probe sends (#12299): nothing is skipped - the synthetic monitors
+   * due for this probe wait at the server until the lane has room - but
+   * they are checked late, so the probe says so, as often as it warns of
+   * skipped ones.
    */
-  private async fetchMonitors(limit: number): Promise<Array<Monitor> | null> {
+  private static warnSyntheticLaneFull(): void {
+    if (!FetchListAndProbe.isTimeToWarnAboutSyntheticLane()) {
+      return;
+    }
+
+    logger.warn(
+      `Synthetic monitor queue is full (${syntheticCheckSlots.getInUse()}/${syntheticCheckSlots.getCapacity()} running, ${syntheticCheckSlots.getWaiting()}/${syntheticCheckSlots.getMaxWaiters()} waiting): synthetic monitors due for this probe wait at the server until it has room, so they are checked later than their interval. This probe's other monitors are still checked. Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.`,
+    );
+  }
+
+  // At most one synthetic lane warning every MONITOR_WAIT_WARNING_EVERY_MS.
+  private static isTimeToWarnAboutSyntheticLane(): boolean {
+    const now: number = Date.now();
+
+    if (
+      lastSyntheticBackpressureWarnAt !== null &&
+      now - lastSyntheticBackpressureWarnAt < MONITOR_WAIT_WARNING_EVERY_MS
+    ) {
+      return false;
+    }
+
+    lastSyntheticBackpressureWarnAt = now;
+
+    return true;
+  }
+
+  /*
+   * Up to `limit` of this probe's due monitors, at most `syntheticLimit` of
+   * them synthetic, claimed for it by the server; null when there are none
+   * to be had now - the server was busy, or the fetch failed - and the
+   * worker stops until its next tick.
+   */
+  private async fetchMonitors(data: {
+    limit: number;
+    syntheticLimit: number;
+  }): Promise<FetchedMonitors | null> {
     try {
       logger.debug("Fetching monitor list");
 
@@ -584,7 +675,8 @@ export class FetchListAndProbe {
           url: monitorListUrl,
           data: {
             ...ProbeAPIRequest.getDefaultRequestBody(),
-            limit: limit,
+            limit: data.limit,
+            [PROBE_SYNTHETIC_LIMIT_FIELD]: data.syntheticLimit,
           },
           headers: {},
           options: ProbeAPIRequest.getDefaultRequestOptions(monitorListUrl),
@@ -615,10 +707,13 @@ export class FetchListAndProbe {
         return null;
       }
 
-      return BaseModel.fromJSONArray(
-        Array.isArray(result.data) ? (result.data as JSONArray) : [],
-        Monitor,
-      );
+      return {
+        monitors: BaseModel.fromJSONArray(
+          Array.isArray(result.data) ? (result.data as JSONArray) : [],
+          Monitor,
+        ),
+        syntheticLimitHeld: ProbeSyntheticClaimLimit.wasApplied(result.headers),
+      };
     } catch (err) {
       logger.error("Error in fetching monitor list");
       logger.error(err);
@@ -636,14 +731,23 @@ export class FetchListAndProbe {
    * Starts every monitor the server handed out, each in a slot of its own.
    * `room` slots were reserved for them: the ones not needed go back, and
    * any monitor past them - a server that handed out more than it was asked
-   * for - takes a slot anyway, since the server claimed it.
+   * for - takes a slot anyway, since the server claimed it. `syntheticRoom`
+   * places in the synthetic lane were held for the synthetic ones (#12299):
+   * each takes one, and the rest go back.
    */
-  private startChecks(monitors: Array<Monitor>, room: number): void {
+  private startChecks(
+    monitors: Array<Monitor>,
+    room: number,
+    syntheticRoom: number = 0,
+  ): void {
     if (monitors.length > room) {
       monitorCheckSlots.take(monitors.length - room);
     } else {
       monitorCheckSlots.release(room - monitors.length);
     }
+
+    // The synthetic room held for this batch that no synthetic monitor has taken.
+    let heldSyntheticRoom: number = Math.max(0, syntheticRoom);
 
     for (const monitor of monitors) {
       const lane: MonitorCheckLane = SplitMonitorCheckSlots.laneForMonitorType(
@@ -661,33 +765,19 @@ export class FetchListAndProbe {
          */
         monitorCheckSlots.release(1);
 
-        const reservation: Promise<number> | null =
-          syntheticCheckSlots.tryReserve(1, 1);
-
-        if (!reservation) {
-          FetchListAndProbe.noteSyntheticBackpressure("waiter_queue_full");
-          continue;
+        /*
+         * Its place in the lane: one held for this batch. Past those - a
+         * server from before #12299, which hands out synthetic monitors
+         * whatever room it was sent - it takes a place if the lane has one,
+         * as before #12299 (startSyntheticCheck).
+         */
+        if (heldSyntheticRoom > 0) {
+          heldSyntheticRoom--;
+        } else {
+          splitMonitorCheckSlots.takeSyntheticRoom(1);
         }
 
-        const syntheticCheck: Promise<void> = reservation
-          .then(async (taken: number): Promise<void> => {
-            if (taken <= 0) {
-              return;
-            }
-            try {
-              await this.probeAndLogMonitor(monitor);
-            } finally {
-              syntheticCheckSlots.release(taken);
-            }
-          })
-          .catch((err: unknown) => {
-            logger.error(err);
-          })
-          .finally(() => {
-            checksInProgress.delete(syntheticCheck);
-          });
-
-        checksInProgress.add(syntheticCheck);
+        this.startSyntheticCheck(monitor);
         continue;
       }
 
@@ -707,6 +797,56 @@ export class FetchListAndProbe {
 
       checksInProgress.add(check);
     }
+
+    // The room held for synthetic monitors the server did not hand out.
+    splitMonitorCheckSlots.releaseSyntheticRoom(heldSyntheticRoom);
+  }
+
+  /*
+   * A synthetic check that has its place in the lane: it waits for a
+   * synthetic slot, runs, and gives back the slot and its place.
+   */
+  private startSyntheticCheck(monitor: Monitor): void {
+    const reservation: Promise<number> | null = syntheticCheckSlots.tryReserve(
+      1,
+      1,
+    );
+
+    if (!reservation) {
+      /*
+       * No free slot and no place in the queue. Not while the servers this
+       * probe asks hold their claims to the room it sends: every synthetic
+       * monitor then comes with the place held for it. A server from before
+       * #12299 hands them out past that room - during an upgrade, into
+       * places held for another worker's fetch - and one past the lane's
+       * last place is skipped, as it always was, and counted: the server
+       * has moved it on, so it goes unchecked for this interval.
+       */
+      splitMonitorCheckSlots.releaseSyntheticRoom(1);
+      FetchListAndProbe.noteSyntheticBackpressure("waiter_queue_full");
+      return;
+    }
+
+    const syntheticCheck: Promise<void> = reservation
+      .then(async (taken: number): Promise<void> => {
+        if (taken <= 0) {
+          return;
+        }
+        try {
+          await this.probeAndLogMonitor(monitor);
+        } finally {
+          syntheticCheckSlots.release(taken);
+        }
+      })
+      .catch((err: unknown) => {
+        logger.error(err);
+      })
+      .finally(() => {
+        splitMonitorCheckSlots.releaseSyntheticRoom(1);
+        checksInProgress.delete(syntheticCheck);
+      });
+
+    checksInProgress.add(syntheticCheck);
   }
 
   /*

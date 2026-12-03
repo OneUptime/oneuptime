@@ -14,6 +14,9 @@ import ObjectID from "Common/Types/ObjectID";
 import PositiveNumber from "Common/Types/PositiveNumber";
 import ProbeCapability from "Common/Types/Probe/ProbeCapability";
 import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
+import ProbeSyntheticClaimLimit, {
+  PROBE_SYNTHETIC_LIMIT_FIELD,
+} from "Common/Types/Probe/ProbeSyntheticClaimLimit";
 import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
 import MonitorProbeService, {
   ClaimedMonitorProbe,
@@ -227,12 +230,32 @@ router.post(
        * each claimed monitor as the probe is handed it, oldest due first:
        * the answer takes no second read (#11120). Each one's next check is
        * written by the claim too.
+       *
+       * A probe that sends the room its synthetic lane has is handed no
+       * more synthetic monitors than that, and the answer says the claim
+       * was held to it, so the probe asks on while its lane is full
+       * (#12299). An older probe sends none and is handed monitors as
+       * before.
        */
+      const syntheticLimit: number | undefined =
+        ProbeSyntheticClaimLimit.readFromRequest(
+          data[PROBE_SYNTHETIC_LIMIT_FIELD],
+        );
+
       const claimed: Array<ClaimedMonitorProbe> =
         await MonitorProbeService.claimMonitorProbesForProbing({
           probeId: probeId,
           limit: limit,
+          syntheticLimit: syntheticLimit,
         });
+
+      if (syntheticLimit !== undefined) {
+        for (const [name, value] of Object.entries(
+          ProbeSyntheticClaimLimit.buildAppliedHeader(syntheticLimit),
+        )) {
+          res.setHeader(name, value);
+        }
+      }
 
       logger.debug(
         `Claimed ${claimed.length} monitor probes for probing`,
