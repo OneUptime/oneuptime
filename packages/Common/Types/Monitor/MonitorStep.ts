@@ -149,6 +149,15 @@ import MonitorRequestBodyFormat, {
  */
 export const MAX_MONITOR_REQUEST_TIMEOUT_IN_MS: number = 60000; // 60 seconds
 export const DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS: number = 60000;
+
+/*
+ * Ping and IP wait 5 seconds for a reply when the step sets no timeout
+ * (#12301). Their wait starts after the last of an attempt's echo requests,
+ * and a reply takes milliseconds: the 60 seconds of the TCP and HTTP checks
+ * only made an attempt at a host that is down last a minute. A step that
+ * sets a timeout still gets it, up to the maximum.
+ */
+export const DEFAULT_PING_REQUEST_TIMEOUT_IN_MS: number = 5000;
 export const MAX_MONITOR_RETRY_COUNT: number = 3;
 export const DEFAULT_MONITOR_RETRY_COUNT: number = 3;
 

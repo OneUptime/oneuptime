@@ -20906,6 +20906,7 @@
   "How long to wait for the endpoint to respond before failing the step.": "चरण विफल होने से पहले एंडपॉइंट के जवाब का कितनी देर इंतज़ार करना है।",
   "How long to wait for the registration lookup to respond before timing out": "How long to wait for the registration lookup to respond before timing out",
   "How long to wait for the server's reply on each attempt, including the DNS lookup. Each retry gets a new timeout. Defaults to 5 seconds. Maximum is 60 seconds.": "हर प्रयास में सर्वर के जवाब का कितनी देर इंतज़ार करना है, DNS लुकअप सहित। हर पुनः प्रयास में टाइम आउट की अवधि नए सिरे से शुरू होती है। डिफ़ॉल्ट 5 सेकंड है। अधिकतम 60 सेकंड है।",
+  "How long to wait for a reply on each attempt, after its last echo request. Each retry gets a new timeout. Defaults to 5 seconds. Maximum is 60 seconds.": "हर प्रयास में आख़िरी echo अनुरोध के बाद जवाब का कितनी देर इंतज़ार करना है। हर पुनः प्रयास में टाइम आउट की अवधि नए सिरे से शुरू होती है। डिफ़ॉल्ट 5 सेकंड है। अधिकतम 60 सेकंड है।",
   "How long to wait to establish a connection (max 30000)": "How long to wait to establish a connection (max 30000)",
   "How long until the cluster is near full, and each pool's days to full, at the current growth.": "मौजूदा बढ़त पर क्लस्टर कितने समय में लगभग भर जाएगा, और हर पूल कितने दिनों में भरेगा।",
   "How long we wait for a response before failing a check.": "How long we wait for a response before failing a check.",
