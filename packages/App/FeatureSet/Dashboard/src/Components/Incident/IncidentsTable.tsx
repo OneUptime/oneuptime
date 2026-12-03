@@ -21,6 +21,7 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import {
   ModalTableBulkDefaultActions,
+  ModelTableRead,
   SaveFilterProps,
 } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -90,8 +91,7 @@ import {
 import NoTemplatesYetModal from "../Template/NoTemplatesYetModal";
 import { getRouteWithComposerOpen } from "../EventNotes/EventNotesUtil";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
-
-const ACTIVE_QUEUE_POLL_INTERVAL_IN_MS: number = 20000;
+import { ACTIVE_QUEUE_POLL_INTERVAL_IN_MS } from "Common/UI/Components/ModelTable/LiveRows";
 
 export interface ComponentProps {
   query?: Query<Incident> | undefined;
@@ -619,9 +619,14 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery(props.query)}
-        onFetchSuccess={(data: Array<Incident>) => {
+        onFetchSuccess={(
+          data: Array<Incident>,
+          _totalCount: number,
+          read?: ModelTableRead,
+        ) => {
           setVisibleIncidents(data);
-          onResourcesFetched(data);
+          // The list's own reads keep recent owners of the same rows (#12431).
+          onResourcesFetched(data, { isBackground: read?.isBackground });
         }}
         isEditable={false}
         isCreateable={false}

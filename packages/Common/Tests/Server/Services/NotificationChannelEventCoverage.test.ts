@@ -20,6 +20,7 @@ import IncidentSeverityService from "../../../Server/Services/IncidentSeveritySe
 import ProjectService from "../../../Server/Services/ProjectService";
 import UserService from "../../../Server/Services/UserService";
 import ShortLinkService from "../../../Server/Services/ShortLinkService";
+import GlobalConfigService from "../../../Server/Services/GlobalConfigService";
 import OnCallPageLinks from "../../../Server/Utils/OnCall/OnCallPageLinks";
 import { OnCallTestPageRecordKind } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import logger from "../../../Server/Utils/Logger";
@@ -1000,6 +1001,17 @@ describe("UserNotificationRuleService channel x event coverage", () => {
   beforeEach(() => {
     timelineRows = [];
     timelineInstances = [];
+
+    /*
+     * The server's setting for phone numbers an admin added and nobody
+     * verified (GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications,
+     * #11911): off, as a server that never set it has it. Every delivery
+     * reads it, from the database otherwise - and logs the read's failure,
+     * which the guard's tests count as the guard speaking.
+     */
+    jest
+      .spyOn(GlobalConfigService, "getAllowUnverifiedAdminPhoneNotifications")
+      .mockResolvedValue(false);
 
     const timelineCreate: jest.SpyInstance = jest.spyOn(
       UserOnCallLogTimelineService,

@@ -227,6 +227,16 @@ export default class InvestigationEligibility {
         nextStep: `To look into it anyway, ask OneUptime AI below. The wait is set on the AI rules under ${moreSettings}.`,
       },
       /*
+       * Only ever recorded when an alert is created (InvestigationCoverage,
+       * #12350): it joined the investigation of an alert of the same signal
+       * that was in flight, whose report is posted on its timeline too.
+       */
+      covered_by_investigation: {
+        title: `Covered by the investigation of another ${kind}`,
+        description: `When this ${kind} was created, OneUptime AI was already investigating ${details?.coveringAlertNumber ? `${kind} ${details.coveringAlertNumber}` : `another ${kind}`} of the same monitor, opened by the same criteria for the same series. This ${kind} joined that investigation instead of starting its own, and its report is posted on this ${kind}'s timeline too.`,
+        nextStep: `To look into this ${kind} on its own, ask OneUptime AI below.`,
+      },
+      /*
        * The record's own daily token limit, under its AI settings' More
        * settings. A limit of 0 pauses the work instead, and waiting for
        * midnight does not lift it.
@@ -312,8 +322,9 @@ export default class InvestigationEligibility {
   /*
    * The facts a Dashboard words the reason from in its reader's language
    * (InvestigationNotStartedWords), beside the English sentences above: the
-   * severity names, the cooldown and the daily token limit, each only when
-   * it is known - or null when none is. A wait travels as
+   * severity names, the cooldown, the daily token limit and the alert whose
+   * investigation covers this one, each only when it is known - or null
+   * when none is. A wait travels as
    * decidedAfterWaitMinutes instead, as it always has.
    */
   public static getFacts(
@@ -359,6 +370,14 @@ export default class InvestigationEligibility {
     }
     if (dailyTokenLimit !== undefined) {
       facts.dailyTokenLimit = dailyTokenLimit;
+    }
+
+    const coveringAlertNumber: string | undefined = name(
+      details?.coveringAlertNumber,
+    );
+
+    if (coveringAlertNumber !== undefined) {
+      facts.coveringAlertNumber = coveringAlertNumber;
     }
 
     return Object.keys(facts).length > 0 ? facts : null;

@@ -18,6 +18,12 @@
  * (Common/UI/esbuild-locale-areas.js). A development build, and a test,
  * load a language whole, with no areaShards.
  *
+ * The build also sets a language's words as the language sets a line, the
+ * core's and the shards' (Common/Types/NoBreakSpaces, #12409), and the
+ * chunk says so (noBreakSpacesSet). The loaders hand that on with the
+ * words, so Utils/i18n.ts sets only words the build did not: a test's
+ * import of the locale file.
+ *
  * Kept free of React and side effects so App/Tests/Dashboard can import it
  * directly under the node test environment.
  */
@@ -40,7 +46,29 @@ export type LocaleShardLoader = () => Promise<LocaleShardModule>;
 export interface LocaleModule {
   default?: LocaleResource;
   areaShards?: Record<string, Array<LocaleShardLoader>>;
+  // True when the build set its words, its shards' too (#12409).
+  noBreakSpacesSet?: unknown;
 }
+
+/*
+ * Words of a language - its core, or what an area needs beyond it - and
+ * whether the build set them as the language sets a line.
+ */
+export interface LoadedLocale {
+  resource: LocaleResource;
+  noBreakSpacesSet: boolean;
+}
+
+/*
+ * Whether the build set a language's words: true, and nothing else, says
+ * so. A test's import of the locale file has none, or a key of that name
+ * holding words.
+ */
+const isSetByTheBuild: (imported: LocaleModule) => boolean = (
+  imported: LocaleModule,
+): boolean => {
+  return imported.noBreakSpacesSet === true;
+};
 
 /*
  * A language can be lazy-loaded when it is a supported dashboard language
@@ -78,14 +106,18 @@ const importLocaleModule: (
   return (await import(`../Locales/${languageCode}.json`)) as LocaleModule;
 };
 
-export const loadLocaleResource: (
+// A language's words: its core, in a production build.
+export const loadLocale: (
   languageCode: string,
-) => Promise<LocaleResource> = async (
+) => Promise<LoadedLocale> = async (
   languageCode: string,
-): Promise<LocaleResource> => {
+): Promise<LoadedLocale> => {
   const imported: LocaleModule = await importLocaleModule(languageCode);
 
-  return imported.default || (imported as LocaleResource);
+  return {
+    resource: imported.default || (imported as LocaleResource),
+    noBreakSpacesSet: isSetByTheBuild(imported),
+  };
 };
 
 /*
@@ -128,24 +160,23 @@ export const getAreaShardLoaders: (
 
 /*
  * The words an area of the Dashboard needs in a language beyond the
- * language's core: its shards, together. Undefined when it needs none - in
- * English, or when the core holds them all.
+ * language's core: its shards, together, set by the build when the
+ * language's chunk says so. Undefined when it needs none - in English, or
+ * when the core holds them all.
  */
-export const loadLocaleAreaResource: (
+export const loadLocaleArea: (
   languageCode: string,
   area: string,
-) => Promise<LocaleResource | undefined> = async (
+) => Promise<LoadedLocale | undefined> = async (
   languageCode: string,
   area: string,
-): Promise<LocaleResource | undefined> => {
+): Promise<LoadedLocale | undefined> => {
   if (!isLazyLoadableLanguageCode(languageCode)) {
     return undefined;
   }
 
-  const loaders: Array<LocaleShardLoader> = getAreaShardLoaders(
-    await importLocaleModule(languageCode),
-    area,
-  );
+  const imported: LocaleModule = await importLocaleModule(languageCode);
+  const loaders: Array<LocaleShardLoader> = getAreaShardLoaders(imported, area);
 
   if (loaders.length === 0) {
     return undefined;
@@ -162,5 +193,5 @@ export const loadLocaleAreaResource: (
     Object.assign(resource, shard.default || {});
   }
 
-  return resource;
+  return { resource, noBreakSpacesSet: isSetByTheBuild(imported) };
 };

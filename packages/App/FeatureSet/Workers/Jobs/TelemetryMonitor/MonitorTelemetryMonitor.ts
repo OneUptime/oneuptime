@@ -32,6 +32,7 @@ import IoTFleetService from "Common/Server/Services/IoTFleetService";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
 import logger, { LogAttributes } from "Common/Server/Utils/Logger";
 import LazyPlatformResourceBreakdownLoader from "Common/Server/Utils/Monitor/LazyPlatformResourceBreakdownLoader";
+import ExceptionMonitorTemplateExceptions from "Common/Server/Utils/Monitor/ExceptionMonitorTemplateExceptions";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import MonitorEvaluationClock from "Common/Server/Utils/Monitor/MonitorEvaluationClock";
 import GroupedSeriesGone from "Common/Server/Utils/Monitor/GroupedSeriesGone";
@@ -3260,7 +3261,7 @@ export const monitorException: MonitorExceptionFunction = async (data: {
    * "view exceptions" link, and a NOT IN list of thousands of hashes
    * would bloat every timeline entry.
    */
-  return {
+  const response: ExceptionMonitorResponse = {
     projectId: data.projectId,
     exceptionCount: exceptionCount.toNumber(),
     exceptionQuery: JSONFunctions.anyObjectToJSONObject(
@@ -3269,6 +3270,21 @@ export const monitorException: MonitorExceptionFunction = async (data: {
     monitorId: data.monitorId,
     ...measures,
   };
+
+  /*
+   * What an incident or alert this check opens can say of its exceptions
+   * ({{exceptions}}, #12517): read only when one is really opened and its
+   * templates name them, with the very query counted here - beside the
+   * answer, never in it, as the monitor's logs keep the answer.
+   */
+  ExceptionMonitorTemplateExceptions.register(response, {
+    projectId: data.projectId,
+    config: exceptionMonitorConfig,
+    countQuery,
+    evaluateUntil,
+  });
+
+  return response;
 };
 
 type MonitorProfileFunction = (data: {

@@ -63,6 +63,10 @@ const config = createConfig({
    * rest with the areas src/App.tsx loads lazily, each loading the words
    * its code spells with its code (withLocaleArea, src/Utils/LocaleAreas.ts;
    * Common/UI/esbuild-locale-areas.js). See src/Locales/README.md.
+   *
+   * Each language's words ship set as the language sets a line, so the
+   * reader's browser does not set them before the first render (#12409,
+   * src/Utils/i18n.ts).
    */
   additionalPlugins: [
     createRuntimeLocalesPlugin({
@@ -74,6 +78,7 @@ const config = createConfig({
         importer: path.join(__dirname, "src", "App.tsx"),
         dataSources: dataSources,
       },
+      setsNoBreakSpaces: true,
     }),
   ],
 });

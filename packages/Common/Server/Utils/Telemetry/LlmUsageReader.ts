@@ -26,7 +26,9 @@ import LlmCountedCallsSql, {
   LlmCallFigure,
   LlmCountedCallsScope,
 } from "./LlmCountedCallsSql";
-import LlmMetricUsageReader from "./LlmMetricUsageReader";
+import LlmMetricUsageReader, {
+  LlmBudgetScopesReadQuery,
+} from "./LlmMetricUsageReader";
 import TelemetryReadScopeUtil, {
   TelemetryServiceFilter,
 } from "./TelemetryReadScope";
@@ -129,6 +131,15 @@ export interface LlmUsageReadQuery extends TelemetryServiceFilter {
   nameMetricGroup?: ((row: LlmMetricUsageRow) => string) | undefined;
 }
 
+/*
+ * One service's AI calls of one provider and one model, as stored ('' for
+ * none): a total row, as a read narrowed to that scope answers it.
+ */
+export interface LlmBudgetScopeSpanRow extends LlmUsageSpanRow {
+  llmSystem: string;
+  llmModel: string;
+}
+
 export default class LlmUsageReader {
   // What the AI calls' figures are counted against: the read's project, range and scope.
   public static getCountedCallsScope(
@@ -149,16 +160,10 @@ export default class LlmUsageReader {
    */
   public static buildSpanStatement(query: LlmUsageReadQuery): Statement {
     const groupSql: Statement | null = buildSpanGroupSql(query.dimension);
-    const scope: LlmCountedCallsScope =
-      LlmUsageReader.getCountedCallsScope(query);
     const statement: Statement = new Statement();
 
     statement.append(
-      `SELECT serviceKey, groupKey, count() AS calls, countIf(statusCode = ${SpanStatus.Error}) AS erroredCalls, ` +
-        "sum(if(tokensCovered, 0, llmInputTokens)) AS inputTokens, " +
-        "sum(if(tokensCovered, 0, llmOutputTokens)) AS outputTokens, " +
-        "sum(if(tokensCovered, 0, llmTotalTokens)) AS totalTokens, " +
-        "sum(if(costCovered, 0, llmCost)) AS costUsd " +
+      `SELECT serviceKey, groupKey, ${LlmUsageReader.getCallFiguresSql()}` +
         "FROM (SELECT toString(primaryEntityId) AS serviceKey, ",
     );
 
@@ -169,6 +174,102 @@ export default class LlmUsageReader {
     } else {
       statement.append("'' AS groupKey, ");
     }
+
+    LlmUsageReader.appendCalls(statement, query);
+
+    /*
+     * Each service's totals, and - grouped - each of its groups: a total's
+     * groupKey is '' (a group's never is, it carries the prefix), so the
+     * totals sort first and a cut never reaches them.
+     */
+    statement.append(
+      groupSql
+        ? ") GROUP BY GROUPING SETS ((serviceKey), (serviceKey, groupKey))"
+        : ") GROUP BY serviceKey, groupKey",
+    );
+    statement.append(
+      " ORDER BY groupKey = '' DESC, costUsd DESC, serviceKey ASC, groupKey ASC",
+    );
+    statement.append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: LLM_USAGE_MAX_ROWS + 1,
+      }}`,
+    );
+    statement.append(QUERY_SETTINGS);
+
+    return statement;
+  }
+
+  /*
+   * A project's AI calls of a range, added up per service, provider and
+   * model, each as stored ('' for none): the rows every cost budget of the
+   * project takes its spend from (LlmCostBudgetEvaluator, #12262). A budget
+   * keeps the rows of its own scope, which add up to what a read narrowed
+   * to that scope (buildSpanStatement) answers: the calls are counted the
+   * same way, against the same calls inside them, as a budget's scopes
+   * narrow only the calls added up, never the calls inside them.
+   */
+  public static buildBudgetScopesSpanStatement(
+    query: LlmBudgetScopesReadQuery,
+  ): Statement {
+    const statement: Statement = new Statement();
+
+    statement.append(
+      `SELECT serviceKey, llmSystemKey, llmModelKey, ${LlmUsageReader.getCallFiguresSql()}` +
+        "FROM (SELECT toString(primaryEntityId) AS serviceKey, " +
+        "ifNull(llmSystem, '') AS llmSystemKey, " +
+        "ifNull(llmRequestModel, '') AS llmModelKey, ",
+    );
+
+    LlmUsageReader.appendCalls(statement, {
+      projectId: query.projectId,
+      startTime: query.startTime,
+      endTime: query.endTime,
+      dimension: LlmUsageDimension.None,
+    });
+
+    statement.append(") GROUP BY serviceKey, llmSystemKey, llmModelKey");
+    statement.append(
+      " ORDER BY costUsd DESC, serviceKey ASC, llmSystemKey ASC, llmModelKey ASC",
+    );
+    statement.append(
+      SQL` LIMIT ${{
+        type: TableColumnType.Number,
+        value: LLM_USAGE_MAX_ROWS + 1,
+      }}`,
+    );
+    statement.append(QUERY_SETTINGS);
+
+    return statement;
+  }
+
+  /*
+   * What each row of the AI calls' reads adds up: the calls, the failed
+   * ones, and each model call's tokens and cost once - a call's figure is
+   * left out where it is the calls' inside it (appendCalls).
+   */
+  private static getCallFiguresSql(): string {
+    return (
+      `count() AS calls, countIf(statusCode = ${SpanStatus.Error}) AS erroredCalls, ` +
+      "sum(if(tokensCovered, 0, llmInputTokens)) AS inputTokens, " +
+      "sum(if(tokensCovered, 0, llmOutputTokens)) AS outputTokens, " +
+      "sum(if(tokensCovered, 0, llmTotalTokens)) AS totalTokens, " +
+      "sum(if(costCovered, 0, llmCost)) AS costUsd "
+    );
+  }
+
+  /*
+   * The calls the AI calls' reads add up, after the keys they are grouped
+   * by: each call's figures and whether they are the calls' inside it,
+   * from the read's project, range and scopes.
+   */
+  private static appendCalls(
+    statement: Statement,
+    query: LlmUsageReadQuery,
+  ): void {
+    const scope: LlmCountedCallsScope =
+      LlmUsageReader.getCountedCallsScope(query);
 
     statement.append(
       "statusCode, llmInputTokens, llmOutputTokens, llmTotalTokens, llmCost, ",
@@ -210,29 +311,6 @@ export default class LlmUsageReader {
     });
 
     LlmUsageReader.appendSpanScopeFilters(statement, query);
-
-    /*
-     * Each service's totals, and - grouped - each of its groups: a total's
-     * groupKey is '' (a group's never is, it carries the prefix), so the
-     * totals sort first and a cut never reaches them.
-     */
-    statement.append(
-      groupSql
-        ? ") GROUP BY GROUPING SETS ((serviceKey), (serviceKey, groupKey))"
-        : ") GROUP BY serviceKey, groupKey",
-    );
-    statement.append(
-      " ORDER BY groupKey = '' DESC, costUsd DESC, serviceKey ASC, groupKey ASC",
-    );
-    statement.append(
-      SQL` LIMIT ${{
-        type: TableColumnType.Number,
-        value: LLM_USAGE_MAX_ROWS + 1,
-      }}`,
-    );
-    statement.append(QUERY_SETTINGS);
-
-    return statement;
   }
 
   // A budget's scopes on the AI calls: one service, one provider, one model.
@@ -303,6 +381,50 @@ export default class LlmUsageReader {
         costUsd: read(row["costUsd"]),
       };
     });
+  }
+
+  // The budget scopes' rows ClickHouse answered, every field read defensively.
+  public static toBudgetScopeSpanRows(
+    data: Array<JSONObject>,
+  ): Array<LlmBudgetScopeSpanRow> {
+    return (data || []).map((row: JSONObject): LlmBudgetScopeSpanRow => {
+      // A total row: the figures read as every AI calls' row's are.
+      const figures: LlmUsageSpanRow = LlmUsageReader.toSpanRows([
+        { ...row, groupKey: "" },
+      ])[0]!;
+
+      return {
+        ...figures,
+        llmSystem:
+          typeof row["llmSystemKey"] === "string" ? row["llmSystemKey"] : "",
+        llmModel:
+          typeof row["llmModelKey"] === "string" ? row["llmModelKey"] : "",
+      };
+    });
+  }
+
+  /*
+   * A project's AI calls of a range by service, provider and model, and
+   * whether there were more rows than one read returns.
+   */
+  @CaptureSpan()
+  public static async readBudgetScopeSpanRows(
+    query: LlmBudgetScopesReadQuery,
+  ): Promise<{ rows: Array<LlmBudgetScopeSpanRow>; truncated: boolean }> {
+    const result: Results = await SpanService.executeQuery(
+      LlmUsageReader.buildBudgetScopesSpanStatement(query),
+    );
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const data: Array<JSONObject> = (response.data || []) as Array<JSONObject>;
+
+    return {
+      rows: LlmUsageReader.toBudgetScopeSpanRows(
+        data.slice(0, LLM_USAGE_MAX_ROWS),
+      ),
+      truncated: data.length > LLM_USAGE_MAX_ROWS,
+    };
   }
 
   @CaptureSpan()

@@ -39,14 +39,14 @@ import {
   DATA_SECURITY_SCAN_TELEMETRY_JOB,
   DATA_SECURITY_SUGGEST_FIELD_TYPES_JOB,
   DATA_SECURITY_TUNE_SCANS_JOB,
-  queueDataSecurityConnectionRead,
-  queueDataSecurityDiscovery,
-  queueDataSecurityEvaluation,
-  queueDataSecurityRecordDrafts,
-  queueDataSecurityTelemetryScan,
-  queueDataStoreOwnerProposals,
-  queueDataStoreScan,
-  queueDataTypeDiscovery,
+  queueDataSecurityConnectionReadForEach,
+  queueDataSecurityDiscoveryForEach,
+  queueDataSecurityEvaluationForEach,
+  queueDataSecurityRecordDraftsForEach,
+  queueDataSecurityTelemetryScanForEach,
+  queueDataStoreOwnerProposalsForEach,
+  queueDataStoreScanForEach,
+  queueDataTypeDiscoveryForEach,
 } from "Common/Server/Utils/DataSecurity/DataSecurityJobs";
 import {
   EVERY_DAY,
@@ -99,7 +99,8 @@ import ObjectID from "Common/Types/ObjectID";
  * The crons only decide what is due; each piece of work - one project, one
  * store, one connection - is its own queue job, deduplicated by what it is
  * about (Utils/DataSecurity/DataSecurityJobs), so the work spreads over
- * every worker and a slow scan never holds the schedule.
+ * every worker and a slow scan never holds the schedule. A cron queues all
+ * of its jobs together, a thousand to a round trip to the queue (#12156).
  */
 
 // The most stores claimed for content scans per run.
@@ -122,9 +123,9 @@ RunCron(
     timeoutInMS: 14 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listDiscoveryProjectIds()) {
-      await queueDataSecurityDiscovery(projectId);
-    }
+    await queueDataSecurityDiscoveryForEach(
+      await DataSecurityRunner.listDiscoveryProjectIds(),
+    );
   },
 );
 
@@ -136,9 +137,9 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const due of await DataSecurityRunner.dueConnections()) {
-      await queueDataSecurityConnectionRead(due);
-    }
+    await queueDataSecurityConnectionReadForEach(
+      await DataSecurityRunner.dueConnections(),
+    );
   },
 );
 
@@ -150,11 +151,9 @@ RunCron(
     timeoutInMS: 4 * 60 * 1000,
   },
   async () => {
-    for (const due of await DataSecurityRunner.claimDueStores(
-      STORES_CLAIMED_PER_RUN,
-    )) {
-      await queueDataStoreScan(due);
-    }
+    await queueDataStoreScanForEach(
+      await DataSecurityRunner.claimDueStores(STORES_CLAIMED_PER_RUN),
+    );
   },
 );
 
@@ -166,9 +165,9 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataSecurityTelemetryScan(projectId);
-    }
+    await queueDataSecurityTelemetryScanForEach(
+      await DataSecurityRunner.listProjectIds(),
+    );
   },
 );
 
@@ -180,9 +179,9 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataSecurityEvaluation(projectId);
-    }
+    await queueDataSecurityEvaluationForEach(
+      await DataSecurityRunner.listProjectIds(),
+    );
   },
 );
 
@@ -194,9 +193,9 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataTypeProving.listProvingProjectIds()) {
-      await queueDataTypeDiscovery(projectId);
-    }
+    await queueDataTypeDiscoveryForEach(
+      await DataTypeProving.listProvingProjectIds(),
+    );
   },
 );
 
@@ -208,9 +207,9 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataStoreOwnerProposals({ projectId });
-    }
+    await queueDataStoreOwnerProposalsForEach(
+      await DataSecurityRunner.listProjectIds(),
+    );
   },
 );
 
@@ -223,9 +222,9 @@ RunCron(
     timeoutInMS: 10 * 60 * 1000,
   },
   async () => {
-    for (const projectId of await DataSecurityRunner.listProjectIds()) {
-      await queueDataSecurityRecordDrafts(projectId);
-    }
+    await queueDataSecurityRecordDraftsForEach(
+      await DataSecurityRunner.listProjectIds(),
+    );
   },
 );
 

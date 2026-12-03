@@ -31,11 +31,16 @@ import {
   LOCALE_SHARD_NAMESPACE,
   LocaleAreaPlan,
   LocaleAreasHandle,
+  NO_BREAK_SPACES_SET_EXPORT,
   RuntimeLocalesPlugin,
   RuntimeLocaleTree,
   SAME_AS_ENGLISH_MARK,
   splitLocaleByPlan,
 } from "../../UI/esbuild-locales";
+import {
+  NoBreakLocaleTree,
+  withNoBreakSpacesInLocale,
+} from "../../Types/NoBreakSpaces";
 import { readDashboardSameAsEnglish } from "../Helpers/DashboardLocales";
 
 /*
@@ -74,6 +79,8 @@ const TYPESCRIPT_FILE: RegExp = /\.tsx?$/;
 // What a production build names German's core, and each of its shards.
 const GERMAN_CORE_FILE: RegExp = /^de-[A-Z0-9]{8}\.js$/;
 const GERMAN_SHARD_FILE: RegExp = /^de\.[A-Za-z0-9-]+-[A-Z0-9]{8}\.js$/;
+// And French's core, in a build that ships French too.
+const FRENCH_CORE_FILE: RegExp = /^fr-[A-Z0-9]{8}\.js$/;
 
 const temporaryRoots: Array<string> = [];
 
@@ -1021,6 +1028,8 @@ describe("splitLocaleByPlan: a language in the parts a plan names", () => {
 function evaluateLocaleModule(source: string): {
   core: RuntimeLocaleTree;
   areaShards: Record<string, Array<string>> | undefined;
+  // True when the module says the build set its words (#12409).
+  noBreakSpacesSet?: unknown;
 } {
   const context: Record<string, unknown> = {
     load: (specifier: string): string => {
@@ -1032,6 +1041,10 @@ function evaluateLocaleModule(source: string): {
     source
       .replace("export default ", "core = ")
       .replace(`export const ${AREA_SHARDS_EXPORT} = `, "areaShards = ")
+      .replace(
+        `export const ${NO_BREAK_SPACES_SET_EXPORT} = `,
+        "noBreakSpacesSet = ",
+      )
       .replace(/\bimport\(/g, "load("),
     context,
   );
@@ -1042,6 +1055,7 @@ function evaluateLocaleModule(source: string): {
 
   return {
     core: JSON.parse(JSON.stringify(context["core"])) as RuntimeLocaleTree,
+    noBreakSpacesSet: context["noBreakSpacesSet"],
     areaShards: table
       ? Object.fromEntries(
           Object.entries(table).map(
@@ -1096,6 +1110,43 @@ describe("getAreaLocaleModule: a language's module when it ships in parts", () =
           `${LOCALE_SHARD_NAMESPACE}:de/0`,
         ],
       },
+    });
+    expect(source).not.toContain(NO_BREAK_SPACES_SET_EXPORT);
+  });
+
+  /*
+   * A language whose words the build set says so beside its core (#12409):
+   * its shards are cut from the same set words, and the page reads the
+   * language's module, not a shard's, to know (Dashboard/src/Utils/
+   * I18nLocaleLoader.ts).
+   */
+  test("says the build set its words, the shards' too, when it did", () => {
+    const plan: LocaleAreaPlan = planPlacing(ENGLISH, {}, 1);
+
+    plan.areas = ["./Routes/Logs"];
+    plan.shardsOfArea = new Map([["./Routes/Logs", [0]]]);
+
+    const options: Parameters<typeof getAreaLocaleModule>[0] = {
+      core: { Home: "Startseite" },
+      shards: [{ "Logs page": "Protokollseite" }],
+      plan,
+      specifierOf: (index: number): string => {
+        return `${LOCALE_SHARD_NAMESPACE}:de/${index}`;
+      },
+    };
+    const marked: string = getAreaLocaleModule({
+      ...options,
+      noBreakSpacesSet: true,
+    });
+
+    expect(
+      marked.startsWith(
+        getLocaleModule({ Home: "Startseite" }, { noBreakSpacesSet: true }),
+      ),
+    ).toBe(true);
+    expect(evaluateLocaleModule(marked)).toEqual({
+      ...evaluateLocaleModule(getAreaLocaleModule(options)),
+      noBreakSpacesSet: true,
     });
   });
 });
@@ -1673,19 +1724,43 @@ interface FixtureRun {
   root: string;
 }
 
-function buildFixture(nodeEnvironment: string): FixtureRun {
+/*
+ * French, for a build that sets each language's words (#12409): each
+ * sentence with a colon, which French sets apart from the word before it.
+ */
+function frenchFor(label: string): string {
+  return `${label} : mot`;
+}
+
+interface FixtureOptions {
+  // Ship French too.
+  french?: boolean;
+  // The plugin's setsNoBreakSpaces.
+  setsNoBreakSpaces?: boolean;
+}
+
+function buildFixture(
+  nodeEnvironment: string,
+  options: FixtureOptions = {},
+): FixtureRun {
   const root: string = makeTemporaryDirectory();
   const outdir: string = path.join(root, "public", "dist");
   const english: Record<string, string> = {};
   const german: Record<string, string> = {};
+  const french: Record<string, string> = {};
 
   for (const sentence of FIXTURE_SENTENCES) {
     english[sentence] = sentence;
     german[sentence] = germanFor(sentence);
+    french[sentence] = frenchFor(sentence);
   }
 
   write(root, "src/Locales/en.json", JSON.stringify(english));
   write(root, "src/Locales/de.json", JSON.stringify(german));
+
+  if (options.french) {
+    write(root, "src/Locales/fr.json", JSON.stringify(french));
+  }
   write(
     root,
     "src/Index.ts",
@@ -1758,6 +1833,7 @@ function buildFixture(nodeEnvironment: string): FixtureRun {
             importer: path.join(root, "src", "App.ts"),
             dataSources: { directories: [path.join(root, "server")] },
           },
+          setsNoBreakSpaces: ${JSON.stringify(Boolean(options.setsNoBreakSpaces))},
         }),
       ],
     });
@@ -1804,6 +1880,10 @@ function loadLanguage(
 ): {
   core: Record<string, string>;
   areas: Record<string, Record<string, string>> | null;
+  // The module's noBreakSpacesSet; undefined, which toEqual ignores, without one.
+  noBreakSpacesSet?: unknown;
+  // What a shard exports beside its words: nothing.
+  shardExports?: Array<string>;
 } {
   const copy: string = path.join(run.root, "loaded");
 
@@ -1829,16 +1909,28 @@ function loadLanguage(
     (async function () {
       const language = await import(url.pathToFileURL(${JSON.stringify(path.join(copy, file))}).href);
       let areas = null;
+      const shardExports = new Set();
       if (language.${AREA_SHARDS_EXPORT}) {
         areas = {};
         for (const [area, loaders] of Object.entries(language.${AREA_SHARDS_EXPORT})) {
           areas[area] = {};
           for (const load of loaders) {
-            Object.assign(areas[area], (await load()).default);
+            const shard = await load();
+            Object.assign(areas[area], shard.default);
+            for (const name of Object.keys(shard)) {
+              if (name !== "default") {
+                shardExports.add(name);
+              }
+            }
           }
         }
       }
-      console.log(JSON.stringify({ core: language.default, areas: areas }));
+      console.log(JSON.stringify({
+        core: language.default,
+        areas: areas,
+        noBreakSpacesSet: language.${NO_BREAK_SPACES_SET_EXPORT},
+        shardExports: shardExports.size > 0 ? Array.from(shardExports) : undefined,
+      }));
     })();
   `;
   const output: string = childProcess
@@ -1933,6 +2025,75 @@ describe("build(): a frontend whose locales plugin asks for areas", () => {
             .equals(brotliAt(bytes, 9)),
         ).toBe(true);
       }
+    },
+    BUILD_TIMEOUT_MS,
+  );
+
+  /*
+   * #12409: the words are set before the language is cut, so the core and
+   * each shard read as the language would whole; the language's module says
+   * so, and its shards, which the page reads only through it, say nothing.
+   */
+  test(
+    "a production build that sets the words sets the core and every shard, and says so in the language's module",
+    () => {
+      const run: FixtureRun = buildFixture("production", {
+        french: true,
+        setsNoBreakSpaces: true,
+      });
+
+      expect([run.ok, run.output.includes("build completed")]).toEqual([
+        true,
+        true,
+      ]);
+
+      const frenchCore: string | undefined = run.dist.find((name: string) => {
+        return FRENCH_CORE_FILE.test(name);
+      });
+
+      expect(frenchCore).toBeDefined();
+
+      const frenchOf: (
+        ...sentences: Array<string>
+      ) => Record<string, string> = (
+        ...sentences: Array<string>
+      ): Record<string, string> => {
+        const words: NoBreakLocaleTree = {};
+
+        for (const sentence of sentences) {
+          words[sentence] = frenchFor(sentence);
+        }
+
+        return withNoBreakSpacesInLocale({
+          locale: words,
+          language: "fr",
+          english: {},
+        }) as Record<string, string>;
+      };
+
+      expect(frenchOf("Home")).toEqual({ Home: "Home\u00A0: mot" });
+      expect(loadLanguage(run, frenchCore as string)).toEqual({
+        core: frenchOf("Home", "Only C", "From the server", "Never spelled"),
+        areas: {
+          "./Areas/A": frenchOf("Only A", "Shared AB"),
+          "./Areas/B": frenchOf("Only B", "Shared AB"),
+        },
+        noBreakSpacesSet: true,
+      });
+
+      // German has nothing to set, and says the build set it all the same.
+      const germanCore: string | undefined = run.dist.find((name: string) => {
+        return GERMAN_CORE_FILE.test(name);
+      });
+
+      expect(loadLanguage(run, germanCore as string)).toEqual({
+        core: germanOf("Home", "Only C", "From the server", "Never spelled"),
+        areas: {
+          "./Areas/A": germanOf("Only A", "Shared AB"),
+          "./Areas/B": germanOf("Only B", "Shared AB"),
+        },
+        noBreakSpacesSet: true,
+      });
     },
     BUILD_TIMEOUT_MS,
   );

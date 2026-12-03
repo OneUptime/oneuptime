@@ -513,11 +513,14 @@ describe("AzureOpenAIConnector", () => {
   });
 
   /*
-   * Listing a subscription's resources succeeds, with none, when the app
-   * registration has no role where the resources are: that read must not
-   * look like an account nobody used.
+   * #12551: listing a subscription's resources succeeds, with none, when
+   * the app registration's role is on scopes that hold none of them. That
+   * read was a success that found 0 resources: the connection said it was
+   * working, and its reads moved on past days nobody read, so the read that
+   * did find the resources, once the role was given, brought in 3 days
+   * instead of 30. It has nothing to read: it fails, as a missing role.
    */
-  test.each([
+  const NO_MODEL_RESOURCES: Array<[string, Array<JSONObject>]> = [
     ["no resources at all", []],
     [
       "only resources that are not Azure OpenAI or Foundry",
@@ -530,8 +533,10 @@ describe("AzureOpenAIConnector", () => {
         },
       ],
     ],
-  ])(
-    "a subscription with %s reads 0 resources and says which role finds them",
+  ];
+
+  test.each(NO_MODEL_RESOURCES)(
+    "a read of a subscription with %s fails as a missing role, naming the subscription and the role",
     async (_name: string, accounts: Array<JSONObject>) => {
       const api: FakeProviderApi = createFakeProviderApi(
         routes({
@@ -541,16 +546,45 @@ describe("AzureOpenAIConnector", () => {
         }),
       );
 
-      const result: LlmUsageFetchResult =
-        await new AzureOpenAIConnector().fetchUsage(SETTINGS, WINDOW, {
-          transport: api.transport,
-        });
+      const error: unknown = await new AzureOpenAIConnector()
+        .fetchUsage(SETTINGS, WINDOW, { transport: api.transport })
+        .then(
+          () => {
+            return undefined;
+          },
+          (caught: unknown) => {
+            return caught;
+          },
+        );
 
-      expect(result.records).toEqual([]);
-      expect(result.resources).toBe(0);
-      expect(result.warnings).toEqual([
-        "No Azure OpenAI or Foundry resource was found in the subscription. Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them.",
-      ]);
+      expect(error).toBeInstanceOf(LlmProviderError);
+      expect((error as LlmProviderError).kind).toBe(
+        LlmConnectionFailureKind.Permission,
+      );
+      expect((error as LlmProviderError).message).toBe(
+        `The app registration can see no Azure OpenAI or Foundry resource in subscription ${SUBSCRIPTION}: check that it is the subscription that holds them. Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them.`,
+      );
+      expect((error as LlmProviderError).message).not.toContain(SECRET);
+
+      // Nothing else is asked once there is nothing to read.
+      expect(
+        api.requests.some((request: DataSourceHttpRequest): boolean => {
+          return request.url.includes("/providers/Microsoft.Insights/");
+        }),
+      ).toBe(false);
+    },
+  );
+
+  test.each(NO_MODEL_RESOURCES)(
+    "the test of a subscription with %s fails the same way, so the form gives the role to add",
+    async (_name: string, accounts: Array<JSONObject>) => {
+      const api: FakeProviderApi = createFakeProviderApi(
+        routes({
+          accounts: (): ReturnType<FakeRoute["respond"]> => {
+            return json({ value: accounts });
+          },
+        }),
+      );
 
       const test: LlmConnectionTestResult =
         await new AzureOpenAIConnector().testConnection(SETTINGS, {
@@ -561,14 +595,46 @@ describe("AzureOpenAIConnector", () => {
         });
 
       /*
-       * A warning with 0 resources, which the form words as "found no
-       * resource" and the role to give (LlmConnectionTestWords), not as an
-       * account with no usage yet.
+       * Not a pass or a warning about a quiet account: a failure the form
+       * words as Azure's missing role (LlmConnectionTestWords), with the
+       * subscription it looked in under it.
        */
-      expect(test.status).toBe("warn");
-      expect(test.counts?.resources).toBe(0);
+      expect(test.status).toBe("fail");
+      expect(test.failureKind).toBe(LlmConnectionFailureKind.Permission);
+      expect(test.message).toContain(SUBSCRIPTION);
+      expect(test.message).toContain("Monitoring Reader");
+      expect(test.counts).toBeUndefined();
+      expect(JSON.stringify(test)).not.toContain(SECRET);
     },
   );
+
+  test("one resource it may read is enough: the read goes on, and says it read 1", async () => {
+    const api: FakeProviderApi = createFakeProviderApi(
+      routes({
+        accounts: (): ReturnType<FakeRoute["respond"]> => {
+          return json({
+            value: [
+              {
+                id: ACCOUNT_NEW,
+                name: "foundry-east",
+                kind: "AIServices",
+                location: "eastus",
+              },
+            ],
+          });
+        },
+      }),
+    );
+
+    const result: LlmUsageFetchResult =
+      await new AzureOpenAIConnector().fetchUsage(SETTINGS, WINDOW, {
+        transport: api.transport,
+      });
+
+    expect(result.resources).toBe(1);
+    expect(result.records.length).toBeGreaterThan(0);
+    expect(result.warnings).toEqual([]);
+  });
 
   test("a resource id that could leave its path is refused", () => {
     expect(() => {

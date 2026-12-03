@@ -212,6 +212,26 @@ function appendSessionScope(statement: Statement, data: SessionScope): void {
  * crash, or the hourly reconcile of a session that kept recording after
  * its pin, copies only what is new instead of doubling the pinned
  * partition until the next merge.
+ *
+ * GLOBAL, because both tables are Distributed. With more than one shard,
+ * ClickHouse refuses a plain IN whose subquery reads another Distributed
+ * table (Code 288, under the default distributed_product_mode = 'deny')
+ * when the copy runs on the node that received it. That is how it runs
+ * when parallel_distributed_insert_select is 0, the default before
+ * ClickHouse 25.7. GLOBAL builds the set of copied chunks once and sends
+ * it with the query. When the setting pushes the copy down to each shard,
+ * the result is the same: the sharding key keeps a session's chunks on
+ * one shard.
+ *
+ * The values the copy writes are aliased pinnedVersion,
+ * pinnedRetentionDate and pinnedCopy, never by the names of the columns
+ * they fill. INSERT ... SELECT fills the listed columns by position, so
+ * the names change nothing there. But ClickHouse reads a SELECT alias
+ * before a column of the same name, in WHERE and ORDER BY too.
+ * `true AS isPinnedCopy` made `isPinnedCopy = false` read `true = false`,
+ * so no chunk was ever copied, and a pin kept no recording (#12559). An
+ * alias named retentionDate also made the retention filter read the
+ * pinned date, and one named version made ORDER BY read a constant.
  */
 export function buildChunkCopyStatement(
   data: SessionScope & {
@@ -238,10 +258,10 @@ export function buildChunkCopyStatement(
      */
     type: TableColumnType.UInt64,
     value: data.versionUnixMs,
-  }} AS version, ${{
+  }} AS pinnedVersion, ${{
     type: TableColumnType.DateTime64,
     value: data.retentionDate,
-  }} AS retentionDate, true AS isPinnedCopy
+  }} AS pinnedRetentionDate, true AS pinnedCopy
     FROM ${data.databaseName}.${AnalyticsTableName.RumSessionChunk}`);
 
   appendSessionScope(statement, data);
@@ -249,7 +269,7 @@ export function buildChunkCopyStatement(
   statement.append(SQL`
       AND retentionDate >= now()
       AND isPinnedCopy = false
-      AND (tabId, chunkIndex) NOT IN (
+      AND (tabId, chunkIndex) GLOBAL NOT IN (
         SELECT tabId, chunkIndex
         FROM ${data.databaseName}.${AnalyticsTableName.RumSessionChunk}`);
 
@@ -269,6 +289,14 @@ export function buildChunkCopyStatement(
  * version — so once merges run, THIS row (far-future retentionDate) is
  * the session's one visible header, and later re-finalizations carry the
  * pinned retentionDate forward because they read it back off this row.
+ *
+ * Its aliases are not column names, as in the chunk copy above. An alias
+ * named version made ORDER BY version DESC read a constant, so the copy
+ * took whichever header version ClickHouse read first. That need not be
+ * the newest: a provisional write retried after the finalization was read
+ * first, and its copy then outranked the finalized header. An alias named
+ * retentionDate made the retention filter read the pinned date, so an
+ * expired header could be copied back (#12559).
  */
 export function buildHeaderCopyStatement(
   data: SessionScope & {
@@ -295,10 +323,10 @@ export function buildHeaderCopyStatement(
      */
     type: TableColumnType.UInt64,
     value: data.versionUnixMs,
-  }} AS version, ${{
+  }} AS pinnedVersion, ${{
     type: TableColumnType.DateTime64,
     value: data.retentionDate,
-  }} AS retentionDate, true AS isPinnedCopy
+  }} AS pinnedRetentionDate, true AS pinnedCopy
     FROM ${data.databaseName}.${AnalyticsTableName.RumSession}`);
 
   appendSessionScope(statement, data);
@@ -358,10 +386,16 @@ export function buildRetainedChunkCountStatement(
  * The retention the session would have had without its pin: the
  * ORIGINAL chunk rows still carry it. No original rows means ordinary
  * retention has already passed and the session should be gone.
+ *
+ * Aliased ordinaryRetentionDate, not retentionDate. ClickHouse reads a
+ * SELECT alias before a column of the same name, so with that name the
+ * WHERE's `retentionDate >= now()` read max(retentionDate), an aggregate
+ * in WHERE. Every read failed (Code 184, ILLEGAL_AGGREGATION), and no
+ * unpinned or lapsed session was ever reverted (#12559).
  */
 export function buildOrdinaryRetentionStatement(data: SessionScope): Statement {
   const statement: Statement = SQL`
-    SELECT count() AS chunkCount, toString(max(retentionDate)) AS retentionDate
+    SELECT count() AS chunkCount, toString(max(retentionDate)) AS ordinaryRetentionDate
     FROM ${data.databaseName}.${AnalyticsTableName.RumSessionChunk}`;
 
   appendSessionScope(statement, data);
@@ -384,6 +418,11 @@ export function buildOrdinaryRetentionStatement(data: SessionScope): Statement {
  * The winning header is copied regardless of its own retention so an
  * expired session can be handed a past date rather than left with the
  * far-future one.
+ *
+ * Its aliases are not column names, as in the copies above. An alias
+ * named version made ORDER BY version DESC read a constant, so the revert
+ * took whichever header version ClickHouse read first, which need not be
+ * the winning one (#12559).
  */
 export function buildHeaderRetentionRevertStatement(
   data: SessionScope & {
@@ -403,10 +442,10 @@ export function buildHeaderRetentionRevertStatement(
   statement.append(SQL`${{
     type: TableColumnType.UInt64,
     value: data.versionUnixMs,
-  }} AS version, toDate(${{
+  }} AS revertVersion, toDate(${{
     type: TableColumnType.Text,
     value: data.retentionDateText,
-  }}) AS retentionDate, false AS isPinnedCopy
+  }}) AS ordinaryRetentionDate, false AS pinnedCopy
     FROM ${data.databaseName}.${AnalyticsTableName.RumSession}`);
 
   appendSessionScope(statement, data);
@@ -633,7 +672,7 @@ export async function revertPinnedSession(
    */
   const retentionDateText: string =
     originalChunkCount > 0 && ordinary
-      ? toTextValue(ordinary["retentionDate"])
+      ? toTextValue(ordinary["ordinaryRetentionDate"])
       : OneUptimeDate.toClickhouseDateTime(
           OneUptimeDate.addRemoveDurationInDays(now, -1),
         );

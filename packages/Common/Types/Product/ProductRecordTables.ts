@@ -92,6 +92,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "IncidentPostmortemActionItem",
     "IncidentPostmortemComment",
     "IncidentPostmortemDocument",
+    "IncidentPostmortemDocumentEdit",
     "IncidentPostmortemVersion",
     "IncidentPostmortemStatus",
     "IncidentPostmortemTemplate",

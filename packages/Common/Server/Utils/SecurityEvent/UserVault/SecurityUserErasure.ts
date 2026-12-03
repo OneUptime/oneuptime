@@ -6,6 +6,11 @@ import SecurityUserErasureRequestService, {
   readErasureRequestProgress,
   readErasureRequestTokens,
 } from "../../../Services/SecurityUserErasureRequestService";
+import AnalyticsDatabaseService, {
+  ClickhouseExecuteOptions,
+  MigrationExecuteOptions,
+} from "../../../Services/AnalyticsDatabaseService";
+import SecurityEventService from "../../../Services/SecurityEventService";
 import SecurityUserVaultService, {
   SecurityUserVaultEntry,
 } from "../../../Services/SecurityUserVaultService";
@@ -17,6 +22,7 @@ import {
   getErasureSpellings,
 } from "../../../../Types/SecurityEvent/SecurityUserErasure";
 import { ErasedName } from "../../../../Utils/SecurityEvent/SecurityUserErasureUnnaming";
+import { getStorageTableName } from "../../AnalyticsDatabase/ClusterConfig";
 import JobDeadline, { JOB_DEADLINE_GRACE_MS } from "../../JobDeadline";
 import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
@@ -30,6 +36,7 @@ import SecurityUserErasureFindings, {
   FindingsScanProgress,
   FindingsScanStep,
 } from "./SecurityUserErasureFindings";
+import SecurityUserErasureMutations from "./SecurityUserErasureMutations";
 import {
   SecurityUserErasureFindingsPass,
   SecurityUserErasureProgress,
@@ -81,6 +88,18 @@ import SecurityUserErasureThreatStamps from "./SecurityUserErasureThreatStamps";
  *     SecurityUserErasureProgress) - so a project too large to read in one
  *     run is read over several, and never fails for it.
  *
+ *   While ClickHouse applies what it was told - each change is a mutation
+ *     it queues - nothing about the request is read (#12246): every
+ *     mutation names the request's tokens, so a run reads system.mutations
+ *     for them (SecurityUserErasureMutations), which reads no event, and
+ *     moves on while one is left. Once none is, whether anything in the
+ *     vault or the events still names the person - a read of every event
+ *     of the project - is read once: something left is read again only
+ *     once it is time to tell ClickHouse again; nothing left stays so until
+ *     the request completes, which reads it once more, as a scan that named
+ *     the person before every process refused the tokens may still have
+ *     written an event naming them after the first read.
+ *
  *   Completed, once a pass of the findings that started after no vault row
  *     and no event had named the person for DETECTION_TURN_SETTLE_MS - no
  *     detection that read the name before it went can still be writing - has
@@ -109,6 +128,54 @@ import SecurityUserErasureThreatStamps from "./SecurityUserErasureThreatStamps";
 
 // How many failed runs a request survives before it is marked Failed.
 export const MAX_ERASURE_ATTEMPTS: number = 5;
+
+// How long one run of the cron may take (Workers/Jobs/SecurityEvents/EraseSecurityUsers).
+export const ERASURE_RUN_TIME_LIMIT_MS: number = 10 * 60 * 1000;
+
+/*
+ * How long each read of a check of whether anything still names the person
+ * may run (#12246). A check reads every event of the project, so it has no
+ * cap on how much it reads: past one it would either fail on every project
+ * larger than the cap, or stop early and could read as clean. A read that
+ * runs out of its time fails its run (SecurityUserErasureCheckTimeout).
+ */
+export const ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS: number = 4 * 60;
+
+/*
+ * How much of its time a run must have left to start a check: its two reads
+ * of the events - the named events, then the threat intel stamps - each at
+ * its time limit, so a check never outlives its run. A run with less leaves
+ * it to a later one.
+ */
+export const ERASURE_CHECK_ROOM_MS: number =
+  2 * ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS * 1000;
+
+// How a check's reads are sent: on the migration pool, as every read of the erasure is, with their time limit.
+export const ERASURE_CHECK_EXECUTE_OPTIONS: ClickhouseExecuteOptions = {
+  ...MigrationExecuteOptions,
+  clickhouseSettings: {
+    ...MigrationExecuteOptions.clickhouseSettings,
+    max_execution_time: ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS,
+    timeout_overflow_mode: "throw",
+  },
+};
+
+/*
+ * A check that ran out of its time (ERASURE_CHECK_READ_TIME_LIMIT_IN_SECONDS):
+ * the request's failure, even when the run's own time ran out too, so a
+ * project whose check can never finish is reported - Failed after
+ * MAX_ERASURE_ATTEMPTS, with the project's owners emailed - rather than
+ * read again and again.
+ */
+export class SecurityUserErasureCheckTimeout extends Error {}
+
+// What a check of whether anything still names the person found (#12246).
+export enum ErasureCheck {
+  Clean = "Clean",
+  NotClean = "NotClean",
+  // Not read: the run has too little time left for it, and a later run reads it.
+  Later = "Later",
+}
 
 // The most requests one run works on, oldest first.
 export const MAX_ERASURE_REQUESTS_PER_RUN: number = 50;
@@ -293,20 +360,48 @@ export default class SecurityUserErasure {
 
       const progress: SecurityUserErasureProgress =
         readErasureRequestProgress(request);
-      const isClean: boolean = await this.isVaultAndEventsClean(request);
+
+      // ClickHouse is still applying what it was told: nothing is read until it has (#12246).
+      if (await this.isApplyingChanges(request)) {
+        return;
+      }
 
       /*
-       * Not applied yet: told again once it has had long enough. A request
-       * from before #11160 kept no time it was told: its last run's.
+       * A request from before #11160 kept no time it was told: its last
+       * run's, kept from its first check on (checkNow).
+       */
+      const toldAt: number = timeOf(progress.toldAt || request.updatedAt);
+      const isTimeToTellAgain: boolean =
+        toldAt + RESUBMIT_AFTER_MS <= data.now.getTime();
+      let isClean: boolean = Boolean(progress.cleanSince);
+      let isCheckedNow: boolean = false;
+
+      /*
+       * Read once a tell (#12246): once ClickHouse has applied it, and again
+       * only once it is time to tell it again. Clean stays clean until the
+       * request completes, which reads once more (confirmClean).
        */
       if (
         !isClean &&
-        timeOf(progress.toldAt || request.updatedAt) + RESUBMIT_AFTER_MS <=
-          data.now.getTime()
+        (isTimeToTellAgain || timeOf(progress.checkedAt) <= toldAt)
       ) {
-        await this.runErasure(request, deadline, data.now);
+        const found: ErasureCheck = await this.checkNow({
+          request,
+          progress,
+          toldAt,
+          now: data.now,
+          deadline,
+        });
 
-        return;
+        isCheckedNow = found !== ErasureCheck.Later;
+        isClean = found === ErasureCheck.Clean;
+
+        // Not applied yet, and it has had long enough: told again.
+        if (found === ErasureCheck.NotClean && isTimeToTellAgain) {
+          await this.runErasure(request, deadline, data.now);
+
+          return;
+        }
       }
 
       await this.continueFindings({
@@ -317,10 +412,28 @@ export default class SecurityUserErasure {
         isClean,
         now: data.now,
         deadline,
+        confirmClean:
+          isClean && !isCheckedNow
+            ? async (): Promise<ErasureCheck> => {
+                return await this.checkNow({
+                  request,
+                  progress,
+                  toldAt,
+                  now: data.now,
+                  deadline,
+                });
+              }
+            : undefined,
       });
     } catch (error) {
-      // The run's own time ran out, not the request: a later run carries on.
-      if (deadline.hasPassed()) {
+      /*
+       * The run's own time ran out, not the request: a later run carries
+       * on. A check that ran out of its own time is the request's.
+       */
+      if (
+        deadline.hasPassed() &&
+        !(error instanceof SecurityUserErasureCheckTimeout)
+      ) {
         logger.info(
           `SecurityUserErasure: erasure request ${request.id.toString()} stopped when the run ran out of time; a later run carries on.`,
         );
@@ -574,14 +687,102 @@ export default class SecurityUserErasure {
     return { names, counts };
   }
 
+  // The local tables an erasure changes: the events' (their stamps and findings too) and the vault's.
+  public static getChangedTables(): Array<string> {
+    return [
+      getStorageTableName(SecurityEventService.model.tableName),
+      getStorageTableName(SecurityUserVaultService.model.tableName),
+    ];
+  }
+
+  /*
+   * Whether ClickHouse is still applying a change the request queued
+   * (SecurityUserErasureMutations, #12246): one queued at most as long ago
+   * as a request waits before it is told again (RESUBMIT_AFTER_MS). One
+   * waiting longer is not waited for: the request is checked, and told
+   * again if anything is left.
+   */
+  public static async isApplyingChanges(
+    request: SecurityUserErasureRequest,
+  ): Promise<boolean> {
+    return await SecurityUserErasureMutations.isAnyPending({
+      tables: this.getChangedTables(),
+      tokens: readErasureRequestTokens(request),
+      maxAgeInSeconds: RESUBMIT_AFTER_MS / 1000,
+    });
+  }
+
+  // Whether the run has the time a check may take (ERASURE_CHECK_ROOM_MS): a check never outlives its run.
+  public static hasRoomToCheck(deadline: JobDeadline): boolean {
+    if (deadline.hasPassed()) {
+      return false;
+    }
+
+    const remaining: number | null = deadline.getRemainingMs();
+
+    return remaining === null || remaining >= ERASURE_CHECK_ROOM_MS;
+  }
+
+  /*
+   * Whether anything in the vault or the events still names the person,
+   * read now (#12246), each read held to its time limit
+   * (ERASURE_CHECK_EXECUTE_OPTIONS), and when it was read kept on the
+   * request (checkedAt) - with the time it was told, for a request from
+   * before #11160 that kept none. Later, reading nothing, when the run has
+   * too little time left for it. A read that runs out of its time is the
+   * request's failure (SecurityUserErasureCheckTimeout).
+   */
+  public static async checkNow(data: {
+    request: SecurityUserErasureRequest;
+    progress: SecurityUserErasureProgress;
+    toldAt: number;
+    now: Date;
+    deadline: JobDeadline;
+  }): Promise<ErasureCheck> {
+    if (!this.hasRoomToCheck(data.deadline)) {
+      return ErasureCheck.Later;
+    }
+
+    let isClean: boolean;
+
+    try {
+      isClean = await this.isVaultAndEventsClean(
+        data.request,
+        ERASURE_CHECK_EXECUTE_OPTIONS,
+      );
+    } catch (error) {
+      if (AnalyticsDatabaseService.isQueryTimeoutError(error)) {
+        throw new SecurityUserErasureCheckTimeout(
+          "The check that nothing in Security Events still names the person ran out of its time limit before it read every event of the project.",
+        );
+      }
+
+      throw error;
+    }
+
+    data.progress.toldAt =
+      data.progress.toldAt || new Date(data.toldAt).toISOString();
+    data.progress.checkedAt = data.now.toISOString();
+
+    await SecurityUserErasureRequestService.markProgress({
+      requestId: data.request.id!,
+      progress: data.progress,
+    });
+
+    return isClean ? ErasureCheck.Clean : ErasureCheck.NotClean;
+  }
+
   /*
    * Whether nothing in the user vault or the events names the person any
    * more: no vault row of its tokens, at any age, no event the vault named
    * through them, and no threat intel stamp of theirs on an event (#11230).
    * Read by the tokens alone; a stamp is matched to the names in the worker.
+   * The events are read as `executeOptions` says, with no time limit
+   * unless the caller gives one (checkNow); the vault, by its key.
    */
   public static async isVaultAndEventsClean(
     request: SecurityUserErasureRequest,
+    executeOptions?: ClickhouseExecuteOptions | undefined,
   ): Promise<boolean> {
     const projectId: ObjectID = request.projectId!;
     const tokens: Array<string> = readErasureRequestTokens(request);
@@ -603,6 +804,7 @@ export default class SecurityUserErasure {
       (await SecurityUserErasureEvents.countNamedEvents({
         projectId,
         tokens,
+        executeOptions,
       })) > 0
     ) {
       return false;
@@ -612,6 +814,7 @@ export default class SecurityUserErasure {
       projectId,
       tokens,
       names: this.getKeptNames(request),
+      executeOptions,
     }));
   }
 
@@ -647,6 +850,12 @@ export default class SecurityUserErasure {
     isClean: boolean;
     now: Date;
     deadline: JobDeadline;
+    /*
+     * For a request clean since an earlier run: the read it takes once
+     * more before it is marked done (#12246). None when `isClean` was read
+     * on this run, or worked out from what this run's tell counted.
+     */
+    confirmClean?: (() => Promise<ErasureCheck>) | undefined;
   }): Promise<void> {
     const request: SecurityUserErasureRequest = data.request;
     const progress: SecurityUserErasureProgress = data.progress;
@@ -672,6 +881,26 @@ export default class SecurityUserErasure {
     let kept: Array<ErasedName> = [...data.names];
 
     const complete: () => Promise<void> = async (): Promise<void> => {
+      /*
+       * Clean since an earlier run: read once more first. Something that
+       * names the person again keeps it from completing, and it waits to
+       * be told again; a run with no time left for the read leaves it to
+       * the next.
+       */
+      if (data.confirmClean) {
+        const found: ErasureCheck = await data.confirmClean();
+
+        if (found !== ErasureCheck.Clean) {
+          if (found === ErasureCheck.NotClean) {
+            progress.cleanSince = null;
+          }
+
+          await save();
+
+          return;
+        }
+      }
+
       await save();
       await this.complete({
         request,

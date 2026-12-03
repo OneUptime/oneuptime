@@ -16,7 +16,7 @@ import TableMetadata from "../../Types/Database/TableMetadata";
 import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
-import { Column, Entity, JoinColumn, ManyToOne } from "typeorm";
+import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 
 @EnableDocumentation({
   isMasterAdminApiDocs: true,
@@ -202,6 +202,13 @@ class UserWebAuthn extends BaseModel {
     read: [Permission.CurrentUser],
     update: [],
   })
+  /*
+   * Each sign-in with two-factor authentication reads the person's security
+   * keys by it, as do re-authentication and the clearing of sign-in
+   * settings; deleting a user deletes theirs (ON DELETE CASCADE). Without it
+   * each read went through the whole table (#12206).
+   */
+  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "User ID",

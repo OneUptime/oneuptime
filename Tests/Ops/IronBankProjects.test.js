@@ -86,7 +86,9 @@ const RELEASES = {
   },
   Probe: {
     template: "packages/Probe/Dockerfile.tpl",
-    stages: [null],
+    // The base, with the runtime's packages, and the image built from it,
+    // which copies the probe out of the build stage and adds the browsers.
+    stages: ["base", null],
     fromBase: [],
     // The release downloads with curl and this build does not, nothing in the
     // probe runs it, and with libcurl4 it is 50 of the high and critical

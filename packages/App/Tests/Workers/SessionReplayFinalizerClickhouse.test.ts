@@ -968,6 +968,141 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
     expect(header["exitUrl"]).toBe("https://app.example.com/login");
   });
 
+  /*
+   * #12524. Without its Redis memo the ingest clamps each chunk's start on
+   * its own, so a session's versions can disagree on startTime, and a row
+   * at another start is another sort key: nothing ever replaces it. The
+   * finalizer wrote at the newest version's start. When that was later
+   * than an older version's, the older row sat below the newest, and once
+   * the session list's cursor passed the newest start, its keyset bound
+   * (startTime <= cursor) hid the newest row and the older one listed the
+   * session again, still recording. Written at the earliest start, the
+   * finalized row replaces the row there, and every other version starts
+   * at or after the newest.
+   */
+  test("a session whose versions disagree on their start finalizes at the earliest of them", async () => {
+    const movedSessionId: string = "6e5f708192a3b4c5d6e7f8091a2b3c4d";
+    const laterStart: Date = new Date(sessionStart.getTime() + 50 * 60 * 1000);
+    const baseVersion: number = sessionStart.getTime();
+
+    await RumSessionChunkService.insertJsonRows(
+      [
+        {
+          ...chunkRow({
+            tabId: "tab-a",
+            chunkIndex: 0,
+            version: 1000,
+            startOffsetMs: 0,
+            eventCount: 30,
+            errorCount: 0,
+            hasFullSnapshot: true,
+            url: "https://app.example.com/orders",
+          }),
+          sessionId: movedSessionId,
+        },
+        // Clamped again, later: the memo was out of reach when it arrived.
+        {
+          ...chunkRow({
+            tabId: "tab-a",
+            chunkIndex: 1,
+            version: 1000,
+            startOffsetMs: 15000,
+            eventCount: 10,
+            errorCount: 1,
+            isFinal: true,
+            url: "https://app.example.com/orders",
+          }),
+          sessionId: movedSessionId,
+          sessionStartTime: OneUptimeDate.toClickhouseDateTime64(laterStart),
+        },
+      ],
+      { clickhouseSettings: { wait_for_async_insert: 1 } },
+    );
+
+    const headerBase: JSONObject = {
+      ...provisionalHeaderRow(),
+      sessionId: movedSessionId,
+    };
+
+    // Chunk 0's header, then the final chunk's, from its own later start.
+    const provisionalVersions: Array<JSONObject> = [
+      {
+        ...headerBase,
+        _id: ObjectID.generateTimeOrdered().toString(),
+        version: String(baseVersion),
+      },
+      {
+        ...headerBase,
+        _id: ObjectID.generateTimeOrdered().toString(),
+        version: String(baseVersion + 1),
+        startTime: OneUptimeDate.toClickhouseDateTime64(laterStart),
+        clientReportedStartTime:
+          OneUptimeDate.toClickhouseDateTime64(laterStart),
+        sealedReason: "final-chunk",
+      },
+    ];
+
+    const table: string = `${database}.${AnalyticsTableName.RumSession}`;
+
+    await client.command({ query: `SYSTEM STOP MERGES ${table}` });
+
+    try {
+      for (const version of provisionalVersions) {
+        await RumSessionService.insertJsonRows([version], {
+          clickhouseSettings: { wait_for_async_insert: 1 },
+        });
+      }
+
+      // Twice: a finalization run again, for a late chunk, stays where it is.
+      for (let run: number = 0; run < 2; run++) {
+        const outcome: FinalizeSessionOutcome = await finalizeSession({
+          projectId: projectId,
+          sessionId: movedSessionId,
+          databaseName: database,
+          correlation: { traceIds: [], exceptionFingerprints: [] },
+        });
+
+        expect(outcome).toBe("written");
+      }
+
+      const versions: Array<JSONObject> = await readRows(
+        SQL`
+          SELECT toUnixTimestamp64Milli(startTime) AS startedAt, isFinalized
+          FROM ${database}.${AnalyticsTableName.RumSession}
+          WHERE sessionId = ${{ type: TableColumnType.Text, value: movedSessionId }}
+          ORDER BY version DESC`,
+      );
+
+      expect(
+        versions.map((row: JSONObject): [number, boolean] => {
+          return [Number(row["startedAt"]), Boolean(row["isFinalized"])];
+        }),
+      ).toEqual([
+        [sessionStart.getTime(), true],
+        [sessionStart.getTime(), true],
+        [laterStart.getTime(), false],
+        [sessionStart.getTime(), false],
+      ]);
+
+      /*
+       * What the list reads once its cursor is between the two starts: the
+       * finalized version is below it, so the bound cannot hide it.
+       */
+      const cursor: Date = new Date(sessionStart.getTime() + 25 * 60 * 1000);
+      const belowCursor: Array<JSONObject> = await readRows(
+        SQL`
+          SELECT argMax(isFinalized, version) AS newestIsFinalized
+          FROM ${database}.${AnalyticsTableName.RumSession}
+          WHERE sessionId = ${{ type: TableColumnType.Text, value: movedSessionId }}
+            AND startTime <= ${{ type: TableColumnType.DateTime64, value: cursor }}`,
+      );
+
+      expect(belowCursor).toEqual([{ newestIsFinalized: true }]);
+    } finally {
+      await client.command({ query: `SYSTEM START MERGES ${table}` });
+    }
+  });
+
   test("a session nobody identified finalizes anonymous, with empty maps", async () => {
     const anonymousSessionId: string = "4c3d5e6f708192a3b4c5d6e7f8091a2b";
 

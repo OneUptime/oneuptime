@@ -153,7 +153,7 @@ describe("LlmConnectionScheduler", () => {
     expect(LlmConnectionScheduler.intervalOf(unknown)).toBe(15);
   });
 
-  test("Read now queues the same job the sweep does", async () => {
+  test("Read now queues the same job the sweep does, and replaces this minute's read if it is stored still", async () => {
     const addJob: jest.SpiedFunction<typeof Queue.addJob> = jest
       .spyOn(Queue, "addJob")
       .mockResolvedValue(undefined as never);
@@ -168,6 +168,7 @@ describe("LlmConnectionScheduler", () => {
       {
         attempts: 1,
         deduplication: { id: `llm-connection-pull-${FIRST.toString()}` },
+        replaceExisting: true,
       },
     ]);
   });

@@ -19,6 +19,7 @@ import RealtimeSessions, {
 } from "../../../../Server/Utils/Realtime/RealtimeSessions";
 import {
   PostmortemDocumentAccess,
+  PostmortemDocumentKnownState,
   PostmortemDocumentMembership,
   PostmortemDocumentOpening,
   PostmortemDocumentOutgoingEvent,
@@ -233,6 +234,12 @@ class FakeSocketServer {
   }
 }
 
+// What the server held of a document as a page joined: here, nothing.
+const KNOWN: PostmortemDocumentKnownState = {
+  stateVector: new Uint8Array([0]),
+  deleted: new Map<number, Array<number>>(),
+};
+
 // What Realtime asks of the postmortems written together, stood in for.
 class FakeDocuments implements PostmortemDocumentRealtimeHandler {
   public access: PostmortemDocumentAccess = { canRead: true, canEdit: true };
@@ -241,6 +248,7 @@ class FakeDocuments implements PostmortemDocumentRealtimeHandler {
     update: new Uint8Array([1, 2, 3]),
     stateVector: new Uint8Array([4, 5]),
     mergedUpdate: null,
+    known: KNOWN,
   };
   public readAccess: RealtimeReadAccess;
   public memberships: WeakMap<
@@ -653,7 +661,10 @@ describe("joining a postmortem's document", () => {
     expect(documents.openings).toHaveLength(1);
     expect(Array.from(documents.openings[0]!.stateVector)).toEqual([1, 2]);
 
-    // Its place in the room, as the person it is.
+    /*
+     * Its place in the room, as the person it is, with what the server held
+     * as it joined: what its edits are told from no edit by (#12174).
+     */
     const membership: PostmortemDocumentMembership | null =
       documents.getMembership(socket, ROOM_ID);
     expect(membership).toEqual({
@@ -663,7 +674,9 @@ describe("joining a postmortem's document", () => {
       canEdit: true,
       person: ALICE_PERSON,
       awarenessClients: new Map<number, number>(),
+      known: KNOWN,
     });
+    expect(membership!.known).toBe(KNOWN);
 
     // Its session is the one it hears with from now on.
     expect(RealtimeSessions.getSession(socket)?.userId).toBe(ALICE);
@@ -687,6 +700,7 @@ describe("joining a postmortem's document", () => {
       update: new Uint8Array([1]),
       stateVector: new Uint8Array([2]),
       mergedUpdate: new Uint8Array([9, 9]),
+      known: KNOWN,
     };
     const socket: FakeServerSocket = new FakeServerSocket();
 
@@ -905,6 +919,7 @@ describe("a page joining while others type (#12169)", () => {
       update: kept,
       stateVector: keptVector,
       mergedUpdate: null,
+      known: KNOWN,
     };
 
     const socket: FakeServerSocket = new FakeServerSocket();

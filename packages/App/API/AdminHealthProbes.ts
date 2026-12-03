@@ -2078,7 +2078,7 @@ async function getPostgresLogs(): Promise<JSONObject> {
 /*
  * ClickHouse logs/errors from its system tables — error counters, recent server
  * log lines, failed queries and crashes. OneUptime's ClickHouse config enables
- * text_log / query_log / error_log / crash_log; each block degrades gracefully
+ * text_log / query_log / crash_log; each block degrades gracefully
  * if a table is missing or disabled. We deliberately omit the query TEXT from
  * failed queries (it can embed row predicates) and keep only the exception.
  */

@@ -833,7 +833,8 @@ clickhouse:
         <mark_cache_size>536870912</mark_cache_size>
         <index_mark_cache_size>268435456</index_mark_cache_size>
 
-        <!-- System log retention: 6 hour TTL to prevent unbounded disk growth -->
+        <!-- System log retention for the logs OneUptime reads: 6 hour TTL to
+             prevent unbounded disk growth -->
         <query_log>
             <database>system</database>
             <table>query_log</table>
@@ -841,13 +842,6 @@ clickhouse:
             <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         </query_log>
-        <trace_log>
-            <database>system</database>
-            <table>trace_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </trace_log>
         <text_log>
             <database>system</database>
             <table>text_log</table>
@@ -862,20 +856,6 @@ clickhouse:
             <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         </part_log>
-        <metric_log>
-            <database>system</database>
-            <table>metric_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </metric_log>
-        <asynchronous_metric_log>
-            <database>system</database>
-            <table>asynchronous_metric_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </asynchronous_metric_log>
         <asynchronous_insert_log>
             <database>system</database>
             <table>asynchronous_insert_log</table>
@@ -883,13 +863,6 @@ clickhouse:
             <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
         </asynchronous_insert_log>
-        <error_log>
-            <database>system</database>
-            <table>error_log</table>
-            <partition_by>toYYYYMM(event_date)</partition_by>
-            <ttl>event_time + INTERVAL 6 HOUR DELETE</ttl>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-        </error_log>
         <!-- Disable processors_profile_log and unused per-query/per-thread system
              logs to avoid continuous background writes and merges at scale. -->
         <processors_profile_log remove="1" />
@@ -897,6 +870,19 @@ clickhouse:
         <query_thread_log remove="1" />
         <query_metric_log remove="1" />
         <opentelemetry_span_log remove="1" />
+        <!-- Nothing reads these, and each writes and merges a part every 7.5 s on
+             an idle server (#12227). -->
+        <trace_log remove="1" />
+        <metric_log remove="1" />
+        <asynchronous_metric_log remove="1" />
+        <error_log remove="1" />
+        <!-- The server-wide profilers, whose stacks went only to trace_log: the
+             memory profiler, a stack at every 4 MiB step of memory, and the
+             global profiler, on by default in 26.x, which samples every thread
+             every 10 seconds by real and by CPU time. -->
+        <total_memory_profiler_step>0</total_memory_profiler_step>
+        <global_profiler_real_time_period_ns>0</global_profiler_real_time_period_ns>
+        <global_profiler_cpu_time_period_ns>0</global_profiler_cpu_time_period_ns>
 
         <allow_no_password>0</allow_no_password>
         <allow_implicit_no_password>0</allow_implicit_no_password>
@@ -1137,6 +1123,13 @@ clickhouseOperator:
       uncompressed_cache_size: "0"
       mark_cache_size: "536870912"
       index_mark_cache_size: "268435456"
+      # No server-wide profilers: the memory profiler samples a stack at every
+      # 4 MiB step of memory, and the global profiler (on by default in 26.x)
+      # every thread every 10 seconds, for system.trace_log, which the files
+      # below remove (#12227).
+      total_memory_profiler_step: "0"
+      global_profiler_real_time_period_ns: "0"
+      global_profiler_cpu_time_period_ns: "0"
     # User/profile-level settings rendered into users.d (under <profiles>). Slash-separated
     # keys become nested XML (default/max_threads -> <profiles><default><max_threads>).
     #
@@ -1162,9 +1155,18 @@ clickhouseOperator:
       default/async_insert_busy_timeout_ms: "1000"
       default/max_bytes_before_external_group_by: "2147483648"
       default/max_bytes_before_external_sort: "2147483648"
+      # No query profilers: each samples a stack from every query thread once a
+      # second (real and CPU time) and every 4 MiB of memory a query takes, for
+      # system.trace_log alone, which the files below remove (#12227).
+      default/query_profiler_real_time_period_ns: "0"
+      default/query_profiler_cpu_time_period_ns: "0"
+      default/memory_profiler_step: "0"
     # Advanced: raw config files dropped into the server config (map of filename -> content).
     # By default we disable processors_profile_log and unused per-query/per-thread system logs
-    # to eliminate continuous background writes and merges at scale.
+    # to eliminate continuous background writes and merges at scale, and the system logs
+    # nothing reads: trace_log, metric_log, asynchronous_metric_log and error_log (#12227).
+    # ClickHouse reads config.d in name order, so system-log-ttl.xml, read after
+    # disable-profile-log.xml, must not define a table removed here: that would add it back.
     files:
       config.d/disable-profile-log.xml: |
         <clickhouse>
@@ -1173,8 +1175,12 @@ clickhouseOperator:
           <query_thread_log remove="1"/>
           <query_metric_log remove="1"/>
           <opentelemetry_span_log remove="1"/>
+          <trace_log remove="1"/>
+          <metric_log remove="1"/>
+          <asynchronous_metric_log remove="1"/>
+          <error_log remove="1"/>
         </clickhouse>
-      # Bound active ClickHouse system-log tables to 6 hours on Altinity CHI.
+      # Bound the ClickHouse system-log tables OneUptime reads to 6 hours on Altinity CHI.
       # Uses replace="1" + a single <engine> (never separate <partition_by>/<ttl>)
       # because Altinity defines these tables with <engine> and ClickHouse 25.7+
       # rejects mixing <engine> with <partition_by>/<ttl> (BAD_ARGUMENTS).
@@ -1186,12 +1192,6 @@ clickhouseOperator:
             <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </query_log>
-          <trace_log replace="1">
-            <database>system</database>
-            <table>trace_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </trace_log>
           <text_log replace="1">
             <database>system</database>
             <table>text_log</table>
@@ -1204,30 +1204,12 @@ clickhouseOperator:
             <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </part_log>
-          <metric_log replace="1">
-            <database>system</database>
-            <table>metric_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </metric_log>
-          <asynchronous_metric_log replace="1">
-            <database>system</database>
-            <table>asynchronous_metric_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </asynchronous_metric_log>
           <asynchronous_insert_log replace="1">
             <database>system</database>
             <table>asynchronous_insert_log</table>
             <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
             <flush_interval_milliseconds>7500</flush_interval_milliseconds>
           </asynchronous_insert_log>
-          <error_log replace="1">
-            <database>system</database>
-            <table>error_log</table>
-            <engine>ENGINE = MergeTree PARTITION BY toYYYYMM(event_date) ORDER BY (event_date, event_time) TTL event_time + INTERVAL 6 HOUR DELETE SETTINGS ttl_only_drop_parts = 1</engine>
-            <flush_interval_milliseconds>7500</flush_interval_milliseconds>
-          </error_log>
         </clickhouse>
     # Bundled ClickHouse Keeper — coordination service required for replication.
     # Adds keeper.replicas extra pods. Set keeper.replicas to 1 for non-HA/testing,

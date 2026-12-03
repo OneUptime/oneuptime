@@ -56,9 +56,14 @@ describe("Probe SQL Server integrated-authentication image", () => {
 /*
  * The build toolchain (python3, make, g++, the unixODBC headers) was ~80% of
  * the OS-package CVEs scanners reported for this image: g++ pulls in the kernel
- * headers (linux-libc-dev, ~1,900 CVEs on its own) and binutils. The production
- * image removes it once the native modules are built; the development image
- * keeps it because Start.dev.sh reinstalls and rebuilds them.
+ * headers (linux-libc-dev, ~1,900 CVEs on its own) and binutils. The image
+ * used to install it and purge it once the native modules were built, which
+ * hid it from a scan of the image's files but not from its layers: every pull
+ * still downloaded it. Now only the build stage installs it, and the image
+ * that ships starts from the base stage, which never has it. The development
+ * image is the build stage, so it keeps it: Start.dev.sh reinstalls and
+ * rebuilds the native modules. Tests/Ops/ContainerImageHardening.test.js
+ * holds the stages as they render.
  */
 const DEVELOPMENT_IF: string = '{{ if eq .Env.ENVIRONMENT "development" }}';
 const developmentStart: number = dockerfile.indexOf(DEVELOPMENT_IF);
@@ -68,10 +73,30 @@ const sharedPart: string = dockerfile.slice(0, developmentStart);
 const developmentPart: string = dockerfile.slice(developmentStart, elseIndex);
 const productionPart: string = dockerfile.slice(elseIndex, endIndex);
 
+// Where each stage starts: a FROM at the start of a line.
+const FROM_LINE: RegExp = /^FROM\s.*$/gm;
+
+function stageStarts(text: string): Array<number> {
+  return Array.from(text.matchAll(FROM_LINE)).map(
+    (match: RegExpMatchArray): number => {
+      return match.index!;
+    },
+  );
+}
+
+const sharedStarts: Array<number> = stageStarts(sharedPart);
+const productionStarts: Array<number> = stageStarts(productionPart);
+// The base stage, and the part of the build stage both images share.
+const basePart: string = sharedPart.slice(sharedStarts[0], sharedStarts[1]);
+const buildPart: string = sharedPart.slice(sharedStarts[1]);
+// The production image: the last stage, built FROM the base.
+const shippedPart: string = productionPart.slice(productionStarts[0]);
+
 const COMMENT_LINE: RegExp = /^\s*#/;
 const NPM_CI: RegExp = /\bnpm ci\b/;
 const BUILDS_NATIVE_CODE: RegExp =
   /\b(npm ci|npm install|npm rebuild|gcc |node-gyp)\b/;
+const TOOLCHAIN: Array<string> = ["python3", "make", "g++", "unixodbc-dev"];
 
 // RUN instructions of one part, comments dropped and continuations joined.
 function runInstructions(part: string): Array<string> {
@@ -91,76 +116,110 @@ function runInstructions(part: string): Array<string> {
     });
 }
 
-describe("Probe production image without the build toolchain", () => {
-  const productionRuns: Array<string> = runInstructions(productionPart);
-  const purge: string | undefined = productionRuns.find((line: string) => {
-    return line.includes("apt-get purge");
+// The packages each apt-get install of a part names, flags left out.
+function aptInstalled(part: string): Array<string> {
+  return runInstructions(part).flatMap((line: string): Array<string> => {
+    return Array.from(line.matchAll(/\bapt-get install\b([^&|;]*)/g)).flatMap(
+      (match: RegExpMatchArray): Array<string> => {
+        return match[1]!
+          .trim()
+          .split(" ")
+          .filter((word: string) => {
+            return word !== "" && !word.startsWith("-");
+          });
+      },
+    );
   });
+}
 
-  test("the template has the development/production split this reads", () => {
+describe("Probe production image without the build toolchain", () => {
+  test("the template has the stages and the development/production split this reads", () => {
     expect(developmentStart).toBeGreaterThan(0);
     expect(elseIndex).toBeGreaterThan(developmentStart);
     expect(endIndex).toBeGreaterThan(elseIndex);
-  });
-
-  test("purges the compilers and the unixODBC headers, with their dependencies", () => {
-    expect(purge).toBeDefined();
-    expect(purge).toContain(
-      "apt-get purge -y --auto-remove python3 make g++ unixodbc-dev",
+    expect(sharedPart.slice(sharedStarts[0]).split("\n")[0]).toMatch(
+      /^FROM \S+node:26-bookworm-slim AS base$/,
     );
+    expect(buildPart.split("\n")[0]).toBe("FROM base AS build");
+    expect(sharedStarts).toHaveLength(2);
+    expect(stageStarts(developmentPart)).toHaveLength(0);
+    // The image that ships is the one stage after the split.
+    expect(productionStarts).toHaveLength(1);
+    expect(shippedPart.split("\n")[0]).toBe("FROM base");
   });
 
-  test("purges after everything that compiles: the native modules, the no-sync library, the TypeScript build", () => {
-    const compileIndex: number = productionRuns.findIndex((line: string) => {
-      return line === "RUN npm run compile";
-    });
-    const purgeIndex: number = productionRuns.findIndex((line: string) => {
-      return line.includes("apt-get purge");
-    });
-    expect(compileIndex).toBeGreaterThanOrEqual(0);
-    expect(purgeIndex).toBeGreaterThan(compileIndex);
+  test("installs the compilers and the unixODBC headers in the build stage only", () => {
+    expect(aptInstalled(buildPart)).toEqual(TOOLCHAIN);
+    for (const part of [basePart, shippedPart]) {
+      for (const toolchainPackage of TOOLCHAIN) {
+        expect(aptInstalled(part)).not.toContain(toolchainPackage);
+      }
+    }
+  });
 
-    // The native builds all happen before the development/production split.
-    const sharedRuns: Array<string> = runInstructions(sharedPart);
+  test("never purges it: no stage that ships ever had it", () => {
+    for (const line of runInstructions(dockerfile)) {
+      if (!line.includes("apt-get purge")) {
+        continue;
+      }
+      const purged: Array<string> = line
+        .slice(line.indexOf("--auto-remove") + "--auto-remove".length)
+        .split("&&")[0]!
+        .trim()
+        .split(" ");
+      // The browsers' purge (ProbeBrowserInstall.test.ts) is the only one.
+      expect(purged).toEqual(["libavcodec59", "xvfb", "xserver-common"]);
+    }
+  });
+
+  test("builds every native piece in the build stage, before the development/production split", () => {
+    const buildRuns: Array<string> = runInstructions(buildPart);
     expect(
-      sharedRuns.some((line: string) => {
+      buildRuns.some((line: string) => {
         return line.includes("gcc -shared");
       }),
     ).toBe(true);
     expect(
-      sharedRuns.filter((line: string) => {
+      buildRuns.filter((line: string) => {
         return NPM_CI.test(line);
       }),
     ).toHaveLength(2);
+    /*
+     * The image that ships builds nothing: it copies what the build stage
+     * built, and its one install is the browsers'.
+     */
     expect(
-      productionRuns.some((line: string) => {
+      runInstructions(shippedPart).some((line: string) => {
         return BUILDS_NATIVE_CODE.test(line);
       }),
     ).toBe(false);
+    expect(shippedPart).toContain(
+      "COPY --from=build /usr/lib/oneuptime-probe /usr/lib/oneuptime-probe",
+    );
   });
 
-  test("loads every native piece again after the purge, in the same step", () => {
-    const afterPurge: string = purge!.slice(purge!.indexOf("apt-get purge"));
-    expect(afterPurge).toContain("node -e \"require('mssql/msnodesqlv8')\"");
-    expect(afterPurge).toContain(
+  test("loads every native piece again in the image that ships, in one step", () => {
+    const check: string | undefined = runInstructions(shippedPart).find(
+      (line: string) => {
+        return line.includes("require('mssql/msnodesqlv8')");
+      },
+    );
+    expect(check).toBeDefined();
+    expect(check).toContain("node -e \"require('mssql/msnodesqlv8')\"");
+    expect(check).toContain(
       'odbcinst -q -d -n "ODBC Driver 18 for SQL Server"',
     );
-    expect(afterPurge).toContain(
+    expect(check).toContain(
       "node -e \"require('/usr/src/Common/node_modules/isolated-vm')\"",
     );
     // The process-memory helper, run with no arguments, exits 2 with its usage.
-    expect(afterPurge).toContain(
+    expect(check).toContain(
       "{ /usr/lib/oneuptime-probe/synthetic-process-memory 2>/dev/null; test $? -eq 2; }",
     );
   });
 
-  test("keeps the runtime pieces: none of them is in the purge list", () => {
-    const purged: Array<string> = purge!
-      .slice(purge!.indexOf("--auto-remove") + "--auto-remove".length)
-      .split("&&")[0]!
-      .trim()
-      .split(" ");
-    expect(purged).toEqual(["python3", "make", "g++", "unixodbc-dev"]);
+  test("the base installs the runtime pieces the build stage's native modules use", () => {
+    const installed: Array<string> = aptInstalled(basePart);
     for (const runtimePackage of [
       "msodbcsql18",
       "krb5-user",
@@ -171,16 +230,19 @@ describe("Probe production image without the build toolchain", () => {
       "iputils-ping",
       "ca-certificates",
     ]) {
-      expect(purged).not.toContain(runtimePackage);
+      expect(installed).toContain(runtimePackage);
     }
   });
 
   test("the development image keeps the toolchain Start.dev.sh rebuilds with", () => {
-    expect(
-      runInstructions(developmentPart).some((line: string) => {
-        return line.includes("apt-get purge");
-      }),
-    ).toBe(false);
+    for (const line of runInstructions(`${buildPart}${developmentPart}`)) {
+      if (!line.includes("apt-get purge")) {
+        continue;
+      }
+      for (const toolchainPackage of TOOLCHAIN) {
+        expect(line.split(" ")).not.toContain(toolchainPackage);
+      }
+    }
     expect(readFileSync(resolve(probeRoot, "Start.dev.sh"), "utf8")).toMatch(
       /npm (ci|install)/,
     );

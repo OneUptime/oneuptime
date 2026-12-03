@@ -161,6 +161,7 @@ const TIE_START: Date = new Date(recent + 30 * MINUTE);
 const SESSIONS: {
   movedEarlier: string;
   movedLater: string;
+  movedLaterFinalizedEarliest: string;
   movedToTieLow: string;
   movedToTieHigh: string;
   manyVersions: string;
@@ -171,6 +172,7 @@ const SESSIONS: {
 } = {
   movedEarlier: sessionIdOf("d1", 1),
   movedLater: sessionIdOf("d2", 1),
+  movedLaterFinalizedEarliest: sessionIdOf("d3", 1),
   movedToTieLow: sessionIdOf("01", 1),
   movedToTieHigh: sessionIdOf("02", 1),
   manyVersions: sessionIdOf("c0", 1),
@@ -277,6 +279,11 @@ const HEADERS: Array<HeaderVersion> = [
     isFinalized: true,
     errorCount: 2,
   },
+  /*
+   * Its newest version starts later than an older one: what the finalizer
+   * wrote before #12524, at the newest provisional version's start, and
+   * what a session still recording can have.
+   */
   {
     sessionId: SESSIONS.movedLater,
     version: 1000,
@@ -287,6 +294,27 @@ const HEADERS: Array<HeaderVersion> = [
     version: 2000,
     startTime: new Date(recent + 55 * MINUTE),
     isFinalized: true,
+  },
+  /*
+   * The same provisional versions, finalized since #12524: at the earliest
+   * start any version has, so no version starts before the newest.
+   */
+  {
+    sessionId: SESSIONS.movedLaterFinalizedEarliest,
+    version: 1000,
+    startTime: new Date(recent + 5 * MINUTE),
+  },
+  {
+    sessionId: SESSIONS.movedLaterFinalizedEarliest,
+    version: 1500,
+    startTime: new Date(recent + 55 * MINUTE),
+  },
+  {
+    sessionId: SESSIONS.movedLaterFinalizedEarliest,
+    version: 2000,
+    startTime: new Date(recent + 5 * MINUTE),
+    isFinalized: true,
+    errorCount: 4,
   },
   // Two that move to the tied millisecond, with ids below and above the tied ones.
   {
@@ -841,22 +869,44 @@ integration("the session list finds its page's sessions first (#12248)", () => {
     expect(firstListed(SESSIONS.movedToTieHigh).startTime.getTime()).toBe(
       TIE_START.getTime(),
     );
+    expect(
+      firstListed(SESSIONS.movedLaterFinalizedEarliest).startTime.getTime(),
+    ).toBe(recent + 5 * MINUTE);
     // And with their newest version's header.
     expect(firstListed(SESSIONS.movedLater).isFinalized).toBe(true);
     expect(firstListed(SESSIONS.manyVersions).errorCount).toBe(3);
+    expect(firstListed(SESSIONS.movedLaterFinalizedEarliest).isFinalized).toBe(
+      true,
+    );
+    expect(firstListed(SESSIONS.movedLaterFinalizedEarliest).errorCount).toBe(
+      4,
+    );
 
     const ids: Array<string> = listed.map(
       (session: SessionReplayListItem): string => {
         return session.sessionId;
       },
     );
+    const timesListed: (sessionId: string) => number = (
+      sessionId: string,
+    ): number => {
+      return ids.filter((listedId: string): boolean => {
+        return listedId === sessionId;
+      }).length;
+    };
 
     /*
      * Listed once each, the expired and the other application's never.
-     * Except, before and after #12248 alike, the session whose start moved
-     * later: once the cursor passes its newest start, the keyset WHERE
-     * bound hides that version and an older one lists it again (#12524).
+     * Except the session whose newest version starts later than an older
+     * one: once the cursor passes its newest start, the keyset WHERE bound
+     * hides that version and the older one lists it again. Since #12524
+     * the finalizer writes at the earliest start, so only a session still
+     * recording, or finalized before, has that shape. The same versions
+     * finalized at the earliest start are listed once.
      */
+    expect(timesListed(SESSIONS.movedLater)).toBe(2);
+    expect(timesListed(SESSIONS.movedLaterFinalizedEarliest)).toBe(1);
+
     const once: Array<string> = ids.filter((sessionId: string): boolean => {
       return sessionId !== SESSIONS.movedLater;
     });

@@ -66,6 +66,11 @@ import StreamUtil from "../Utils/Stream";
 import JsonEachRowBody, {
   JsonEachRowLines,
 } from "../Utils/AnalyticsDatabase/JsonEachRowBody";
+import JsonCompactEachRowBody, {
+  JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
+  JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  isJsonCompactInsertEnabled,
+} from "../Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import BaseService from "./BaseService";
 import {
   ClickHouseSettings,
@@ -237,6 +242,12 @@ export interface InsertJsonRowsOptions {
   dedupToken?: string | undefined;
   /** Extra per-insert ClickHouse settings, merged last. */
   clickhouseSettings?: ClickHouseSettings | undefined;
+}
+
+// An insert's body, in pieces, and the format ClickHouse is to read it as.
+interface InsertBody {
+  format: string;
+  chunks: Array<Buffer>;
 }
 
 /*
@@ -427,16 +438,31 @@ export default class AnalyticsDatabaseService<
     }
 
     /*
-     * What client.insert({ table, values: rows, format: "JSONEachRow" })
-     * sends - the statement, the settings, the same body bytes - but with
-     * the body written in pieces rather than as one string of every row
-     * (JsonEachRowBody). Rows that cannot be written throw before a request
-     * is made, as they did in the client's encoder.
+     * The rows as JSONCompactEachRowWithNames: the columns named once, on
+     * the body's first line, and each row an array of its values. That is a
+     * quarter to a half fewer bytes to write, gzip and parse, and ClickHouse
+     * stores the same rows (#12225, JsonCompactEachRowBody). Rows that
+     * cannot go that way, and every insert while
+     * CLICKHOUSE_INSERT_JSON_COMPACT=false, go as JSONEachRow, as before:
+     * what client.insert({ table, values: rows, format: "JSONEachRow" })
+     * sends. Either way the body is written in pieces rather than as one
+     * string of every row, and a row that cannot be written throws before
+     * a request is made, as it did in the client's encoder.
      */
-    await this.insertJsonEachRow(
+    await this.insertBody(
       rows.length,
-      (): Array<Buffer> => {
-        return JsonEachRowBody.encode(rows);
+      (): InsertBody => {
+        const compact: Array<Buffer> | null = isJsonCompactInsertEnabled()
+          ? JsonCompactEachRowBody.encode(rows, (column: string): boolean => {
+              return this.isNullSameAsLeftOut(column);
+            })
+          : null;
+
+        if (compact) {
+          return { format: JSON_COMPACT_EACH_ROW_WITH_NAMES, chunks: compact };
+        }
+
+        return { format: "JSONEachRow", chunks: JsonEachRowBody.encode(rows) };
       },
       options,
     );
@@ -446,10 +472,34 @@ export default class AnalyticsDatabaseService<
   }
 
   /*
+   * Whether a row may write null in `column` where it has no value, in an
+   * insert that names its columns once (StatementGenerator
+   * .isNullSameAsLeftOut). Only the model's own columns count: a key the
+   * model does not declare could be a column the table has, with a DEFAULT.
+   */
+  private nullSameAsLeftOutColumns: Set<string> | null = null;
+
+  private isNullSameAsLeftOut(column: string): boolean {
+    if (!this.nullSameAsLeftOutColumns) {
+      const columns: Set<string> = new Set();
+
+      for (const tableColumn of this.model.tableColumns) {
+        if (StatementGenerator.isNullSameAsLeftOut(tableColumn)) {
+          columns.add(tableColumn.key);
+        }
+      }
+
+      this.nullSameAsLeftOutColumns = columns;
+    }
+
+    return this.nullSameAsLeftOutColumns.has(column);
+  }
+
+  /*
    * Rows already written as JSONEachRow lines - a worker's, posted to the
-   * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the same
-   * request insertJsonRows sends for the rows they were written from, with no
-   * row parsed or written again.
+   * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the
+   * request insertJsonRows sends for the rows they were written from as
+   * JSONEachRow, with no row parsed or written again.
    */
   @CaptureSpan()
   public async insertJsonEachRowLines(
@@ -460,18 +510,18 @@ export default class AnalyticsDatabaseService<
       return;
     }
 
-    await this.insertJsonEachRow(
+    await this.insertBody(
       lines.rowCount,
-      (): Array<Buffer> => {
-        return lines.chunks;
+      (): InsertBody => {
+        return { format: "JSONEachRow", chunks: lines.chunks };
       },
       options,
     );
   }
 
-  private async insertJsonEachRow(
+  private async insertBody(
     rowCount: number,
-    getBody: () => Array<Buffer>,
+    getBody: () => InsertBody,
     options?: InsertJsonRowsOptions,
   ): Promise<void> {
     const client: ClickhouseClient = this.getIngestClient();
@@ -492,9 +542,9 @@ export default class AnalyticsDatabaseService<
     });
 
     try {
-      const body: Array<Buffer> = getBody();
+      const body: InsertBody = getBody();
       let encodedBytes: number = 0;
-      for (const chunk of body) {
+      for (const chunk of body.chunks) {
         encodedBytes += chunk.byteLength;
       }
 
@@ -505,9 +555,15 @@ export default class AnalyticsDatabaseService<
       });
 
       const result: ExecResult<Stream> = (await client.exec({
-        query: `INSERT INTO ${tableName} FORMAT JSONEachRow`,
-        values: JsonEachRowBody.toStream(body),
-        clickhouse_settings: clickhouseSettings,
+        query: `INSERT INTO ${tableName} FORMAT ${body.format}`,
+        values: JsonEachRowBody.toStream(body.chunks),
+        clickhouse_settings:
+          body.format === JSON_COMPACT_EACH_ROW_WITH_NAMES
+            ? {
+                ...clickhouseSettings,
+                ...JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
+              }
+            : clickhouseSettings,
       })) as ExecResult<Stream>;
 
       // Read to its end, so the connection goes back to the pool.

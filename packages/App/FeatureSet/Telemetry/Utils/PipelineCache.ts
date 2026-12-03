@@ -1,5 +1,6 @@
 import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
 import logger from "Common/Server/Utils/Logger";
+import OldestKeyMap from "Common/Utils/OldestKeyMap";
 
 interface PendingLoad<T> {
   promise: Promise<T>;
@@ -45,7 +46,9 @@ export default class PipelineCache<T> {
 
   private readonly cache: InMemoryTTLCache<T>;
   private readonly loading: Map<string, PendingLoad<T>> = new Map();
-  private readonly lastRead: Map<string, LastRead<T>> = new Map();
+  // Last read last: oldestKey() answers the one to let go of in constant time.
+  private readonly lastRead: OldestKeyMap<string, LastRead<T>> =
+    new OldestKeyMap<string, LastRead<T>>();
   private failedReadLoggedAt: number = Number.NEGATIVE_INFINITY;
   private failedReadsNotLogged: number = 0;
 
@@ -185,7 +188,7 @@ export default class PipelineCache<T> {
     this.lastRead.set(key, { value: value, readAt: Date.now() });
 
     if (this.lastRead.size > this.maxEntries) {
-      const oldest: string | undefined = this.lastRead.keys().next().value;
+      const oldest: string | undefined = this.lastRead.oldestKey();
 
       if (oldest !== undefined) {
         this.lastRead.delete(oldest);

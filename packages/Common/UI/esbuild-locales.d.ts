@@ -64,6 +64,34 @@ export interface RuntimeLocalesPluginOptions {
    * build (esbuild-locale-areas.js): the Dashboard's.
    */
   areas?: LocaleAreasOptions | undefined;
+  /*
+   * Ship each language but the fallback with its words set as it sets a
+   * line (Common/Types/NoBreakSpaces), its parts too, and say so in its
+   * module (NO_BREAK_SPACES_SET_EXPORT): the Dashboard's and the Admin
+   * Dashboard's, whose pages set only words the build did not (#12409).
+   */
+  setsNoBreakSpaces?: boolean | undefined;
+}
+
+// What the build sets a language's words with (getNoBreakSpacesSetter).
+export interface NoBreakSpacesSetter {
+  // Common/Types/NoBreakSpaces' withNoBreakSpacesInLocale, compiled for the build.
+  withNoBreakSpacesInLocale: (input: {
+    locale: RuntimeLocaleTree;
+    language: string;
+    english?: RuntimeLocaleTree | undefined;
+  }) => RuntimeLocaleTree;
+  // The files it was compiled from, absolute.
+  files: Array<string>;
+  // A digest of those files as they were compiled.
+  digest: string;
+}
+
+export interface NoBreakSpacesSetterOptions {
+  // The esbuild to compile with: a plugin's build's own; else this package's.
+  esbuild?: unknown;
+  // The module to compile, absolute: NO_BREAK_SPACES_SOURCE unless given.
+  source?: string | undefined;
 }
 
 export interface LocaleDataSources {
@@ -175,8 +203,28 @@ export function getMarkedLocale(
   options: RuntimeLocaleOptions,
 ): RuntimeLocaleTree;
 
-// A shipped locale as one default export, its JSON handed to JSON.parse.
-export function getLocaleModule(locale: RuntimeLocaleTree): string;
+// The module the build sets a language's words with: Common/Types/NoBreakSpaces.ts.
+export const NO_BREAK_SPACES_SOURCE: string;
+
+// The export a language's module says the build set its words under.
+export const NO_BREAK_SPACES_SET_EXPORT: string;
+
+/*
+ * withNoBreakSpacesInLocale, compiled for this process, once, and again
+ * when one of the files it was compiled from changes.
+ */
+export function getNoBreakSpacesSetter(
+  options?: NoBreakSpacesSetterOptions,
+): NoBreakSpacesSetter;
+
+/*
+ * A shipped locale as one default export, its JSON handed to JSON.parse;
+ * with noBreakSpacesSet, and the export that says its words are set.
+ */
+export function getLocaleModule(
+  locale: RuntimeLocaleTree,
+  options?: { noBreakSpacesSet?: boolean | undefined },
+): string;
 
 /*
  * The sentence a key words: the key without its same-as-English mark, and
@@ -205,6 +253,8 @@ export function getAreaLocaleModule(options: {
   shards: Array<RuntimeLocaleTree>;
   plan: LocaleAreaPlan;
   specifierOf: (index: number) => string;
+  // Its words, the shards' too, are set as its language sets a line.
+  noBreakSpacesSet?: boolean | undefined;
 }): string;
 
 export function createRuntimeLocalesPlugin(

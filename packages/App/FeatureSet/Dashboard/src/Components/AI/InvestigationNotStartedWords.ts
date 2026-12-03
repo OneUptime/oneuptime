@@ -66,7 +66,8 @@ export interface NotStartedVariants<T> {
 export type NotStartedFact =
   | "severityName"
   | "minimumSeverityName"
-  | "cooldownWindowMinutes";
+  | "cooldownWindowMinutes"
+  | "coveringAlertNumber";
 
 export interface NotStartedCodeWords {
   title: NotStartedVariants<string>;
@@ -319,6 +320,10 @@ export const NOT_STARTED_BY_KIND: Record<
     createdResolved: string;
     askAiBelow: string;
     resolvedDuringWait: PluralTemplate;
+    coveredTitle: string;
+    covered: string;
+    coveredNamed: string;
+    askAiOnItsOwn: string;
     noRunRecorded: string;
     noRunNextStep: string;
   }
@@ -385,6 +390,18 @@ export const NOT_STARTED_BY_KIND: Record<
       other:
         "An AI rule made OneUptime AI wait {{count}} minutes to see whether this incident would still be open. It was resolved first, so it was not investigated.",
     },
+    coveredTitle: translationKey(
+      "Covered by the investigation of another incident",
+    ),
+    covered: translationKey(
+      "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+    ),
+    coveredNamed: translationKey(
+      "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+    ),
+    askAiOnItsOwn: translationKey(
+      "To look into this incident on its own, ask OneUptime AI below.",
+    ),
     noRunRecorded: translationKey(
       "This incident would be investigated under today's settings, but no investigation or decision was recorded for it. The settings may have changed since it was created.",
     ),
@@ -454,6 +471,18 @@ export const NOT_STARTED_BY_KIND: Record<
       other:
         "An AI rule made OneUptime AI wait {{count}} minutes to see whether this alert would still be open. It was resolved first, so it was not investigated.",
     },
+    coveredTitle: translationKey(
+      "Covered by the investigation of another alert",
+    ),
+    covered: translationKey(
+      "OneUptime AI was already investigating another alert of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+    ),
+    coveredNamed: translationKey(
+      "OneUptime AI was already investigating alert {{recordNumber}} of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+    ),
+    askAiOnItsOwn: translationKey(
+      "To look into this alert on its own, ask OneUptime AI below.",
+    ),
     noRunRecorded: translationKey(
       "This alert would be investigated under today's settings, but no investigation or decision was recorded for it. The settings may have changed since it was created.",
     ),
@@ -675,6 +704,20 @@ function wordsFor(
       nextStep: always([own.askAiBelow, STEPS.waitIsOnRules]),
     },
     /*
+     * Only ever recorded when an alert is created: it joined the
+     * investigation of an alert of the same signal in flight (#12350),
+     * named by its number when the reason has it.
+     */
+    covered_by_investigation: {
+      title: always(own.coveredTitle),
+      description: always(own.covered),
+      withFacts: {
+        needs: ["coveringAlertNumber"],
+        description: always(own.coveredNamed),
+      },
+      nextStep: always([own.askAiOnItsOwn]),
+    },
+    /*
      * The incident (or alert) lane's own daily token limit, which never
      * holds Ask AI.
      */
@@ -847,7 +890,7 @@ export interface InvestigationNotStartedWords {
 // A name the reason's facts hold, when it is one.
 function factName(
   facts: InvestigationNotStartedFacts | undefined,
-  key: "severityName" | "minimumSeverityName",
+  key: "severityName" | "minimumSeverityName" | "coveringAlertNumber",
 ): string | undefined {
   const value: unknown = facts?.[key];
 
@@ -890,6 +933,10 @@ export function getInvestigationNotStartedWords(input: {
     facts,
     "minimumSeverityName",
   );
+  const recordNumber: string | undefined = factName(
+    facts,
+    "coveringAlertNumber",
+  );
   const counts: Record<
     "cooldownWindowMinutes" | "waitMinutes",
     number | undefined
@@ -901,6 +948,7 @@ export function getInvestigationNotStartedWords(input: {
     severityName: severity !== undefined,
     minimumSeverityName: minimumSeverity !== undefined,
     cooldownWindowMinutes: counts.cooldownWindowMinutes !== undefined,
+    coveringAlertNumber: recordNumber !== undefined,
   };
   const tokenLimit: unknown = facts?.dailyTokenLimit;
   const isPaused: boolean = Boolean(
@@ -942,6 +990,7 @@ export function getInvestigationNotStartedWords(input: {
       : {}),
     ...(severity !== undefined ? { severity } : {}),
     ...(minimumSeverity !== undefined ? { minimumSeverity } : {}),
+    ...(recordNumber !== undefined ? { recordNumber } : {}),
   };
   let descriptionText: string = "";
 

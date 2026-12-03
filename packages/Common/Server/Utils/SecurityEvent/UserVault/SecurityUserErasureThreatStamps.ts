@@ -1,6 +1,7 @@
 import { ResponseJSON } from "@clickhouse/client";
 import SecurityEventService from "../../../Services/SecurityEventService";
 import {
+  ClickhouseExecuteOptions,
   MigrationExecuteOptions,
   Results,
 } from "../../../Services/AnalyticsDatabaseService";
@@ -449,10 +450,12 @@ export default class SecurityUserErasureThreatStamps {
     tokens: Array<string>;
     after?: StampedEventsCursor | null | undefined;
     limit: number;
+    // How the read is sent: on the migration pool with no time limit, unless the caller says (#12246).
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<Array<StampedEventRow>> {
     const result: Results = await SecurityEventService.executeQuery(
       this.toStampedEventsStatement(data),
-      MigrationExecuteOptions,
+      data.executeOptions || MigrationExecuteOptions,
     );
     const response: ResponseJSON<JSONObject> = await result.json<JSONObject>();
 
@@ -495,6 +498,8 @@ export default class SecurityUserErasureThreatStamps {
     names: ReadonlyArray<ErasedName>;
     maxRewrites?: number | undefined;
     pageSize?: number | undefined;
+    // How each page is read (readStampedEvents).
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<Array<StampRewrite>> {
     const tokens: Array<string> = erasableTokens(data.tokens);
 
@@ -519,6 +524,7 @@ export default class SecurityUserErasureThreatStamps {
         tokens,
         after,
         limit: pageSize,
+        executeOptions: data.executeOptions,
       });
 
       for (const row of rows) {
@@ -614,6 +620,8 @@ export default class SecurityUserErasureThreatStamps {
     projectId: ObjectID;
     tokens: ReadonlyArray<string>;
     names: ReadonlyArray<ErasedName>;
+    // How each page is read (readStampedEvents).
+    executeOptions?: ClickhouseExecuteOptions | undefined;
   }): Promise<boolean> {
     return (
       (await this.findStampRewrites({ ...data, maxRewrites: 1 })).length > 0

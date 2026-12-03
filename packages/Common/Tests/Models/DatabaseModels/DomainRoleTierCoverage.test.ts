@@ -185,6 +185,13 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
   "IncidentPostmortemDocument",
 
   /*
+   * That document's edits, each kept as it is made until it is folded into
+   * the document (#12174): read and written only by OneUptime, as root,
+   * like the document itself.
+   */
+  "IncidentPostmortemDocumentEdit",
+
+  /*
    * The inbound call policy, its attached phone numbers, and its escalation
    * rules are configured under Settings -> Calls rather than alongside on-call
    * schedules, so they follow the Settings tiers. So do its owners, which are

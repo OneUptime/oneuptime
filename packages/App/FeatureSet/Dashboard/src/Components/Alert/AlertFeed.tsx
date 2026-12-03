@@ -34,6 +34,8 @@ import RunbookPicker from "../Runbook/RunbookPicker";
 import useFeedItems, {
   UseFeedItemsResult,
 } from "Common/UI/Components/Feed/useFeedItems";
+import getFeedChangeMarker from "Common/UI/Components/Feed/FeedChangeMarker";
+import Query from "Common/Types/BaseDatabase/Query";
 import useFeedOptions, {
   UseFeedOptionsResult,
 } from "Common/UI/Components/Feed/useFeedOptions";
@@ -272,21 +274,31 @@ const AlertFeedElement: FunctionComponent<ComponentProps> = (
     props.standing && props.standing !== EventStanding.Resolved,
   );
 
+  // The alert's feed, as the reader filters it.
+  const feedQuery: Query<AlertFeed> = {
+    alertId: props.alertId!,
+    ...getFeedEventTypeQuery<AlertFeed>(
+      "alertFeedEventType",
+      feedOptions.options,
+    ),
+  };
+
   const feed: UseFeedItemsResult = useFeedItems<AlertFeed>({
     resourceKey: alertIdString,
     viewKey: feedOptions.optionsKey,
     refreshToken: props.refreshToken,
     isLive: isLiveFeed,
+    // A live poll reads the feed again only once it has changed (#12431).
+    getChangeMarker: (): Promise<string> => {
+      return getFeedChangeMarker<AlertFeed>({
+        modelType: AlertFeed,
+        query: feedQuery,
+      });
+    },
     getItems: async (limit: number): Promise<ListResult<AlertFeed>> => {
       return await ModelAPI.getList({
         modelType: AlertFeed,
-        query: {
-          alertId: props.alertId!,
-          ...getFeedEventTypeQuery<AlertFeed>(
-            "alertFeedEventType",
-            feedOptions.options,
-          ),
-        },
+        query: feedQuery,
         select: {
           moreInformationInMarkdown: true,
           feedInfoInMarkdown: true,

@@ -23,6 +23,7 @@ import {
   WhoIsToldResult,
   WhoIsToldServerChannel,
   getWhoIsToldBreaksForReader,
+  getWhoIsToldPagedPolicies,
   hasWhoIsToldHiddenEvent,
 } from "../Monitor/WhoIsTold";
 import {
@@ -1565,8 +1566,9 @@ function getPolicyIdsNamedByCriteria(
 }
 
 /*
- * A policy nothing runs: no enabled on-call rule of any kind names it, and
- * no monitor's criteria does. It pages nobody unless somebody adds it to an
+ * A policy nothing runs: no enabled on-call rule of any kind names it, nor
+ * any enabled grouping rule for the episodes it opens (#12124), and no
+ * monitor's criteria does. It pages nobody unless somebody adds it to an
  * incident by hand.
  */
 export function getPolicyNotRunFindings(
@@ -1667,7 +1669,8 @@ export function usesPaidMessages(facts: SetupHealthFacts): boolean {
   for (const chain of facts.chains) {
     for (const item of chain.criteria) {
       for (const event of item.events) {
-        for (const policy of event.policies) {
+        // Its own page, and its episode's (#12124).
+        for (const policy of getWhoIsToldPagedPolicies(event)) {
           for (const person of policy.people as Array<WhoIsToldPerson>) {
             for (const channel of person.channels) {
               if (

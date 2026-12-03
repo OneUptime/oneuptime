@@ -16,6 +16,7 @@ import { describe, expect, test } from "@jest/globals";
 
 const KEPT: SecurityUserErasureProgress = {
   toldAt: "2026-11-26T10:02:00.000Z",
+  checkedAt: "2026-11-26T10:03:00.000Z",
   namedEvents: 12,
   cleanSince: "2026-11-26T10:03:00.000Z",
   unnamedFindings: 40,
@@ -74,6 +75,7 @@ describe("readErasureProgress", () => {
     expect(
       readErasureProgress({
         toldAt: "not a time",
+        checkedAt: "yesterday",
         namedEvents: -3,
         cleanSince: 7,
         unnamedFindings: "many",
@@ -88,6 +90,7 @@ describe("readErasureProgress", () => {
       }),
     ).toEqual({
       toldAt: null,
+      checkedAt: null,
       namedEvents: 0,
       cleanSince: null,
       unnamedFindings: 0,

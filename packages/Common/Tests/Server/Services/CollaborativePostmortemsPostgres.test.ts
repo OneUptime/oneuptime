@@ -5,24 +5,37 @@ import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase
 import IncidentPostmortemCommentService from "../../../Server/Services/IncidentPostmortemCommentService";
 import IncidentPostmortemDocumentService, {
   ClosedPostmortemEditingSession,
+  KeptPostmortemEdit,
   OpenedPostmortemDocument,
   PostmortemWriteBack,
+  readKnownDocumentState,
 } from "../../../Server/Services/IncidentPostmortemDocumentService";
 import IncidentPostmortemVersionService from "../../../Server/Services/IncidentPostmortemVersionService";
 import IncidentService from "../../../Server/Services/IncidentService";
 import logger from "../../../Server/Utils/Logger";
 import PostmortemCollaboration from "../../../Server/Utils/Realtime/PostmortemCollaboration";
+import {
+  PostmortemDocumentKnownState,
+  PostmortemDocumentRefusedException,
+} from "../../../Server/Utils/Realtime/PostmortemDocumentRealtime";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import WriteSource from "../../../Types/BaseDatabase/WriteSource";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  MAX_POSTMORTEM_DOCUMENT_BYTES,
+  PostmortemDocumentRefusal,
+} from "../../../Types/Realtime/PostmortemDocumentMessages";
+import {
   applyMarkdownToYDoc,
   base64ToBytes,
   createYDocFromState,
+  encodeYDocState,
+  getDocumentFragment,
   getMentionedIds,
   yDocToDocument,
   yDocToMarkdown,
 } from "../../../Utils/CollaborativeDocument/DocumentYjs";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import {
   afterAll,
   afterEach,
@@ -33,6 +46,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { IntervalHistogram, monitorEventLoopDelay } from "perf_hooks";
 import { DataSource, QueryRunner } from "typeorm";
 import * as Y from "yjs";
 
@@ -46,8 +60,13 @@ import * as Y from "yjs";
  *   - the first opens of one postmortem make one row, and every page gets
  *     the same document;
  *   - edits arriving at once, as at several App servers, are all kept
- *     (each merged under the row's lock), and the session's editors are
- *     each named once, in the order they first edited;
+ *     (each added to the document's edit log), and the session's editors
+ *     are each named once, in the order they first edited;
+ *   - an edit is one statement that neither reads nor writes the stored
+ *     document: its WAL and its CPU are what it holds, on a 1 MB document
+ *     as on a short one, and the 16 MB limit holds (#12174);
+ *   - the log is folded into the document whenever the state is written,
+ *     racing edits losing none, and every reader reads the log with it;
  *   - a write-back racing an edit never marks that edit written when it
  *     is not;
  *   - the Workers' sweep finds exactly the documents a stopped App server
@@ -137,8 +156,9 @@ describePostgres("a postmortem written together, against Postgres", () => {
     props: DatabaseCommonInteractionProps;
   }> = [];
 
-  beforeAll(async () => {
-    database = new DataSource({
+  // Connections of an App server of its own.
+  const connect: () => Promise<DataSource> = async (): Promise<DataSource> => {
+    const connected: DataSource = new DataSource({
       type: "postgres",
       host:
         process.env["COLLABORATIVE_POSTMORTEM_TEST_DATABASE_HOST"] ||
@@ -157,7 +177,12 @@ describePostgres("a postmortem written together, against Postgres", () => {
       // Several connections: the races below run side by side.
       extra: { max: 12 },
     });
-    await database.initialize();
+    await connected.initialize();
+    return connected;
+  };
+
+  beforeAll(async () => {
+    database = await connect();
 
     for (const userId of PEOPLE) {
       await database.query(
@@ -277,10 +302,36 @@ describePostgres("a postmortem written together, against Postgres", () => {
     return rows[0]!;
   };
 
+  // What the row's state says: the document, once its edit log is folded in.
   const markdownOfRow: (row: Record<string, unknown>) => string = (
     row: Record<string, unknown>,
   ): string => {
     return yDocToMarkdown(createYDocFromState(String(row["state"])));
+  };
+
+  // What the document says now: its state with the edits in its log (#12174).
+  const markdownNow: (incidentId: ObjectID) => Promise<string> = async (
+    incidentId: ObjectID,
+  ): Promise<string> => {
+    const state: string | null =
+      await IncidentPostmortemDocumentService.readDocumentState({
+        incidentId: incidentId,
+      });
+
+    expect(state).not.toBeNull();
+    return yDocToMarkdown(createYDocFromState(state!));
+  };
+
+  // The edits waiting in the document's log.
+  const loggedEdits: (incidentId: ObjectID) => Promise<number> = async (
+    incidentId: ObjectID,
+  ): Promise<number> => {
+    const rows: Array<{ count: string }> = await database.query(
+      `SELECT count(*) AS "count" FROM "IncidentPostmortemDocumentEdit" WHERE "incidentId" = $1`,
+      [incidentId.toString()],
+    );
+
+    return Number(rows[0]!.count);
   };
 
   const open: (
@@ -297,19 +348,26 @@ describePostgres("a postmortem written together, against Postgres", () => {
     return opened!;
   };
 
+  /*
+   * An edit, as a page sends it. A page's first edit since it joined comes
+   * with what the server held as it did (`known`).
+   */
   const edit: (
     incidentId: ObjectID,
     update: Uint8Array,
     userId: string | null,
-  ) => Promise<void> = async (
+    known?: PostmortemDocumentKnownState,
+  ) => Promise<KeptPostmortemEdit> = async (
     incidentId: ObjectID,
     update: Uint8Array,
     userId: string | null,
-  ): Promise<void> => {
-    await IncidentPostmortemDocumentService.applyUpdate({
+    known?: PostmortemDocumentKnownState,
+  ): Promise<KeptPostmortemEdit> => {
+    return await IncidentPostmortemDocumentService.applyUpdate({
       incidentId: incidentId,
       update: update,
       userId: userId ? new ObjectID(userId) : null,
+      known: known,
     });
   };
 
@@ -394,13 +452,15 @@ describePostgres("a postmortem written together, against Postgres", () => {
       }
 
       await Promise.all(
-        updates.map((update: Uint8Array, index: number): Promise<void> => {
-          return edit(incidentId, update, PEOPLE[index % PEOPLE.length]!);
-        }),
+        updates.map(
+          (update: Uint8Array, index: number): Promise<KeptPostmortemEdit> => {
+            return edit(incidentId, update, PEOPLE[index % PEOPLE.length]!);
+          },
+        ),
       );
 
       const row: Record<string, unknown> = await rowOf(incidentId);
-      const markdown: string = markdownOfRow(row);
+      const markdown: string = await markdownNow(incidentId);
 
       for (const paragraph of paragraphs) {
         expect(markdown).toContain(paragraph);
@@ -409,6 +469,14 @@ describePostgres("a postmortem written together, against Postgres", () => {
       expect(markdown.startsWith(NOTE)).toBe(true);
       expect(row["version"]).toBe(1 + updates.length);
       expect(row["isWriteBackPending"]).toBe(true);
+      // Each in the log, counted on the row (#12174).
+      expect(await loggedEdits(incidentId)).toBe(updates.length);
+      expect(row["pendingEditCount"]).toBe(updates.length);
+      expect(row["pendingEditBytes"]).toBe(
+        updates.reduce((bytes: number, update: Uint8Array): number => {
+          return bytes + update.byteLength;
+        }, 0),
+      );
       // Each person once, however many of their edits raced.
       expect([...(row["editingUserIds"] as Array<string>)].sort()).toEqual(
         [...PEOPLE].sort(),
@@ -437,7 +505,7 @@ describePostgres("a postmortem written together, against Postgres", () => {
       expect((row["lastEditedAt"] as Date).getTime()).toBeGreaterThanOrEqual(
         (afterFirst["lastEditedAt"] as Date).getTime(),
       );
-      expect(markdownOfRow(row)).toBe(
+      expect(await markdownNow(incidentId)).toBe(
         `${NOTE}\n\nBob was here.\n\nAlice was here.\n\nBob again.\n\nAlice again.`,
       );
     });
@@ -458,7 +526,7 @@ describePostgres("a postmortem written together, against Postgres", () => {
 
       expect(row["editingUserIds"]).toEqual([CAROL]);
       expect(row["lastEditedByUserId"]).toBe(CAROL);
-      expect(markdownOfRow(row)).toContain("Written by OneUptime.");
+      expect(await markdownNow(incidentId)).toContain("Written by OneUptime.");
     });
 
     /*
@@ -493,26 +561,90 @@ describePostgres("a postmortem written together, against Postgres", () => {
         incidentId: incidentId,
       });
 
-      // Alice opens it, as her page joins: what the server is missing.
+      /*
+       * Alice opens it, as her page joins: what the server is missing - her
+       * first edit since, with what the server held as she joined (#12174).
+       */
       const reopened: OpenedPostmortemDocument = await open(incidentId);
       const alice: Y.Doc = new Y.Doc();
       Y.applyUpdate(alice, reopened.state);
-      await edit(
-        incidentId,
-        Y.encodeStateAsUpdate(
-          alice,
-          Y.encodeStateVectorFromUpdate(reopened.state),
+      await expect(
+        edit(
+          incidentId,
+          Y.encodeStateAsUpdate(
+            alice,
+            Y.encodeStateVectorFromUpdate(reopened.state),
+          ),
+          ALICE,
+          readKnownDocumentState(reopened.state),
         ),
-        ALICE,
-      );
+      ).resolves.toEqual({ isChanged: false, isFoldDue: false });
 
       const row: Record<string, unknown> = await rowOf(incidentId);
       // Alice changed nothing...
-      expect(markdownOfRow(row)).toBe(`${NOTE}\n\nBob was here.`);
+      expect(await markdownNow(incidentId)).toBe(`${NOTE}\n\nBob was here.`);
       // ... so she is not who edited it, and there is nothing to write back.
       expect(row["lastEditedByUserId"]).toBe(BOB);
       expect(row["editingUserIds"]).toEqual([BOB]);
       expect(row["isWriteBackPending"]).toBe(false);
+      expect(await loggedEdits(incidentId)).toBe(0);
+    });
+
+    /*
+     * Bob types as Alice opens the postmortem: his edit, kept after the
+     * document was read for her, reaches her page before her join is
+     * answered, and her page sends it back with her deletions (#12169).
+     * The document is asked, and holds all of it: still no edit of hers.
+     */
+    test("a page that opens the postmortem while another types, and types nothing, is not named its editor", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+      const bob: Page = openPage(opened.state);
+
+      await edit(incidentId, typeParagraph(bob, "Bob was here, maybe."), BOB);
+      const deletions: Array<Uint8Array> = [];
+      const listener: (update: Uint8Array) => void = (
+        update: Uint8Array,
+      ): void => {
+        deletions.push(update);
+      };
+      bob.document.on("update", listener);
+      applyMarkdownToYDoc({
+        document: bob.document,
+        markdown: `${NOTE}\n\nBob was here.`,
+        origin: "editor",
+      });
+      bob.document.off("update", listener);
+      await edit(incidentId, Y.mergeUpdates(deletions), BOB);
+
+      // Read for Alice; then Bob types on, and his page hands it to hers.
+      const reopened: OpenedPostmortemDocument = await open(incidentId);
+      const typedOn: Uint8Array = typeParagraph(bob, "Bob typed on.");
+      await edit(incidentId, typedOn, BOB);
+
+      const alice: Y.Doc = new Y.Doc();
+      Y.applyUpdate(alice, typedOn);
+      Y.applyUpdate(alice, reopened.state);
+
+      await expect(
+        edit(
+          incidentId,
+          Y.encodeStateAsUpdate(
+            alice,
+            Y.encodeStateVectorFromUpdate(reopened.state),
+          ),
+          ALICE,
+          readKnownDocumentState(reopened.state),
+        ),
+      ).resolves.toEqual({ isChanged: false, isFoldDue: false });
+
+      const row: Record<string, unknown> = await rowOf(incidentId);
+      expect(await markdownNow(incidentId)).toBe(
+        `${NOTE}\n\nBob was here.\n\nBob typed on.`,
+      );
+      expect(row["lastEditedByUserId"]).toBe(BOB);
+      expect(row["editingUserIds"]).toEqual([BOB]);
+      expect(await loggedEdits(incidentId)).toBe(3);
     });
 
     test("written back as the postmortem editor, named for the last editor, and marked written", async () => {
@@ -541,6 +673,10 @@ describePostgres("a postmortem written together, against Postgres", () => {
       expect(row["isWriteBackPending"]).toBe(false);
       expect(row["writtenMarkdown"]).toBe(markdown);
       expect(markdownOfRow(row)).toBe(markdown);
+      // The log folded into the state as it was written (#12174).
+      expect(row["pendingEditCount"]).toBe(0);
+      expect(row["pendingEditBytes"]).toBe(0);
+      expect(await loggedEdits(incidentId)).toBe(0);
 
       // Nothing more to write: a second write-back writes nothing.
       await expect(
@@ -565,15 +701,17 @@ describePostgres("a postmortem written together, against Postgres", () => {
         ]);
 
         const row: Record<string, unknown> = await rowOf(incidentId);
-        const markdown: string = markdownOfRow(row);
+        const markdown: string = await markdownNow(incidentId);
 
         expect(markdown).toContain("Second, racing.");
 
         // Either the racing edit is still to write back, or it was written.
         if (row["isWriteBackPending"] === false) {
           expect(row["writtenMarkdown"]).toBe(markdown);
+          expect(await loggedEdits(incidentId)).toBe(0);
         } else {
           expect(row["isWriteBackPending"]).toBe(true);
+          expect(await loggedEdits(incidentId)).toBe(1);
         }
       }
     });
@@ -605,6 +743,9 @@ describePostgres("a postmortem written together, against Postgres", () => {
       expect(markdown).toContain("09:12 UTC: the disk filled up.");
       expect(row["writtenMarkdown"]).toBe(note);
       expect(row["isWriteBackPending"]).toBe(true);
+      // The edit in the log was folded into the state with the note (#12174).
+      expect(await loggedEdits(incidentId)).toBe(0);
+      expect(await markdownNow(incidentId)).toBe(markdown);
 
       // The page hears what the merge changed, and holds the same document.
       Y.applyUpdate(page.document, update!);
@@ -960,6 +1101,590 @@ describePostgres("a postmortem written together, against Postgres", () => {
 
       expect(await find(100)).toEqual(["idleSession", "settledNotWrittenBack"]);
       expect(await find(1)).toEqual(["idleSession"]);
+    });
+  });
+
+  /*
+   * EACH EDIT, ADDED TO THE DOCUMENT'S LOG (#12174): what an edit costs is
+   * what it holds, not the document - one statement that neither reads nor
+   * writes the stored state - and the log is folded into the state whenever
+   * the state is written anyway, so nothing is lost and every reader reads
+   * the whole document.
+   */
+  describe("each edit, added to the document's log", () => {
+    // A paragraph more at the end of a page's document, as the page sends it.
+    const appendParagraph: (document: Y.Doc, text: string) => Uint8Array = (
+      document: Y.Doc,
+      text: string,
+    ): Uint8Array => {
+      const updates: Array<Uint8Array> = [];
+      const listener: (update: Uint8Array) => void = (
+        update: Uint8Array,
+      ): void => {
+        updates.push(update);
+      };
+
+      document.on("update", listener);
+      const paragraph: Y.XmlElement = new Y.XmlElement("paragraph");
+      paragraph.insert(0, [new Y.XmlText(text)]);
+      getDocumentFragment(document).push([paragraph]);
+      document.off("update", listener);
+
+      return Y.mergeUpdates(updates);
+    };
+
+    /*
+     * A postmortem grown past 1 MB - a long log pasted in, line by line -
+     * as its row holds it, written back.
+     */
+    let largeState: string | null = null;
+
+    const growLarge: (incidentId: ObjectID) => Promise<string> = async (
+      incidentId: ObjectID,
+    ): Promise<string> => {
+      if (!largeState) {
+        const random: SeededRandom = seededRandom(12174);
+        const document: Y.Doc = new Y.Doc();
+        const paragraphs: Array<Y.XmlElement> = [];
+
+        for (let line: number = 0; line < 9000; line++) {
+          const words: Array<string> = [];
+
+          for (let word: number = 0; word < 12; word++) {
+            words.push(random(2 ** 31).toString(36));
+          }
+
+          const paragraph: Y.XmlElement = new Y.XmlElement("paragraph");
+          paragraph.insert(0, [new Y.XmlText(`${line} ${words.join(" ")}`)]);
+          paragraphs.push(paragraph);
+        }
+
+        getDocumentFragment(document).insert(0, paragraphs);
+        largeState = encodeYDocState(document);
+      }
+
+      await open(incidentId);
+      await database.query(
+        `UPDATE "IncidentPostmortemDocument" SET "state" = $2 WHERE "incidentId" = $1`,
+        [incidentId.toString(), largeState],
+      );
+
+      return largeState;
+    };
+
+    // The WAL Postgres wrote while `work` ran: what it cost the disks and the replicas.
+    const walWrittenBy: (
+      work: () => Promise<unknown>,
+    ) => Promise<number> = async (
+      work: () => Promise<unknown>,
+    ): Promise<number> => {
+      const before: Array<{ lsn: string }> = await database.query(
+        `SELECT pg_current_wal_insert_lsn()::text AS "lsn"`,
+      );
+      await work();
+      const after: Array<{ bytes: string }> = await database.query(
+        `SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), $1::pg_lsn)::text AS "bytes"`,
+        [before[0]!.lsn],
+      );
+
+      return Number(after[0]!.bytes);
+    };
+
+    test("is one statement, which adds it to the log and marks the row: the stored document is neither read nor written", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+      const page: Page = openPage(opened.state);
+      const update: Uint8Array = typeParagraph(page, "We were paged.");
+
+      // Every statement asked of the database, and what it answered.
+      const asked: Array<string> = [];
+      const answered: Array<unknown> = [];
+      const query: DataSource["query"] = database.query.bind(database);
+      jest.spyOn(database, "query").mockImplementation((async (
+        sql: string,
+        parameters?: Array<unknown>,
+      ) => {
+        asked.push(sql);
+        const answer: unknown = await query(sql, parameters);
+        answered.push(answer);
+        return answer;
+      }) as never);
+
+      await expect(edit(incidentId, update, ALICE)).resolves.toEqual({
+        isChanged: true,
+        isFoldDue: false,
+      });
+
+      // What the edit asked, before anything below asks more.
+      const statements: Array<string> = [...asked];
+      const answers: Array<unknown> = [...answered];
+
+      expect(statements).toHaveLength(1);
+      expect(statements[0]).toMatch(/^WITH "kept" AS \(/);
+      // The state is named once: its length, asked for the limit.
+      expect(statements[0]!.match(/"state"/g)).toEqual(['"state"']);
+      expect(statements[0]).toContain('octet_length("state")');
+      // What came back is two counts, not the document.
+      expect(answers).toEqual([
+        [{ pendingEditCount: 1, pendingEditBytes: update.byteLength }],
+      ]);
+
+      const logged: Array<{ yjsUpdate: Buffer }> = await database.query(
+        `SELECT "yjsUpdate" FROM "IncidentPostmortemDocumentEdit" WHERE "incidentId" = $1`,
+        [incidentId.toString()],
+      );
+      expect(logged).toHaveLength(1);
+      expect(Array.from(logged[0]!.yjsUpdate)).toEqual(Array.from(update));
+
+      // The row's state is as it was opened; the document has the edit.
+      expect(markdownOfRow(await rowOf(incidentId))).toBe(NOTE);
+      expect(await markdownNow(incidentId)).toBe(`${NOTE}\n\nWe were paged.`);
+    });
+
+    test("writes WAL for what it holds: a few KB on a 1 MB document, which folding writes all of", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const state: string = await growLarge(incidentId);
+      expect(state.length).toBeGreaterThan(1024 * 1024);
+
+      const page: Y.Doc = createYDocFromState(state);
+      const written: Array<number> = [];
+
+      for (let index: number = 0; index < 8; index++) {
+        const update: Uint8Array = appendParagraph(page, `Edit ${index}.`);
+        written.push(
+          await walWrittenBy(async (): Promise<void> => {
+            await edit(incidentId, update, ALICE);
+          }),
+        );
+      }
+
+      // Folding the log rewrites the document: what every edit cost before.
+      const folded: number = await walWrittenBy(async (): Promise<void> => {
+        await IncidentPostmortemDocumentService.compact({
+          incidentId: incidentId,
+        });
+      });
+
+      // The least of them: a checkpoint's full pages, or another session, aside.
+      expect(Math.min(...written)).toBeLessThan(32 * 1024);
+      expect(folded).toBeGreaterThan(256 * 1024);
+      expect(Math.min(...written) * 20).toBeLessThan(folded);
+
+      const document: Y.Doc = createYDocFromState(
+        (await IncidentPostmortemDocumentService.readDocumentState({
+          incidentId: incidentId,
+        }))!,
+      );
+      expect(getDocumentFragment(document).length).toBe(9000 + 8);
+      expect(await loggedEdits(incidentId)).toBe(0);
+    });
+
+    test("costs the App server as much on a 1 MB document as on a short one", async () => {
+      const small: ObjectID = await createIncident();
+      const smallPage: Y.Doc = createYDocFromState(
+        Buffer.from((await open(small)).state).toString("base64"),
+      );
+      const large: ObjectID = await createIncident();
+      const largePage: Y.Doc = createYDocFromState(await growLarge(large));
+
+      // CPU time, not wall time: the same on a machine busy with other work.
+      const cpuOf: (work: () => Promise<unknown>) => Promise<number> = async (
+        work: () => Promise<unknown>,
+      ): Promise<number> => {
+        const before: NodeJS.CpuUsage = process.cpuUsage();
+        await work();
+        const used: NodeJS.CpuUsage = process.cpuUsage(before);
+        return used.user + used.system;
+      };
+
+      let smallCpu: number = 0;
+      let largeCpu: number = 0;
+
+      for (let index: number = 0; index < 23; index++) {
+        const smallUpdate: Uint8Array = appendParagraph(
+          smallPage,
+          `Edit ${index}.`,
+        );
+        const largeUpdate: Uint8Array = appendParagraph(
+          largePage,
+          `Edit ${index}.`,
+        );
+
+        const smallUsed: number = await cpuOf(async (): Promise<void> => {
+          await edit(small, smallUpdate, ALICE);
+        });
+        const largeUsed: number = await cpuOf(async (): Promise<void> => {
+          await edit(large, largeUpdate, ALICE);
+        });
+
+        // The first few warm up the connections and the code.
+        if (index >= 3) {
+          smallCpu += smallUsed;
+          largeCpu += largeUsed;
+        }
+      }
+
+      // Reading, merging and rewriting 1 MB twenty times would take seconds.
+      expect(largeCpu).toBeLessThan(smallCpu * 3 + 50_000);
+    });
+
+    /*
+     * Five people typing on a 1 MB postmortem, ten edits a second each, as
+     * their pages send them: the App server's event loop is held up by
+     * under 20 ms more than it is with nothing to do, at the 99th
+     * percentile, and the document comes out as merging every edit into
+     * it would make it.
+     */
+    test("five editors at ten edits a second on a 1 MB document hold the event loop up by under 20 ms at the 99th percentile, and every page comes to the same document", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const state: string = await growLarge(incidentId);
+      const editors: number = 5;
+      const ticks: number = 20;
+
+      // What each page sends, made before the clock starts: the pages' work is not the server's.
+      const pages: Array<Y.Doc> = [];
+      const sent: Array<Array<Uint8Array>> = [];
+
+      for (let index: number = 0; index < editors; index++) {
+        const page: Y.Doc = createYDocFromState(state);
+        pages.push(page);
+        sent.push(
+          Array.from({ length: ticks }, (_: unknown, tick: number) => {
+            return appendParagraph(page, `Page ${index}, edit ${tick}.`);
+          }),
+        );
+      }
+
+      const p99Of: (work: () => Promise<void>) => Promise<number> = async (
+        work: () => Promise<void>,
+      ): Promise<number> => {
+        const histogram: IntervalHistogram = monitorEventLoopDelay({
+          resolution: 10,
+        });
+        histogram.enable();
+        await work();
+        histogram.disable();
+        return histogram.percentile(99) / 1_000_000;
+      };
+
+      const wait: (milliseconds: number) => Promise<void> = (
+        milliseconds: number,
+      ): Promise<void> => {
+        return new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, milliseconds);
+        });
+      };
+
+      // The loop with nothing to do, for as long: what this machine adds itself.
+      const idle: number = await p99Of(async (): Promise<void> => {
+        await wait(ticks * 100);
+      });
+
+      const typing: number = await p99Of(async (): Promise<void> => {
+        const kept: Array<Promise<KeptPostmortemEdit>> = [];
+
+        for (let tick: number = 0; tick < ticks; tick++) {
+          for (let index: number = 0; index < editors; index++) {
+            kept.push(
+              edit(
+                incidentId,
+                sent[index]![tick]!,
+                PEOPLE[index % PEOPLE.length]!,
+              ),
+            );
+          }
+
+          await wait(100);
+        }
+
+        await Promise.all(kept);
+      });
+
+      expect(typing).toBeLessThan(idle + 20);
+
+      // As merging every edit into the document makes it, the way it was kept before.
+      const merged: Y.Doc = createYDocFromState(state);
+
+      for (const updates of sent) {
+        for (const update of updates) {
+          Y.applyUpdate(merged, update);
+        }
+      }
+
+      const server: Y.Doc = createYDocFromState(
+        (await IncidentPostmortemDocumentService.readDocumentState({
+          incidentId: incidentId,
+        }))!,
+      );
+      const expected: string = JSON.stringify(
+        getDocumentFragment(merged).toJSON(),
+      );
+
+      expect(getDocumentFragment(server).length).toBe(9000 + editors * ticks);
+      expect(JSON.stringify(getDocumentFragment(server).toJSON())).toBe(
+        expected,
+      );
+
+      // Every page, hearing the others, holds the same.
+      for (const page of pages) {
+        for (const updates of sent) {
+          for (const update of updates) {
+            Y.applyUpdate(page, update);
+          }
+        }
+
+        expect(JSON.stringify(getDocumentFragment(page).toJSON())).toBe(
+          expected,
+        );
+      }
+    });
+
+    test("is in the database once it is answered: an App server started since reads it, and writes it back", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+      await edit(
+        incidentId,
+        typeParagraph(openPage(opened.state), "Kept before the restart."),
+        ALICE,
+      );
+
+      // Another App server - or this one, started again - on connections of its own.
+      const restarted: DataSource = await connect();
+
+      try {
+        jest
+          .spyOn(PostgresAppInstance, "getDataSource")
+          .mockReturnValue(restarted);
+
+        const reopened: OpenedPostmortemDocument = await open(incidentId);
+        expect(
+          yDocToMarkdown(
+            createYDocFromState(Buffer.from(reopened.state).toString("base64")),
+          ),
+        ).toBe(`${NOTE}\n\nKept before the restart.`);
+
+        await expect(
+          IncidentPostmortemDocumentService.writeBack({
+            incidentId: incidentId,
+          }),
+        ).resolves.toEqual({ isNoteWritten: true, mergedUpdate: null });
+        expect(incidentWrites[0]!.note).toBe(
+          `${NOTE}\n\nKept before the restart.`,
+        );
+        expect(incidentWrites[0]!.props.userId?.toString()).toBe(ALICE);
+      } finally {
+        await restarted.destroy();
+      }
+    });
+
+    test("that would take the document past 16 MB is refused as before; one that fits once the log is folded is kept", async () => {
+      const incidentId: ObjectID = await createIncident();
+      await open(incidentId);
+
+      // A document 8 KB short of the limit.
+      const document: Y.Doc = new Y.Doc();
+      document
+        .getText("log")
+        .insert(0, "x".repeat(MAX_POSTMORTEM_DOCUMENT_BYTES - 8000));
+      await database.query(
+        `UPDATE "IncidentPostmortemDocument" SET "state" = $2 WHERE "incidentId" = $1`,
+        [incidentId.toString(), encodeYDocState(document)],
+      );
+
+      const typed: (change: () => void) => Uint8Array = (
+        change: () => void,
+      ): Uint8Array => {
+        const updates: Array<Uint8Array> = [];
+        const listener: (update: Uint8Array) => void = (
+          update: Uint8Array,
+        ): void => {
+          updates.push(update);
+        };
+        document.on("update", listener);
+        change();
+        document.off("update", listener);
+        return Y.mergeUpdates(updates);
+      };
+
+      const length: number = document.getText("log").length;
+
+      // 5,000 characters pasted, then deleted again: the log holds them both.
+      await edit(
+        incidentId,
+        typed((): void => {
+          document.getText("log").insert(length, "y".repeat(5000));
+        }),
+        ALICE,
+      );
+      await edit(
+        incidentId,
+        typed((): void => {
+          document.getText("log").delete(length, 5000);
+        }),
+        ALICE,
+      );
+
+      // 4,000 more do not fit beside the log, but do once it is folded.
+      await expect(
+        edit(
+          incidentId,
+          typed((): void => {
+            document.getText("log").insert(length, "z".repeat(4000));
+          }),
+          ALICE,
+        ),
+      ).resolves.toEqual({ isChanged: true, isFoldDue: false });
+      expect(await loggedEdits(incidentId)).toBe(1);
+
+      // 5,000 more do not fit at all.
+      await expect(
+        edit(
+          incidentId,
+          typed((): void => {
+            document.getText("log").insert(length, "w".repeat(5000));
+          }),
+          ALICE,
+        ),
+      ).rejects.toThrow(
+        new PostmortemDocumentRefusedException(
+          PostmortemDocumentRefusal.TooLarge,
+          "This postmortem is too large to keep editing. Remove some of it, or move long logs to attachments.",
+        ),
+      );
+
+      // Nothing kept of it; everything before it still there.
+      expect(await loggedEdits(incidentId)).toBe(0);
+      const kept: Y.Doc = createYDocFromState(
+        (await IncidentPostmortemDocumentService.readDocumentState({
+          incidentId: incidentId,
+        }))!,
+      );
+      expect(kept.getText("log").length).toBe(length + 4000);
+    });
+
+    test("edits at several App servers at once, racing folds and write-backs, are all kept, and every page comes to the same document", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+      const pages: Array<Page> = [0, 1, 2, 3, 4, 5].map((): Page => {
+        return openPage(opened.state);
+      });
+      const sent: Array<Uint8Array> = [];
+
+      for (let round: number = 0; round < 5; round++) {
+        const work: Array<Promise<unknown>> = [];
+
+        pages.forEach((page: Page, index: number): void => {
+          const update: Uint8Array = typeParagraph(
+            page,
+            `Page ${index}, line ${round}.`,
+          );
+          sent.push(update);
+          work.push(edit(incidentId, update, PEOPLE[index % PEOPLE.length]!));
+        });
+
+        work.push(
+          IncidentPostmortemDocumentService.compact({ incidentId: incidentId }),
+        );
+        work.push(
+          IncidentPostmortemDocumentService.writeBack({
+            incidentId: incidentId,
+          }),
+        );
+
+        await Promise.all(work);
+      }
+
+      await IncidentPostmortemDocumentService.writeBack({
+        incidentId: incidentId,
+      });
+
+      const markdown: string = await markdownNow(incidentId);
+
+      for (let round: number = 0; round < 5; round++) {
+        for (let index: number = 0; index < pages.length; index++) {
+          expect(markdown).toContain(`Page ${index}, line ${round}.`);
+        }
+      }
+
+      // Written back whole, the log folded in.
+      const row: Record<string, unknown> = await rowOf(incidentId);
+      expect(row["writtenMarkdown"]).toBe(markdown);
+      expect(markdownOfRow(row)).toBe(markdown);
+      expect(row["isWriteBackPending"]).toBe(false);
+      expect(row["pendingEditCount"]).toBe(0);
+      expect(await loggedEdits(incidentId)).toBe(0);
+      expect(incidentWrites[incidentWrites.length - 1]!.note).toBe(markdown);
+
+      // Every page, hearing the others, reads what the server holds.
+      for (const page of pages) {
+        for (const update of sent) {
+          Y.applyUpdate(page.document, update);
+        }
+        expect(yDocToMarkdown(page.document)).toBe(markdown);
+      }
+    });
+
+    test("a version kept now says what the document says, edits in its log included", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+      await edit(
+        incidentId,
+        typeParagraph(openPage(opened.state), "Only in the log so far."),
+        BOB,
+      );
+
+      expect(await loggedEdits(incidentId)).toBe(1);
+      await expect(
+        IncidentPostmortemVersionService.readPostmortemMarkdown(incidentId),
+      ).resolves.toBe(`${NOTE}\n\nOnly in the log so far.`);
+    });
+
+    /*
+     * As App servers are upgraded one by one, one of the earlier release -
+     * which knows no log - may still keep an edit, or write the document
+     * back, from the state alone. The edits in the log are kept through it,
+     * and written back by the next write-back of this release.
+     */
+    test("an App server of the earlier release, keeping an edit and writing back from the state alone, loses none of the log", async () => {
+      const incidentId: ObjectID = await createIncident();
+      const opened: OpenedPostmortemDocument = await open(incidentId);
+      const page: Page = openPage(opened.state);
+
+      await edit(incidentId, typeParagraph(page, "Kept in the log."), ALICE);
+
+      // The earlier release keeps an edit: merged into the state, under the lock.
+      const earlier: Y.Doc = createYDocFromState(
+        String((await rowOf(incidentId))["state"]),
+      );
+      Y.applyUpdate(
+        earlier,
+        typeParagraph(openPage(opened.state), "Kept in the state."),
+      );
+      await database.query(
+        `UPDATE "IncidentPostmortemDocument" SET "state" = $2, "isWriteBackPending" = true, "version" = "version" + 1 WHERE "incidentId" = $1`,
+        [incidentId.toString(), encodeYDocState(earlier)],
+      );
+
+      // ... then writes it back from the state, and marks it written.
+      await database.query(
+        `UPDATE "IncidentPostmortemDocument" SET "writtenMarkdown" = $2, "isWriteBackPending" = false WHERE "incidentId" = $1`,
+        [incidentId.toString(), yDocToMarkdown(earlier)],
+      );
+      await database.query(
+        `UPDATE "Incident" SET "postmortemNote" = $2 WHERE "_id" = $1`,
+        [incidentId.toString(), yDocToMarkdown(earlier)],
+      );
+
+      const markdown: string = await markdownNow(incidentId);
+      expect(markdown).toContain("Kept in the log.");
+      expect(markdown).toContain("Kept in the state.");
+
+      // This release's write-back writes the log's edit back too.
+      await expect(
+        IncidentPostmortemDocumentService.writeBack({ incidentId: incidentId }),
+      ).resolves.toEqual({ isNoteWritten: true, mergedUpdate: null });
+      expect(incidentWrites[0]!.note).toBe(markdown);
+      expect(await loggedEdits(incidentId)).toBe(0);
     });
   });
 

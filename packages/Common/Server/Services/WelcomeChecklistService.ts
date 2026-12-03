@@ -1,5 +1,3 @@
-import AlertOnCallRuleService from "./AlertOnCallRuleService";
-import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
 import MonitorService from "./MonitorService";
 import OnCallDutyPolicyService from "./OnCallDutyPolicyService";
 import OnCallReadinessService, {
@@ -24,8 +22,6 @@ import ServerProducts from "../Utils/ServerProducts/ServerProducts";
 import logger from "../Utils/Logger";
 import CallerPermission from "../Utils/Permission/CallerPermission";
 import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
-import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
-import IncidentOnCallRule from "../../Models/DatabaseModels/IncidentOnCallRule";
 import Monitor from "../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../Models/DatabaseModels/OnCallDutyPolicy";
 import Project from "../../Models/DatabaseModels/Project";
@@ -138,9 +134,6 @@ export const WELCOME_CHECKLIST_SET_UP_PERMISSIONS: ReadonlyArray<Permission> = [
 
 // How many policies run by rules are asked about their responders, at most.
 export const MAX_POLICIES_CHECKED_FOR_RESPONDERS: number = 5;
-
-// How many enabled rules of each kind are read, at most.
-export const MAX_RULES_READ: number = 50;
 
 /*
  * How many monitors' criteria are read for the policies they page, at most:
@@ -775,8 +768,9 @@ export default class WelcomeChecklistService {
   /*
    * Whether somebody would be told: a policy in service that can reach at
    * least one responder is run when something breaks - by an enabled
-   * incident or alert on-call rule, or by a monitor whose criteria page it
-   * directly (#7017), as Setup health counts a policy as run. Until a test
+   * on-call rule of incidents, alerts or their episodes, by a grouping rule
+   * for each episode it opens (#12124), or by a monitor whose criteria page
+   * it directly (#7017), as Setup health counts a policy as run. Until a test
    * page (#6811) has been acknowledged, or a real page has reached
    * someone, this is how the checklist knows. A policy that nothing runs,
    * that is archived, or that pages nobody reachable, does not count.
@@ -906,44 +900,17 @@ export default class WelcomeChecklistService {
     });
   }
 
-  // The ids of the policies enabled incident and alert on-call rules run.
+  /*
+   * The ids of the policies the project's rules run, as Setup health counts
+   * them (SetupHealthService.readPolicyIdsRunByRules): an enabled on-call
+   * rule of any kind - incidents', alerts' and their episodes' - and a
+   * grouping rule, for each episode it opens. A project that pages only
+   * through its episodes tells somebody too (#12124).
+   */
   public static async readPoliciesRunByRules(
     projectId: ObjectID,
   ): Promise<Array<string>> {
-    const [incidentRules, alertRules]: [
-      Array<IncidentOnCallRule>,
-      Array<AlertOnCallRule>,
-    ] = await Promise.all([
-      IncidentOnCallRuleService.findBy({
-        query: { projectId: projectId, isEnabled: true },
-        select: { _id: true, onCallDutyPolicies: { _id: true } },
-        skip: 0,
-        limit: MAX_RULES_READ,
-        props: { isRoot: true },
-      }),
-      AlertOnCallRuleService.findBy({
-        query: { projectId: projectId, isEnabled: true },
-        select: { _id: true, onCallDutyPolicies: { _id: true } },
-        skip: 0,
-        limit: MAX_RULES_READ,
-        props: { isRoot: true },
-      }),
-    ]);
-
-    const policyIds: Array<string> = [];
-
-    for (const rule of [...incidentRules, ...alertRules]) {
-      for (const policy of (rule.onCallDutyPolicies ||
-        []) as Array<OnCallDutyPolicy>) {
-        const id: string | undefined = policy?._id?.toString();
-
-        if (id && !policyIds.includes(id)) {
-          policyIds.push(id);
-        }
-      }
-    }
-
-    return policyIds;
+    return SetupHealthService.readPolicyIdsRunByRules(projectId);
   }
 
   public static async hasFinishedImport(projectId: ObjectID): Promise<boolean> {

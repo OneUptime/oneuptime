@@ -2,17 +2,17 @@ import { describe, expect, test } from "@jest/globals";
 import { getClickhouseDatabaseName } from "../../../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
 import { Statement } from "../../../../../Server/Utils/AnalyticsDatabase/Statement";
 import {
+  FlowPairSignal,
+  ProbeDestinationKind,
   TELEMETRY_SCAN_QUERY_TIME_LIMIT_IN_SECONDS,
   TelemetryScanWindow,
   buildAuditRecordsStatement,
   buildFlowAddressesStatement,
+  buildFlowPairsStatement,
   buildFlowsOfAddressesStatement,
-  buildLargeTransferStatement,
   buildMassDeleteStatement,
-  buildNetworkSweepStatement,
-  buildPortScanStatement,
-  buildProbeScanDestinationsStatement,
-  buildProbeSweepDestinationsStatement,
+  buildNetworkSweepsStatement,
+  buildProbeDestinationsStatement,
   buildRumUserCountriesStatement,
   buildTraceCandidatesStatement,
 } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
@@ -267,38 +267,69 @@ describe("the trace read", () => {
   });
 });
 
+// How many times a statement reads the network flows table.
+function flowTableReads(statement: Statement): number {
+  return (
+    statement.query.split(` FROM ${getClickhouseDatabaseName()}.NetworkFlowV1 `)
+      .length - 1
+  );
+}
+
 describe("the flow reads", () => {
-  test("a port scan counts only service ports, per pair, at least the threshold", () => {
-    const statement: Statement = buildPortScanStatement({
+  test("a window's pairs are read once for port scans and large transfers: a scan counts service ports, a transfer every byte, each at least its threshold", () => {
+    const statement: Statement = buildFlowPairsStatement({
       ...WINDOW,
       minPorts: 25,
+      minBytes: 5 * 1024 * 1024 * 1024,
       limit: 50,
     });
 
-    expect(statement.query).toContain(
-      `FROM ${getClickhouseDatabaseName()}.NetworkFlowV1`,
-    );
+    expect(flowTableReads(statement)).toBe(1);
     expectProjectFirst(statement);
     expect(statement.query).toContain(
       `uniqExactIf(dstPort, dstPort > 0 AND dstPort < ${EPHEMERAL_PORT_START}) AS ports`,
     );
+    expect(statement.query).toContain("argMax(dstPort, octets) AS topPort");
+    expect(statement.query).toMatch(
+      /ports >= \{p\d+:Int32\} AS isPortScan, bytes >= \{p\d+:Int64\} AS isLargeTransfer/,
+    );
     expect(statement.query).toContain(
-      "GROUP BY srcIp, dstIp HAVING ports >= {",
+      "GROUP BY srcIp, dstIp HAVING isPortScan OR isLargeTransfer)",
     );
     expect(statement.query).toContain("AND ingestedAt > {");
     expect(statement.query).toContain("AND flowStartAt >= {");
     expect(bound(statement)).toContain(25);
+    // A byte threshold bound as a 64-bit number.
+    expect(bound(statement)).toContain(5 * 1024 * 1024 * 1024);
     expect(bound(statement)).toContain(50);
     expectTimeLimited(statement);
   });
 
-  test("a sweep leaves out the ports clients reach many hosts on", () => {
-    const statement: Statement = buildNetworkSweepStatement({
+  test("each kind of pair is its own rows, the largest of each kind: scans by ports, transfers by bytes", () => {
+    const statement: Statement = buildFlowPairsStatement({
+      ...WINDOW,
+      minPorts: 25,
+      minBytes: 1024,
+      limit: 50,
+    });
+
+    expect(statement.query).toContain(
+      `ARRAY JOIN arrayConcat(if(isPortScan, [if(isProbe, '${FlowPairSignal.ProbePortScan}', '${FlowPairSignal.PortScan}')], []), if(isLargeTransfer, ['${FlowPairSignal.LargeTransfer}'], [])) AS signal`,
+    );
+    expect(statement.query).toContain(
+      `ORDER BY signal ASC, if(signal = '${FlowPairSignal.LargeTransfer}', bytes, ports) DESC, srcIp ASC, dstIp ASC LIMIT {`,
+    );
+    expect(statement.query).toMatch(/LIMIT \{p\d+:Int32\} BY signal SETTINGS /);
+  });
+
+  test("a window's sweeps are read once, leaving out the ports clients reach many hosts on", () => {
+    const statement: Statement = buildNetworkSweepsStatement({
       ...WINDOW,
       minHosts: 30,
       limit: 50,
     });
 
+    expect(flowTableReads(statement)).toBe(1);
     expectProjectFirst(statement);
     expect(statement.query).toContain(
       `AND dstPort NOT IN (${SWEEP_IGNORED_PORTS.join(", ")})`,
@@ -306,20 +337,10 @@ describe("the flow reads", () => {
     expect(statement.query).toContain(
       "GROUP BY srcIp, dstPort HAVING hosts >= {",
     );
-  });
-
-  test("a large transfer binds its byte threshold as a 64-bit number", () => {
-    const statement: Statement = buildLargeTransferStatement({
-      ...WINDOW,
-      minBytes: 5 * 1024 * 1024 * 1024,
-      limit: 50,
-    });
-
-    expectProjectFirst(statement);
-    expect(statement.query).toContain("HAVING bytes >= {");
-    expect(statement.query).toMatch(/HAVING bytes >= \{p\d+:Int64\}/);
-    expect(bound(statement)).toContain(5 * 1024 * 1024 * 1024);
-    expect(statement.query).toContain("argMax(dstPort, octets) AS topPort");
+    expect(statement.query).toMatch(
+      /ORDER BY isProbe ASC, hosts DESC, srcIp ASC, dstPort ASC LIMIT \{p\d+:Int32\} BY isProbe SETTINGS /,
+    );
+    expectTimeLimited(statement);
   });
 
   test("the threat-intel reads ask for the busiest addresses, then the traffic of the known ones", () => {
@@ -351,121 +372,166 @@ describe("the flow reads", () => {
 });
 
 /*
- * OneUptime's own probes' scans and sweeps, read apart from everyone's and
- * read again destination by destination (#10429).
+ * OneUptime's own probes' scans and sweeps, kept apart from everyone's in
+ * the window's reads (#10429), and their destinations read again - all of
+ * a window's in one read (#12245).
  */
 describe("the flow reads of OneUptime's own probes", () => {
   const PROBES: Array<string> = ["10.0.0.250", "203.0.113.7"];
 
-  test("everyone's scans and sweeps leave the probes' addresses out, bound as one parameter", () => {
+  test("the pairs and the sweeps mark the probes' rows, by the addresses bound as one parameter, and sum every source's flows", () => {
     for (const statement of [
-      buildPortScanStatement({
+      buildFlowPairsStatement({
         ...WINDOW,
         minPorts: 25,
+        minBytes: 1024,
         limit: 50,
-        sources: { addresses: PROBES, only: false },
+        probes: { addresses: PROBES },
       }),
-      buildNetworkSweepStatement({
+      buildNetworkSweepsStatement({
         ...WINDOW,
         minHosts: 30,
         limit: 50,
-        sources: { addresses: PROBES, only: false },
+        probes: { addresses: PROBES },
       }),
     ]) {
       expectProjectFirst(statement);
-      expect(statement.query).toContain(" AND srcIp NOT IN ({");
-      expect(statement.query).not.toContain(" AND srcIp IN (");
+      expect(statement.query).toContain("srcIp IN ({");
+      expect(statement.query).toContain("}) AS isProbe, ");
       expect(boundIncludes(statement)).toContainEqual(PROBES);
       expect(statement.query).not.toContain("10.0.0.250");
-      // Before the rows are summed: a probe's flows never take a place in them.
-      expect(statement.query.indexOf("srcIp NOT IN")).toBeLessThan(
-        statement.query.indexOf("GROUP BY"),
-      );
-    }
-  });
-
-  test("the probes' own are read alone", () => {
-    for (const statement of [
-      buildPortScanStatement({
-        ...WINDOW,
-        minPorts: 25,
-        limit: 50,
-        sources: { addresses: PROBES, only: true },
-      }),
-      buildNetworkSweepStatement({
-        ...WINDOW,
-        minHosts: 30,
-        limit: 50,
-        sources: { addresses: PROBES, only: true },
-      }),
-    ]) {
-      expect(statement.query).toContain(" AND srcIp IN ({");
+      // No source is held out of the read: a pair's or a sweep's rows are all of its flows.
       expect(statement.query).not.toContain("NOT IN ({");
-      expect(boundIncludes(statement)).toContainEqual(PROBES);
+      expect(statement.query).not.toContain(" AND srcIp IN (");
     }
   });
 
-  test("with no probe addresses, a read is held to no source at all", () => {
-    for (const sources of [undefined, { addresses: [], only: false }]) {
-      const statement: Statement = buildNetworkSweepStatement({
-        ...WINDOW,
-        minHosts: 30,
-        limit: 50,
-        sources,
-      });
-
-      expect(statement.query).not.toContain("srcIp IN");
-      expect(statement.query).not.toContain("srcIp NOT IN");
+  test("with no probe addresses, no row is a probe's", () => {
+    for (const probes of [undefined, { addresses: [] }]) {
+      for (const statement of [
+        buildFlowPairsStatement({
+          ...WINDOW,
+          minPorts: 25,
+          minBytes: 1024,
+          limit: 50,
+          probes,
+        }),
+        buildNetworkSweepsStatement({
+          ...WINDOW,
+          minHosts: 30,
+          limit: 50,
+          probes,
+        }),
+      ]) {
+        expect(statement.query).toContain(" 0 AS isProbe, ");
+        expect(statement.query).not.toContain("srcIp IN");
+      }
     }
   });
 
-  test("a probe's sweep, read again: its hosts on the port, by protocol, in address order", () => {
-    const statement: Statement = buildProbeSweepDestinationsStatement({
+  test("the rows read again, in one read: each sweep's hosts on its port and each scan's service ports of its host, by protocol, in order", () => {
+    const statement: Statement = buildProbeDestinationsStatement({
       ...WINDOW,
-      srcIp: "10.0.0.250",
-      dstPort: 161,
+      sweeps: [
+        { srcIp: "10.0.0.250", dstPort: 161 },
+        { srcIp: "10.0.0.250", dstPort: 22 },
+      ],
+      scans: [
+        { srcIp: "10.0.0.250", dstIp: "10.0.0.9" },
+        { srcIp: "203.0.113.7", dstIp: "10.0.0.9" },
+      ],
       limit: 20000,
-    });
+    })!;
 
-    expect(statement.query).toContain(
-      `FROM ${getClickhouseDatabaseName()}.NetworkFlowV1`,
-    );
+    expect(flowTableReads(statement)).toBe(2);
+    expect(statement.query.split(" UNION ALL ")).toHaveLength(2);
     expectProjectFirst(statement);
-    expect(statement.query).toContain("AND ingestedAt > {");
-    expect(statement.query).toContain("AND flowStartAt >= {");
-    expect(statement.query).toContain("AND srcIp = {");
-    expect(statement.query).toContain("AND dstPort = {");
-    expect(statement.query).toContain("any(dstName) AS dstName");
+    expect(statement.query.split(" WHERE projectId = {p")).toHaveLength(3);
+    expect(statement.query.split("AND ingestedAt > {")).toHaveLength(3);
+    expect(statement.query.split("AND flowStartAt >= {")).toHaveLength(3);
     expect(statement.query).toContain(
-      "GROUP BY dstIp, protocol ORDER BY dstIp ASC, protocol ASC LIMIT {",
+      `(SELECT '${ProbeDestinationKind.Sweep}' AS examined, srcIp, dstPort, dstIp, protocol, any(dstName) AS dstName, count() AS flows FROM `,
     );
-    expect(bound(statement)).toContain("10.0.0.250");
-    expect(bound(statement)).toContain(161);
+    expect(statement.query).toContain(
+      "GROUP BY srcIp, dstPort, dstIp, protocol ORDER BY srcIp ASC, dstPort ASC, dstIp ASC, protocol ASC LIMIT {",
+    );
+    expect(statement.query).toMatch(/LIMIT \{p\d+:Int32\} BY srcIp, dstPort\)/);
+    expect(statement.query).toContain(
+      `AND dstPort > 0 AND dstPort < ${EPHEMERAL_PORT_START} GROUP BY srcIp, dstIp, dstPort, protocol ORDER BY srcIp ASC, dstIp ASC, dstPort ASC, protocol ASC LIMIT {`,
+    );
+    expect(statement.query).toMatch(/LIMIT \{p\d+:Int32\} BY srcIp, dstIp\)/);
+    expect(statement.query).toContain(
+      ") ORDER BY examined ASC, srcIp ASC, dstIp ASC, dstPort ASC, protocol ASC SETTINGS ",
+    );
+    // Each row named by its source and port, or its source and host.
+    expect(boundIncludes(statement)).toContainEqual([
+      "10.0.0.250 161",
+      "10.0.0.250 22",
+    ]);
+    expect(boundIncludes(statement)).toContainEqual([
+      "10.0.0.250 10.0.0.9",
+      "203.0.113.7 10.0.0.9",
+    ]);
+    // Each source and host once, a set the bloom filters prune by.
+    expect(boundIncludes(statement)).toContainEqual(["10.0.0.250"]);
+    expect(boundIncludes(statement)).toContainEqual([
+      "10.0.0.250",
+      "203.0.113.7",
+    ]);
+    expect(boundIncludes(statement)).toContainEqual(["10.0.0.9"]);
     expect(bound(statement)).toContain(20000);
-    expect(statement.query).not.toContain("10.0.0.250");
     expectTimeLimited(statement);
   });
 
-  test("a probe's port scan, read again: the host's service ports, by protocol", () => {
-    const statement: Statement = buildProbeScanDestinationsStatement({
+  test("the sources, hosts and rows read again are kept out of ClickHouse's records", () => {
+    const statement: Statement = buildProbeDestinationsStatement({
       ...WINDOW,
-      srcIp: "10.0.0.250",
-      dstIp: "10.0.0.9",
+      sweeps: [{ srcIp: "10.0.0.250", dstPort: 161 }],
+      scans: [{ srcIp: "10.0.0.250", dstIp: "10.0.0.9" }],
       limit: 20000,
-    });
+    })!;
 
-    expectProjectFirst(statement);
-    expect(statement.query).toContain("AND srcIp = {");
-    expect(statement.query).toContain("AND dstIp = {");
-    expect(statement.query).toContain(
-      `AND dstPort > 0 AND dstPort < ${EPHEMERAL_PORT_START}`,
-    );
-    expect(statement.query).toContain(
-      "GROUP BY dstPort, protocol ORDER BY dstPort ASC, protocol ASC LIMIT {",
-    );
-    expect(bound(statement)).toContain("10.0.0.250");
-    expect(bound(statement)).toContain("10.0.0.9");
-    expectTimeLimited(statement);
+    for (const condition of [
+      "AND srcIp IN (SELECT arrayJoin(CAST(unhex(identity({",
+      "AND concat(srcIp, ' ', toString(dstPort)) IN (SELECT arrayJoin(CAST(unhex(identity({",
+      "AND dstIp IN (SELECT arrayJoin(CAST(unhex(identity({",
+      "AND concat(srcIp, ' ', dstIp) IN (SELECT arrayJoin(CAST(unhex(identity({",
+    ]) {
+      expect(statement.query).toContain(condition);
+    }
+
+    expect(statement.query).not.toContain("10.0.0.250");
+    expect(statement.query).not.toContain("10.0.0.9");
+    expect(JSON.stringify(statement.query_params)).not.toContain("10.0.0");
+  });
+
+  test("only the kinds of rows asked about are read, and nothing when there are none", () => {
+    const sweeps: Statement = buildProbeDestinationsStatement({
+      ...WINDOW,
+      sweeps: [{ srcIp: "10.0.0.250", dstPort: 161 }],
+      scans: [],
+      limit: 20000,
+    })!;
+    const scans: Statement = buildProbeDestinationsStatement({
+      ...WINDOW,
+      sweeps: [],
+      scans: [{ srcIp: "10.0.0.250", dstIp: "10.0.0.9" }],
+      limit: 20000,
+    })!;
+
+    expect(flowTableReads(sweeps)).toBe(1);
+    expect(sweeps.query).not.toContain("UNION ALL");
+    expect(sweeps.query).not.toContain(`'${ProbeDestinationKind.Scan}'`);
+    expect(flowTableReads(scans)).toBe(1);
+    expect(scans.query).not.toContain(`'${ProbeDestinationKind.Sweep}'`);
+    expect(
+      buildProbeDestinationsStatement({
+        ...WINDOW,
+        sweeps: [],
+        scans: [],
+        limit: 20000,
+      }),
+    ).toBeNull();
   });
 });
 

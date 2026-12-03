@@ -132,6 +132,16 @@ export interface TelemetryRequest extends ExpressRequest {
    * ingest services ask it about each resource and settle it once done.
    */
   telemetryIngestAttribution?: TelemetryIngestAttribution | null | undefined;
+
+  /*
+   * Set by a producer that built the body itself as OTLP JSON: strings,
+   * numbers, booleans, arrays and plain objects, with no Buffer or
+   * Uint8Array in it (#12283). The queue then stores it with a plain
+   * JSON.stringify. Any other decoded body goes through
+   * binaryToBase64Replacer, whose call for every value takes
+   * JSON.stringify off V8's fast path.
+   */
+  bodyIsPlainJson?: boolean | undefined;
 }
 
 /*

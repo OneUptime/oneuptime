@@ -634,6 +634,7 @@ describe("the worker's moves keep and wipe the names (#11044)", () => {
 
   const progress: SecurityUserErasureProgress = {
     toldAt: "2026-11-26T10:02:00.000Z",
+    checkedAt: "2026-11-26T10:03:00.000Z",
     namedEvents: 3,
     cleanSince: null,
     unnamedFindings: 0,

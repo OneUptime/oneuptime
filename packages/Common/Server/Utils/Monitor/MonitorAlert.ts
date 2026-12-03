@@ -36,6 +36,7 @@ import MonitorResourceContextUtil, {
   MonitorRecordResources,
 } from "./MonitorResourceContext";
 import MonitorTemplateUtil from "./MonitorTemplateUtil";
+import ExceptionMonitorTemplateExceptions from "./ExceptionMonitorTemplateExceptions";
 import MonitorRecordEvidence from "./MonitorRecordEvidence";
 import MonitorStoredCheck from "./MonitorStoredCheck";
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
@@ -885,6 +886,21 @@ export default class MonitorAlert {
               monitor: input.monitor,
               seriesLabels,
               seriesContext,
+              /*
+               * What an Exceptions monitor's alert can say of the
+               * exceptions it is about (#12517): read now that it is
+               * really opened, only when its templates name them, once
+               * for every record of this check. [] for any other monitor.
+               */
+              exceptions: await ExceptionMonitorTemplateExceptions.read({
+                dataToProcess: input.dataToProcess,
+                criteriaInstance: input.criteriaInstance,
+                templates: [
+                  criteriaAlert.title,
+                  criteriaAlert.description,
+                  criteriaAlert.remediationNotes,
+                ],
+              }),
             });
 
           /*

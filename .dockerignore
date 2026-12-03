@@ -14,6 +14,13 @@ node_modules
 
 # production
 /build
+# What a package's own `npm run compile` writes (tsc's outDir, build/dist).
+# The images copy their packages whole, so without this an image built from a
+# checkout where a package was compiled carried that output too, its compiled
+# tests included; release builds start from a clean checkout. No image reads
+# a package's build folder from the context: the App and Home images build
+# Common/build/mermaid-browser and Home's build/tailwind themselves (#12561).
+packages/*/build
 
 # misc
 .DS_Store

@@ -1,4 +1,4 @@
-import IO from "../../../../Server/Infrastructure/SocketIO";
+import IO, { Socket } from "../../../../Server/Infrastructure/SocketIO";
 import Realtime from "../../../../Server/Utils/Realtime";
 import RealtimeReaders from "../../../../Server/Utils/Realtime/RealtimeReaders";
 import RealtimeAudience from "../../../../Server/Utils/Realtime/RealtimeAudience";
@@ -16,6 +16,7 @@ import logger from "../../../../Server/Utils/Logger";
 import Alert from "../../../../Models/DatabaseModels/Alert";
 import Incident from "../../../../Models/DatabaseModels/Incident";
 import DatabaseCommonInteractionProps from "../../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import DatabaseType from "../../../../Types/BaseDatabase/DatabaseType";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import ModelEventType from "../../../../Types/Realtime/ModelEventType";
@@ -76,6 +77,8 @@ interface FakeSocket {
   rooms: Set<string>;
   data: Record<string, unknown>;
   received: Array<Received>;
+  // As socket.io's: the socket is no longer in the room (#12410).
+  leave: (room: string) => void;
 }
 
 /*
@@ -168,6 +171,9 @@ class FakeSocketServer {
           }
         : {},
       received: [],
+      leave: (room: string): void => {
+        socket.rooms.delete(room);
+      },
     };
 
     this.sockets.push(socket);
@@ -530,6 +536,62 @@ describe("Realtime: a record's live update reaches only people who may read it",
     expect(buildPropsCalls).toEqual([LABELS_READER]);
     expect(modelIdsReceived(firstTab, room)).toEqual([RECORD_A]);
     expect(modelIdsReceived(secondTab, room)).toEqual([RECORD_A]);
+  });
+
+  /*
+   * #12410: a page that no longer listens in a room leaves it, and the
+   * room's events no longer ask who may read them for its person. Before,
+   * its socket was asked about until the connection was replaced.
+   */
+  test("a socket that left the room is not asked about, and hears nothing more; the others in it still are", async () => {
+    const access: FakeReadAccess = new FakeReadAccess();
+    access.readableByUser.set(LABELS_READER, new Set([RECORD_A, RECORD_B]));
+    access.readableByUser.set(OWNED_READER, new Set([RECORD_A, RECORD_B]));
+
+    const room: string = roomOf("Incident", ModelEventType.Create);
+    const leaving: FakeSocket = server.addSocket({
+      rooms: [room],
+      userId: LABELS_READER,
+    });
+    const staying: FakeSocket = server.addSocket({
+      rooms: [room],
+      userId: OWNED_READER,
+    });
+    const readersAsked: () => Array<string> = (): Array<string> => {
+      return access.reads
+        .map((read: { userId: string }): string => {
+          return read.userId;
+        })
+        .sort();
+    };
+
+    await emit(access, RECORD_A, { eventType: ModelEventType.Create });
+    await Realtime.waitForPendingDeliveries();
+
+    expect(readersAsked()).toEqual([LABELS_READER, OWNED_READER].sort());
+
+    const stopped: JSONObject = {
+      eventType: ModelEventType.Create,
+      modelType: DatabaseType.Database,
+      modelName: "Incident",
+      tenantId: TENANT_ID,
+    };
+
+    expect(
+      Realtime.handleStopListenToModelEventRequest(
+        leaving as unknown as Socket,
+        stopped,
+      ),
+    ).toBe(true);
+
+    access.reads = [];
+
+    await emit(access, RECORD_B, { eventType: ModelEventType.Create });
+    await Realtime.waitForPendingDeliveries();
+
+    expect(readersAsked()).toEqual([OWNED_READER]);
+    expect(modelIdsReceived(leaving, room)).toEqual([RECORD_A]);
+    expect(modelIdsReceived(staying, room)).toEqual([RECORD_A, RECORD_B]);
   });
 
   test("nobody who may read the record: nothing is sent at all, never to an empty list of sockets", async () => {

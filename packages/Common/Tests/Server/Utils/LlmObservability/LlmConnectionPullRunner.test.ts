@@ -19,6 +19,7 @@ import ResellerService from "../../../../Server/Services/ResellerService";
 import SpanService from "../../../../Server/Services/SpanService";
 import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
 import LlmChatSpanPayload from "../../../../Server/Utils/LlmObservability/LlmChatSpanPayload";
+import AzureOpenAIConnector from "../../../../Server/Utils/LlmObservability/Connectors/AzureOpenAI/AzureOpenAIConnector";
 import LlmConnectorRegistry from "../../../../Server/Utils/LlmObservability/LlmConnectorRegistry";
 import {
   LlmChatFetchOptions,
@@ -43,6 +44,13 @@ import {
 } from "../../../../Types/LlmObservability/LlmConnectionRecords";
 import { LlmConnectionFailureKind } from "../../../../Types/LlmObservability/LlmConnectionTest";
 import ObjectID from "../../../../Types/ObjectID";
+import {
+  FakeProviderApi,
+  FakeResponse,
+  createFakeProviderApi,
+  json,
+  queryValues,
+} from "./FakeProviderApi";
 
 /*
  * One read of one connection: the plan gate, the window or cursor a read
@@ -1117,7 +1125,12 @@ describe("LlmConnectionPullRunner.run - what a provider account's reads have cov
     ).not.toContain("resources");
   });
 
-  test("a failed read keeps nothing new about coverage", async () => {
+  /*
+   * #12551: a failed read stored a result with none of this, so the next
+   * read that worked started it again from its own few days - "No usage
+   * since" the day before yesterday, about an account read for a month.
+   */
+  test("a failed read keeps what the reads covered, and nothing new", async () => {
     connection.lastPullResult = {
       status: "success",
       kind: "usage",
@@ -1136,8 +1149,459 @@ describe("LlmConnectionPullRunner.run - what a provider account's reads have cov
 
     const result: JSONObject = lastRecord()["lastPullResult"] as JSONObject;
 
-    expect(result["status"]).toBe("failed");
-    expect(Object.keys(result)).not.toContain("newestUsageDay");
+    expect(result).toMatchObject({
+      status: "failed",
+      failureKind: LlmConnectionFailureKind.Unavailable,
+      newestUsageDay: "2026-09-12T00:00:00.000Z",
+      readSince: "2026-09-01T00:00:00.000Z",
+    });
+    expect(Object.keys(result)).not.toContain("kind");
+  });
+});
+
+/*
+ * #12551: what a provider account's reads covered outlives a failed read,
+ * and a read that found nothing to read - an Azure subscription whose
+ * resources the app registration may not read - no longer moves the reads
+ * on past days nobody read.
+ */
+describe("LlmConnectionPullRunner - reads that fail, and reads that start over", () => {
+  const COVERED: JSONObject = {
+    status: "success",
+    kind: "usage",
+    days: 4,
+    newestUsageDay: "2026-09-30T00:00:00.000Z",
+    readSince: "2026-09-19T00:00:00.000Z",
+    members: 12,
+    activeMembers: 5,
+    resources: 3,
+    costUsd: 41.5,
+    inputTokens: 1200,
+    requestCount: 7,
+    warnings: ["Key names could not be read."],
+  };
+
+  // The first window of a new connection on NOW: its last 30 days.
+  const FIRST_WINDOW: LlmUsageWindow = {
+    startDay: new Date("2026-09-20T00:00:00Z"),
+    endDay: new Date("2026-10-20T00:00:00Z"),
+  };
+
+  function failing(status: number): LlmConnector {
+    return usageConnector(async () => {
+      throw LlmProviderError.from({
+        error: new Error(`Data source responded with HTTP ${status}: no`),
+        step: "usage report",
+        providerTitle: "OpenAI",
+      });
+    });
+  }
+
+  describe("getKeptAfterFailure", () => {
+    test("keeps the newest day with usage, the first day read and the people's counts", () => {
+      expect(LlmConnectionPullRunner.getKeptAfterFailure(COVERED)).toEqual({
+        newestUsageDay: "2026-09-30T00:00:00.000Z",
+        readSince: "2026-09-19T00:00:00.000Z",
+        members: 12,
+        activeMembers: 5,
+      });
+    });
+
+    test("keeps no figure of the read before: the failed one read none", () => {
+      const kept: JSONObject =
+        LlmConnectionPullRunner.getKeptAfterFailure(COVERED);
+
+      for (const key of [
+        "status",
+        "kind",
+        "days",
+        "resources",
+        "costUsd",
+        "inputTokens",
+        "requestCount",
+        "warnings",
+      ]) {
+        expect(Object.keys(kept)).not.toContain(key);
+      }
+    });
+
+    test.each([
+      ["nothing", undefined],
+      ["null", null],
+      ["a company AI tool's result", { kind: "conversations", turnsRead: 4 }],
+      [
+        "values of the wrong shape",
+        {
+          newestUsageDay: "yesterday",
+          readSince: 12,
+          members: -1,
+          activeMembers: "5",
+        },
+      ],
+      ["a failed result", { status: "failed", failureKind: "permission" }],
+    ])(
+      "an earlier result with %s keeps nothing, never throws",
+      (_name: string, previous: JSONObject | null | undefined) => {
+        expect(LlmConnectionPullRunner.getKeptAfterFailure(previous)).toEqual(
+          {},
+        );
+      },
+    );
+
+    test("a failed result keeps what it kept, so failure after failure loses nothing", () => {
+      const first: JSONObject = {
+        ...LlmConnectionPullRunner.getKeptAfterFailure(COVERED),
+        status: "failed",
+        failureKind: "unavailable",
+      };
+
+      expect(LlmConnectionPullRunner.getKeptAfterFailure(first)).toEqual(
+        LlmConnectionPullRunner.getKeptAfterFailure(COVERED),
+      );
+    });
+  });
+
+  describe("readsStartOver", () => {
+    test("a read that found no resource to read starts the reads over", () => {
+      expect(
+        LlmConnectionPullRunner.readsStartOver({
+          status: "success",
+          kind: "usage",
+          resources: 0,
+        }),
+      ).toBe(true);
+    });
+
+    test.each([
+      ["resources read", { status: "success", kind: "usage", resources: 2 }],
+      ["no resource count", { status: "success", kind: "usage" }],
+      ["a count that is not a number", { resources: "0" }],
+      ["a failed result", { status: "failed", failureKind: "permission" }],
+      ["nothing", undefined],
+      ["null", null],
+    ])(
+      "a result with %s does not",
+      (_name: string, previous: JSONObject | null | undefined) => {
+        expect(LlmConnectionPullRunner.readsStartOver(previous)).toBe(false);
+      },
+    );
+  });
+
+  describe("run", () => {
+    test.each([
+      [503, LlmConnectionFailureKind.Unavailable],
+      [429, LlmConnectionFailureKind.RateLimited],
+      [403, LlmConnectionFailureKind.Permission],
+      [401, LlmConnectionFailureKind.Authentication],
+    ])(
+      "an HTTP %i keeps, on its result, what the reads covered and the people, with the %s failure",
+      async (status: number, kind: LlmConnectionFailureKind) => {
+        connection.lastPullResult = COVERED;
+        connector = failing(status);
+
+        await run();
+
+        const data: JSONObject = lastRecord();
+
+        expect(data["lastPullResult"]).toEqual({
+          newestUsageDay: "2026-09-30T00:00:00.000Z",
+          readSince: "2026-09-19T00:00:00.000Z",
+          members: 12,
+          activeMembers: 5,
+          status: "failed",
+          failureKind: kind,
+          durationMs: expect.any(Number),
+          finishedAt: expect.any(String),
+        });
+        // Where the reads got to is kept: the failed read read nothing.
+        expect(Object.keys(data)).not.toContain("pullState");
+      },
+    );
+
+    test("the read that works after a failed one goes on from what the reads covered, not from its own few days", async () => {
+      connection.lastPullResult = COVERED;
+      connector = failing(503);
+
+      await run();
+
+      // The failed read's result is the one the next read finds.
+      connection.lastPullResult = lastRecord()["lastPullResult"] as JSONObject;
+      connector = usageConnector(async () => {
+        return { records: [], requestCount: 2, warnings: [] };
+      });
+
+      await run();
+
+      expect(lastRecord()["lastPullResult"]).toMatchObject({
+        status: "success",
+        kind: "usage",
+        newestUsageDay: "2026-09-30T00:00:00.000Z",
+        readSince: "2026-09-19T00:00:00.000Z",
+      });
+    });
+
+    test("after a read that found no resource, the next read is a first read: its last 30 days, from nothing it had covered", async () => {
+      connection.lastPullResult = {
+        status: "success",
+        kind: "usage",
+        resources: 0,
+        readSince: "2026-09-01T00:00:00.000Z",
+        warnings: [
+          "No Azure OpenAI or Foundry resource was found in the subscription.",
+        ],
+      };
+      connection.pullState = { cursor: "2026-10-18T00:00:00.000Z" };
+      const windows: Array<LlmUsageWindow> = [];
+      connector = usageConnector(async (window: LlmUsageWindow) => {
+        windows.push(window);
+        return {
+          records: [
+            usageRecord({
+              day: new Date("2026-09-25T00:00:00Z"),
+              inputTokens: 500,
+            }),
+          ],
+          requestCount: 4,
+          warnings: [],
+          resources: 2,
+        };
+      });
+
+      await run();
+
+      // Not 2026-10-16, three days before the cursor: the reads start over.
+      expect(windows).toEqual([FIRST_WINDOW]);
+      expect(writes[0]!.window).toEqual(FIRST_WINDOW);
+      expect(lastRecord()).toMatchObject({
+        lastSuccessfulPullAt: NOW,
+        lastError: null,
+        pullState: { cursor: "2026-10-19T00:00:00.000Z" },
+      });
+      expect(lastRecord()["lastPullResult"]).toMatchObject({
+        status: "success",
+        resources: 2,
+        days: 30,
+        newestUsageDay: "2026-09-25T00:00:00.000Z",
+        readSince: "2026-09-20T00:00:00.000Z",
+      });
+    });
+
+    test("a failed read after one that found no resource clears where the reads got to, so the next starts over too", async () => {
+      connection.lastPullResult = {
+        status: "success",
+        kind: "usage",
+        resources: 0,
+        readSince: "2026-09-01T00:00:00.000Z",
+      };
+      connection.pullState = { cursor: "2026-10-18T00:00:00.000Z" };
+      connector = failing(403);
+
+      await run();
+
+      const data: JSONObject = lastRecord();
+
+      expect(data["pullState"]).toBeNull();
+      expect(data["lastPullResult"]).toEqual({
+        status: "failed",
+        failureKind: LlmConnectionFailureKind.Permission,
+        durationMs: expect.any(Number),
+        finishedAt: expect.any(String),
+      });
+      expect(data["nextPullAt"]).toEqual(new Date(NOW.getTime() + 60 * MINUTE));
+
+      // The next read finds the failed result and no cursor: a first read.
+      connection.lastPullResult = data["lastPullResult"] as JSONObject;
+      delete connection.pullState;
+      const windows: Array<LlmUsageWindow> = [];
+      connector = usageConnector(async (window: LlmUsageWindow) => {
+        windows.push(window);
+        return { records: [], requestCount: 1, warnings: [], resources: 1 };
+      });
+
+      await run();
+
+      expect(windows).toEqual([FIRST_WINDOW]);
+    });
+
+    test("a read after one that read resources goes on from where it got to", async () => {
+      connection.lastPullResult = COVERED;
+      const windows: Array<LlmUsageWindow> = [];
+      connector = usageConnector(async (window: LlmUsageWindow) => {
+        windows.push(window);
+        return { records: [], requestCount: 1, warnings: [], resources: 3 };
+      });
+
+      await run();
+
+      expect(windows).toEqual([
+        {
+          startDay: new Date("2026-10-16T00:00:00Z"),
+          endDay: new Date("2026-10-20T00:00:00Z"),
+        },
+      ]);
+    });
+  });
+});
+
+/*
+ * #12551, end to end: an Azure OpenAI / Foundry connection whose app
+ * registration may read no resource in the subscription, through the read
+ * loop with the real connector against a fake Azure. It is not working -
+ * a missing role, tried again in an hour - and its reads do not move on,
+ * so the read after the role is given brings in the account's last 30
+ * days, not its last 3.
+ */
+describe("LlmConnectionPullRunner.run - an Azure subscription the app registration may read no resource in", () => {
+  const TENANT: string = "b3c1b5fc-828c-45fa-a1e1-10d74f6d6e9c";
+  const CLIENT: string = "00001111-aaaa-2222-bbbb-3333cccc4444";
+  const SUBSCRIPTION: string = "d0cfe6b2-9ac0-4464-9919-dccaee2e48c0";
+  const CLIENT_SECRET: string = "client~secret~value~for~runner~5678";
+  const ACCOUNT: string = `/subscriptions/${SUBSCRIPTION}/resourceGroups/ai/providers/Microsoft.CognitiveServices/accounts/foundry-east`;
+
+  let visible: Array<JSONObject>;
+  let api: FakeProviderApi;
+
+  async function read(): Promise<LlmConnectionPullOutcome> {
+    return await LlmConnectionPullRunner.run(CONNECTION, {
+      importSpans,
+      transport: api.transport,
+      now: () => {
+        return NOW;
+      },
+    });
+  }
+
+  beforeEach(() => {
+    visible = [];
+    connection.provider = LlmConnectionProvider.AzureOpenAI;
+    connection.name = "Azure production";
+    delete connection.pullState;
+    delete connection.lastPullResult;
+
+    jest
+      .spyOn(LlmObservabilityConnectionService, "getConnectorSettings")
+      .mockImplementation((async () => {
+        return {
+          provider: LlmConnectionProvider.AzureOpenAI,
+          config: {
+            tenantId: TENANT,
+            clientId: CLIENT,
+            subscriptionId: SUBSCRIPTION,
+            cloud: "public",
+          },
+          secrets: { clientSecret: CLIENT_SECRET },
+        };
+      }) as never);
+
+    connector = new AzureOpenAIConnector();
+
+    api = createFakeProviderApi([
+      {
+        path: `/${TENANT}/oauth2/v2.0/token`,
+        method: "POST",
+        respond: (): FakeResponse => {
+          return json({
+            token_type: "Bearer",
+            expires_in: 3599,
+            access_token: "eyJhbGciOiJub25lIn0.eyJhdWQiOiJhcm0ifQ.c2ln",
+          });
+        },
+      },
+      {
+        path: `/subscriptions/${SUBSCRIPTION}/providers/Microsoft.CognitiveServices/accounts`,
+        respond: (): FakeResponse => {
+          return json({ value: visible });
+        },
+      },
+      {
+        path: `${ACCOUNT}/providers/Microsoft.Insights/metrics`,
+        respond: (): FakeResponse => {
+          return json({
+            value: [
+              {
+                name: { value: "InputTokens", localizedValue: "InputTokens" },
+                unit: "Count",
+                timeseries: [
+                  {
+                    metadatavalues: [
+                      {
+                        name: {
+                          value: "modelname",
+                          localizedValue: "ModelName",
+                        },
+                        value: "gpt-4o",
+                      },
+                    ],
+                    data: [{ timeStamp: "2026-09-25T00:00:00Z", total: 500 }],
+                  },
+                ],
+              },
+            ],
+          });
+        },
+      },
+    ]);
+  });
+
+  test("the read fails as a missing role, says where to give it, and is tried again in an hour", async () => {
+    const outcome: LlmConnectionPullOutcome = await read();
+
+    expect(outcome.status).toBe("failed");
+    expect(writes).toEqual([]);
+
+    const data: JSONObject = lastRecord();
+
+    expect(data["lastPullResult"]).toMatchObject({
+      status: "failed",
+      failureKind: LlmConnectionFailureKind.Permission,
+    });
+    expect(String(data["lastError"])).toContain(SUBSCRIPTION);
+    expect(String(data["lastError"])).toContain(
+      "Give the app registration the Monitoring Reader role on the subscription, or on the resource groups, that hold them.",
+    );
+    expect(data["nextPullAt"]).toEqual(new Date(NOW.getTime() + 60 * MINUTE));
+    // Not a read that worked, and not one its reads go on from.
+    expect(Object.keys(data)).not.toContain("lastSuccessfulPullAt");
+    expect(Object.keys(data)).not.toContain("pullState");
+    expect(JSON.stringify(data)).not.toContain(CLIENT_SECRET);
+  });
+
+  test("once the role is given, the next read brings in the last 30 days", async () => {
+    await read();
+
+    // What the failed read stored is what the next read finds.
+    connection.lastPullResult = lastRecord()["lastPullResult"] as JSONObject;
+    visible = [{ id: ACCOUNT, name: "foundry-east", kind: "AIServices" }];
+
+    const outcome: LlmConnectionPullOutcome = await read();
+
+    expect(outcome.status).toBe("success");
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.window).toEqual({
+      startDay: new Date("2026-09-20T00:00:00Z"),
+      endDay: new Date("2026-10-20T00:00:00Z"),
+    });
+    // A day 24 days back: never read by a read that went on from a cursor.
+    expect(writes[0]!.records).toEqual([
+      expect.objectContaining({
+        day: new Date("2026-09-25T00:00:00Z"),
+        model: "gpt-4o",
+        project: "foundry-east",
+        inputTokens: 500,
+      }),
+    ]);
+    expect(
+      queryValues(
+        api.requestsTo(`${ACCOUNT}/providers/Microsoft.Insights/metrics`)[0]!,
+        "timespan",
+      ),
+    ).toEqual(["2026-09-20T00:00:00.000Z/2026-10-20T00:00:00.000Z"]);
+    expect(lastRecord()["lastPullResult"]).toMatchObject({
+      status: "success",
+      resources: 1,
+      newestUsageDay: "2026-09-25T00:00:00.000Z",
+      readSince: "2026-09-20T00:00:00.000Z",
+    });
   });
 });
 

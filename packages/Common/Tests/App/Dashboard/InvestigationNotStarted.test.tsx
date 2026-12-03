@@ -212,6 +212,13 @@ const REASONS: Array<ReasonExample> = [
     decidedAfterWaitMinutes: 10,
   },
   {
+    code: "covered_by_investigation",
+    title: "Joined the investigation of another alert",
+    description:
+      "An investigation of another alert of this signal was already running, so this one joined it.",
+    nextStep: "Ask OneUptime AI to look into this one by itself.",
+  },
+  {
     code: "daily_budget_exhausted",
     title: "The daily token budget was exhausted",
     description: "The daily token budget for this event type was exhausted.",
@@ -1281,6 +1288,11 @@ describe("which settings page each reason points at", () => {
   test("created already resolved: no setting would have changed it, so no settings page is offered", () => {
     expect(actionFor("created_resolved", "incident")).toBeNull();
     expect(actionFor("created_resolved", "alert")).toBeNull();
+  });
+
+  test("covered by another alert's investigation: it was investigated, so no settings page is offered", () => {
+    expect(actionFor("covered_by_investigation", "incident")).toBeNull();
+    expect(actionFor("covered_by_investigation", "alert")).toBeNull();
   });
 
   /*
