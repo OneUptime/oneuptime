@@ -71409,5 +71409,6 @@
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "इस प्रोजेक्ट के हर वर्कफ़्लो का हर रन, जब तक यह सर्वर रन लॉग रखता है।",
   "Every run of this workflow, for as long as this server keeps run logs.": "इस वर्कफ़्लो का हर रन, जब तक यह सर्वर रन लॉग रखता है।",
   "Looks like no workflow ran in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें कोई वर्कफ़्लो नहीं चला।",
-  "Looks like this workflow did not run in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें यह वर्कफ़्लो नहीं चला।"
+  "Looks like this workflow did not run in the time this server keeps run logs.": "ऐसा लगता है कि जितने समय तक यह सर्वर रन लॉग रखता है, उसमें यह वर्कफ़्लो नहीं चला।",
+  "Stuck After": "इसके बाद अटका हुआ माना जाएगा"
 }

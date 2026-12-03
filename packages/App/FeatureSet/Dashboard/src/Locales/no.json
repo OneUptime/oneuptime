@@ -71409,5 +71409,6 @@
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "Alle kjøringer av alle arbeidsflytene i dette prosjektet, så lenge denne serveren oppbevarer kjøringslogger.",
   "Every run of this workflow, for as long as this server keeps run logs.": "Alle kjøringer av denne arbeidsflyten, så lenge denne serveren oppbevarer kjøringslogger.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Det ser ut til at ingen arbeidsflyt har kjørt i tiden denne serveren oppbevarer kjøringslogger.",
-  "Looks like this workflow did not run in the time this server keeps run logs.": "Det ser ut til at denne arbeidsflyten ikke har kjørt i tiden denne serveren oppbevarer kjøringslogger."
+  "Looks like this workflow did not run in the time this server keeps run logs.": "Det ser ut til at denne arbeidsflyten ikke har kjørt i tiden denne serveren oppbevarer kjøringslogger.",
+  "Stuck After": "Fastlåst etter"
 }

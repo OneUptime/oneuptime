@@ -71409,5 +71409,6 @@
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "Todas as execuções de todos os fluxos de trabalho deste projeto, enquanto este servidor guardar os logs de execução.",
   "Every run of this workflow, for as long as this server keeps run logs.": "Todas as execuções deste fluxo de trabalho, enquanto este servidor guardar os logs de execução.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Parece que nenhum fluxo de trabalho foi executado no período em que este servidor guarda os logs de execução.",
-  "Looks like this workflow did not run in the time this server keeps run logs.": "Parece que este fluxo de trabalho não foi executado no período em que este servidor guarda os logs de execução."
+  "Looks like this workflow did not run in the time this server keeps run logs.": "Parece que este fluxo de trabalho não foi executado no período em que este servidor guarda os logs de execução.",
+  "Stuck After": "Travado após"
 }

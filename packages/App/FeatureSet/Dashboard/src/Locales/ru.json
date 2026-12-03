@@ -71409,5 +71409,6 @@
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "Все запуски всех рабочих процессов этого проекта, пока этот сервер хранит журналы запусков.",
   "Every run of this workflow, for as long as this server keeps run logs.": "Все запуски этого рабочего процесса, пока этот сервер хранит журналы запусков.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Похоже, ни один рабочий процесс не запускался за то время, пока этот сервер хранит журналы запусков.",
-  "Looks like this workflow did not run in the time this server keeps run logs.": "Похоже, этот рабочий процесс не запускался за то время, пока этот сервер хранит журналы запусков."
+  "Looks like this workflow did not run in the time this server keeps run logs.": "Похоже, этот рабочий процесс не запускался за то время, пока этот сервер хранит журналы запусков.",
+  "Stuck After": "Застряло после"
 }

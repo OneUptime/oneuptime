@@ -71409,5 +71409,6 @@
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "本项目所有工作流的运行记录，在此服务器保留运行日志的期间内均可查看。",
   "Every run of this workflow, for as long as this server keeps run logs.": "此工作流的运行记录，在此服务器保留运行日志的期间内均可查看。",
   "Looks like no workflow ran in the time this server keeps run logs.": "看起来在此服务器保留运行日志的期间内没有运行任何工作流。",
-  "Looks like this workflow did not run in the time this server keeps run logs.": "此工作流在此服务器保留运行日志的期间内似乎没有运行过。"
+  "Looks like this workflow did not run in the time this server keeps run logs.": "此工作流在此服务器保留运行日志的期间内似乎没有运行过。",
+  "Stuck After": "卡住判定时间"
 }

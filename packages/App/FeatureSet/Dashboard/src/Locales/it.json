@@ -71409,5 +71409,6 @@
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "Tutte le esecuzioni di tutti i flussi di lavoro di questo progetto, finché questo server conserva i log di esecuzione.",
   "Every run of this workflow, for as long as this server keeps run logs.": "Tutte le esecuzioni di questo flusso di lavoro, finché questo server conserva i log di esecuzione.",
   "Looks like no workflow ran in the time this server keeps run logs.": "Sembra che nessun flusso di lavoro sia stato eseguito nel periodo in cui questo server conserva i log di esecuzione.",
-  "Looks like this workflow did not run in the time this server keeps run logs.": "Sembra che questo flusso di lavoro non sia stato eseguito nel periodo in cui questo server conserva i log di esecuzione."
+  "Looks like this workflow did not run in the time this server keeps run logs.": "Sembra che questo flusso di lavoro non sia stato eseguito nel periodo in cui questo server conserva i log di esecuzione.",
+  "Stuck After": "Bloccato dopo"
 }

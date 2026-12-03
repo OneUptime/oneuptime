@@ -71409,5 +71409,6 @@
   "Every run of every workflow in this project, for as long as this server keeps run logs.": "이 서버가 실행 로그를 보관하는 동안의 이 프로젝트의 모든 워크플로 실행 기록입니다.",
   "Every run of this workflow, for as long as this server keeps run logs.": "이 서버가 실행 로그를 보관하는 동안의 이 워크플로의 모든 실행 기록입니다.",
   "Looks like no workflow ran in the time this server keeps run logs.": "이 서버가 실행 로그를 보관하는 기간 동안 실행된 워크플로가 없는 것 같습니다.",
-  "Looks like this workflow did not run in the time this server keeps run logs.": "이 워크플로는 이 서버가 실행 로그를 보관하는 기간 동안 실행되지 않은 것 같습니다."
+  "Looks like this workflow did not run in the time this server keeps run logs.": "이 워크플로는 이 서버가 실행 로그를 보관하는 기간 동안 실행되지 않은 것 같습니다.",
+  "Stuck After": "멈춤 판정 시각"
 }
