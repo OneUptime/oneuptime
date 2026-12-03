@@ -2622,7 +2622,11 @@ describe("the Dashboard's own build", () => {
         key: string,
         value: unknown,
       ): unknown => {
-        return asThePageSetsThem({ [key]: value }, code, shippedEnglish)[key];
+        return asThePageSetsThem(
+          { [key]: value } as RuntimeLocaleTree,
+          code,
+          shippedEnglish,
+        )[key];
       };
 
       /*
@@ -3008,7 +3012,11 @@ describe("the Admin Dashboard's own build", () => {
         key: string,
         value: unknown,
       ): unknown => {
-        return asThePageSetsThem({ [key]: value }, code, shippedEnglish)[key];
+        return asThePageSetsThem(
+          { [key]: value } as RuntimeLocaleTree,
+          code,
+          shippedEnglish,
+        )[key];
       };
       const misshipped: Array<string> = getPluralOneFormKeys(english).filter(
         (key: string): boolean => {
