@@ -23,7 +23,7 @@ flowchart TB
     body --> record
 ```
 
-- **Le titre est du texte brut.** Partout où il s'affiche, il se lit exactement tel que le modèle l'a rendu.
+- **Le titre est du texte brut.** Partout où il s'affiche, il se lit exactement tel que le modèle l'a rendu. Un titre de plus de 500 caractères est coupé à 500 et se termine par `...`.
 - **La description et les notes de remédiation sont en Markdown.** Le Markdown que vous écrivez est rendu, et chaque valeur envoyée par le système surveillé est placée en tant que texte, de sorte que rien en elle ne peut ajouter un lien, une image ou une mention. Voir [Valeurs dans les descriptions et les notes de remédiation](#valeurs-dans-les-descriptions-et-les-notes-de-remédiation).
 - **Un moniteur groupé remplit chaque incident pour sa propre série.** Un moniteur qui ouvre un incident par hôte, pod ou appareil remplit chaque modèle avec les valeurs de cette série, et ajoute le nom de la série au titre lorsque votre modèle ne le mentionne pas déjà.
 
@@ -465,9 +465,29 @@ Les moniteurs Metrics, Kubernetes, Docker, Host, Podman, Docker Swarm, Proxmox, 
 
 Groupés, ils ont aussi la valeur de chaque attribut **Regrouper par**, et `seriesLabels` : voir [Valeurs d'un moniteur groupé](#valeurs-dun-moniteur-groupé). Les modèles du moniteur Appareil IoT regroupent par appareil : un moniteur créé à partir de l'un d'eux a donc aussi `{{device.id}}`.
 
+### Moniteurs d'exceptions
+
+Un incident ou une alerte d'un [moniteur d'exceptions](/docs/monitor/exceptions-monitor) peut nommer les exceptions en cause. `exceptions` en liste au plus 5, d'abord celles qui ont le plus d'occurrences dans la fenêtre du moniteur. Lorsque le critère qui a ouvert l'incident ou l'alerte vérifie les exceptions nouvelles ou en régression, ce sont elles qui sont listées ; sinon, les exceptions que le moniteur a comptées. Lisez-en une par sa position, comme dans `{{exceptions[0].message}}`, ou chacune avec `{{#each exceptions}}`.
+
+| Variable | Ce qu'elle contient | Type |
+| --- | --- | --- |
+| `exceptionCount` | Le nombre d'exceptions que le moniteur a comptées dans sa fenêtre. | `number` |
+| `exceptions` | Les exceptions en cause dans l'incident ou l'alerte, au plus 5, d'abord celles qui ont le plus d'occurrences. | `Array<Object>` |
+| `exceptions[].type` | Le type de l'exception, comme `TypeError`. | `string` |
+| `exceptions[].message` | Le message de l'exception, jusqu'à 1 000 caractères. | `string` |
+| `exceptions[].stackTrace` | La stack trace de l'exception, jusqu'à 2 000 caractères : ses premières et ses dernières lignes quand elle est plus longue. | `string` |
+| `exceptions[].serviceName` | Le service qui a signalé l'exception. | `string` |
+| `exceptions[].environment` | L'environnement de sa dernière occurrence dans la fenêtre, comme `production`, quand il a été signalé. | `string` |
+| `exceptions[].occurrenceCount` | Le nombre de fois où l'exception s'est produite dans la fenêtre. | `number` |
+| `exceptions[].url` | Le lien vers la page de l'exception dans OneUptime. | `string` |
+
+Dans un titre, chacune est coupée à une ligne d'au plus 150 caractères, sauf `url`. Les descriptions et les notes de remédiation reçoivent la valeur entière : placez-y une stack trace dans un bloc de code, avec une ligne de trois accents graves au-dessus de `{{exceptions[0].stackTrace}}` et une en dessous, pour que ses lignes restent telles quelles.
+
+Les exceptions sont lues lorsque l'incident ou l'alerte est créé, et seulement si son titre, sa description ou ses notes de remédiation utilisent `exceptions`. Les messages et les stack traces sont tels qu'enregistrés, après vos [règles de masquage](/docs/telemetry/drop-filters-and-scrub-rules). Quand il n'y a aucune exception à lister, une boucle sur `exceptions` n'écrit rien, et un espace réservé comme `{{exceptions[0].message}}` reste tel qu'écrit.
+
 ### Autres types de moniteurs
 
-Les moniteurs Logs, Traces, Exceptions, Événements de sécurité, IA / LLM et Requête SQL n'ont pas de variables propres. Utilisez les [variables de tous les moniteurs](#variables-de-tous-les-moniteurs), et sur un moniteur Logs groupé les [valeurs de groupe](#valeurs-dun-moniteur-groupé).
+Les moniteurs Logs, Traces, Événements de sécurité, IA / LLM et Requête SQL n'ont pas de variables propres. Utilisez les [variables de tous les moniteurs](#variables-de-tous-les-moniteurs), et sur un moniteur Logs groupé les [valeurs de groupe](#valeurs-dun-moniteur-groupé).
 
 ## Exemples
 
@@ -549,6 +569,19 @@ SNMP walk: {{responseTimeInMs}} ms
 
 {{#each downInterfaces}}
 - {{name}} ({{alias}}) is down
+{{/each}}
+```
+
+### Des exceptions dans un service
+
+```text title="Title"
+{{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
+```
+
+```text title="Description"
+{{exceptionCount}} exceptions in the window. The most frequent:
+{{#each exceptions}}
+- {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
 {{/each}}
 ```
 
