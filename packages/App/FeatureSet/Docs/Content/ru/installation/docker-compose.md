@@ -546,6 +546,8 @@ MQTT_INGEST_ENABLED=false
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+Оверлей ограничивает `ingress` 512 МиБ, а nginx в нём — двумя worker вместо одного на ядро, поэтому на сервере с большим числом ядер ему не нужно больше памяти. Чтобы задать другое число, укажите `NGINX_WORKER_PROCESSES` в `config.env` и снова выполните команду выше: каждый worker занимает около 7 МиБ, а с четырьмя `ingress` на релизе 18.3.0 использовал 359 МиБ.
+
 ### Оверлей масштабирования и дополнительные профили (серверы 16+ ГБ)
 
 Подключите `docker-compose.scale.yml`, чтобы увеличить лимиты памяти для PostgreSQL, ClickHouse и Valkey и при необходимости выделить отдельные уровни `worker`, `telemetry-writer` и `pgbouncer` через профили Docker Compose:
