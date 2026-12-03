@@ -217,7 +217,62 @@ const findOrderProblems: (
   return problems;
 };
 
-// The feature sets App/Index.ts imports: default imports of ./FeatureSet/*/Index.
+/*
+ * The default export of ./FeatureSet/<Name>/Index that a declaration takes
+ * from an import() where init() starts that feature set, as App/Index.ts
+ * imports each one (#12136):
+ * `const { default: XRoutes } = await import("./FeatureSet/X/Index")`.
+ */
+const lazyFeatureSetName: (node: ts.Node) => string | null = (
+  node: ts.Node,
+): string | null => {
+  if (
+    !ts.isVariableDeclaration(node) ||
+    !ts.isObjectBindingPattern(node.name) ||
+    !node.initializer ||
+    !ts.isAwaitExpression(node.initializer)
+  ) {
+    return null;
+  }
+
+  const call: ts.Expression = node.initializer.expression;
+
+  if (
+    !ts.isCallExpression(call) ||
+    call.expression.kind !== ts.SyntaxKind.ImportKeyword
+  ) {
+    return null;
+  }
+
+  const specifier: ts.Expression | undefined = call.arguments[0];
+
+  if (
+    !specifier ||
+    !ts.isStringLiteral(specifier) ||
+    !FEATURE_SET_SPECIFIER_PATTERN.test(specifier.text)
+  ) {
+    return null;
+  }
+
+  for (const element of node.name.elements) {
+    if (
+      element.propertyName &&
+      (ts.isIdentifier(element.propertyName) ||
+        ts.isStringLiteral(element.propertyName)) &&
+      element.propertyName.text === "default" &&
+      ts.isIdentifier(element.name)
+    ) {
+      return element.name.text;
+    }
+  }
+
+  return null;
+};
+
+/*
+ * The feature sets App/Index.ts starts: each taken from an import() where
+ * init() starts it, or a default import of ./FeatureSet/<Name>/Index.
+ */
 const featureSetNames: (sourceFile: ts.SourceFile) => Array<string> = (
   sourceFile: ts.SourceFile,
 ): Array<string> => {
@@ -233,6 +288,18 @@ const featureSetNames: (sourceFile: ts.SourceFile) => Array<string> = (
       names.push(statement.importClause.name.text);
     }
   }
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    const name: string | null = lazyFeatureSetName(node);
+
+    if (name) {
+      names.push(name);
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sourceFile);
 
   return names;
 };

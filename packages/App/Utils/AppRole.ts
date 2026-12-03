@@ -12,15 +12,19 @@
  *     which the Telemetry feature set mounts.
  *   - status-page: the status pages, their sign-in, and the API they read.
  *   - worker: the queues (#12135). Workers, Workflow and Runbook, whose
- *     consumers it runs; the telemetry queues' consumers start as
- *     Telemetry's module loads. It serves only /status and the metrics KEDA
- *     scales it on, so it mounts no other routes. Before this role, the
- *     worker tier started all twelve feature sets: the API's routes, MCP's
- *     tools for every model, the frontends, the docs, and the telemetry
- *     routes with their gRPC and MQTT listeners, none of which anything
- *     reaches on a worker.
+ *     consumers it runs; App/Index.ts starts the telemetry queues' consumers
+ *     wherever queue workers run, whichever feature sets start. It serves
+ *     only /status and the metrics KEDA scales it on, so it mounts no other
+ *     routes. Before this role, the worker tier started all twelve feature
+ *     sets: the API's routes, MCP's tools for every model, the frontends,
+ *     the docs, and the telemetry routes with their gRPC and MQTT
+ *     listeners, none of which anything reaches on a worker.
  *
  * A role this does not know starts every feature set, as "all" does.
+ *
+ * App/Index.ts imports each feature set only where it starts it (#12136),
+ * so a process loads only its role's feature sets: an ingest pod loads none
+ * of the API, the docs, MCP or the workers' jobs.
  */
 
 export type AppFeatureSetName =
