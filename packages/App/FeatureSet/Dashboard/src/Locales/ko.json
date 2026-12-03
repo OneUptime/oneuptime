@@ -71308,5 +71308,11 @@
   "Hide comments": "댓글 숨기기",
   "Show comments": "댓글 보기",
   "Bold (text formatting)": "굵게",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다.",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "몇 분이 지나도 데이터가 없나요? 호스트와 OneUptime 사이의 프록시나 방화벽은 {{address}}도 통과시켜야 합니다. 컬렉터 로그에서 보내지 못한 내용을 확인할 수 있습니다:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "명령을 실행하셨나요? 출력의 마지막 줄에 호스트가 연결하지 못한 이유가 나오며, 호스트의 컬렉터 로그에서 더 자세히 볼 수 있습니다:",
+  "{{host}} is connected and sending data.": "{{host}}이(가) 연결되어 데이터를 보내고 있습니다.",
+  "{{host}} is connected, but its collector reports an error.": "{{host}}이(가) 연결되었지만 컬렉터가 오류를 보고합니다.",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}}이(가) 연결되었지만 OneUptime이 보낸 구성이 시작되지 않았습니다.",
+  "{{host}} is connected. Waiting for its first data.": "{{host}}이(가) 연결되었습니다. 첫 데이터를 기다리는 중입니다."
 }

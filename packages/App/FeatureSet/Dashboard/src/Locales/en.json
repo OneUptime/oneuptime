@@ -71308,5 +71308,11 @@
   "Hide comments": "Hide comments",
   "Show comments": "Show comments",
   "Bold (text formatting)": "Bold (text formatting)",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time.",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:",
+  "{{host}} is connected and sending data.": "{{host}} is connected and sending data.",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} is connected, but its collector reports an error.",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} is connected, but the config OneUptime sent did not start.",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} is connected. Waiting for its first data."
 }

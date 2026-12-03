@@ -71308,5 +71308,11 @@
   "Hide comments": "Ocultar comentários",
   "Show comments": "Mostrar comentários",
   "Bold (text formatting)": "Negrito",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Apenas o resumo desta verificação é guardado, pois as verificações só são guardadas na íntegra por um tempo limitado."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Apenas o resumo desta verificação é guardado, pois as verificações só são guardadas na íntegra por um tempo limitado.",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "Sem dados depois de alguns minutos? Um proxy ou firewall entre o host e o OneUptime também precisa deixar passar {{address}}. O log do coletor diz o que ele não conseguiu enviar:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "Já executou o comando? As últimas linhas dele dizem por que o host não conseguiu se conectar, e o log do coletor no host diz mais:",
+  "{{host}} is connected and sending data.": "{{host}} está conectado e enviando dados.",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} está conectado, mas o coletor dele informa um erro.",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} está conectado, mas a configuração que o OneUptime enviou não iniciou.",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} está conectado. Aguardando os primeiros dados dele."
 }

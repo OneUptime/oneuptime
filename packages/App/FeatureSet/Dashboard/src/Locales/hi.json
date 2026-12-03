@@ -71308,5 +71308,11 @@
   "Hide comments": "टिप्पणियाँ छिपाएँ",
   "Show comments": "टिप्पणियाँ दिखाएँ",
   "Bold (text formatting)": "बोल्ड",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "जाँचें केवल सीमित समय तक पूरी रखी जाती हैं, इसलिए इस जाँच का केवल सारांश रखा गया है।",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "कुछ मिनट बाद भी डेटा नहीं? होस्ट और OneUptime के बीच के प्रॉक्सी या फ़ायरवॉल को {{address}} को भी आने देना होगा। कलेक्टर का लॉग बताता है कि वह क्या नहीं भेज सका:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "कमांड चला दी? इसकी आख़िरी पंक्तियाँ बताती हैं कि होस्ट कनेक्ट क्यों नहीं हो सका, और होस्ट पर कलेक्टर का लॉग और बताता है:",
+  "{{host}} is connected and sending data.": "{{host}} कनेक्ट हो गया है और डेटा भेज रहा है।",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} कनेक्ट हो गया है, लेकिन इसका कलेक्टर एक त्रुटि रिपोर्ट करता है।",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} कनेक्ट हो गया है, लेकिन OneUptime का भेजा कॉन्फ़िग शुरू नहीं हुआ।",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} कनेक्ट हो गया है। इसके पहले डेटा की प्रतीक्षा है।"
 }

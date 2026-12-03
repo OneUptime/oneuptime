@@ -71308,5 +71308,11 @@
   "Hide comments": "Скрыть комментарии",
   "Show comments": "Показать комментарии",
   "Bold (text formatting)": "Полужирный",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "От этой проверки сохранена только сводка: проверки хранятся полностью лишь ограниченное время."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "От этой проверки сохранена только сводка: проверки хранятся полностью лишь ограниченное время.",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "Данных нет уже несколько минут? Прокси или межсетевой экран между хостом и OneUptime должен пропускать и {{address}}. Лог коллектора показывает, что ему не удалось отправить:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "Уже выполнили команду? Её последние строки объясняют, почему хосту не удалось подключиться, а лог коллектора на хосте расскажет больше:",
+  "{{host}} is connected and sending data.": "{{host}} подключён и отправляет данные.",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} подключён, но его коллектор сообщает об ошибке.",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} подключён, но конфигурация, отправленная OneUptime, не запустилась.",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} подключён. Ожидание его первых данных."
 }

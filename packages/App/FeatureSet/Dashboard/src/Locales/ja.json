@@ -71308,5 +71308,11 @@
   "Hide comments": "コメントを非表示",
   "Show comments": "コメントを表示",
   "Bold (text formatting)": "太字",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "数分たってもデータが届きませんか？ホストと OneUptime の間にあるプロキシやファイアウォールでは、{{address}} も通す必要があります。コレクターのログで、送信できなかった内容を確認できます:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "コマンドを実行しましたか？出力の最後の数行に、ホストが接続できなかった理由が表示されます。ホスト上のコレクターのログで詳細を確認できます:",
+  "{{host}} is connected and sending data.": "{{host}} が接続され、データを送信しています。",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} は接続されましたが、コレクターがエラーを報告しています。",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} は接続されましたが、OneUptime が送った設定は起動しませんでした。",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} が接続されました。最初のデータを待っています。"
 }

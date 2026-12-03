@@ -71308,5 +71308,11 @@
   "Hide comments": "إخفاء التعليقات",
   "Show comments": "إظهار التعليقات",
   "Bold (text formatting)": "غامق",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "لم يُحفظ من هذا الفحص إلا ملخصه، لأن الفحوص تُحفظ كاملةً لمدة محدودة فقط."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "لم يُحفظ من هذا الفحص إلا ملخصه، لأن الفحوص تُحفظ كاملةً لمدة محدودة فقط.",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "لا بيانات بعد بضع دقائق؟ يجب أن يسمح الخادم الوكيل أو جدار الحماية بين المضيف وOneUptime بمرور {{address}} أيضًا. يذكر سجل المجمّع ما تعذّر عليه إرساله:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "هل شغّلت الأمر؟ تذكر أسطره الأخيرة سبب تعذّر اتصال المضيف، ويذكر سجل المجمّع على المضيف المزيد:",
+  "{{host}} is connected and sending data.": "{{host}} متصل ويرسل البيانات.",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} متصل، لكن مجمّعه يُبلغ عن خطأ.",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} متصل، لكن التهيئة التي أرسلها OneUptime لم تبدأ.",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} متصل. في انتظار بياناته الأولى."
 }

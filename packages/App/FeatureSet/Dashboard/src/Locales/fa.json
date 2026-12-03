@@ -71308,5 +71308,11 @@
   "Hide comments": "پنهان کردن نظرها",
   "Show comments": "نمایش نظرها",
   "Bold (text formatting)": "پررنگ",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "از این بررسی فقط خلاصه‌اش نگه داشته شده است، چون بررسی‌ها فقط برای مدتی محدود به‌طور کامل نگه داشته می‌شوند."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "از این بررسی فقط خلاصه‌اش نگه داشته شده است، چون بررسی‌ها فقط برای مدتی محدود به‌طور کامل نگه داشته می‌شوند.",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "پس از چند دقیقه هنوز داده‌ای نرسیده است؟ پراکسی یا فایروال بین میزبان و OneUptime باید اجازه عبور {{address}} را هم بدهد. لاگ کالکتور می‌گوید چه چیزی را نتوانست بفرستد:",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "فرمان را اجرا کرده‌اید؟ آخرین خط‌های آن می‌گویند چرا میزبان نتوانست متصل شود، و لاگ کالکتور روی میزبان بیشتر می‌گوید:",
+  "{{host}} is connected and sending data.": "{{host}} متصل است و داده می‌فرستد.",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} متصل شد، اما کالکتور آن خطایی گزارش می‌دهد.",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} متصل شد، اما پیکربندی‌ای که OneUptime فرستاد راه‌اندازی نشد.",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} متصل شد. در انتظار نخستین داده‌هایش."
 }

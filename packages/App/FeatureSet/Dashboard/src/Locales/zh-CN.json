@@ -71308,5 +71308,11 @@
   "Hide comments": "隐藏评论",
   "Show comments": "显示评论",
   "Bold (text formatting)": "粗体",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "检查只在有限时间内完整保存，因此此检查仅保存了摘要。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "检查只在有限时间内完整保存，因此此检查仅保存了摘要。",
+  "No data after a few minutes? A proxy or firewall between the host and OneUptime must let {{address}} through too. The collector's log says what it could not send:": "几分钟后仍没有数据？主机与 OneUptime 之间的代理或防火墙也必须放行 {{address}}。收集器的日志会说明它未能发送的内容：",
+  "Ran the command? Its last lines say why the host could not connect, and the collector's log on the host says more:": "已经运行了命令？它输出的最后几行会说明主机为何无法连接，主机上收集器的日志会提供更多信息：",
+  "{{host}} is connected and sending data.": "{{host}} 已连接，正在发送数据。",
+  "{{host}} is connected, but its collector reports an error.": "{{host}} 已连接，但它的收集器报告了错误。",
+  "{{host}} is connected, but the config OneUptime sent did not start.": "{{host}} 已连接，但 OneUptime 发送的配置未能启动。",
+  "{{host}} is connected. Waiting for its first data.": "{{host}} 已连接。正在等待它的第一批数据。"
 }
