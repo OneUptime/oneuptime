@@ -179,6 +179,152 @@ describe("what a budget counts", () => {
   });
 });
 
+describe("what a budget counts of an account billed in another currency (#12585)", () => {
+  // Billed in euros, with the dollars its cloud converted them to.
+  const converted: CloudAccountCostSummary = summary({
+    currency: "EUR",
+    monthToDate: 460,
+    projectedMonth: 920,
+    topServices: [{ service: "Virtual Machines", amount: 460 }],
+    inUsd: {
+      monthToDate: 500,
+      lastMonth: 0,
+      monthFullDays: 0,
+      lastMonthToDate: 0,
+      projectedMonth: 1000,
+      last30Days: 0,
+      topServices: [{ service: "Virtual Machines", amount: 500 }],
+    },
+  });
+  // Billed in euros, its cloud giving no dollars.
+  const plain: CloudAccountCostSummary = summary({
+    currency: "EUR",
+    monthToDate: 46,
+    projectedMonth: 92,
+    topServices: [{ service: "Storage", amount: 46 }],
+  });
+  const aws: CloudAccountCostSummary = summary({
+    monthToDate: 300,
+    projectedMonth: 600,
+    topServices: [{ service: "Amazon EC2", amount: 300 }],
+  });
+
+  test("a budget in US dollars counts it as converted, beside the accounts billed in dollars; one with no dollars is left out", () => {
+    expect(
+      CloudBudgetEvaluator.computeSpend({
+        currency: "USD",
+        summaries: [aws, converted, plain],
+        now: NOW,
+      }),
+    ).toEqual({
+      spent: 800,
+      projected: 1600,
+      accountsCounted: 2,
+      accountsInOtherCurrencies: 1,
+      topServices: [
+        { service: "Virtual Machines", amount: 500 },
+        { service: "Amazon EC2", amount: 300 },
+      ],
+    });
+  });
+
+  test("a budget in euros counts both as billed, never the dollars; the account in dollars is left out", () => {
+    expect(
+      CloudBudgetEvaluator.computeSpend({
+        currency: "eur",
+        summaries: [aws, converted, plain],
+        now: NOW,
+      }),
+    ).toEqual({
+      spent: 506,
+      projected: 1012,
+      accountsCounted: 2,
+      accountsInOtherCurrencies: 1,
+      topServices: [
+        { service: "Virtual Machines", amount: 460 },
+        { service: "Storage", amount: 46 },
+      ],
+    });
+  });
+
+  test("a budget in a third currency counts none of them: dollars are never turned into yen", () => {
+    expect(
+      CloudBudgetEvaluator.computeSpend({
+        currency: "JPY",
+        summaries: [aws, converted, plain],
+        now: NOW,
+      }),
+    ).toEqual({
+      spent: 0,
+      projected: 0,
+      accountsCounted: 0,
+      accountsInOtherCurrencies: 3,
+      topServices: [],
+    });
+  });
+
+  test("its unusual days, in a budget in US dollars: the days its dollars ran high", () => {
+    const inEuros: CloudCostAnomaly = {
+      day: "2026-11-19",
+      service: "Virtual Machines",
+      amount: 368,
+      usual: 92,
+    };
+    const inDollars: CloudCostAnomaly = { ...inEuros, amount: 400, usual: 100 };
+    const account: CloudAccountCostSummary = {
+      ...converted,
+      latestDay: "2026-11-20",
+      anomalies: [inEuros],
+      inUsd: {
+        ...converted.inUsd!,
+        latestDay: "2026-11-20",
+        anomalies: [inDollars],
+      },
+    };
+    const accounts: Array<{
+      id: string;
+      scope: string;
+      summary: CloudAccountCostSummary | null;
+    }> = [
+      { id: "azure", scope: "the Azure EU subscription", summary: account },
+      {
+        id: "plain",
+        scope: "plain",
+        summary: { ...plain, latestDay: "2026-11-20", anomalies: [inEuros] },
+      },
+    ];
+
+    expect(
+      CloudBudgetEvaluator.getAnomalyDays({
+        currency: "USD",
+        accounts,
+        now: NOW,
+      }),
+    ).toEqual([
+      {
+        accountRowId: "azure",
+        accountScope: "the Azure EU subscription",
+        day: "2026-11-19",
+        anomalies: [inDollars],
+      },
+    ]);
+
+    // In euros: both accounts' days, as billed.
+    expect(
+      CloudBudgetEvaluator.getAnomalyDays({
+        currency: "EUR",
+        accounts,
+        now: NOW,
+      }).map((day: CloudBudgetAnomalyDay) => {
+        return [day.accountRowId, day.anomalies];
+      }),
+    ).toEqual([
+      ["azure", [inEuros]],
+      ["plain", [inEuros]],
+    ]);
+  });
+});
+
 describe("what a budget does", () => {
   test("the highest threshold passed for the first time this month, once", () => {
     const first: CloudBudgetDecision = CloudBudgetEvaluator.decide({

@@ -42,6 +42,7 @@ import {
   ALL_ACCOUNTS_READING,
   COSTS_NOT_READ_YET,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudOverviewTiles";
+import { COSTS_CONVERTED_NOTE } from "../../../../App/FeatureSet/Dashboard/src/Components/Cloud/CloudCostWords";
 import CloudOverview from "../../../../App/FeatureSet/Dashboard/src/Pages/Cloud/Overview";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 
@@ -380,6 +381,79 @@ describe("with accounts connected", () => {
       "href",
       expect.stringContaining("/cloud/costs"),
     );
+  });
+
+  /*
+   * #12585: a subscription billed in euros whose cloud gave its costs in
+   * US dollars too is in Spend's dollars, said so once; Accounts orders it
+   * by those dollars and shows what it is billed, in euros.
+   */
+  test("Spend counts an account billed in euros as its cloud converted it, and says so; Accounts orders it by its dollars", async () => {
+    accountsForTest = [
+      webAccount(),
+      dataAccount(),
+      account({
+        _id: "10000000-0000-4000-8000-0000000000b7",
+        name: "eu-shop",
+        provider: "azure",
+        accountId: "11111111-2222-4333-8444-555555555555",
+        lastSeenAt: minutesAgo(3),
+        cloudConnectionId: new ObjectID(DATA_ROW),
+        resourceCount: 12,
+        costSummary: costSummary({
+          currency: "EUR",
+          monthToDate: 4600,
+          lastMonth: 4140,
+          projectedMonth: 7360,
+          topServices: [{ service: "Virtual Machines", amount: 4600 }],
+          inUsd: {
+            monthToDate: 5000,
+            lastMonth: 4500,
+            monthFullDays: 5000,
+            lastMonthToDate: 4000,
+            projectedMonth: 8000,
+            last30Days: 4900,
+            topServices: [{ service: "Virtual Machines", amount: 5000 }],
+          },
+        }),
+      }),
+    ];
+
+    await openPage();
+
+    expect(screen.getByTestId("cloud-spend-month-to-date")).toHaveTextContent(
+      "$17,000",
+    );
+    expect(screen.getByTestId("cloud-spend-projected")).toHaveTextContent(
+      "$17,600",
+    );
+    expect(screen.getByTestId("cloud-spend-last-month")).toHaveTextContent(
+      "$14,500",
+    );
+    expect(screen.getByTestId("cloud-spend-services")).toHaveTextContent(
+      "Virtual Machines",
+    );
+    expect(screen.getByTestId("cloud-spend-converted-note")).toHaveTextContent(
+      COSTS_CONVERTED_NOTE,
+    );
+
+    const rows: Array<HTMLElement> = screen.getAllByTestId(
+      "cloud-accounts-card-row",
+    );
+
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toHaveTextContent("data-lake");
+    expect(rows[1]).toHaveTextContent("eu-shop");
+    // Its own row: what it is billed, as billed.
+    expect(rows[1]).toHaveTextContent("€4,600");
+    expect(rows[2]).toHaveTextContent("web-prod");
+  });
+
+  test("Spend over accounts all billed in dollars says nothing of converting", async () => {
+    await openPage();
+
+    expect(screen.getByTestId("cloud-spend-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("cloud-spend-converted-note")).toBeNull();
   });
 
   test("Ways to spend less: what could be saved a month, and the largest, each linked to its resource", async () => {
