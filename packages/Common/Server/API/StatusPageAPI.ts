@@ -339,8 +339,22 @@ const SERVED_IMAGE_OWNERSHIP_SELECT: {
   projectId: true,
 };
 
+/*
+ * How long the browser, and a cache in front of OneUptime, keeps a page's
+ * answer when the page is open to everyone: 10 seconds in the browser, 15 in
+ * a shared cache, and 15 more served stale while the cache fetches it again.
+ *
+ * Kept and stale together stay under the minute after which a page left open
+ * reads its overview again (StatusPageLiveRefreshUtil), so each refresh
+ * reaches a copy fetched for it. A cache answers a request with a copy it
+ * may still serve stale, and fetches the page behind it - the browser, and
+ * the ingress's micro-cache, which updates in the background - so with 60
+ * seconds of stale-while-revalidate, a refresh was answered with the copy the
+ * refresh before it got: a minute late (#12391). It also bounds how long a
+ * shared cache may keep answering for a page made private: 30 seconds.
+ */
 export const PUBLIC_STATUS_PAGE_CACHE_CONTROL: string =
-  "public, max-age=10, s-maxage=15, stale-while-revalidate=60";
+  "public, max-age=10, s-maxage=15, stale-while-revalidate=15";
 
 export const PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL: string =
   "public, max-age=30, s-maxage=60, stale-while-revalidate=120";

@@ -1,5 +1,6 @@
 import File from "../../../Models/DatabaseModels/File";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
+import StatusPageLiveRefreshUtil from "../../../../App/FeatureSet/StatusPage/src/Utils/LiveRefresh";
 import StatusPageAPI, {
   PUBLIC_STATUS_PAGE_CACHE_CONTROL,
 } from "../../../Server/API/StatusPageAPI";
@@ -2281,6 +2282,61 @@ describe("how stale a page can be", () => {
         "incidents"
       ],
     ).toEqual(["Checkout is down"]);
+  });
+
+  /*
+   * A page left open reads its overview again a minute or so after the last
+   * read (StatusPageLiveRefreshUtil). A cache answers a request with a copy
+   * it may still serve stale, and fetches the page behind it - the browser,
+   * and the ingress's micro-cache, which updates in the background. With 60
+   * seconds of stale-while-revalidate, each refresh was answered with the copy
+   * the refresh before it got: the page a minute late, every minute (#12391).
+   */
+  test("a page left open: no cache answers a refresh with the copy the refresh before it got", () => {
+    const seconds: (directive: string) => number = (
+      directive: string,
+    ): number => {
+      const found: string | undefined = PUBLIC_STATUS_PAGE_CACHE_CONTROL.split(
+        ",",
+      )
+        .map((part: string): string => {
+          return part.trim();
+        })
+        .find((part: string): boolean => {
+          return part.startsWith(`${directive}=`);
+        });
+
+      expect({ directive, found: found !== undefined }).toEqual({
+        directive,
+        found: true,
+      });
+
+      return Number(found!.split("=")[1]);
+    };
+
+    // The soonest a page left open reads its overview again, in seconds.
+    const soonestRefresh: number =
+      StatusPageLiveRefreshUtil.getJitteredRefreshDelayInMs({
+        random: () => {
+          return 0;
+        },
+      }) / 1000;
+
+    expect(soonestRefresh).toBe(60);
+
+    // The visitor's browser.
+    expect(seconds("max-age") + seconds("stale-while-revalidate")).toBeLessThan(
+      soonestRefresh,
+    );
+
+    // A cache in front of OneUptime: a CDN, or the ingress's micro-cache.
+    expect(
+      seconds("s-maxage") + seconds("stale-while-revalidate"),
+    ).toBeLessThan(soonestRefresh);
+
+    // Still kept long enough to answer an outage's crowd from one copy.
+    expect(seconds("s-maxage")).toBeGreaterThanOrEqual(10);
+    expect(seconds("stale-while-revalidate")).toBeGreaterThan(0);
   });
 
   test("a page's settings are kept no longer than SETTINGS_TTL_MS, even with no write to mark a change", async () => {

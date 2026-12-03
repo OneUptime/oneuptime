@@ -313,7 +313,7 @@ describe("StatusPageOverviewCache stale-while-revalidate & pre-encoded payloads"
 
   it("exposes expected public Cache-Control constants for status pages and badges", () => {
     expect(PUBLIC_STATUS_PAGE_CACHE_CONTROL).toBe(
-      "public, max-age=10, s-maxage=15, stale-while-revalidate=60",
+      "public, max-age=10, s-maxage=15, stale-while-revalidate=15",
     );
     expect(PUBLIC_STATUS_PAGE_BADGE_CACHE_CONTROL).toBe(
       "public, max-age=30, s-maxage=60, stale-while-revalidate=120",

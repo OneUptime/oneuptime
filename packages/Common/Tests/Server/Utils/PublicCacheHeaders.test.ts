@@ -53,7 +53,7 @@ jest.mock("../../../Server/Utils/Logger");
  */
 
 const PUBLIC_CACHE_CONTROL: string =
-  "public, max-age=10, s-maxage=15, stale-while-revalidate=60";
+  "public, max-age=10, s-maxage=15, stale-while-revalidate=15";
 
 const NO_STORE: string = "no-store, no-cache, must-revalidate";
 

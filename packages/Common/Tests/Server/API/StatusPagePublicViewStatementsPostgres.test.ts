@@ -1181,7 +1181,7 @@ describePostgres(
 
       // A public page's settings: kept by the browser and any cache in front.
       expect(first["masterPage"]!.answer.headers["cache-control"]).toBe(
-        "public, max-age=10, s-maxage=15, stale-while-revalidate=60",
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
       );
       expect(first["masterPage"]!.answer.headers["etag"]).toMatch(
         /^"[0-9a-f]{32}"$/,
