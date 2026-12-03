@@ -21,6 +21,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
+import { loadTailwindRuntimeFor } from "Common/UI/Utils/TailwindRuntime";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -271,6 +272,15 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
   const sanitizedFooterHtml: string = useMemo(() => {
     return sanitizePreviewHtml(statusPage?.footerHTML);
   }, [statusPage?.footerHTML]);
+
+  /*
+   * The page's own HTML may carry any Tailwind class, which the Dashboard's
+   * stylesheet was not built with: the runtime styles them, as on the page
+   * (TailwindRuntime).
+   */
+  useEffect(() => {
+    loadTailwindRuntimeFor([sanitizedHeaderHtml, sanitizedFooterHtml]);
+  }, [sanitizedHeaderHtml, sanitizedFooterHtml]);
 
   const scopedCss: string = useMemo(() => {
     return scopePreviewCss({
