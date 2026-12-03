@@ -71469,5 +71469,6 @@
   "Requests Made": "보낸 요청",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "HAProxy 로그 형식입니다. OneUptime은 HAProxy의 httplog 및 httpslog 줄을 그대로 읽으므로 이 칸은 비워 두세요.",
   "AI History Retention (Days)": "AI 기록 보존 기간(일)",
-  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "예산의 통화(세 글자: USD, EUR, GBP). 이 통화로 청구된 비용이 포함되며, USD 예산에는 미국 달러로 환산된 비용도 포함됩니다."
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "예산의 통화(세 글자: USD, EUR, GBP). 이 통화로 청구된 비용이 포함되며, USD 예산에는 미국 달러로 환산된 비용도 포함됩니다.",
+  "Next Rollup Due At": "다음 집계 예정 일시"
 }

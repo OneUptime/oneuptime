@@ -71469,5 +71469,6 @@
   "Requests Made": "Solicitudes enviadas",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Esto es un formato de registro de HAProxy. OneUptime lee las líneas httplog y httpslog de HAProxy tal como son, así que deja este campo vacío.",
   "AI History Retention (Days)": "Retención del historial de IA (días)",
-  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "La moneda del presupuesto, en tres letras: USD, EUR, GBP. Cuentan los costos facturados en ella; un presupuesto en USD también cuenta los costos convertidos a dólares estadounidenses."
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "La moneda del presupuesto, en tres letras: USD, EUR, GBP. Cuentan los costos facturados en ella; un presupuesto en USD también cuenta los costos convertidos a dólares estadounidenses.",
+  "Next Rollup Due At": "Próximo resumen previsto el"
 }

@@ -71469,5 +71469,6 @@
   "Requests Made": "已发送的请求",
   "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "这是 HAProxy 日志格式。OneUptime 会按原样读取 HAProxy 的 httplog 和 httpslog 行，因此请将此处留空。",
   "AI History Retention (Days)": "AI 历史记录保留期（天）",
-  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "预算的货币，三个字母：USD、EUR、GBP。以该货币计费的成本计入预算；以 USD 计的预算还会计入已换算为美元的成本。"
+  "The budget's currency, as three letters: USD, EUR, GBP. Costs billed in it count; a USD budget also counts costs converted to US dollars.": "预算的货币，三个字母：USD、EUR、GBP。以该货币计费的成本计入预算；以 USD 计的预算还会计入已换算为美元的成本。",
+  "Next Rollup Due At": "下次汇总时间"
 }

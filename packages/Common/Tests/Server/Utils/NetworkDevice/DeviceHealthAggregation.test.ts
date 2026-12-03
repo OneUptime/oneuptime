@@ -1,10 +1,12 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   DEVICE_COUNT_AGGREGATE,
+  DEVICE_FRESH_UNTIL_AGGREGATE,
   DEVICE_HEALTH_AGGREGATES,
   DEVICE_HEALTH_GROUP_COLUMNS,
   DEVICE_HEALTH_GROUP_COLUMNS_BY_SITE,
   DEVICE_HEALTH_NOW_PARAMETER,
+  DEVICE_ROLLUP_AGGREGATES,
   DeviceHealthGroup,
   DeviceHealthGroupAlias,
   INTERFACES_DOWN_AGGREGATE,
@@ -837,5 +839,123 @@ describe("reading a bucket back off the wire", () => {
     });
 
     expect(group.siteId).toBeNull();
+  });
+
+  /*
+   * When a bucket next goes stale (#12374) is only on a read that selected
+   * it, the site rollup's. Every other read leaves it off, so nothing
+   * mistakes "not asked" for "never".
+   */
+  test("a read that did not ask when the bucket goes stale says nothing of it", () => {
+    const group: DeviceHealthGroup = parseDeviceHealthGroup({
+      [DeviceHealthGroupAlias.DeviceCount]: "3",
+    });
+
+    expect(group.freshUntil).toBeUndefined();
+    expect("freshUntil" in group).toBe(false);
+  });
+
+  test("when the bucket goes stale arrives as milliseconds, as numeric text, and comes back as a date", () => {
+    const group: DeviceHealthGroup = parseDeviceHealthGroup({
+      [DeviceHealthGroupAlias.DeviceCount]: "2",
+      [DeviceHealthGroupAlias.FreshUntilInMs]: "1796299200000.000000",
+    });
+
+    expect(group.freshUntil).toEqual(new Date(1796299200000));
+  });
+
+  test("a moment between two milliseconds reads as the later one: the device is fresh up to it", () => {
+    const group: DeviceHealthGroup = parseDeviceHealthGroup({
+      [DeviceHealthGroupAlias.DeviceCount]: "1",
+      [DeviceHealthGroupAlias.FreshUntilInMs]: "1796299200000.25",
+    });
+
+    expect(group.freshUntil).toEqual(new Date(1796299200001));
+  });
+
+  test("a bucket none of whose devices will go stale says so: null", () => {
+    const group: DeviceHealthGroup = parseDeviceHealthGroup({
+      [DeviceHealthGroupAlias.DeviceCount]: "1",
+      [DeviceHealthGroupAlias.FreshUntilInMs]: null,
+    });
+
+    expect(group.freshUntil).toBeNull();
+  });
+
+  /*
+   * pollingIntervalInMinutes is an unbounded integer, so the moment can be
+   * past anything a Date holds; read as "never" rather than as Invalid Date,
+   * which would compare false with everything and hold no rollup back.
+   */
+  test("a moment past what a date holds, or nonsense, reads as none", () => {
+    for (const value of ["9e20", "-5", "abc", true, ""]) {
+      const group: DeviceHealthGroup = parseDeviceHealthGroup({
+        [DeviceHealthGroupAlias.DeviceCount]: "1",
+        [DeviceHealthGroupAlias.FreshUntilInMs]: value,
+      });
+
+      expect(group.freshUntil).toBeNull();
+    }
+  });
+});
+
+/*
+ * WHEN A BUCKET NEXT GOES STALE (#12374). The one fact the rollup reads that
+ * the passing of time alone changes; the site rollup engine sets the site's
+ * next rollup by it, so it must name exactly the moment after which the
+ * IsStale column reads true.
+ */
+describe("the SQL that says when a bucket next goes stale", () => {
+  const expression: string = DEVICE_FRESH_UNTIL_AGGREGATE.expression;
+  const staleExpression: string = DEVICE_HEALTH_GROUP_COLUMNS.find(
+    (column: AggregateColumn): boolean => {
+      return column.alias === DeviceHealthGroupAlias.IsStale;
+    },
+  )!.expression;
+
+  test("only the site rollup asks it, beside every aggregate a grouping selects", () => {
+    expect(DEVICE_ROLLUP_AGGREGATES).toEqual([
+      ...DEVICE_HEALTH_AGGREGATES,
+      DEVICE_FRESH_UNTIL_AGGREGATE,
+    ]);
+    expect(DEVICE_HEALTH_AGGREGATES).not.toContain(
+      DEVICE_FRESH_UNTIL_AGGREGATE,
+    );
+    expect(DEVICE_FRESH_UNTIL_AGGREGATE.alias).toBe(
+      DeviceHealthGroupAlias.FreshUntilInMs,
+    );
+  });
+
+  test("is the earliest of the bucket's devices", () => {
+    expect(expression.trim().startsWith("MIN(")).toBe(true);
+  });
+
+  test("reads only the branch staleness decides: no poll outcome, seen at some time", () => {
+    expect(expression).toContain(`"NetworkDevice"."isReachable" IS NULL`);
+    expect(expression).toContain(`"NetworkDevice"."lastSeenAt" IS NOT NULL`);
+  });
+
+  test("is built from the expressions the IsStale column reads, and leaves out a device stale already", () => {
+    // The same contact moment and window, compared the other way round.
+    expect(expression).toContain(
+      `GREATEST("NetworkDevice"."lastPolledAt", "NetworkDevice"."lastSeenAt")`,
+    );
+    expect(expression).toContain(`* ${DEVICE_MISSED_POLL_ALLOWANCE}`);
+    expect(expression).toContain(`${DEVICE_MIN_STALE_WINDOW_IN_MINUTES}`);
+    expect(expression).toContain(
+      `${DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES}`,
+    );
+    expect(staleExpression).toContain(") / 60 >");
+    expect(expression).toContain(") / 60 <=");
+  });
+
+  test("is in milliseconds by arithmetic, never by building an interval, against the bound now", () => {
+    expect(expression).not.toContain("make_interval");
+    expect(expression).not.toContain("INTERVAL");
+    expect(expression).toContain("* 1000");
+    expect(expression).toContain("* 60000");
+    expect(expression).toContain(`:${DEVICE_HEALTH_NOW_PARAMETER}`);
+    expect(expression).not.toContain("NOW()");
+    expect(expression).not.toContain("CURRENT_TIMESTAMP");
   });
 });

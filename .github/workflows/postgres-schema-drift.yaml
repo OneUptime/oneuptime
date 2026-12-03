@@ -2079,6 +2079,17 @@ jobs:
         run: >-
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand Tests/Server/Utils/Monitor/ProbeResultsBurstPostgres.test.ts -t "#11386: (one worker a probe|a probe whose round passes)" --forceExit
 
+      - name: Test when a network site's rollup is next due, and how few of a quiet estate's 5,000 sites a sweep rolls up
+        if: matrix.shard == 8
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_NETWORK_SITE_ROLLUP_DUE_TESTS: "true"
+          NETWORK_SITE_ROLLUP_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          NETWORK_SITE_ROLLUP_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          NETWORK_SITE_ROLLUP_DUE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand Tests/Server/Services/NetworkSiteRollupDuePostgres.test.ts --forceExit
+
       # ─── Shard 9 ────────────────────────────────────────────────────────
 
       - name: Run shard 9 Common Postgres suites

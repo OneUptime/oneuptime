@@ -1302,6 +1302,8 @@ import { DropManagedDeviceLastCheckInAtIndex1809188823590 } from "./180918882359
 import { SetManagedDeviceFillfactor1809188823600 } from "./1809188823600-SetManagedDeviceFillfactor";
 import { DropIndexesOnMarkdownAndCiphertext1809188830000 } from "./1809188830000-DropIndexesOnMarkdownAndCiphertext";
 import { AddMetricAndTraceRecordingRuleComputedUntil1809188840000 } from "./1809188840000-AddMetricAndTraceRecordingRuleComputedUntil";
+import { AddNetworkSiteNextRollupDueAt1809188850000 } from "./1809188850000-AddNetworkSiteNextRollupDueAt";
+import { AddNetworkSiteNextRollupDueIndex1809188860000 } from "./1809188860000-AddNetworkSiteNextRollupDueIndex";
 
 export default [
   InitialMigration,
@@ -2608,4 +2610,6 @@ export default [
   SetManagedDeviceFillfactor1809188823600,
   DropIndexesOnMarkdownAndCiphertext1809188830000,
   AddMetricAndTraceRecordingRuleComputedUntil1809188840000,
+  AddNetworkSiteNextRollupDueAt1809188850000,
+  AddNetworkSiteNextRollupDueIndex1809188860000,
 ];

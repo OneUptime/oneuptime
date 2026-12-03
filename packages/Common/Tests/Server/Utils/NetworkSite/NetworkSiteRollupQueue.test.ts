@@ -49,6 +49,9 @@ const THIRD_STORE_ID: ObjectID = new ObjectID(
 
 const DUE_KEY: string = `network-site-rollup:{${PROJECT_ID.toString()}}:due`;
 const TAKEN_KEY: string = `network-site-rollup:{${PROJECT_ID.toString()}}:taken`;
+// The stale-rollup sweep's sites, each to be rolled up by itself (#12374).
+const DUE_ALONE_KEY: string = `network-site-rollup:{${PROJECT_ID.toString()}}:due-alone`;
+const TAKEN_ALONE_KEY: string = `network-site-rollup:{${PROJECT_ID.toString()}}:taken-alone`;
 const DAY_IN_SECONDS: number = 24 * 60 * 60;
 
 let valkey: FakeSiteRollupRedis;
@@ -89,6 +92,136 @@ describe("NetworkSiteRollupQueue - the keys", () => {
     expect(NetworkSiteRollupQueue.getDueKey(OTHER_PROJECT_ID)).not.toBe(
       DUE_KEY,
     );
+  });
+
+  it("keeps the sites to roll up by themselves under the same hash tag, apart", () => {
+    expect(NetworkSiteRollupQueue.getDueAloneKey(PROJECT_ID)).toBe(
+      DUE_ALONE_KEY,
+    );
+    expect(NetworkSiteRollupQueue.getTakenAloneKey(PROJECT_ID)).toBe(
+      TAKEN_ALONE_KEY,
+    );
+  });
+});
+
+/*
+ * The stale-rollup sweep's sites (#12374) are each due by themselves, as
+ * each site above them is: marked apart, taken apart, put back apart. A
+ * worker from before these keys takes none of them.
+ */
+describe("NetworkSiteRollupQueue: sites to roll up by themselves", () => {
+  it("marks them apart from the sites to roll up with the sites above them, and queues the project's job", async () => {
+    expect(
+      await NetworkSiteRollupQueue.markDue({
+        projectId: PROJECT_ID,
+        siteIds: [STORE_ID, OTHER_STORE_ID],
+        alone: true,
+      }),
+    ).toBe(true);
+
+    expect(valkey.members(DUE_ALONE_KEY)).toEqual(
+      ids([STORE_ID, OTHER_STORE_ID]),
+    );
+    expect(valkey.expiries.get(DUE_ALONE_KEY)).toBe(DAY_IN_SECONDS);
+    expect(valkey.sets.has(DUE_KEY)).toBe(false);
+    expect(valkey.calls).toEqual(["exec", "sadd", "expire"]);
+    expect(addJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes them apart: takeDueSites leaves them, takeDueSitesAlone takes them all, in one MULTI", async () => {
+    await NetworkSiteRollupQueue.markDue({
+      projectId: PROJECT_ID,
+      siteIds: [STORE_ID],
+    });
+    await NetworkSiteRollupQueue.markDue({
+      projectId: PROJECT_ID,
+      siteIds: [OTHER_STORE_ID, THIRD_STORE_ID],
+      alone: true,
+    });
+
+    expect(ids(await NetworkSiteRollupQueue.takeDueSites(PROJECT_ID))).toEqual(
+      ids([STORE_ID]),
+    );
+
+    valkey.calls.length = 0;
+
+    expect(
+      ids(await NetworkSiteRollupQueue.takeDueSitesAlone(PROJECT_ID)),
+    ).toEqual(ids([OTHER_STORE_ID, THIRD_STORE_ID]));
+    expect(valkey.calls).toEqual([
+      "exec",
+      "sunionstore",
+      "del",
+      "expire",
+      "smembers",
+    ]);
+    expect(valkey.sets.has(DUE_ALONE_KEY)).toBe(false);
+    expect(valkey.members(TAKEN_ALONE_KEY)).toEqual(
+      ids([OTHER_STORE_ID, THIRD_STORE_ID]),
+    );
+    expect(valkey.expiries.get(TAKEN_ALONE_KEY)).toBe(DAY_IN_SECONDS);
+  });
+
+  it("takes those a run before took and did not see through, with those due since", async () => {
+    await valkey.sadd(TAKEN_ALONE_KEY, STORE_ID.toString());
+    await valkey.sadd(DUE_ALONE_KEY, OTHER_STORE_ID.toString());
+
+    expect(
+      ids(await NetworkSiteRollupQueue.takeDueSitesAlone(PROJECT_ID)),
+    ).toEqual(ids([STORE_ID, OTHER_STORE_ID]));
+  });
+
+  it("finish is done with both, and puts each not reached back as it was marked", async () => {
+    await valkey.sadd(DUE_KEY, STORE_ID.toString());
+    await valkey.sadd(
+      DUE_ALONE_KEY,
+      OTHER_STORE_ID.toString(),
+      THIRD_STORE_ID.toString(),
+    );
+    await NetworkSiteRollupQueue.takeDueSites(PROJECT_ID);
+    await NetworkSiteRollupQueue.takeDueSitesAlone(PROJECT_ID);
+    valkey.calls.length = 0;
+
+    await NetworkSiteRollupQueue.finish({
+      projectId: PROJECT_ID,
+      notReached: [STORE_ID],
+      notReachedAlone: [THIRD_STORE_ID],
+    });
+
+    expect(valkey.calls).toEqual([
+      "exec",
+      "sadd",
+      "expire",
+      "sadd",
+      "expire",
+      "del",
+    ]);
+    expect(valkey.sets.has(TAKEN_KEY)).toBe(false);
+    expect(valkey.sets.has(TAKEN_ALONE_KEY)).toBe(false);
+    expect(valkey.members(DUE_KEY)).toEqual([STORE_ID.toString()]);
+    expect(valkey.members(DUE_ALONE_KEY)).toEqual([THIRD_STORE_ID.toString()]);
+    expect(valkey.expiries.get(DUE_ALONE_KEY)).toBe(DAY_IN_SECONDS);
+  });
+
+  it("finish with nothing left over is done with both taken sets", async () => {
+    await valkey.sadd(DUE_ALONE_KEY, STORE_ID.toString());
+    await NetworkSiteRollupQueue.takeDueSitesAlone(PROJECT_ID);
+
+    await NetworkSiteRollupQueue.finish({
+      projectId: PROJECT_ID,
+      notReached: [],
+    });
+
+    expect(valkey.sets.has(TAKEN_ALONE_KEY)).toBe(false);
+    expect(valkey.sets.has(DUE_ALONE_KEY)).toBe(false);
+  });
+
+  it("throws when Valkey is not connected, for BullMQ to run the job again", async () => {
+    isConnected = false;
+
+    await expect(
+      NetworkSiteRollupQueue.takeDueSitesAlone(PROJECT_ID),
+    ).rejects.toThrow("Valkey is not connected");
   });
 });
 
