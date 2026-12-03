@@ -14,7 +14,7 @@ import {
   queueTableUsageDiscovery,
 } from "Common/Server/Utils/DataObservability/DataObservabilityJobs";
 import TableUsageDiscovery from "Common/Server/Utils/DataObservability/TableUsageDiscovery";
-import TraceJobDiscovery from "Common/Server/Utils/DataObservability/TraceJobDiscovery";
+import SpanDiscovery from "Common/Server/Utils/DataObservability/SpanDiscovery";
 import OneUptimeDate from "Common/Types/Date";
 import {
   EVERY_DAY,
@@ -38,7 +38,8 @@ import ObjectID from "Common/Types/ObjectID";
  *
  * Every fifteen minutes, queue one table usage discovery per project whose
  * databases are read: which services read and write each table, from the
- * last hour of their database spans (TableUsageDiscovery).
+ * last hour of their database spans, and which jobs ran, from their traces
+ * (SpanDiscovery).
  *
  * Every five minutes, check every pipeline's schedule: how late its next
  * run is, and how long its running run has taken (DataPipelineScheduleCheck).
@@ -172,14 +173,7 @@ JobDictionary.setJobFunction(
     const projectId: ObjectID | null = readId(job, "projectId");
 
     if (projectId) {
-      await TableUsageDiscovery.discoverProject({
-        projectId,
-        now: OneUptimeDate.getCurrentDate(),
-      });
-      await TraceJobDiscovery.discoverProject({
-        projectId,
-        now: OneUptimeDate.getCurrentDate(),
-      });
+      await SpanDiscovery.discoverProject(projectId);
     }
   },
 );

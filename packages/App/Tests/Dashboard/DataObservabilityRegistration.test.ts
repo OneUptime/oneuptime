@@ -146,7 +146,7 @@ describe("Data Observability registry wiring", () => {
     expect(jobs).toContain(
       "JobDictionary.setJobFunction( DATA_OBSERVABILITY_DISCOVER_TABLE_USAGE_JOB,",
     );
-    expect(jobs).toContain("await TableUsageDiscovery.discoverProject({");
+    expect(jobs).toContain("await SpanDiscovery.discoverProject(projectId);");
   });
 
   test("data checks - model, service, migration, CRUD API and their own routes - are wired", () => {
