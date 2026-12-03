@@ -7,6 +7,7 @@ import Query from "../../Types/Database/Query";
 import Select from "../../Types/Database/Select";
 import Sort from "../../Types/Database/Sort";
 import logger from "../Logger";
+import AppMetrics from "../Telemetry/AppMetrics";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import AlertGroupingRule from "../../../Models/DatabaseModels/AlertGroupingRule";
 import AlertIncidentRule from "../../../Models/DatabaseModels/AlertIncidentRule";
@@ -26,6 +27,7 @@ import TableColumnType from "../../../Types/Database/TableColumnType";
 import ObjectID from "../../../Types/ObjectID";
 import { MAX_RULES_EVALUATED_PER_PROJECT } from "../../../Utils/Rules/RuleEngineLimits";
 import { DataSource } from "typeorm";
+import { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 import { EntityMetadata } from "typeorm/metadata/EntityMetadata";
 import { ForeignKeyMetadata } from "typeorm/metadata/ForeignKeyMetadata";
 import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
@@ -55,15 +57,21 @@ import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
  *
  *   - of the project, on every create, update and delete of one of its
  *     rules (RULE_SET_MODELS) - a list of a rule is written with the rule;
- *   - of every project, on the delete of a record a rule's list or column
- *     can name (a label, a monitor, a team, a person, a severity, an on-call
- *     policy, a runbook, ...), and of any record whose delete the database
- *     carries on to those, read from the schema itself
- *     (getTablesWhoseDeleteChangesRules): the database takes the record out
- *     of every rule's list, or empties the rule's column, unseen. Every
- *     project, not only the record's: a rule saved before rules were held to
- *     their project can still name another project's record
- *     (RuleRecordScope);
+ *   - on the delete of a record a rule's list or column can name (a label,
+ *     a monitor, a team, a severity, an on-call policy, a runbook, ...): the
+ *     database takes the record out of every rule's list, or empties the
+ *     rule's column, unseen. Of the projects whose rules name it, read just
+ *     before the DELETE (beforeDelete, #12188) - a rule saved before rules
+ *     were held to their project can still name another project's record
+ *     (RuleRecordScope) - and of the record's own project, the only one
+ *     whose rules can come to name it meanwhile. A delete of a record the
+ *     rules of no other project name leaves every other project's rules
+ *     kept;
+ *   - of every project, on the delete of a record whose rules cannot be
+ *     read so: a person's (who belongs to no one project), a project's (the
+ *     database deletes every record of it with it), a record of no project,
+ *     and any record whose delete the database carries on to the tables
+ *     above, read from the schema itself (buildTables);
  *   - of every project, on a write of a column a read takes from a named
  *     record (RELATED_COLUMNS_READ: a runbook's name) or of a named
  *     record's deletedAt (a join leaves out a record soft deleted), and on a
@@ -119,6 +127,24 @@ const DELETED_AT_COLUMN: string = "deletedAt";
 // The generation every project's reads are also kept under.
 const EVERY_PROJECT_KEY: string = "*";
 
+// The column a record's project is held in, on the rules and what they name.
+const PROJECT_COLUMN: string = "projectId";
+
+/*
+ * A column that names records of a table on the rules: the column of a
+ * list's join table, or one of a rule's own (AlertIncidentRule's
+ * incidentSeverityId).
+ */
+export interface NamingColumn {
+  // The rule's table.
+  ruleTable: string;
+  // A list's join table, and its column naming the rule; null for a rule's own column.
+  joinTable: string | null;
+  ruleColumn: string | null;
+  // The column holding the named record's id.
+  recordColumn: string;
+}
+
 /*
  * Which tables a write of starts a new generation, worked out from the
  * schema of the data source the writes go to.
@@ -134,7 +160,56 @@ interface RuleSetTables {
    * database carries on to one of these.
    */
   deleteTables: Set<string>;
+  /*
+   * The named tables whose delete changes the rules through nothing but
+   * the columns that name the deleted records, by table, with those
+   * columns: beforeDelete reads whose rules they are. Not a project's (the
+   * database deletes the project's records with it), nor a table without
+   * a project column (a person's), nor any whose delete the database
+   * carries on to another table above.
+   */
+  namingColumns: Map<string, Array<NamingColumn>>;
 }
+
+/*
+ * Why a new generation started, as the generations counter tells it
+ * (AppMetrics.getRuleSetCacheGenerationCounter): a rule written, a record
+ * the rules name deleted or written, or a hook that could not tell.
+ */
+export type RuleSetGenerationCause =
+  | "rule"
+  | "named_record_deleted"
+  | "named_record_written"
+  | "unknown";
+
+/*
+ * Whose rules a delete changes, read before its DELETE (beforeDelete) for
+ * afterDelete: every project's, or these projects' (lowercase ids).
+ */
+export interface RulesChangedByDelete {
+  everyProject: boolean;
+  projectIds: Array<string>;
+}
+
+// What a statement of beforeDelete is sent with: DatabaseService's own.
+export type RuleSetQuery = (
+  sql: string,
+  parameters: Array<unknown>,
+) => Promise<unknown>;
+
+const everyProjectChanged: () => RulesChangedByDelete =
+  (): RulesChangedByDelete => {
+    return { everyProject: true, projectIds: [] };
+  };
+
+const quote: (name: string) => string = (name: string): string => {
+  return `"${name.replace(/"/g, '""')}"`;
+};
+
+// An id as text, as the database compares it; "" for none.
+const idText: (id: unknown) => string = (id: unknown): string => {
+  return id === null || id === undefined ? "" : String(id).toLowerCase();
+};
 
 // One read of a project's enabled rules, as an engine makes it.
 export interface EnabledRulesRead<TModel extends BaseModel> {
@@ -303,7 +378,7 @@ export default class RuleSetCache {
         return;
       }
 
-      await this.forgetProjectsOfRows([data.row]);
+      await this.forgetProjectsOfRows([data.row], "rule");
     });
   }
 
@@ -323,24 +398,133 @@ export default class RuleSetCache {
       }
 
       if (this.getRuleModelTables().has(data.tableName)) {
-        await this.forgetProjectsOfRows(data.rows);
+        await this.forgetProjectsOfRows(data.rows, "rule");
         return;
       }
 
       if (this.isReadColumnOfNamedRecordWritten(data.tableName, data.written)) {
-        await this.forgetEveryProject();
+        await this.forgetEveryProject("named_record_written");
       }
     });
   }
 
   /*
+   * Before the DELETE of `rows` (with their ids and projects) of a table:
+   * whose rules it changes, for afterDelete. For a record the rules name
+   * (namingColumns), the projects of the rules that name it - read here, in
+   * one statement, while their lists and columns still hold it - and its
+   * own project: a rule saved meanwhile can come to name it only there
+   * (ProjectReferencesService holds a rule's lists to its project). Every
+   * project's for any other delete that changes the rules (see the top of
+   * this file), for a record of no project, and when the read fails. Null
+   * for a delete that changes no rule, and for a rule's (afterDelete reads
+   * its rows' projects). Never throws: the delete goes on whatever this
+   * reads.
+   */
+  public static async beforeDelete(data: {
+    tableName: string | null | undefined;
+    rows: Array<unknown>;
+    query: RuleSetQuery;
+  }): Promise<RulesChangedByDelete | null> {
+    try {
+      if (
+        !data.tableName ||
+        data.rows.length === 0 ||
+        this.getRuleModelTables().has(data.tableName)
+      ) {
+        return null;
+      }
+
+      const tables: RuleSetTables | null = this.getTables();
+
+      if (!tables?.deleteTables.has(data.tableName)) {
+        return null;
+      }
+
+      const namingColumns: Array<NamingColumn> | undefined =
+        tables.namingColumns.get(data.tableName);
+
+      if (!namingColumns || namingColumns.length === 0) {
+        return everyProjectChanged();
+      }
+
+      const projectIds: Set<string> = new Set<string>();
+      const recordIds: Set<string> = new Set<string>();
+
+      for (const row of data.rows) {
+        const record: Record<string, unknown> = (row || {}) as Record<
+          string,
+          unknown
+        >;
+        const recordId: string = idText(record["_id"]);
+        const projectId: string = idText(record[PROJECT_COLUMN]);
+
+        // A record of no project, or one not known here: every project.
+        if (!recordId || !projectId) {
+          return everyProjectChanged();
+        }
+
+        recordIds.add(recordId);
+        projectIds.add(projectId);
+      }
+
+      const rows: unknown = await data.query(
+        this.buildNamingProjectsQuery(namingColumns),
+        [Array.from(recordIds)],
+      );
+
+      if (!Array.isArray(rows)) {
+        return everyProjectChanged();
+      }
+
+      for (const row of rows as Array<Record<string, unknown>>) {
+        const projectId: string = idText(row?.[PROJECT_COLUMN]);
+
+        // A rule of no project: every project.
+        if (!projectId) {
+          return everyProjectChanged();
+        }
+
+        projectIds.add(projectId);
+      }
+
+      return { everyProject: false, projectIds: Array.from(projectIds) };
+    } catch (err) {
+      logger.error(err);
+      return everyProjectChanged();
+    }
+  }
+
+  /*
+   * The statement of the projects whose rules name the records whose ids
+   * are its one parameter ($1): each list's join table joined to its rule,
+   * and each column of a rule's own, in one statement. Each is read by an
+   * index of the column (the join tables' and the rules' foreign keys).
+   */
+  public static buildNamingProjectsQuery(
+    namingColumns: Array<NamingColumn>,
+  ): string {
+    return namingColumns
+      .map((column: NamingColumn): string => {
+        if (column.joinTable && column.ruleColumn) {
+          return `SELECT r.${quote(PROJECT_COLUMN)}::text AS ${quote(PROJECT_COLUMN)} FROM ${quote(column.joinTable)} j JOIN ${quote(column.ruleTable)} r ON r."_id" = j.${quote(column.ruleColumn)} WHERE j.${quote(column.recordColumn)} = ANY($1::uuid[])`;
+        }
+
+        return `SELECT ${quote(PROJECT_COLUMN)}::text AS ${quote(PROJECT_COLUMN)} FROM ${quote(column.ruleTable)} WHERE ${quote(column.recordColumn)} = ANY($1::uuid[])`;
+      })
+      .join(" UNION ");
+  }
+
+  /*
    * After records are deleted: a rule starts a new generation of its
-   * project; a record whose delete can change what a read returns, of every
-   * project. Never throws.
+   * project; a record whose delete can change what a read returns, of the
+   * projects beforeDelete read (`changed`) - of every project when it did
+   * not read them. Never throws.
    */
   public static async afterDelete(data: {
     tableName: string | null | undefined;
     rows: Array<unknown>;
+    changed?: RulesChangedByDelete | null | undefined;
   }): Promise<void> {
     await this.safely(async (): Promise<void> => {
       if (!data.tableName || data.rows.length === 0) {
@@ -348,15 +532,29 @@ export default class RuleSetCache {
       }
 
       if (this.getRuleModelTables().has(data.tableName)) {
-        await this.forgetProjectsOfRows(data.rows);
+        await this.forgetProjectsOfRows(data.rows, "rule");
         return;
       }
 
       const tables: RuleSetTables | null = this.getTables();
 
-      if (tables?.deleteTables.has(data.tableName)) {
-        await this.forgetEveryProject();
+      if (!tables?.deleteTables.has(data.tableName)) {
+        return;
       }
+
+      if (
+        data.changed &&
+        !data.changed.everyProject &&
+        data.changed.projectIds.length > 0
+      ) {
+        await this.forgetProjects(
+          data.changed.projectIds,
+          "named_record_deleted",
+        );
+        return;
+      }
+
+      await this.forgetEveryProject("named_record_deleted");
     });
   }
 
@@ -375,11 +573,13 @@ export default class RuleSetCache {
         return;
       }
 
-      if (
-        this.getRuleModelTables().has(data.tableName) ||
-        this.isReadColumnOfNamedRecordWritten(data.tableName, data.written)
-      ) {
-        await this.forgetEveryProject();
+      if (this.getRuleModelTables().has(data.tableName)) {
+        await this.forgetEveryProject("rule");
+        return;
+      }
+
+      if (this.isReadColumnOfNamedRecordWritten(data.tableName, data.written)) {
+        await this.forgetEveryProject("named_record_written");
       }
     });
   }
@@ -394,7 +594,7 @@ export default class RuleSetCache {
       await hook();
     } catch (err) {
       logger.error(err);
-      await this.forgetEveryProject();
+      await this.forgetEveryProject("unknown");
     }
   }
 
@@ -404,6 +604,7 @@ export default class RuleSetCache {
    */
   public static async forgetProjects(
     projectIds: Array<ObjectID | string | null | undefined>,
+    cause: RuleSetGenerationCause = "rule",
   ): Promise<void> {
     const keys: Array<string> = Array.from(
       new Set<string>(
@@ -421,12 +622,14 @@ export default class RuleSetCache {
       return;
     }
 
-    await this.bump(keys);
+    await this.bump(keys, cause);
   }
 
   // Starts a new generation of every project's rules. Never throws.
-  public static async forgetEveryProject(): Promise<void> {
-    await this.bump([EVERY_PROJECT_KEY]);
+  public static async forgetEveryProject(
+    cause: RuleSetGenerationCause = "rule",
+  ): Promise<void> {
+    await this.bump([EVERY_PROJECT_KEY], cause);
   }
 
   /*
@@ -459,7 +662,8 @@ export default class RuleSetCache {
    *   - every table whose delete the database carries on (ON DELETE
    *     CASCADE) to one of those, or which a rule's own column refers to
    *     (ON DELETE SET NULL empties the column) - and so on, until nothing
-   *     more is found.
+   *     more is found;
+   *   - the columns that name each named table's records (getNamingColumns).
    */
   public static buildTables(
     entityMetadatas: ReadonlyArray<EntityMetadata>,
@@ -524,7 +728,199 @@ export default class RuleSetCache {
       }
     }
 
-    return { ruleTables, namedTables, deleteTables };
+    const namingColumns: Map<string, Array<NamingColumn>> = new Map<
+      string,
+      Array<NamingColumn>
+    >();
+
+    for (const metadata of entityMetadatas) {
+      if (!namedTables.has(metadata.tableName)) {
+        continue;
+      }
+
+      const columns: Array<NamingColumn> | null = this.getNamingColumns({
+        metadata,
+        entityMetadatas,
+        ruleModelTables,
+        ruleTables,
+        deleteTables,
+      });
+
+      if (columns && columns.length > 0) {
+        namingColumns.set(metadata.tableName, columns);
+      }
+    }
+
+    return { ruleTables, namedTables, deleteTables, namingColumns };
+  }
+
+  /*
+   * The columns that name the records of a named table on the rules: each
+   * relation of a rule to it - a list's join table, with its column naming
+   * the rule, or a column of the rule's own - and any other foreign key of a
+   * rule's table to it. Null when a delete of the table can change the
+   * rules otherwise too, so the rules naming the deleted records would not
+   * say whose rules it changes:
+   *
+   *   - the table is a rule's, or has no project column (a person, who
+   *     belongs to no one project; a project);
+   *   - the database carries its delete on to another table whose delete
+   *     changes the rules (ON DELETE CASCADE - a project's records go with
+   *     it - or SET NULL of a column a read takes, RELATED_COLUMNS_READ);
+   *   - a rule's relation to it is of another kind (records that point at
+   *     the rule), a key is not one column, or a join table holds a list
+   *     no relation reads.
+   */
+  private static getNamingColumns(data: {
+    metadata: EntityMetadata;
+    entityMetadatas: ReadonlyArray<EntityMetadata>;
+    ruleModelTables: Set<string>;
+    ruleTables: Set<string>;
+    deleteTables: Set<string>;
+  }): Array<NamingColumn> | null {
+    const tableName: string = data.metadata.tableName;
+
+    if (
+      data.ruleTables.has(tableName) ||
+      !data.metadata.findColumnWithPropertyName(PROJECT_COLUMN)
+    ) {
+      return null;
+    }
+
+    const columns: Array<NamingColumn> = [];
+
+    // What the rules' reads join: their relations to the table.
+    for (const rule of data.entityMetadatas) {
+      if (!data.ruleModelTables.has(rule.tableName)) {
+        continue;
+      }
+
+      for (const relation of rule.relations as Array<RelationMetadata>) {
+        if (relation.inverseEntityMetadata.tableName !== tableName) {
+          continue;
+        }
+
+        if (
+          relation.isManyToMany &&
+          relation.isOwning &&
+          relation.junctionEntityMetadata &&
+          relation.joinColumns.length === 1 &&
+          relation.inverseJoinColumns.length === 1
+        ) {
+          columns.push({
+            ruleTable: rule.tableName,
+            joinTable: relation.junctionEntityMetadata.tableName,
+            ruleColumn: relation.joinColumns[0]!.databaseName,
+            recordColumn: relation.inverseJoinColumns[0]!.databaseName,
+          });
+          continue;
+        }
+
+        if (
+          (relation.isManyToOne || relation.isOneToOneOwner) &&
+          relation.joinColumns.length === 1
+        ) {
+          columns.push({
+            ruleTable: rule.tableName,
+            joinTable: null,
+            ruleColumn: null,
+            recordColumn: relation.joinColumns[0]!.databaseName,
+          });
+          continue;
+        }
+
+        return null;
+      }
+    }
+
+    // What the database deletes or empties with a record of the table.
+    for (const child of data.entityMetadatas) {
+      if (!data.deleteTables.has(child.tableName)) {
+        continue;
+      }
+
+      for (const foreignKey of child.foreignKeys as Array<ForeignKeyMetadata>) {
+        if (foreignKey.referencedEntityMetadata.tableName !== tableName) {
+          continue;
+        }
+
+        const recordColumn: string | undefined = foreignKey.columnNames[0];
+
+        if (foreignKey.columnNames.length !== 1 || !recordColumn) {
+          return null;
+        }
+
+        // A rule's own column, also one no relation reads.
+        if (data.ruleModelTables.has(child.tableName)) {
+          const isNamed: boolean = columns.some(
+            (column: NamingColumn): boolean => {
+              return (
+                column.ruleTable === child.tableName &&
+                column.joinTable === null &&
+                column.recordColumn === recordColumn
+              );
+            },
+          );
+
+          if (!isNamed) {
+            columns.push({
+              ruleTable: child.tableName,
+              joinTable: null,
+              ruleColumn: null,
+              recordColumn,
+            });
+          }
+
+          continue;
+        }
+
+        // A list's join table: read with its relation, above.
+        if (data.ruleTables.has(child.tableName)) {
+          const isRead: boolean = columns.some(
+            (column: NamingColumn): boolean => {
+              return (
+                column.joinTable === child.tableName &&
+                column.recordColumn === recordColumn
+              );
+            },
+          );
+
+          if (!isRead) {
+            return null;
+          }
+
+          continue;
+        }
+
+        /*
+         * Another record that matters deleted with it - or one whose column
+         * a read takes emptied with it. Emptying any other column of such a
+         * record changes no read (a project's minimum severity to
+         * investigate, a service's default on-call policy).
+         */
+        const readColumns: Array<string> =
+          RELATED_COLUMNS_READ[child.tableName] || [];
+        const isColumnRead: boolean = (
+          foreignKey.columns as Array<ColumnMetadata>
+        ).some((column: ColumnMetadata): boolean => {
+          return (
+            readColumns.includes(column.propertyName) ||
+            readColumns.includes(column.databaseName)
+          );
+        });
+
+        if (
+          foreignKey.onDelete === "CASCADE" ||
+          ((foreignKey.onDelete === "SET NULL" ||
+            foreignKey.onDelete === "DEFAULT") &&
+            isColumnRead)
+        ) {
+          return null;
+        }
+      }
+    }
+
+    return columns;
   }
 
   // Drops everything this process keeps. For tests.
@@ -752,23 +1148,36 @@ export default class RuleSetCache {
     return copied;
   }
 
-  private static async bump(keys: Array<string>): Promise<void> {
+  private static async bump(
+    keys: Array<string>,
+    cause: RuleSetGenerationCause,
+  ): Promise<void> {
     try {
       await this.generations.bump(keys);
     } catch (err) {
       // CacheGenerations does not throw; this is only ever a safety net.
       logger.error(err);
     }
+
+    try {
+      AppMetrics.getRuleSetCacheGenerationCounter().add(1, {
+        scope: keys.includes(EVERY_PROJECT_KEY) ? "every_project" : "project",
+        cause: cause,
+      });
+    } catch {
+      // A metric never fails a write.
+    }
   }
 
   private static async forgetProjectsOfRows(
     rows: Array<unknown>,
+    cause: RuleSetGenerationCause,
   ): Promise<void> {
     const projectIds: Array<string> = [];
 
     for (const row of rows) {
       const projectId: unknown = ((row || {}) as Record<string, unknown>)[
-        "projectId"
+        PROJECT_COLUMN
       ];
 
       if (projectId === undefined || projectId === null || projectId === "") {
@@ -776,14 +1185,14 @@ export default class RuleSetCache {
          * A rule whose project is not known here: every project, rather
          * than one left serving what it no longer has.
          */
-        await this.forgetEveryProject();
+        await this.forgetEveryProject(cause);
         return;
       }
 
       projectIds.push(String(projectId));
     }
 
-    await this.forgetProjects(projectIds);
+    await this.forgetProjects(projectIds, cause);
   }
 
   // Whether a write of a table writes a column a read takes from it.

@@ -187,6 +187,7 @@ import FrozenMonitorResources, {
 import { MONITORING_OFF_SELECT } from "../../Utils/Monitor/MonitoringOff";
 import IncidentStatusPageScope from "../Utils/StatusPage/IncidentStatusPageScope";
 import StatusPageVisibilityQuery from "../Utils/StatusPage/StatusPageVisibilityQuery";
+import StatusPageUptimeFallbackRows from "../Utils/StatusPage/StatusPageUptimeFallbackRows";
 import StatusPageEpisodeIncidents, {
   ShownEpisodeOfIncident,
 } from "../Utils/StatusPage/StatusPageEpisodeIncidents";
@@ -2281,7 +2282,6 @@ export default class StatusPageAPI extends BaseAPI<
             notMonitoredResourceIds,
             statusPageResources,
             statusPage,
-            monitorStatusTimelines,
             uptimeDailyAggregate,
             statusPageGroups,
             monitorsInGroup,
@@ -2289,6 +2289,13 @@ export default class StatusPageAPI extends BaseAPI<
             statusPageId: statusPageId,
             startDateForMonitorTimeline: startDate,
             endDateForMonitorTimeline: endDate,
+            /*
+             * Not the page's timeline rows - up to 10,000 of them, read on
+             * every request of this public endpoint nothing caches, which
+             * measured nothing but what the aggregate and the merged
+             * downtime leave out (#12540). Those rows are read below.
+             */
+            includeMonitorStatusTimelines: false,
           });
 
           const notMonitoredResourceIdSet: Set<string> = new Set<string>(
@@ -2325,6 +2332,29 @@ export default class StatusPageAPI extends BaseAPI<
               startDate: startDate,
               endDate: endDate,
             });
+
+          /*
+           * The rows of only the monitors measured from them below: a
+           * monitor resource the aggregate has no day for, a monitor group
+           * the merge left out. Normally none, and then nothing is read.
+           */
+          const monitorIdsMeasuredFromRows: Array<ObjectID> =
+            StatusPageUptimeFallbackRows.getMonitorIds({
+              statusPageResources: statusPageResources,
+              monitorsInGroup: monitorsInGroup,
+              uptimeDailyAggregate: uptimeDailyAggregate,
+              mergedDowntimeByMonitorGroupId: mergedDowntimeByMonitorGroupId,
+              uptimeWindow: uptimeWindow,
+            });
+
+          const monitorStatusTimelines: Array<MonitorStatusTimeline> =
+            monitorIdsMeasuredFromRows.length > 0
+              ? await StatusPageService.getMonitorStatusTimelineForStatusPage({
+                  monitorIds: monitorIdsMeasuredFromRows,
+                  startDate: startDate,
+                  endDate: endDate,
+                })
+              : [];
 
           type ResourceUptime = {
             statusPageResourceId: ObjectID;
@@ -6334,10 +6364,12 @@ export default class StatusPageAPI extends BaseAPI<
      */
     includeUptimeDailyAggregate?: boolean | undefined;
     /*
-     * The overview reads its timeline rows apart, and only for a reader
-     * that asks for them (buildMonitorStatusTimelines,
-     * StatusPageOverviewTimelines), so it asks for none here: they come back
-     * empty, and Postgres is not asked. The uptime endpoint reads them.
+     * Every row of the page's monitors over the window, up to 10,000. Both
+     * callers ask for none here - they come back empty, and Postgres is not
+     * asked: the overview reads them apart, only for a reader that asks for
+     * them (buildMonitorStatusTimelines, StatusPageOverviewTimelines), and
+     * the uptime endpoint reads only those of the monitors it measures from
+     * them, normally none (StatusPageUptimeFallbackRows, #12540).
      */
     includeMonitorStatusTimelines?: boolean | undefined;
   }): Promise<{

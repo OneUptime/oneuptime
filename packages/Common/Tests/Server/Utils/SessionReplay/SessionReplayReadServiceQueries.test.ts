@@ -44,6 +44,7 @@ import {
 } from "../../../../Types/Rum/SessionReplay";
 import { SessionReplaySortBy } from "../../../../Types/Rum/SessionReplayApi";
 import ServiceType from "../../../../Types/Telemetry/ServiceType";
+import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -2282,17 +2283,11 @@ describe("SessionReplayReadService statements", () => {
     });
 
     test("seeded worlds: every page of every page size is the whole statement's", async () => {
-      let seed: number = 0;
-      const random: (below: number) => number = (below: number): number => {
-        seed = (seed * 1103515245 + 12345) % 2147483648;
-        return seed % below;
-      };
-
       let fallbacks: number = 0;
       let keyPages: number = 0;
 
       for (let world: number = 1; world <= 40; world++) {
-        seed = world;
+        const random: SeededRandom = seededRandom(world);
         const sessions: Array<ModelSession> = [];
         const count: number = 5 + random(40);
 

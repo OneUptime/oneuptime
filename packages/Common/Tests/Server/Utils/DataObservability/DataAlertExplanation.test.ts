@@ -19,6 +19,7 @@ import DataPipelineRunService from "../../../../Server/Services/DataPipelineRunS
 import DataPipelineService from "../../../../Server/Services/DataPipelineService";
 import DataStoreService from "../../../../Server/Services/DataStoreService";
 import DatabaseServerService from "../../../../Server/Services/DatabaseServerService";
+import AnalyticsModelPermission from "../../../../Server/Types/AnalyticsDatabase/ModelPermission";
 import DataTableDashboards from "../../../../Server/Utils/DataObservability/Bi/DataTableDashboards";
 import DataAlertExplanationReader, {
   getFeedLineAsPlainText,
@@ -35,9 +36,15 @@ import {
   DataAlertLikelyCause,
 } from "../../../../Types/DataObservability/DataAlertFeedback";
 import { DataAssetAccessKind } from "../../../../Types/DataObservability/DataAssetUsage";
+import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
 import { fillTemplate } from "../../../../Types/Translator";
 import FeedMarkdown, { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
+import {
+  AnsweredReads,
+  answerReadsOf,
+} from "../../../Helpers/ClickhouseRequest";
+import { echoStatement } from "../../../Helpers/StatementEcho";
 
 /*
  * What a data alert's card says about its cause, read from the facts
@@ -421,6 +428,90 @@ describe("the database and the table's writers", () => {
       },
     ]);
     expectEnglishIsItsSentence(causes);
+  });
+
+  /*
+   * #12542: the writers' changes were read from ClickHouse with Postgres's
+   * QueryHelper.any, which ClickHouse's client could not send ("Cannot
+   * convert a Symbol value to a string"). The read failed, was only
+   * logged, and no deploy was ever a likely cause.
+   */
+  test("a writer's deploy in the alert's window is a likely cause, read from ClickHouse by the writers' ids", async () => {
+    const ordersApi: ObjectID = new ObjectID(
+      "0192f1a0-0000-7000-8000-0000000d0001",
+    );
+    const billingWorker: ObjectID = new ObjectID(
+      "0192f1a0-0000-7000-8000-0000000d0004",
+    );
+
+    stubTable({
+      writers: [
+        {
+          serviceId: ordersApi,
+          serviceName: "orders-api",
+          errorCount: 0,
+          callCount: 120,
+        },
+        {
+          serviceId: billingWorker,
+          serviceName: "billing-worker",
+          errorCount: 0,
+          callCount: 50,
+        },
+      ],
+    });
+    // The read as it is sent: only ClickHouse's answer is made up.
+    jest.spyOn(ChangeEventService, "findBy").mockRestore();
+    jest
+      .spyOn(AnalyticsModelPermission, "checkReadPermission")
+      .mockImplementation((async (
+        _modelType: unknown,
+        query: unknown,
+        select: unknown,
+      ): Promise<unknown> => {
+        return { query, select };
+      }) as never);
+
+    const reads: AnsweredReads = answerReadsOf(
+      ChangeEventService,
+      (): Array<JSONObject> => {
+        return [
+          {
+            _id: "abababab-abab-4bab-8bab-abababababab",
+            time: "2026-11-04 07:30:00.000000000",
+            title: "orders-api v1.4.2",
+            primaryEntityId: ordersApi.toString(),
+          },
+        ];
+      },
+    );
+
+    const causes: Array<DataAlertLikelyCause> = (await read())!.causes;
+
+    expect(causes).toEqual([
+      {
+        kind: DataAlertCauseKind.Deploy,
+        // A change's own words: no sentence of the server's.
+        title: "orders-api: orders-api v1.4.2",
+        at: "2026-11-04T07:30:00.000Z",
+      },
+    ]);
+
+    // One read, by the writers' ids, as a list ClickHouse matches the column against.
+    expect(reads.statements).toHaveLength(1);
+
+    const sent: string = echoStatement(reads.statements[0]!);
+
+    expect(sent).toContain(
+      `primaryEntityId IN _CAST(['${ordersApi.toString()}', '${billingWorker.toString()}'], 'Array(String)')`,
+    );
+    // From the day before the alert to the hour after.
+    expect(sent).toMatch(
+      /time >= _CAST\('2026-11-03 09:00:00(\.0+)?', 'DateTime64\(9\)'\)/,
+    );
+    expect(sent).toMatch(
+      /time <= _CAST\('2026-11-04 10:00:00(\.0+)?', 'DateTime64\(9\)'\)/,
+    );
   });
 
   test("a schema change: the feed's line as written, or that a column changed", async () => {

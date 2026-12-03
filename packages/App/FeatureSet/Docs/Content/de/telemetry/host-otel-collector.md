@@ -468,7 +468,21 @@ receivers:
     start_at: end
 
   windowseventlog/security:
-    channel: Security
+    # Not the whole Security log: only the events Security Events reads.
+    # To read every event, put "channel: Security" in place of the query:
+    # the receiver takes one or the other, never both.
+    query: |
+      <QueryList>
+        <Query Id="0" Path="Security">
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='8' or Data[@Name='LogonType']='9' or Data[@Name='LogonType']='10']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and EventID=4624] and EventData[Data[@Name='LogonType']='11' or Data[@Name='LogonType']='12' or Data[@Name='LogonType']='13']]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4625 or EventID=4648 or EventID=4688 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4702 or EventID=4719 or EventID=4720 or EventID=4722 or EventID=4723 or EventID=4724 or EventID=4725 or EventID=4726)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4740 or EventID=4756 or EventID=4757 or EventID=4767)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Security-Auditing'] and (EventID=4771 or EventID=4781)]]</Select>
+          <Select Path="Security">*[System[Provider[@Name='Microsoft-Windows-Eventlog'] and (EventID=1102)]]</Select>
+        </Query>
+      </QueryList>
     start_at: end
 
   # Powers the Services tab (otelcol-contrib v0.155.0+).
@@ -807,13 +821,12 @@ Viele Mac-Flotten kommen mit Host-Metriken und ein paar Logdateien gut aus, ohne
 
 ### Windows-Ereignisprotokolle
 
-Die Windows-Konfiguration oben abonniert die Kanäle `System`, `Application` und `Security`. Um den umfangreichen Kanal `Security` auf einige Ereignis-IDs zu beschränken:
+Die Windows-Konfiguration oben abonniert die Kanäle `System` und `Application`. Aus dem Kanal `Security` liest sie mit einer `query` nur die Ereignisse, die OneUptimes [Sicherheitsereignisse](/docs/telemetry/security-events) lesen: Anmeldungen, gestartete Prozesse, Änderungen an Konten, Gruppen, Diensten, geplanten Aufgaben und der Überwachungsrichtlinie sowie das Löschen des Protokolls. Damit bleiben Netzwerk- und Dienstanmeldungen, Abmeldungen und Kerberos-Tickets draußen, der Großteil des Protokolls eines Domänencontrollers oder Dateiservers. Um den ganzen Kanal zu lesen, setzen Sie `channel: Security` an die Stelle der `query`: Der Receiver nimmt das eine oder das andere, nicht beides.
 
 ```yaml
 windowseventlog/security:
   channel: Security
   start_at: end
-  query: "*[System[(EventID=4625 or EventID=4740)]]"
 ```
 
 Um einen anderen Kanal zu lesen (alles unter *Event Viewer → Applications and Services Logs*), verwenden Sie seinen genauen Namen:

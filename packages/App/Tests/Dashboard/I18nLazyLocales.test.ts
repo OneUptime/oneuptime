@@ -172,8 +172,12 @@ describe("dashboard locale bundling contract (source-pinned)", () => {
     ).replace(/\s+/g, " ");
 
     expect(buildConfig).toContain('require("Common/UI/esbuild-locales")');
+    /*
+     * A production build ships each language in parts, by the areas
+     * src/App.tsx loads lazily (#12408; LocaleAreasWiring.test.ts).
+     */
     expect(buildConfig).toMatch(
-      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", sameAsEnglishFile: path\.join\(__dirname, "i18n", "SameAsEnglish\.json"\), progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), \}\), \]/,
+      /additionalPlugins: \[ createRuntimeLocalesPlugin\(\{ localesDirectory: path\.join\(__dirname, "src", "Locales"\), fallbackLanguage: "en", sameAsEnglishFile: path\.join\(__dirname, "i18n", "SameAsEnglish\.json"\), progressDirectory: path\.join\(__dirname, "i18n", "Progress"\), areas: \{ importer: path\.join\(__dirname, "src", "App\.tsx"\), dataSources: dataSources, \}, \}\), \]/,
     );
     // The directory the plugin is pointed at is the one the loader imports.
     expect(fs.existsSync(path.join(DASHBOARD_SRC, "Locales", "en.json"))).toBe(

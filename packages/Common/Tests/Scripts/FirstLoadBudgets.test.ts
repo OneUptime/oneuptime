@@ -40,10 +40,37 @@ interface Measured extends Page {
   headroom: number;
 }
 
+interface LanguageCores {
+  frontend: string;
+  locales: string;
+  fallbackLanguage: string;
+  ceiling: number;
+}
+
+interface MeasuredLanguageCores extends LanguageCores {
+  languages: Array<{ language: string; file: string; bytes: number }>;
+  over: boolean;
+  headroom: number;
+  nearCeiling: boolean;
+}
+
 interface FirstLoadBudgetsModule {
   GZIP_LEVEL: number;
+  LANGUAGE_CORES: Array<LanguageCores>;
+  WARNING_HEADROOM_SHARE: number;
   PAGES: Array<Page>;
   TAILWIND_RUNTIME_FILES: Array<string>;
+  measureLanguageCores: (
+    metafile: unknown,
+    cores: LanguageCores,
+    readOutput: (file: string) => Buffer,
+  ) => MeasuredLanguageCores;
+  describeLanguageCores: (result: MeasuredLanguageCores) => string;
+  report: (
+    results: Array<Measured>,
+    copies?: Array<unknown>,
+    cores?: Array<MeasuredLanguageCores>,
+  ) => { lines: Array<string>; failed: boolean };
   headAssets: (
     builtFiles: Array<string>,
     readBuilt: (name: string) => Buffer,
@@ -281,6 +308,208 @@ describe("a page's first load", () => {
     );
     expect(Budgets.describe(measured)).toContain(
       ": its frontend's build wrote no Tailwind stylesheet), ceiling",
+    );
+  });
+});
+
+/*
+ * What a reader of a language but English loads of its words before the
+ * Dashboard's first render: the language's core, which a production build
+ * ships apart from the words only an area draws (#12408).
+ */
+describe("a frontend's languages", () => {
+  // Three languages' chunks, English's, a language's shard and another frontend's de.ts.
+  const METAFILE: unknown = {
+    outputs: {
+      "public/dist/Index.js": { entryPoint: "src/Index.tsx", inputs: {} },
+      "public/dist/en-AAAAAAAA.js": {
+        entryPoint: "src/Locales/en.json",
+        inputs: {},
+      },
+      "public/dist/de-BBBBBBBB.js": {
+        entryPoint: "src/Locales/de.json",
+        inputs: {},
+      },
+      "public/dist/fa-CCCCCCCC.js": {
+        entryPoint: "src/Locales/fa.json",
+        inputs: {},
+      },
+      "public/dist/zh-CN-DDDDDDDD.js": {
+        entryPoint: "src/Locales/zh-CN.json",
+        inputs: {},
+      },
+      "public/dist/de.LogsRoutes-EEEEEEEE.js": {
+        entryPoint: "oneuptime-locale-shard:de.LogsRoutes.json",
+        inputs: {},
+      },
+      "public/dist/de-FFFFFFFF.js": {
+        entryPoint: "src/Pages/Ceph/DocumentationTranslations/de.ts",
+        inputs: {},
+      },
+      "public/dist/de-GGGGGGGG.js": {
+        entryPoint: "src/Locales/Nested/de.json",
+        inputs: {},
+      },
+    },
+  };
+
+  const SCRIPTS: Record<string, Buffer> = {
+    "public/dist/de-BBBBBBBB.js": Buffer.from(
+      Array.from({ length: 3000 }, (_: unknown, index: number): string => {
+        return `"Satz ${index}":"Wort ${index * 7}",`;
+      }).join(""),
+    ),
+    "public/dist/fa-CCCCCCCC.js": Buffer.from(
+      Array.from({ length: 6000 }, (_: unknown, index: number): string => {
+        return `"جمله ${index}":"کلمه ${index * 13}",`;
+      }).join(""),
+    ),
+    "public/dist/zh-CN-DDDDDDDD.js": Buffer.from("短句。".repeat(50)),
+  };
+
+  const readOutput: (file: string) => Buffer = (file: string): Buffer => {
+    const script: Buffer | undefined = SCRIPTS[file];
+
+    if (!script) {
+      throw new Error(`Only a language's core is read: ${file}`);
+    }
+
+    return script;
+  };
+
+  const cores: (ceiling: number) => LanguageCores = (
+    ceiling: number,
+  ): LanguageCores => {
+    return {
+      frontend: "Dashboard",
+      locales: "src/Locales",
+      fallbackLanguage: "en",
+      ceiling,
+    };
+  };
+
+  const faBytes: number = gzipped(SCRIPTS["public/dist/fa-CCCCCCCC.js"]!);
+
+  test("are each language's chunk but the fallback's, gzipped, heaviest first", () => {
+    const measured: MeasuredLanguageCores = Budgets.measureLanguageCores(
+      METAFILE,
+      cores(1024 * 1024),
+      readOutput,
+    );
+
+    expect(measured.languages).toEqual([
+      {
+        language: "fa",
+        file: "public/dist/fa-CCCCCCCC.js",
+        bytes: faBytes,
+      },
+      {
+        language: "de",
+        file: "public/dist/de-BBBBBBBB.js",
+        bytes: gzipped(SCRIPTS["public/dist/de-BBBBBBBB.js"]!),
+      },
+      {
+        language: "zh-CN",
+        file: "public/dist/zh-CN-DDDDDDDD.js",
+        bytes: gzipped(SCRIPTS["public/dist/zh-CN-DDDDDDDD.js"]!),
+      },
+    ]);
+    expect(measured.over).toBe(false);
+    expect(measured.headroom).toBe(1024 * 1024 - faBytes);
+  });
+
+  test("are held to their ceiling by the heaviest", () => {
+    const at: MeasuredLanguageCores = Budgets.measureLanguageCores(
+      METAFILE,
+      cores(faBytes),
+      readOutput,
+    );
+
+    expect(at.over).toBe(false);
+    expect(at.headroom).toBe(0);
+    expect(at.nearCeiling).toBe(true);
+
+    const over: MeasuredLanguageCores = Budgets.measureLanguageCores(
+      METAFILE,
+      cores(faBytes - 1),
+      readOutput,
+    );
+
+    expect(over.over).toBe(true);
+    expect(over.headroom).toBe(-1);
+    expect(Budgets.describeLanguageCores(over)).toContain(
+      ` - OVER: fa by 0.0 KiB.\n  A language's core holds each sentence`,
+    );
+
+    const { failed, lines } = Budgets.report([], [], [over]);
+
+    expect(failed).toBe(true);
+    expect(lines[0]).toBe(Budgets.describeLanguageCores(over));
+  });
+
+  test("say how much each loads, and warn close to the ceiling", () => {
+    const roomy: MeasuredLanguageCores = Budgets.measureLanguageCores(
+      METAFILE,
+      cores(2 * faBytes),
+      readOutput,
+    );
+    const lightest: number = gzipped(SCRIPTS["public/dist/zh-CN-DDDDDDDD.js"]!);
+    const kib: (bytes: number) => string = (bytes: number): string => {
+      return `${(bytes / 1024).toFixed(1)} KiB`;
+    };
+
+    expect(Budgets.describeLanguageCores(roomy)).toBe(
+      `Dashboard's 3 languages but en load ${kib(lightest)} (zh-CN) to ${kib(faBytes)} (fa) of their words gzipped before the first render, ceiling ${kib(2 * faBytes)}, ${kib(faBytes)} under it`,
+    );
+    expect(Budgets.report([], [], [roomy])).toEqual({
+      lines: [Budgets.describeLanguageCores(roomy)],
+      failed: false,
+    });
+
+    const close: MeasuredLanguageCores = Budgets.measureLanguageCores(
+      METAFILE,
+      cores(faBytes + 1),
+      readOutput,
+    );
+    const { lines, failed } = Budgets.report([], [], [close]);
+
+    expect(failed).toBe(false);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toMatch(
+      /^::warning title=First-load budget::Dashboard's heaviest language, fa, is 0\.0 KiB under its ceiling/,
+    );
+    expect(lines[1]).toContain("less than 1%25 of it");
+  });
+
+  test("fail the run where the frontend built none, as its locales have moved", () => {
+    expect(() => {
+      Budgets.measureLanguageCores(
+        METAFILE,
+        { ...cores(1024 * 1024), locales: "src/Languages" },
+        readOutput,
+      );
+    }).toThrow(
+      "Dashboard built no language from src/Languages: have its locales moved? Update LANGUAGE_CORES in first-load-budgets.js.",
+    );
+  });
+
+  test("are the Dashboard's, its ceiling dated", () => {
+    expect(Budgets.LANGUAGE_CORES).toEqual([
+      {
+        frontend: "Dashboard",
+        locales: "src/Locales",
+        fallbackLanguage: "en",
+        ceiling: 1110 * 1024,
+      },
+    ]);
+
+    const source: string = fs.readFileSync(
+      path.resolve(__dirname, "..", "..", "Scripts", "first-load-budgets.js"),
+      "utf8",
+    );
+
+    expect(source).toMatch(
+      /\/\/ 2026-12-03: 827,760 \(Norwegian\) to 1,113,777 bytes \(Persian\)/,
     );
   });
 });

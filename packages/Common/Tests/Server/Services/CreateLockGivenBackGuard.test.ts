@@ -378,9 +378,11 @@ describe("DatabaseService hands every failure of a create to onCreateError", () 
      * Then, in its finally, it gives back the name the create held while
      * its project requires unique names (#10761): after onCreateError has
      * been told, and even when it throws - a step that cannot throw, below.
+     * Only the read replica's mark of the write may follow it (#12186), a
+     * step that cannot throw either, below.
      */
     expect(create).toMatch(
-      /try\s*\{\s*return await this\._create\(createBy, handedBack\);\s*\}\s*catch \(error\)\s*\{\s*await this\.onCreateError\(\s*error as Exception,\s*handedBack\.onCreate,\s*handedBack\.progress\.getFailedStatement\(\),?\s*\);\s*throw await this\.getExceptionOfWrite\(\s*error as Exception,\s*\{\s*data: createBy\.data as unknown as Record<string, unknown>,\s*props: createBy\.props,?\s*\},?\s*\);\s*\}\s*finally\s*\{(?:\s*\/\*[\s\S]*?\*\/)?\s*await this\.giveBackUniqueNameOfCreate\(handedBack, createBy\.props\);\s*\}/,
+      /try\s*\{\s*return await this\._create\(createBy, handedBack\);\s*\}\s*catch \(error\)\s*\{\s*await this\.onCreateError\(\s*error as Exception,\s*handedBack\.onCreate,\s*handedBack\.progress\.getFailedStatement\(\),?\s*\);\s*throw await this\.getExceptionOfWrite\(\s*error as Exception,\s*\{\s*data: createBy\.data as unknown as Record<string, unknown>,\s*props: createBy\.props,?\s*\},?\s*\);\s*\}\s*finally\s*\{(?:\s*\/\*[\s\S]*?\*\/)?\s*await this\.giveBackUniqueNameOfCreate\(handedBack, createBy\.props\);(?:\s*await this\.markWriteForReadReplica\(createBy\.props,\s*\(\)\s*=>\s*\{\s*return \[this\.getTenantIdOfCreate\(createBy\)\];\s*\}\);)?\s*\}/,
     );
     // One record of the create's steps, from its start.
     expect(create).toMatch(
@@ -396,6 +398,21 @@ describe("DatabaseService hands every failure of a create to onCreateError", () 
 
     expect(giveBack).toMatch(/await RequiredUniqueNames\.giveBack\(\s*hold,/);
     expect(giveBack).not.toMatch(/\bthrow\b/);
+
+    /*
+     * The read replica's mark of the write (#12186) - before the try, while
+     * nothing is held yet, and after the name is given back - cannot throw
+     * either: what fails in it is logged.
+     */
+    const mark: string = methodText(classSource, "markWriteForReadReplica");
+
+    expect(mark).toMatch(
+      /try\s*\{[\s\S]*await ReadReplicaRouting\.markWrite\([\s\S]*\}\s*catch \(err\)\s*\{\s*logger\.debug\(/,
+    );
+    expect(mark).not.toMatch(/\bthrow\b/);
+    expect(create.indexOf("await this.markWriteForReadReplica(")).toBeLessThan(
+      create.indexOf("try {"),
+    );
 
     // What fails to give the name's lock back is logged, never thrown.
     const release: string = methodText(

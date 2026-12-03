@@ -17,6 +17,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { FindOperator } from "typeorm";
 
 jest.mock("../../../Server/Utils/Logger");
@@ -83,8 +84,11 @@ interface FindByCall {
   props: JSONObject;
 }
 
-// A kind of note reminder: its read, and the columns it reads.
-interface NoteReminderCase {
+/*
+ * A kind of note reminder: its read, and the columns it reads. A type, not
+ * an interface: describe.each's table rows must be Record<string, unknown>.
+ */
+type NoteReminderCase = {
   kind: IncidentSlaNoteKind;
   read: (data: {
     ids: Array<ObjectID>;
@@ -95,18 +99,22 @@ interface NoteReminderCase {
     | "publicNoteReminderIntervalInMinutes";
   template: "internalNoteReminderTemplate" | "publicNoteReminderTemplate";
   lastSentAt: "lastInternalNoteReminderSentAt" | "lastPublicNoteReminderSentAt";
-}
+};
 
-let query: jest.Mock<
-  (sql: string, parameters: Array<unknown>) => Promise<unknown>
->;
-let findBy: jest.Mock<(findBy: FindByCall) => Promise<Array<IncidentSla>>>;
+type QueryFunction = (
+  sql: string,
+  parameters: Array<unknown>,
+) => Promise<unknown>;
+type FindByFunction = (findBy: FindByCall) => Promise<Array<IncidentSla>>;
+
+let query: Mock<QueryFunction>;
+let findBy: Mock<FindByFunction>;
 
 beforeEach(() => {
-  query = jest.fn(async (): Promise<unknown> => {
+  query = jest.fn<QueryFunction>(async (): Promise<unknown> => {
     return [];
   });
-  findBy = jest.fn(async (): Promise<Array<IncidentSla>> => {
+  findBy = jest.fn<FindByFunction>(async (): Promise<Array<IncidentSla>> => {
     return [];
   });
 

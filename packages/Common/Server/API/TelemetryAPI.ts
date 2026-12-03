@@ -107,6 +107,7 @@ import ProfileAggregationService, {
   FunctionComparisonRequest,
   FunctionComparisonResult,
   ServiceHotSpotsItem,
+  ProfileSampleTime,
 } from "../Services/ProfileAggregationService";
 import { PROFILE_SERVICE_HOT_SPOTS_MAX_SERVICES } from "../../Types/Telemetry/ProfileServiceHotSpotsApi";
 import { ProfileTypeActivity } from "../../Utils/Profiles/ProfileTypes";
@@ -5546,6 +5547,19 @@ router.get(
 
       const profile: Profile = profiles[0];
 
+      /*
+       * The samples are read over when the profile ran (#12260): read by
+       * its id alone, the read opened every day of the retention. The
+       * caller may read the profile, so its time is looked up by its id
+       * alone: every row of it, the widest time. A profile whose time is
+       * not found is read as before.
+       */
+      const sampleTime: ProfileSampleTime | null =
+        await ProfileAggregationService.getProfileSampleTime({
+          projectId: databaseProps.tenantId,
+          profileId: profileId,
+        });
+
       // Fetch profile samples
       const samplesResult: Array<ProfileSample> =
         await ProfileSampleService.findBy({
@@ -5553,6 +5567,12 @@ router.get(
             {
               projectId: databaseProps.tenantId,
               profileId: profileId,
+              ...(sampleTime && {
+                time: new InBetween<Date>(
+                  sampleTime.startTime,
+                  sampleTime.endTime,
+                ),
+              }),
             },
             "primaryEntityId",
             sampleScope,

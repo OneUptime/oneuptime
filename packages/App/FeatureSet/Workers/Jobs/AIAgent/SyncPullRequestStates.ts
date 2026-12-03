@@ -43,6 +43,8 @@ import {
 import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
 import { CodeHost } from "Common/Types/CodeRepository/CodeHost";
 import PostmortemActionItemCodeTasks from "Common/Server/Utils/Incident/PostmortemActionItemCodeTasks";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import JobRotation, { JobRotationRun } from "Common/Server/Utils/JobRotation";
 
 /**
  * Syncs the state of AI-agent-created pull requests from their host - GitHub,
@@ -56,7 +58,21 @@ import PostmortemActionItemCodeTasks from "Common/Server/Utils/Incident/Postmort
  * any future fix automation (roadmap gate G11), and the CI conclusion is the
  * verified-green half of it — merged is good, merged-and-CI-green is better.
  * We READ the customer's own CI on the fix PRs; we never re-run or gate it.
+ *
+ * A pull request at a time, two or three calls to its host each: no pull
+ * request is started once the run's time limit has passed, and the next run
+ * starts with the ones this one did not reach (JobRotation, #12154).
  */
+
+export const SYNC_PULL_REQUEST_STATES_JOB_NAME: string =
+  "AIAgent:SyncPullRequestStates";
+
+/*
+ * A third of the half hour between runs. It was the 5-minute default, which
+ * only marked a longer run failed while it went on: the next run could start
+ * beside it, calling the same hosts for the same pull requests (#12154).
+ */
+export const SYNC_PULL_REQUEST_STATES_TIME_LIMIT_MS: number = 10 * 60 * 1000;
 
 /*
  * One installation token per installation id, reused across its PRs.
@@ -396,12 +412,13 @@ export async function syncPullRequestOnCodeHost(data: {
 }
 
 RunCron(
-  "AIAgent:SyncPullRequestStates",
+  SYNC_PULL_REQUEST_STATES_JOB_NAME,
   {
     schedule: EVERY_THIRTY_MINUTES,
     runOnStartup: false,
+    timeoutInMS: SYNC_PULL_REQUEST_STATES_TIME_LIMIT_MS,
   },
-  async () => {
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     const openPullRequests: Array<AIAgentTaskPullRequest> =
       await AIAgentTaskPullRequestService.findBy({
         query: {
@@ -450,7 +467,21 @@ RunCron(
     // A reader per repository on another host, for the sweep.
     const readerByRepositoryId: Map<string, CodeHostReader | null> = new Map();
 
-    for (const pullRequest of openPullRequests) {
+    const rotation: JobRotationRun<AIAgentTaskPullRequest> =
+      await JobRotation.start({
+        jobName: SYNC_PULL_REQUEST_STATES_JOB_NAME,
+        items: openPullRequests,
+        getKey: (pullRequest: AIAgentTaskPullRequest): string | undefined => {
+          return pullRequest.id?.toString();
+        },
+        deadline: deadline,
+      });
+
+    for (const pullRequest of rotation.items) {
+      if (!(await rotation.begin(pullRequest))) {
+        break;
+      }
+
       /*
        * A repository on another host (GitLab, Forgejo, Gitea) is read
        * through its connection (CodeHostAccess), with the same updates.
@@ -693,5 +724,7 @@ RunCron(
         logger.error(error, { service: "workers" });
       }
     }
+
+    rotation.finish();
   },
 );

@@ -84,8 +84,11 @@ jobs:
       # Distributed table over two shards, as a sharded install reads one.
       # The same file gives Tests/Telemetry/SessionReplayListSemiJoinClickhouse
       # and Tests/Telemetry/SessionReplayListPageFirstClickhouse a cluster each
-      # (session_replay_two_shards, session_replay_page_first_two_shards); for
-      # them this variable says the file is installed.
+      # (session_replay_two_shards, session_replay_page_first_two_shards), and
+      # so Tests/Telemetry/SecurityRealTimeCountingClickhouse and
+      # SecurityNewValueHistoryClickhouse (security_real_time_two_shards,
+      # security_new_value_two_shards); for them this variable says the file
+      # is installed.
       TEST_CLICKHOUSE_TWO_SHARD_CLUSTER: paged_find_bound_two_shards
     services:
       clickhouse:

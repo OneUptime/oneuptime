@@ -132,7 +132,7 @@ describe("the value the server stamps into isReachable", () => {
     } as unknown as NetworkDevice);
     jest.spyOn(MonitorService, "findOneBy").mockResolvedValue(monitor);
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
 
     const update: jest.SpyInstance = jest

@@ -243,6 +243,7 @@ import SwitchNextOnCallTo24HourShiftReminder from "./SwitchNextOnCallTo24HourShi
 import UnpinDayPartitionsFromLongestRetention from "./UnpinDayPartitionsFromLongestRetention";
 import UnpinMonthPartitionsFromLongestRetention from "./UnpinMonthPartitionsFromLongestRetention";
 import DropReplacedHistogramProjections from "./DropReplacedHistogramProjections";
+import RoundTtlToDayOnNetworkTrafficTables from "./RoundTtlToDayOnNetworkTrafficTables";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1919,6 +1920,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * cluster-aware, idempotent; before the two slots kept last.
    */
   new DropReplacedHistogramProjections(),
+  /*
+   * Rounds the fixed TTL of the network flow table and of the traffic
+   * controllers report up to the first midnight after (#12224), so a day of
+   * them is dropped whole instead of being rewritten six times while it
+   * expires. Metadata only (materialize_ttl_after_modify = 0); ClickHouse
+   * only, cluster-aware, idempotent; before the two slots kept last.
+   */
+  new RoundTtlToDayOnNetworkTrafficTables(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

@@ -1712,11 +1712,13 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     const count: number = Math.floor(Number(topK.count));
     if (!Number.isFinite(count) || count < 1 || count > LIMIT_PER_PROJECT) {
       throw new BadDataException(
-        `topK.count must be a positive integer <= ${LIMIT_PER_PROJECT}.`,
+        `A top series read keeps 1 to ${LIMIT_PER_PROJECT} series. Set topK.count to a whole number in that range.`,
       );
     }
     if (topK.rankBy !== "max" && topK.rankBy !== "avg") {
-      throw new BadDataException(`topK.rankBy must be 'max' or 'avg'.`);
+      throw new BadDataException(
+        `A top series read ranks the series by their highest or average value. Set topK.rankBy to 'max' or 'avg'.`,
+      );
     }
     return { count, rankBy: topK.rankBy };
   }
@@ -2570,7 +2572,7 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
       for (const aggregationType of data.aggregationTypes) {
         if (!allowed.includes(aggregationType)) {
           throw new BadDataException(
-            `Invalid aggregationType: ${aggregationType}. Allowed values: ${allowed.join(", ")}`,
+            `A window's read cannot make the aggregation "${aggregationType}". Ask for one of these instead: ${allowed.join(", ")}.`,
           );
         }
       }

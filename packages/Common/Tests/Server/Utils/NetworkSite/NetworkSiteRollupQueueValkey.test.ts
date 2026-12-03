@@ -16,6 +16,7 @@ import {
   connectTestRedis,
 } from "../../TestingUtils/Redis/TestRedisClient";
 import getTestRedisConnectionOptions from "../../TestingUtils/Redis/TestRedisOptions";
+import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import {
   afterAll,
   afterEach,
@@ -717,40 +718,22 @@ describe("the project's job, on BullMQ", () => {
   it("leaves every site of two projects at the status its devices give it, after a stream of status changes some of which land mid-rollup", async () => {
     NetworkSiteRollupQueue.DELAY_MS = 40;
 
-    // mulberry32: the same stream of status changes every run.
-    const random: (seed: number) => () => number = (
-      seed: number,
-    ): (() => number) => {
-      let state: number = seed >>> 0;
-
-      return (): number => {
-        state = (state + 0x6d2b79f5) >>> 0;
-        let t: number = state;
-        t = Math.imul(t ^ (t >>> 15), t | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-      };
-    };
-
-    const changes: () => number = random(12355);
-    const durations: () => number = random(8103);
+    // The same stream of status changes every run (Tests/Helpers/SeededRandom).
+    const changes: SeededRandom = seededRandom(12355);
+    const durations: SeededRandom = seededRandom(8103);
     rollupMs = (): number => {
-      return 2 + Math.floor(durations() * 10);
+      return 2 + durations(10);
     };
 
     const estates: Array<Estate> = [buildEstate(), buildEstate()];
 
     for (let change: number = 0; change < 160; change++) {
-      const estate: Estate = estates[Math.floor(changes() * 2)]!;
+      const estate: Estate = estates[changes(2)]!;
 
-      await statusChanges(
-        estate,
-        Math.floor(changes() * 8),
-        Math.floor(changes() * 3) as Status,
-      );
+      await statusChanges(estate, changes(8), changes(3) as Status);
 
       if (changes() < 0.3) {
-        await sleep(Math.floor(changes() * 25));
+        await sleep(changes(25));
       }
     }
 

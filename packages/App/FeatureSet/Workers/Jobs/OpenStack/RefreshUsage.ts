@@ -1,5 +1,7 @@
 import OpenStackCloud from "Common/Models/DatabaseModels/OpenStackCloud";
 import OpenStackCloudService from "Common/Server/Services/OpenStackCloudService";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
+import JobRotation, { JobRotationRun } from "Common/Server/Utils/JobRotation";
 import logger from "Common/Server/Utils/Logger";
 import OpenStackBudgetEvaluator from "Common/Server/Utils/OpenStack/OpenStackBudgetEvaluator";
 import OpenStackUsageRefresh, {
@@ -27,13 +29,32 @@ import RunCron from "../../Utils/Cron";
  * A cloud that stopped reporting isn't read, and time it was silent isn't counted: its page says how
  * much of the month was. One cloud at a time, so one large cloud is a load on Postgres the size of
  * itself, and one that fails costs the others nothing.
+ *
+ * No cloud is started once the run's time limit has passed, and the next run starts with the
+ * clouds this one did not reach (JobRotation). A cloud's time is counted from its own last reading,
+ * so one read a run later loses none of it.
  * ------------------------------------------------------------------
  */
 
+export const REFRESH_OPENSTACK_USAGE_JOB_NAME: string =
+  "OpenStack:RefreshUsage";
+
+/*
+ * Three minutes short of the next run, more than the 30 s a run has past its
+ * limit to finish the cloud in flight (JOB_DEADLINE_GRACE_MS). It was the
+ * 5-minute default, which only marked a longer run failed while it went on
+ * (#12154).
+ */
+export const REFRESH_OPENSTACK_USAGE_TIME_LIMIT_MS: number = 12 * 60 * 1000;
+
 RunCron(
-  "OpenStack:RefreshUsage",
-  { schedule: EVERY_FIFTEEN_MINUTE, runOnStartup: false },
-  async () => {
+  REFRESH_OPENSTACK_USAGE_JOB_NAME,
+  {
+    schedule: EVERY_FIFTEEN_MINUTE,
+    runOnStartup: false,
+    timeoutInMS: REFRESH_OPENSTACK_USAGE_TIME_LIMIT_MS,
+  },
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     const clouds: Array<OpenStackCloud> = await OpenStackCloudService.findBy({
       query: {
         otelCollectorStatus: "connected",
@@ -51,7 +72,20 @@ RunCron(
       props: { isRoot: true },
     });
 
-    for (const cloud of clouds) {
+    const rotation: JobRotationRun<OpenStackCloud> = await JobRotation.start({
+      jobName: REFRESH_OPENSTACK_USAGE_JOB_NAME,
+      items: clouds,
+      getKey: (cloud: OpenStackCloud): string | undefined => {
+        return cloud._id?.toString();
+      },
+      deadline: deadline,
+    });
+
+    for (const cloud of rotation.items) {
+      if (!(await rotation.begin(cloud))) {
+        break;
+      }
+
       if (!cloud._id || !cloud.projectId) {
         continue;
       }
@@ -88,5 +122,7 @@ RunCron(
         );
       }
     }
+
+    rotation.finish();
   },
 );

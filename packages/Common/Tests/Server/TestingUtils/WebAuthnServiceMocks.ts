@@ -12,6 +12,10 @@ jest.mock("../../../Server/Services/DatabaseService", () => {
       public findOneById: jest.Mock = jest.fn();
       public create: jest.Mock = jest.fn();
       public updateOneById: jest.Mock = jest.fn();
+      // The hooks a service's constructor calls, so any service can load.
+      public hardDeleteItemsOlderThanInDays(): void {}
+      public keepRowsOnDeleteByQuery(): void {}
+      public setDoNotAllowDelete(): void {}
     },
   };
 });

@@ -24,16 +24,24 @@ import {
  * other App/Tests/Workers/Jobs suites use.
  */
 
-type CronHandler = () => Promise<void>;
+type CronHandler = (deadline?: JobDeadline) => Promise<void>;
+
+interface CronOptions {
+  schedule: string;
+  runOnStartup: boolean;
+  timeoutInMS?: number;
+}
 
 const mockCapturedJobs: Record<string, CronHandler> = {};
+const mockCapturedOptions: Record<string, CronOptions> = {};
 
 jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
   return {
     __esModule: true,
     default: jest.fn(
-      (jobName: string, _options: unknown, runFunction: CronHandler): void => {
+      (jobName: string, options: unknown, runFunction: CronHandler): void => {
         mockCapturedJobs[jobName] = runFunction;
+        mockCapturedOptions[jobName] = options as CronOptions;
       },
     ),
   };
@@ -71,9 +79,15 @@ jest.mock("Common/Server/Services/InventoryItemRelationshipService", () => {
 
 import InventoryItemService from "Common/Server/Services/InventoryItemService";
 import InventoryItemRelationshipService from "Common/Server/Services/InventoryItemRelationshipService";
+import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import JobDeadline, {
+  JOB_DEADLINE_GRACE_MS,
+} from "Common/Server/Utils/JobDeadline";
+import LIMIT_MAX from "Common/Types/Database/LimitMax";
+import { EVERY_THREE_HOURS } from "Common/Utils/CronTime";
 
-// Imported for its side effect: RunCron (mocked above) records the handler.
-import "../../../../FeatureSet/Workers/Jobs/TelemetryEntity/PruneStaleEntities";
+// Imported for its side effect too: RunCron (mocked above) records the handler.
+import { PRUNE_STALE_ENTITIES_TIME_LIMIT_MS } from "../../../../FeatureSet/Workers/Jobs/TelemetryEntity/PruneStaleEntities";
 
 const JOB_NAME: string = "TelemetryEntity:PruneStaleEntities";
 
@@ -348,12 +362,148 @@ describe("resilience", () => {
 
     await runTick();
 
-    const podCalls: Array<DeleteCall> = entityDeleteCalls().filter(
+    // The type swept first had the full batch, and was deleted from again.
+    const firstType: EntityType | undefined =
+      entityDeleteCalls()[0]!.query.entityType;
+    const firstTypeCalls: Array<DeleteCall> = entityDeleteCalls().filter(
       (call: DeleteCall) => {
-        return call.query.entityType === EntityType.KubernetesPod;
+        return call.query.entityType === firstType;
       },
     );
 
-    expect(podCalls.length).toBeGreaterThanOrEqual(2);
+    expect(firstTypeCalls.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+/*
+ * The run stops at its deadline (#12154). It used to have the 5-minute
+ * default limit and no deadline: past it, the run was failed while its
+ * deletes went on, as long as the backlog lasted. Now no batch is started
+ * once the deadline has passed, and the next run starts with the sweep
+ * after the one this run started last. Where the last run was is kept in
+ * Valkey: here, in a map.
+ */
+describe("the run stops at its deadline", () => {
+  const THREE_HOURS_IN_MS: number = 3 * 60 * 60 * 1000;
+
+  let cursors: Map<string, string>;
+  let spies: Array<{ mockRestore: () => void }>;
+  // Each delete, in the order issued: its entity type, or "edges".
+  let deletes: Array<string>;
+
+  beforeEach(() => {
+    cursors = new Map<string, string>();
+    deletes = [];
+    spies = [
+      jest
+        .spyOn(GlobalCache, "getString")
+        .mockImplementation(
+          async (_namespace: string, key: string): Promise<string | null> => {
+            return cursors.get(key) || null;
+          },
+        ),
+      jest
+        .spyOn(GlobalCache, "setString")
+        .mockImplementation(
+          async (_namespace: string, key: string, value: string) => {
+            cursors.set(key, value);
+          },
+        ),
+    ];
+    entityMock.hardDeleteBy.mockImplementation(async (args: DeleteCall) => {
+      deletes.push(String(args.query.entityType));
+      return 0;
+    });
+    relationshipMock.hardDeleteBy.mockImplementation(async () => {
+      deletes.push("edges");
+      return 0;
+    });
+  });
+
+  afterEach(() => {
+    for (const spy of spies) {
+      spy.mockRestore();
+    }
+  });
+
+  test("has a time limit well inside the three hours between runs", () => {
+    expect(mockCapturedOptions[JOB_NAME]).toEqual({
+      schedule: EVERY_THREE_HOURS,
+      runOnStartup: false,
+      timeoutInMS: PRUNE_STALE_ENTITIES_TIME_LIMIT_MS,
+    });
+    expect(
+      PRUNE_STALE_ENTITIES_TIME_LIMIT_MS + JOB_DEADLINE_GRACE_MS,
+    ).toBeLessThan(THREE_HOURS_IN_MS);
+  });
+
+  test("starts no delete once its deadline has passed", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    deadline.end();
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    expect(deletes).toEqual([]);
+  });
+
+  test("stops in the middle of a backlog at the deadline, and the next run starts with the next sweep", async () => {
+    const deadline: JobDeadline = new JobDeadline();
+    let batches: number = 0;
+
+    // Every sweep has a backlog that never ends; the third batch is the last.
+    entityMock.hardDeleteBy.mockImplementation(async (args: DeleteCall) => {
+      deletes.push(String(args.query.entityType));
+      batches++;
+
+      if (batches === 3) {
+        deadline.end();
+      }
+
+      return LIMIT_MAX;
+    });
+    relationshipMock.hardDeleteBy.mockImplementation(async () => {
+      deletes.push("edges");
+      batches++;
+
+      if (batches === 3) {
+        deadline.end();
+      }
+
+      return LIMIT_MAX;
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(deadline);
+
+    // Three batches of the first sweep, and nothing after the deadline.
+    expect(deletes.length).toBe(3);
+    expect(new Set(deletes).size).toBe(1);
+
+    const stoppedIn: string = deletes[0]!;
+
+    deletes = [];
+    entityMock.hardDeleteBy.mockImplementation(async (args: DeleteCall) => {
+      deletes.push(String(args.query.entityType));
+      return 0;
+    });
+    relationshipMock.hardDeleteBy.mockImplementation(async () => {
+      deletes.push("edges");
+      return 0;
+    });
+
+    await mockCapturedJobs[JOB_NAME]!(JobDeadline.none());
+
+    // Every sweep once, the one the last run stopped in last.
+    expect(deletes[deletes.length - 1]).toBe(stoppedIn);
+    expect(new Set(deletes).size).toBe(deletes.length);
+    expect(deletes).toContain("edges");
+    expect(deletes).toContain(EntityType.KubernetesPod);
+  });
+
+  test("a run with no deadline sweeps every type and the edges", async () => {
+    await mockCapturedJobs[JOB_NAME]!();
+
+    expect(deletes).toContain("edges");
+    expect(deletes).toContain(EntityType.KubernetesPod);
+    expect(deletes).toContain(EntityType.Service);
   });
 });

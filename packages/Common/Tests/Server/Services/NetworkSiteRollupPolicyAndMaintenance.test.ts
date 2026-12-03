@@ -3,13 +3,15 @@ import NetworkSiteStatusTimelineService from "../../../Server/Services/NetworkSi
 import NetworkDeviceService from "../../../Server/Services/NetworkDeviceService";
 import MonitorStatusService from "../../../Server/Services/MonitorStatusService";
 import NetworkSiteMaintenanceSuppression from "../../../Server/Utils/NetworkSite/NetworkSiteMaintenanceSuppression";
+import NetworkSiteRollupQueue from "../../../Server/Utils/NetworkSite/NetworkSiteRollupQueue";
+import logger from "../../../Server/Utils/Logger";
 import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import { DeviceHealthGroup } from "../../../Server/Utils/NetworkDevice/DeviceHealthAggregation";
 import NetworkDeviceMonitoringMethod from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
 import SiteHealthRollupPolicy from "../../../Types/NetworkSite/SiteHealthRollupPolicy";
 import ObjectID from "../../../Types/ObjectID";
-import { afterEach, describe, expect, it } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, it } from "@jest/globals";
 
 /*
  * The rollup engine's two new inputs (issue #3431):
@@ -573,6 +575,12 @@ describe("recomputeRollupForSite and ongoing scheduled maintenance", () => {
   });
 });
 
+/*
+ * Valkey is not connected in this suite, so a maintenance change rolls its
+ * sites up where it happened: the fallback of requestRollupsForSitesAndAncestors.
+ * With Valkey up it marks them due for the project's rollup job instead
+ * (the next describe, #12526).
+ */
 describe("NetworkSiteService.recomputeRollupsAfterMaintenanceChange", () => {
   afterEach(() => {
     jest.restoreAllMocks();
@@ -709,6 +717,183 @@ describe("NetworkSiteService.recomputeRollupsAfterMaintenanceChange", () => {
 
     expect(invalidate).not.toHaveBeenCalled();
     expect(recompute).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * With Valkey up, a maintenance window starting or ending and a rollup
+ * policy edit only mark their sites due: the project's rollup job rolls
+ * them up, and nothing else does, so no two rollups of a site run at once
+ * (#12526).
+ */
+describe("maintenance and policy changes ask the project's rollup job for their sites", () => {
+  let markDue: jest.SpyInstance;
+  let rollup: jest.SpyInstance;
+  let ancestors: jest.SpyInstance;
+
+  beforeEach(() => {
+    markDue = jest
+      .spyOn(NetworkSiteRollupQueue, "markDue")
+      .mockResolvedValue(true as never);
+    rollup = jest.spyOn(NetworkSiteService, "recomputeRollupForSite");
+    ancestors = jest.spyOn(NetworkSiteService, "getAncestorIds");
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function markedSiteIds(): Array<string> {
+    return markDue.mock.calls
+      .flatMap((call: Array<any>): Array<ObjectID> => {
+        return call[0].siteIds;
+      })
+      .map((siteId: ObjectID): string => {
+        return siteId.toString();
+      })
+      .sort();
+  }
+
+  function policyEdit(data: Record<string, unknown>): {
+    updateBy: Record<string, unknown>;
+    carryForward: null;
+  } {
+    return {
+      updateBy: {
+        query: {},
+        data: data,
+        props: { tenantId: PROJECT_ID },
+      },
+      carryForward: null,
+    };
+  }
+
+  it("a window starting or ending marks every site of its subtrees due, in its project, and rolls none up itself", async () => {
+    jest
+      .spyOn(NetworkSiteService, "getSubtreeSiteIds")
+      .mockResolvedValue(
+        new Set<string>([REGION_ID.toString(), UNIT_ID.toString()]),
+      );
+    const invalidate: jest.SpyInstance = jest.spyOn(
+      NetworkSiteMaintenanceSuppression,
+      "invalidateCache",
+    );
+
+    await NetworkSiteService.recomputeRollupsAfterMaintenanceChange({
+      projectId: PROJECT_ID,
+      siteIds: [REGION_ID],
+    });
+
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markDue.mock.calls[0]![0].projectId.toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(markedSiteIds()).toEqual(
+      [REGION_ID.toString(), UNIT_ID.toString()].sort(),
+    );
+    // This process's cached answer is dropped too; the job drops the worker's.
+    expect(invalidate).toHaveBeenCalledWith(PROJECT_ID);
+    expect(rollup).not.toHaveBeenCalled();
+    expect(ancestors).not.toHaveBeenCalled();
+  });
+
+  it("a rollup policy edit marks the edited sites due, in their project, and rolls none up itself", async () => {
+    const findBy: jest.SpyInstance = jest
+      .spyOn(NetworkSiteService, "findBy")
+      .mockResolvedValue([
+        { id: REGION_ID, projectId: PROJECT_ID },
+        { id: UNIT_ID, projectId: PROJECT_ID },
+      ] as unknown as Array<NetworkSite>);
+
+    await (NetworkSiteService as any).onUpdateSuccess(
+      policyEdit({
+        healthRollupPolicy: SiteHealthRollupPolicy.PercentThreshold,
+      }),
+      [REGION_ID, UNIT_ID],
+    );
+
+    // The edited sites' projects, read once.
+    expect(findBy).toHaveBeenCalledTimes(1);
+    expect(findBy.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({
+        select: { _id: true, projectId: true },
+        limit: 2,
+        skip: 0,
+        props: { isRoot: true },
+      }),
+    );
+
+    expect(markDue).toHaveBeenCalledTimes(1);
+    expect(markDue.mock.calls[0]![0].projectId.toString()).toBe(
+      PROJECT_ID.toString(),
+    );
+    expect(markedSiteIds()).toEqual(
+      [REGION_ID.toString(), UNIT_ID.toString()].sort(),
+    );
+    expect(rollup).not.toHaveBeenCalled();
+  });
+
+  it("an edit of the threshold alone marks the site due too", async () => {
+    jest
+      .spyOn(NetworkSiteService, "findBy")
+      .mockResolvedValue([
+        { id: UNIT_ID, projectId: PROJECT_ID },
+      ] as unknown as Array<NetworkSite>);
+
+    await (NetworkSiteService as any).onUpdateSuccess(
+      policyEdit({ offlineThresholdPercent: 40 }),
+      [UNIT_ID],
+    );
+
+    expect(markedSiteIds()).toEqual([UNIT_ID.toString()]);
+    expect(rollup).not.toHaveBeenCalled();
+  });
+
+  it("an edit that leaves the policy alone, or matched no site, asks for nothing", async () => {
+    const findBy: jest.SpyInstance = jest.spyOn(NetworkSiteService, "findBy");
+
+    await (NetworkSiteService as any).onUpdateSuccess(
+      policyEdit({ name: "Renamed" }),
+      [UNIT_ID],
+    );
+    await (NetworkSiteService as any).onUpdateSuccess(
+      policyEdit({
+        healthRollupPolicy: SiteHealthRollupPolicy.PercentThreshold,
+      }),
+      [],
+    );
+
+    expect(findBy).not.toHaveBeenCalled();
+    expect(markDue).not.toHaveBeenCalled();
+    expect(rollup).not.toHaveBeenCalled();
+  });
+
+  it("a policy edit whose sites cannot be read is logged, and the save stands", async () => {
+    jest
+      .spyOn(NetworkSiteService, "findBy")
+      .mockRejectedValue(new Error("database is down") as never);
+    const errorLog: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {
+        return undefined;
+      });
+
+    await expect(
+      (NetworkSiteService as any).onUpdateSuccess(
+        policyEdit({
+          healthRollupPolicy: SiteHealthRollupPolicy.PercentThreshold,
+        }),
+        [UNIT_ID],
+      ),
+    ).resolves.toBeDefined();
+
+    expect(errorLog).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "could not ask for the rollups of the sites whose rollup policy changed: Error: database is down",
+      ),
+      { siteIds: UNIT_ID.toString() },
+    );
+    expect(markDue).not.toHaveBeenCalled();
   });
 });
 

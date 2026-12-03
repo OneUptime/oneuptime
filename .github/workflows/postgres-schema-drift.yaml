@@ -1063,9 +1063,12 @@ jobs:
         env:
           INCIDENT_SLA_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INCIDENT_SLA_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          LINKED_AFFECTED_RESOURCES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          LINKED_AFFECTED_RESOURCES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_INCIDENT_SLA_DUE_TESTS: "true"
+          RUN_POSTGRES_LINKED_AFFECTED_RESOURCES_TESTS: "true"
           RUN_POSTGRES_NEWEST_FIRST_PAGES_TESTS: "true"
           RUN_POSTGRES_SERVER_ALERTS_TESTS: "true"
           SERVER_ALERTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
@@ -1076,6 +1079,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/AddServerAlertsPostgres.test.ts
           Tests/Server/Utils/Database/NewestFirstPagesPostgres.test.ts
           Tests/Server/Services/IncidentSlaDuePostgres.test.ts
+          Tests/Server/Utils/AffectedResources/LinkedAffectedResourcesPostgres.test.ts
           --forceExit
 
       - name: Run shard 3 App Postgres suites (batch 1/2)

@@ -12,7 +12,18 @@ import {
   SUPPORTED_DASHBOARD_LANGUAGE_CODES,
 } from "Common/Types/Dashboard/DashboardLanguage";
 
-import { loadLocaleResource, LocaleResource } from "./I18nLocaleLoader";
+import {
+  isLazyLoadableLanguageCode,
+  loadLocaleAreaResource,
+  loadLocaleResource,
+  LocaleResource,
+} from "./I18nLocaleLoader";
+import {
+  createLocaleAreaLoader,
+  loadLocaleAreasIn,
+  LocaleAreaResource,
+  setLocaleAreaLoader,
+} from "./LocaleAreas";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { followLanguageForPage } from "Common/UI/Utils/PageLanguage";
 import { productNamePostProcessor } from "Common/UI/Utils/ProductNameTranslation";
@@ -81,12 +92,34 @@ const convertDetectedLanguage: (lng: string) => string = (
 };
 
 /*
+ * Words as the page keeps them: each number with its unit, and French's
+ * marks with their words (Common/Types/NoBreakSpaces), for a language's
+ * core and for each shard of it an area loads (Utils/LocaleAreas.ts).
+ */
+const withNoBreakSpacesIn: (
+  resource: LocaleResource,
+  language: string,
+) => LocaleResource = (
+  resource: LocaleResource,
+  language: string,
+): LocaleResource => {
+  return withNoBreakSpacesInLocale({
+    locale: resource,
+    language,
+    english: en,
+  }) as LocaleResource;
+};
+
+/*
  * i18next backend that resolves a non-English language to its lazily-loaded
  * chunk (see I18nLocaleLoader). With `partialBundledLanguages: true` below,
  * i18next only calls this for languages missing from the static `resources`
  * map — i.e. never for English. A failed chunk fetch is reported back to
  * i18next (which retries, then gives up and serves the English fallback)
  * rather than thrown, so a flaky network can never take the app down.
+ *
+ * In a production build the chunk is the language's core: what the first
+ * load can draw. The rest arrives with the areas that use it (below).
  */
 const lazyLocaleBackend: BackendModule = {
   type: "backend",
@@ -106,19 +139,8 @@ const lazyLocaleBackend: BackendModule = {
      */
     Promise.all([loadLocaleResource(language), whenCodeCanBeSetApart(language)])
       .then(([resource]: [LocaleResource, void]): void => {
-        /*
-         * Its words as the language sets a line: each number with its
-         * unit, and French's marks with their words (Common/Types/
-         * NoBreakSpaces).
-         */
-        callback(
-          null,
-          withNoBreakSpacesInLocale({
-            locale: resource,
-            language,
-            english: en,
-          }) as ResourceKey,
-        );
+        // Its words as the language sets a line (withNoBreakSpacesIn).
+        callback(null, withNoBreakSpacesIn(resource, language) as ResourceKey);
       })
       .catch((error: unknown): void => {
         callback(error as Error, null);
@@ -166,6 +188,36 @@ export const i18nReady: Promise<void> = i18n
   .then((): void => {
     // Resolve with void — callers only care about readiness, not `t`.
   });
+
+/*
+ * The words of the areas App.tsx loads lazily, loaded with their code
+ * (withLocaleArea, Utils/LocaleAreas.ts): each area's shards, once the
+ * language's core is in.
+ */
+setLocaleAreaLoader(
+  createLocaleAreaLoader({
+    i18n,
+    isSplitLanguage: isLazyLoadableLanguageCode,
+    readArea: loadLocaleAreaResource,
+    prepare: (
+      resource: LocaleAreaResource,
+      language: string,
+    ): LocaleAreaResource => {
+      return withNoBreakSpacesIn(resource, language);
+    },
+  }),
+);
+
+/*
+ * A switch loads the areas opened so far in the new language before it
+ * switches (Utils/DashboardLanguageSwitch.ts). A language set any other
+ * way gets them here, once it is set, from the next render on.
+ */
+i18n.on("languageChanged", (language: string): void => {
+  loadLocaleAreasIn(language).catch((): void => {
+    // Those areas read in English, as a language that cannot be fetched does.
+  });
+});
 
 // Dates, times and durations in the reader's language too.
 followLanguageForDates(i18n);

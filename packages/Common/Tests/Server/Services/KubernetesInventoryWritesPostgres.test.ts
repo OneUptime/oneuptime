@@ -3,7 +3,9 @@ import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase
 import KubernetesContainerService, {
   ParsedKubernetesContainer,
 } from "../../../Server/Services/KubernetesContainerService";
-import KubernetesResourceService from "../../../Server/Services/KubernetesResourceService";
+import KubernetesResourceService, {
+  KubernetesInventoryObjectRef,
+} from "../../../Server/Services/KubernetesResourceService";
 import logger from "../../../Server/Utils/Logger";
 import { ParsedKubernetesResource } from "../../../Types/Kubernetes/KubernetesInventoryExtractor";
 import { JSONObject } from "../../../Types/JSON";
@@ -967,6 +969,241 @@ describePostgres("What a Kubernetes inventory pull writes on Postgres", () => {
     expect(now.updatedAt.getTime()).toBeGreaterThan(was.updatedAt.getTime());
     // What it declares is what the old one declared.
     expect(now.specChangedAt).toEqual(was.specChangedAt);
+  });
+
+  describe("a watch's DELETED record (#12488)", () => {
+    // Pulled before any test here: the cluster's inventory is seen to change only after.
+    async function pulledAndSettled(): Promise<Date | null> {
+      await pull(T0);
+      await database.query(
+        `UPDATE "${schema}"."KubernetesCluster" SET "inventoryChangedAt" = NULL`,
+      );
+      return inventoryChangedAt();
+    }
+
+    test("deletes the object's row, and a pod's containers with it; the cluster's inventory changed", async () => {
+      expect(await pulledAndSettled()).toBeNull();
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            {
+              kind: "Pod",
+              namespaceKey: "payments",
+              name: podName(3),
+              uid: "pod-uid-3",
+            },
+            {
+              kind: "HorizontalPodAutoscaler",
+              namespaceKey: "payments",
+              name: "checkout",
+              uid: "hpa-uid-1",
+            },
+          ],
+        });
+      expect(
+        gone
+          .map((object: KubernetesInventoryObjectRef): string => {
+            return `${object.kind}/${object.name}`;
+          })
+          .sort(),
+      ).toEqual([`HorizontalPodAutoscaler/checkout`, `Pod/${podName(3)}`]);
+      expect(await inventoryChangedAt()).not.toBeNull();
+
+      expect(
+        await KubernetesContainerService.deleteForPods({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          pods: [{ podNamespaceKey: "payments", podName: podName(3) }],
+        }),
+      ).toBe(1);
+
+      const stored: Map<string, StoredRow> = await rows();
+      expect(stored.size).toBe(PODS);
+      expect(stored.has(`Pod/${podName(3)}`)).toBe(false);
+      expect(stored.has("HorizontalPodAutoscaler/checkout")).toBe(false);
+      expect(stored.has("Node/node-1")).toBe(true);
+      const storedContainers: Map<string, StoredContainer> = await containers();
+      expect(storedContainers.size).toBe(PODS - 1);
+      expect(storedContainers.has(podName(3))).toBe(false);
+    });
+
+    test("leaves the row of an object of the same name made since, under another uid", async () => {
+      await pull(T0, {
+        pods: (index: number): PodState => {
+          return index === 4 ? { uid: "pod-uid-4-made-again" } : {};
+        },
+      });
+      await database.query(
+        `UPDATE "${schema}"."KubernetesCluster" SET "inventoryChangedAt" = NULL`,
+      );
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            {
+              kind: "Pod",
+              namespaceKey: "payments",
+              name: podName(4),
+              uid: "pod-uid-4",
+            },
+          ],
+        });
+
+      expect(gone).toEqual([]);
+      expect((await rows()).get(`Pod/${podName(4)}`)!.uid).toBe(
+        "pod-uid-4-made-again",
+      );
+      // Nothing went: the inventory did not change.
+      expect(await inventoryChangedAt()).toBeNull();
+    });
+
+    test("deletes when it cannot tell: a deletion with no uid, or a row with none", async () => {
+      await pulledAndSettled();
+      await database.query(
+        `UPDATE "${schema}"."KubernetesResource" SET "uid" = NULL WHERE "name" = $1`,
+        [podName(6)],
+      );
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            {
+              kind: "Pod",
+              namespaceKey: "payments",
+              name: podName(6),
+              uid: "pod-uid-6",
+            },
+            { kind: "Node", namespaceKey: "", name: "node-1", uid: null },
+          ],
+        });
+
+      expect(
+        gone
+          .map((object: KubernetesInventoryObjectRef): string => {
+            return `${object.kind}/${object.name}`;
+          })
+          .sort(),
+      ).toEqual(["Node/node-1", `Pod/${podName(6)}`]);
+    });
+
+    test("deletes only in its own cluster and project", async () => {
+      await pulledAndSettled();
+      const otherCluster: ObjectID = ObjectID.generate();
+
+      expect(
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: otherCluster,
+          objects: [
+            { kind: "Node", namespaceKey: "", name: "node-1", uid: null },
+          ],
+        }),
+      ).toEqual([]);
+      expect(
+        await KubernetesResourceService.deleteObjects({
+          projectId: ObjectID.generate(),
+          kubernetesClusterId: CLUSTER_ID,
+          objects: [
+            { kind: "Node", namespaceKey: "", name: "node-1", uid: null },
+          ],
+        }),
+      ).toEqual([]);
+      expect(
+        await KubernetesContainerService.deleteForPods({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: otherCluster,
+          pods: [{ podNamespaceKey: "payments", podName: podName(0) }],
+        }),
+      ).toBe(0);
+      expect((await rows()).size).toBe(PODS + 2);
+      expect((await containers()).size).toBe(PODS);
+      expect(await inventoryChangedAt()).toBeNull();
+    });
+
+    test("finds an object whose name is longer than its column, as the upsert clamped it", async () => {
+      const longName: string = `checkout-${"x".repeat(600)}`;
+      await KubernetesResourceService.bulkUpsert({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        resources: [{ ...pod(0, T0), name: longName, uid: "long-uid" }],
+      });
+      await KubernetesContainerService.bulkUpsert({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        containers: [{ ...container(0, T0), podName: longName }],
+      });
+
+      expect(
+        (
+          await KubernetesResourceService.deleteObjects({
+            projectId: PROJECT_ID,
+            kubernetesClusterId: CLUSTER_ID,
+            objects: [
+              {
+                kind: "Pod",
+                namespaceKey: "payments",
+                name: longName,
+                uid: "long-uid",
+              },
+            ],
+          })
+        ).map((object: KubernetesInventoryObjectRef): number => {
+          return object.name.length;
+        }),
+      ).toEqual([500]);
+      expect(
+        await KubernetesContainerService.deleteForPods({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          pods: [{ podNamespaceKey: "payments", podName: longName }],
+        }),
+      ).toBe(1);
+    });
+
+    test("of many objects at once, in statements of 500, deletes every one", async () => {
+      const many: number = 1200;
+      const resources: Array<ParsedKubernetesResource> = [];
+      for (let index: number = 0; index < many; index++) {
+        resources.push({
+          ...pod(index, T0),
+          name: `burst-${index}`,
+          uid: `burst-uid-${index}`,
+        });
+      }
+      await KubernetesResourceService.bulkUpsert({
+        projectId: PROJECT_ID,
+        kubernetesClusterId: CLUSTER_ID,
+        resources,
+      });
+
+      const gone: Array<KubernetesInventoryObjectRef> =
+        await KubernetesResourceService.deleteObjects({
+          projectId: PROJECT_ID,
+          kubernetesClusterId: CLUSTER_ID,
+          objects: resources.map(
+            (
+              resource: ParsedKubernetesResource,
+            ): KubernetesInventoryObjectRef => {
+              return {
+                kind: resource.kind,
+                namespaceKey: resource.namespaceKey,
+                name: resource.name,
+                uid: resource.uid,
+              };
+            },
+          ),
+        });
+
+      expect(gone).toHaveLength(many);
+      expect((await rows()).size).toBe(0);
+    });
   });
 
   test("with the migrated room on each page, an hour of identical pulls are HOT updates once the tables have settled", async () => {
