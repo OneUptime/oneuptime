@@ -668,7 +668,7 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
     /* Provisional only: the sweep query runs and sees the session. */
     expect(
       (await sweep()).map((row: JSONObject): unknown => {
-        return row["sessionId"];
+        return row["sweptSessionId"];
       }),
     ).toEqual([sessionId]);
 
@@ -1584,7 +1584,10 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
    * sessions with a provisional row there, named by session, not by start.
    */
   describe("the never-finalized sweep groups only its candidates (#12250)", () => {
-    // The sweep's read before #12250, as the yardstick.
+    /*
+     * The sweep's read before #12250, as the yardstick. Its session id is
+     * named as the sweep's is now; the expression is the same.
+     */
     function sweepBefore12250(data: {
       databaseName: string;
       nowUnixMs: number;
@@ -1593,7 +1596,7 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
         SELECT
           toString(projectId) AS projectId,
           toString(rumApplicationId) AS rumApplicationId,
-          sessionId AS sessionId,
+          sessionId AS sweptSessionId,
           toUnixTimestamp64Milli(max(startTime)) AS startTimeUnixMs
         FROM ${data.databaseName}.${AnalyticsTableName.RumSession}
         WHERE startTime >= ${{
@@ -1615,7 +1618,7 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
       statement: Statement,
     ): Promise<Array<string>> {
       return (await readRows(statement)).map((row: JSONObject): string => {
-        return String(row["sessionId"]);
+        return String(row["sweptSessionId"]);
       });
     }
 
@@ -1704,7 +1707,7 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
        * re-finalized every hour.
        */
       const byStart: Statement = SQL`
-        SELECT sessionId
+        SELECT sessionId AS sweptSessionId
         FROM ${database}.${AnalyticsTableName.RumSession}
         WHERE (projectId, rumApplicationId, startTime, sessionId) GLOBAL IN (
           SELECT projectId, rumApplicationId, startTime, sessionId
@@ -1828,7 +1831,7 @@ integration("Rum:FinalizeSessions against ClickHouse", () => {
 
           return (await result.json())
             .map((row: JSONObject): string => {
-              return String(row["sessionId"]);
+              return String(row["sweptSessionId"]);
             })
             .sort();
         };

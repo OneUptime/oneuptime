@@ -3878,12 +3878,17 @@ export function buildNeverFinalizedStatement(data: {
     floor.getTime() - SESSION_REPLAY_MAX_SESSION_MS,
   );
 
+  /*
+   * The answer's names are not the columns'. An alias that spells a column
+   * is what ClickHouse reads for that name everywhere else in the SELECT,
+   * so "projectId" in the WHERE's tuple would have been toString(projectId).
+   */
   return withFinalizerReadLimits(
     SQL`
     SELECT
-      toString(projectId) AS projectId,
-      toString(rumApplicationId) AS rumApplicationId,
-      sessionId AS sessionId,
+      toString(projectId) AS sweptProjectId,
+      toString(rumApplicationId) AS sweptApplicationId,
+      sessionId AS sweptSessionId,
       toUnixTimestamp64Milli(max(startTime)) AS startTimeUnixMs
     FROM ${data.databaseName}.${AnalyticsTableName.RumSession}
     WHERE startTime >= ${{
@@ -4078,9 +4083,9 @@ export async function sweepNeverFinalizedSessions(
 
   for (const row of rows) {
     const ref: NeverFinalizedSessionRef = {
-      projectId: toTextValue(row["projectId"]),
-      rumApplicationId: toTextValue(row["rumApplicationId"]),
-      sessionId: toTextValue(row["sessionId"]),
+      projectId: toTextValue(row["sweptProjectId"]),
+      rumApplicationId: toTextValue(row["sweptApplicationId"]),
+      sessionId: toTextValue(row["sweptSessionId"]),
       startTimeUnixMs: toNumberValue(row["startTimeUnixMs"]),
     };
 
