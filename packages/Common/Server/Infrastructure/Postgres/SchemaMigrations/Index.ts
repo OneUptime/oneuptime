@@ -1291,6 +1291,7 @@ import { AddRunbookExecutionStuckAfterIndex1809188701571 } from "./1809188701571
 import { AddKubernetesInventoryResourceVersions1809188710000 } from "./1809188710000-AddKubernetesInventoryResourceVersions";
 import { AddSecurityEventConnectionRunInFlightIndex1809188720000 } from "./1809188720000-AddSecurityEventConnectionRunInFlightIndex";
 import { AddDataSecurityScanRequestsMade1809188730000 } from "./1809188730000-AddDataSecurityScanRequestsMade";
+import { AddCloudResourceLowerIdentifierAndNameIndexes1809188740000 } from "./1809188740000-AddCloudResourceLowerIdentifierAndNameIndexes";
 
 export default [
   InitialMigration,
@@ -2586,4 +2587,5 @@ export default [
   AddKubernetesInventoryResourceVersions1809188710000,
   AddSecurityEventConnectionRunInFlightIndex1809188720000,
   AddDataSecurityScanRequestsMade1809188730000,
+  AddCloudResourceLowerIdentifierAndNameIndexes1809188740000,
 ];

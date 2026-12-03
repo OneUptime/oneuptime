@@ -197,6 +197,12 @@ jobs:
       # (CloudResourceReadingsPostgres, #12356). A schema of its own,
       # dropped after.
       RUN_POSTGRES_CLOUD_RESOURCE_READINGS_TESTS: "true"
+      # A cloud resource found by its identifier, and a new one's name
+      # checked, whatever their case, read one row through an index of
+      # ("projectId", LOWER(...)), not every resource of a project of
+      # 50,000 (CloudResourceLookupPostgres, #12490). A schema of its own,
+      # dropped after.
+      RUN_POSTGRES_CLOUD_RESOURCE_LOOKUP_TESTS: "true"
       # Each security cron reads its projects in one statement: the scans,
       # the forwarding and the matching line up only projects with something
       # new since their turns read, and the feeds' polling and the detection
