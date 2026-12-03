@@ -18,6 +18,10 @@ import FrontendRoutes from "./FeatureSet/Frontend/Index";
 import IdentityRoutes from "./FeatureSet/Identity/Index";
 import MCPRoutes from "./FeatureSet/MCP/Index";
 import NotificationRoutes from "./FeatureSet/Notification/Index";
+import NotificationProcessHooks from "./FeatureSet/Notification/ProcessHooks";
+import DocsAIReader from "./FeatureSet/Docs/Utils/AIDocsReader";
+import AIDocsLibrary from "Common/Server/Utils/AI/Docs/AIDocsLibrary";
+import AppRole, { AppRoleSettings } from "./Utils/AppRole";
 import WorkersRoutes from "./FeatureSet/Workers/Index";
 import TelemetryRoutes from "./FeatureSet/Telemetry/Index";
 import WorkflowRoutes from "./FeatureSet/Workflow/Index";
@@ -89,49 +93,22 @@ import "Common/Server/Utils/OnCall/OnCallShiftReminderListener";
 
 const APP_NAME: string = "api";
 
-const APP_ROLE: string = (process.env["APP_ROLE"] || "all")
-  .trim()
-  .toLowerCase();
-
-const ENABLED_FEATURES_SET: Set<string> | null = (
-  process.env["ENABLED_FEATURES"] || ""
-).trim()
-  ? new Set(
-      (process.env["ENABLED_FEATURES"] || "")
-        .split(",")
-        .map((feature: string): string => {
-          return feature.trim().toLowerCase();
-        })
-        .filter((feature: string): boolean => {
-          return feature.length > 0;
-        }),
-    )
-  : null;
+/*
+ * Which feature sets this process starts: its APP_ROLE (all, ingest,
+ * telemetry-writer, status-page or worker), or the ones ENABLED_FEATURES
+ * names. Utils/AppRole.ts says what each role starts.
+ */
+const APP_ROLE_SETTINGS: AppRoleSettings = AppRole.read(process.env);
+const APP_ROLE: string = APP_ROLE_SETTINGS.role;
 
 const isFeatureSetEnabled: (feature: string) => boolean = (
   feature: string,
 ): boolean => {
-  if (ENABLED_FEATURES_SET) {
-    return ENABLED_FEATURES_SET.has(feature.toLowerCase());
-  }
-
-  if (APP_ROLE === "ingest" || APP_ROLE === "telemetry-writer") {
-    return feature === "telemetry";
-  }
-
-  if (APP_ROLE === "status-page") {
-    return (
-      feature === "frontend" || feature === "identity" || feature === "base-api"
-    );
-  }
-
-  return true;
+  return AppRole.isFeatureSetEnabled(APP_ROLE_SETTINGS, feature);
 };
 
 const isClickhouseConnectNonFatal: boolean =
-  process.env["CLICKHOUSE_CONNECT_NON_FATAL"] === "true" ||
-  APP_ROLE === "ingest" ||
-  APP_ROLE === "status-page";
+  AppRole.isClickhouseConnectNonFatal(APP_ROLE_SETTINGS, process.env);
 
 const init: PromiseVoidFunction = async (): Promise<void> => {
   try {
@@ -474,6 +451,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     }
     if (isFeatureSetEnabled("notification")) {
       await NotificationRoutes.init();
+    } else if (AppRole.needsNotificationHooks(APP_ROLE_SETTINGS)) {
+      /*
+       * A worker without the Notification feature set: its jobs send push
+       * notifications in this process, and how they went is recorded only
+       * through these hooks, which that feature set's init would start
+       * (Notification/ProcessHooks.ts).
+       */
+      NotificationProcessHooks.start();
     }
     if (isFeatureSetEnabled("base-api")) {
       await BaseAPIRoutes.init();
@@ -501,6 +486,14 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
         return DocsSiteLinks.getLinks(req);
       });
       await DocsRoutes.init();
+    } else if (AppRole.needsDocsReader(APP_ROLE_SETTINGS)) {
+      /*
+       * A worker without the Docs feature set: an AI investigation runs
+       * as one of its jobs, and its docs tools read this installation's
+       * docs through this reader, which the Docs feature set's init would
+       * give it.
+       */
+      AIDocsLibrary.setReader(new DocsAIReader());
     }
     if (isFeatureSetEnabled("install")) {
       // The agents' install scripts, at /install/<agent>.

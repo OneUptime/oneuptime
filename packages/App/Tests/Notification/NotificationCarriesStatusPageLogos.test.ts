@@ -13,32 +13,45 @@ import ts from "typescript";
  * tests that send through it stay free of one. Without that one call, every
  * status page email would quietly keep loading its logo from the address -
  * as every MailService test that registers no reader does on purpose. So
- * the call is held here, where the service starts: in
- * NotificationFeatureSet's init, handing StatusPageCarriedLogo.readAddress
- * the address.
+ * the call is held here, where the service starts: in its process hooks
+ * (NotificationProcessHooks.start, handing StatusPageCarriedLogo.readAddress
+ * the address), which NotificationFeatureSet's init starts before it mounts
+ * a route - and which a worker starts too, as it runs the jobs without the
+ * feature set (#12135).
  */
 
-const NOTIFICATION_INDEX: string = Path.resolve(
+const NOTIFICATION_DIR: string = Path.resolve(
   __dirname,
   "..",
   "..",
   "FeatureSet",
   "Notification",
-  "Index.ts",
 );
 
-const source: ts.SourceFile = ts.createSourceFile(
-  NOTIFICATION_INDEX,
-  fs.readFileSync(NOTIFICATION_INDEX, "utf8"),
-  ts.ScriptTarget.Latest,
-  true,
-  ts.ScriptKind.TS,
-);
+function parse(fileName: string): ts.SourceFile {
+  const filePath: string = Path.join(NOTIFICATION_DIR, fileName);
+
+  return ts.createSourceFile(
+    filePath,
+    fs.readFileSync(filePath, "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS,
+  );
+}
+
+const indexSource: ts.SourceFile = parse("Index.ts");
+const hooksSource: ts.SourceFile = parse("ProcessHooks.ts");
 
 // Every call of `callee` (as written) inside `node`.
-const callsOf: (node: ts.Node, callee: string) => Array<ts.CallExpression> = (
+const callsOf: (
   node: ts.Node,
   callee: string,
+  source: ts.SourceFile,
+) => Array<ts.CallExpression> = (
+  node: ts.Node,
+  callee: string,
+  source: ts.SourceFile,
 ): Array<ts.CallExpression> => {
   const calls: Array<ts.CallExpression> = [];
 
@@ -65,9 +78,9 @@ const findInit: () => ts.Node | null = (): ts.Node | null => {
   const visit: (node: ts.Node) => void = (node: ts.Node): void => {
     if (
       ts.isPropertyAssignment(node) &&
-      node.name.getText(source) === "init" &&
+      node.name.getText(indexSource) === "init" &&
       ts.isVariableDeclaration(node.parent.parent) &&
-      node.parent.parent.name.getText(source) === "NotificationFeatureSet"
+      node.parent.parent.name.getText(indexSource) === "NotificationFeatureSet"
     ) {
       init = node.initializer;
       return;
@@ -76,20 +89,44 @@ const findInit: () => ts.Node | null = (): ts.Node | null => {
     ts.forEachChild(node, visit);
   };
 
-  visit(source);
+  visit(indexSource);
 
   return init;
 };
 
+// NotificationProcessHooks.start, as ProcessHooks.ts declares it.
+const findStart: () => ts.Node | null = (): ts.Node | null => {
+  let start: ts.Node | null = null;
+
+  const visit: (node: ts.Node) => void = (node: ts.Node): void => {
+    if (
+      ts.isMethodDeclaration(node) &&
+      node.name.getText(hooksSource) === "start" &&
+      ts.isClassDeclaration(node.parent) &&
+      node.parent.name?.getText(hooksSource) === "NotificationProcessHooks"
+    ) {
+      start = node;
+      return;
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(hooksSource);
+
+  return start;
+};
+
 describe("the notification service, when it starts", () => {
   test("hands MailService the status page logo reader, once", () => {
-    const init: ts.Node | null = findInit();
+    const start: ts.Node | null = findStart();
 
-    expect(init).not.toBeNull();
+    expect(start).not.toBeNull();
 
     const registrations: Array<ts.CallExpression> = callsOf(
-      init!,
+      start!,
       "MailService.carryStatusPageLogosWith",
+      hooksSource,
     );
 
     expect(registrations).toHaveLength(1);
@@ -102,14 +139,17 @@ describe("the notification service, when it starts", () => {
     const reads: Array<ts.CallExpression> = callsOf(
       reader!,
       "StatusPageCarriedLogo.readAddress",
+      hooksSource,
     );
 
     expect(reads).toHaveLength(1);
     expect(
       reads[0]!.arguments.map((argument: ts.Expression): string => {
-        return argument.getText(source);
+        return argument.getText(hooksSource);
       }),
-    ).toEqual([(reader as ts.ArrowFunction).parameters[0]!.name.getText(source)]);
+    ).toEqual([
+      (reader as ts.ArrowFunction).parameters[0]!.name.getText(hooksSource),
+    ]);
   });
 
   /*
@@ -118,13 +158,14 @@ describe("the notification service, when it starts", () => {
    * Admin Dashboard > Settings > Help and Support's copy.
    */
   test("hands MailService the server's own support address, once", () => {
-    const init: ts.Node | null = findInit();
+    const start: ts.Node | null = findStart();
 
-    expect(init).not.toBeNull();
+    expect(start).not.toBeNull();
 
     const registrations: Array<ts.CallExpression> = callsOf(
-      init!,
+      start!,
       "MailService.nameServerSupportAddressWith",
+      hooksSource,
     );
 
     expect(registrations).toHaveLength(1);
@@ -133,33 +174,31 @@ describe("the notification service, when it starts", () => {
 
     expect(reader && ts.isArrowFunction(reader)).toBe(true);
     expect(
-      callsOf(reader!, "HelpAndSupportServerSettings.getOwnSupportEmail"),
+      callsOf(
+        reader!,
+        "HelpAndSupportServerSettings.getOwnSupportEmail",
+        hooksSource,
+      ),
     ).toHaveLength(1);
   });
 
   test("before any route is mounted, so no email goes out without it", () => {
     const init: ts.Node = findInit()!;
-    const registration: ts.CallExpression = callsOf(
+    const hooks: Array<ts.CallExpression> = callsOf(
       init,
-      "MailService.carryStatusPageLogosWith",
-    )[0]!;
+      "NotificationProcessHooks.start",
+      indexSource,
+    );
     const firstMount: ts.CallExpression | undefined = callsOf(
       init,
       "app.use",
+      indexSource,
     )[0];
 
+    expect(hooks).toHaveLength(1);
     expect(firstMount).toBeDefined();
-    expect(registration.getStart(source)).toBeLessThan(
-      firstMount!.getStart(source),
-    );
-
-    const supportAddress: ts.CallExpression = callsOf(
-      init,
-      "MailService.nameServerSupportAddressWith",
-    )[0]!;
-
-    expect(supportAddress.getStart(source)).toBeLessThan(
-      firstMount!.getStart(source),
+    expect(hooks[0]!.getStart(indexSource)).toBeLessThan(
+      firstMount!.getStart(indexSource),
     );
   });
 });
