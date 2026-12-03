@@ -517,6 +517,23 @@ Dieses Profil läuft also auf einem Server mit 4 CPU-Kernen und 6 GB Arbeitsspei
 
 Eine Sonde prüft mit ihren Standardeinstellungen bis zu 50 Monitore gleichzeitig: 5 Worker (`GLOBAL_PROBE_1_MONITORING_WORKERS`) mit je 10 Monitoren (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Sie fragt nach weiteren, sobald sie Platz hat, und ist so nicht auf 50 Monitore pro Minute begrenzt: Gemessen mit 252 Website-, API- und Port-Monitoren, die jede Minute prüfen, prüfte sie jeden davon jede Minute. Die Sonde von Release 15.0.0 fragte nur einmal pro Minute und prüfte daher höchstens 50 Monitore pro Minute: Damit die 100 Monitore jede Minute geprüft werden, setzte die Messung oben `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` in `config.env`. Eine Sonde, die in Rückstand gerät, zeigt das unter OneUptime-Zustand im Admin-Dashboard: Erhöhen Sie eine der beiden Einstellungen in `config.env`, damit sie mehr gleichzeitig prüft.
 
+## Speicherlimits
+
+Auf einem Server, auf dem Docker weniger als 16 GB Arbeitsspeicher hat, gibt `npm start` jedem Dienst ein eigenes Speicherlimit und schreibt es in `config.env`. Eine Lastspitze lässt dann einen Dienst innerhalb seines eigenen Limits arbeiten, statt dem ganzen Server den Speicher zu nehmen. Mit den Shared Buffers von PostgreSQL kommen die Limits zusammen auf etwa vier Fünftel des Speichers, und `npm start` gibt aus, was es gesetzt hat.
+
+| Einstellung | Was sie begrenzt | Anteil am Speicher | Mindestens |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `app`, in MB | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, in Bytes | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `probe-1`, in MB | 1/16 | 384 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `ingress`, in MB | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Den Node.js-Heap von `global-runner`, in MB | 1/20 | 384 MB |
+
+`npm start` füllt nur eine Einstellung, die leer ist oder fehlt: Ein Wert, den Sie setzen, bleibt, und eine Einstellung, die Sie leeren, wird beim nächsten Start neu bemessen. Mit 16 GB oder mehr setzt es keine, und jeder Dienst behält seinen eigenen Standard. Auch mit dem Low-RAM-Overlay setzt es keine, denn das Overlay begrenzt jeden Container selbst. Eine Installation von vor diesen Einstellungen hat `VALKEY_MAX_MEMORY=2gb` in `config.env`, was `npm start` beibehält: Meldet es, dass die Limits zusammen einen zu großen Teil des Speichers ausmachen, leeren Sie diese Einstellung.
+
+Ein Node.js-Dienst, der mehr als sein Limit braucht, hält mit `JavaScript heap out of memory` in seinen Logs an und startet neu. Startet er immer wieder neu, nennt `npm run doctor` die Einstellung, die Sie erhöhen sollten. ClickHouse lehnt eine Abfrage ab, die es über sein Limit brächte, und ein volles Valkey lehnt Schreibvorgänge ab, die die Absender der Telemetrie wiederholen. Die Dienste `worker` und `telemetry-writer` des Scale-Overlays sowie `probe-2` lesen `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` und `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, die `npm start` Ihnen überlässt.
+
 ## Profile für wenig RAM und Skalierung
 
 Zwei Compose-Overlay-Dateien liegen neben `docker-compose.yml`, um OneUptime für knappe Hosts oder Mehrkernserver zu dimensionieren, ohne die Basisdatei zu ändern.

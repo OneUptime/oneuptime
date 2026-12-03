@@ -146,7 +146,9 @@ jobs:
       # work as written. It pulls postgres:15, and fails rather than skips
       # when docker is not usable. The same flag starts docker-compose.yml's
       # ClickHouse and Valkey (ComposeDatastorePasswordRuntime.test.js) to
-      # check they take the new passwords npm start gives an existing install.
+      # check they take the new passwords npm start gives an existing install,
+      # and again (ComposeMemoryLimitsRuntime.test.js) to check they keep to
+      # the memory limits npm start sizes on a server under 16 GB.
       #
       # RUN_NODE_HEAP_CONTAINER_TESTS runs the Node.js images' heap rule
       # (NodeImageHeapLimit.test.js) in node:26-alpine3.24 containers with

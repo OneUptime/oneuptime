@@ -517,6 +517,23 @@ Ce profil tourne donc sur un serveur avec 4 cœurs de processeur et 6 Go de mém
 
 Avec ses réglages par défaut, une sonde vérifie jusqu'à 50 moniteurs à la fois : 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) de 10 moniteurs chacun (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Elle en demande d'autres dès qu'elle a de la place, et n'est ainsi pas limitée à 50 moniteurs par minute : mesurée avec 252 moniteurs de site web, d'API et de port qui vérifient chaque minute, elle a vérifié chacun d'eux chaque minute. La sonde de la version 15.0.0 ne demandait qu'une fois par minute, et vérifiait donc au plus 50 moniteurs par minute : pour que les 100 moniteurs soient vérifiés chaque minute, la mesure ci-dessus a défini `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` dans `config.env`. Une sonde qui prend du retard le signale dans Santé OneUptime, dans le tableau de bord admin : augmentez l'un ou l'autre réglage dans `config.env` pour qu'elle en vérifie plus à la fois.
 
+## Limites de mémoire
+
+Sur un serveur où Docker dispose de moins de 16 Go de mémoire, `npm start` donne à chaque service sa propre limite de mémoire et l'écrit dans `config.env`. Un moment de forte charge fait alors travailler un service dans sa propre limite, au lieu de priver de mémoire tout le serveur. Avec les tampons partagés de PostgreSQL, les limites atteignent ensemble environ les quatre cinquièmes de la mémoire, et `npm start` affiche ce qu'il a défini.
+
+| Paramètre | Ce qu'il limite | Part de la mémoire | Au moins |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | Le tas Node.js de `app`, en Mo | 1/4 | 1536 Mo |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, en octets | 1/3 | 1024 Mo |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 Mo |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Le tas Node.js de `probe-1`, en Mo | 1/16 | 384 Mo |
+| `INGRESS_NODE_MAX_HEAP_MB` | Le tas Node.js de `ingress`, en Mo | 1/20 | 384 Mo |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Le tas Node.js de `global-runner`, en Mo | 1/20 | 384 Mo |
+
+`npm start` ne remplit qu'un paramètre vide ou absent : une valeur que vous définissez reste, et un paramètre que vous videz est recalculé au démarrage suivant. Avec 16 Go ou plus, il n'en définit aucun, et chaque service garde sa propre valeur par défaut. Il n'en définit aucun non plus avec la surcharge faible RAM, qui limite elle-même chaque conteneur. Une installation antérieure à ces paramètres a `VALKEY_MAX_MEMORY=2gb` dans `config.env`, que `npm start` conserve : lorsqu'il indique que les limites représentent ensemble une trop grande part de la mémoire, videz ce paramètre.
+
+Un service Node.js qui a besoin de plus que sa limite s'arrête avec `JavaScript heap out of memory` dans ses journaux et redémarre. S'il redémarre sans cesse, `npm run doctor` indique le paramètre à augmenter. ClickHouse refuse une requête qui lui ferait dépasser sa limite, et un Valkey plein refuse les écritures, que les émetteurs de télémétrie réessaient. Les services `worker` et `telemetry-writer` de la surcharge montée en charge, ainsi que `probe-2`, lisent `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` et `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, que `npm start` vous laisse définir.
+
 ## Profils faible RAM et montée en charge
 
 Deux fichiers Compose complémentaires accompagnent `docker-compose.yml` pour dimensionner OneUptime sur des hôtes contraints ou des serveurs multicœurs sans modifier le fichier de base.

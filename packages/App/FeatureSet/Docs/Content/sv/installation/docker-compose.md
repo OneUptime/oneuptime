@@ -517,6 +517,23 @@ Den här profilen körs alltså på en server med 4 CPU-kärnor och 6 GB minne, 
 
 En sond kontrollerar med sina standardinställningar upp till 50 monitorer samtidigt: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) med 10 monitorer var (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Den ber om fler så snart den har plats och är därför inte begränsad till 50 monitorer i minuten: mätt med 252 webbplats-, API- och portmonitorer som kontrolleras varje minut kontrollerade den var och en av dem varje minut. Sonden i version 15.0.0 frågade bara en gång i minuten och kontrollerade alltså högst 50 monitorer i minuten: för att de 100 monitorerna skulle kontrolleras varje minut satte mätningen ovan `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` i `config.env`. En sond som hamnar efter säger det i OneUptime-hälsa i Administratörspanelen: höj någon av de två inställningarna i `config.env` så att den kontrollerar fler samtidigt.
 
+## Minnesgränser
+
+På en server där Docker har mindre än 16 GB minne ger `npm start` varje tjänst en egen minnesgräns och skriver den i `config.env`. Ett intensivt ögonblick får då en tjänst att arbeta inom sin egen gräns, i stället för att hela servern får slut på minne. Med PostgreSQL:s delade buffertar blir gränserna tillsammans ungefär fyra femtedelar av minnet, och `npm start` visar vad den har satt.
+
+| Inställning | Vad den begränsar | Andel av minnet | Minst |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | Node.js-heapen i `app`, i MB | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse, i byte | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | Node.js-heapen i `probe-1`, i MB | 1/16 | 384 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | Node.js-heapen i `ingress`, i MB | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | Node.js-heapen i `global-runner`, i MB | 1/20 | 384 MB |
+
+`npm start` fyller bara i en inställning som är tom eller saknas: ett värde du sätter står kvar, och en inställning du tömmer beräknas på nytt vid nästa start. Med 16 GB eller mer sätter den ingen, och varje tjänst behåller sin egen standard. Den sätter inte heller någon med låg-RAM-överlägget, som själv begränsar varje container. En installation från före de här inställningarna har `VALKEY_MAX_MEMORY=2gb` i `config.env`, som `npm start` behåller: när den säger att gränserna tillsammans tar för mycket av minnet, töm den inställningen.
+
+En Node.js-tjänst som behöver mer än sin gräns stannar med `JavaScript heap out of memory` i sina loggar och startar om. Fortsätter den att starta om nämner `npm run doctor` inställningen du ska höja. ClickHouse avvisar en fråga som skulle ta den över gränsen, och en full Valkey avvisar skrivningar, som avsändarna av telemetri försöker igen. Tjänsterna `worker` och `telemetry-writer` i skalningsöverlägget, och `probe-2`, läser `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB` och `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`, som `npm start` lämnar åt dig.
+
 ## Profiler för låg RAM och skalning
 
 Två Compose-överläggsfiler följer med `docker-compose.yml` för att anpassa OneUptime till begränsade värdar eller flerkärniga servrar utan att ändra grundfilen.

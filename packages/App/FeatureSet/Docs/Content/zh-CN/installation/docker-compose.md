@@ -517,6 +517,23 @@ MQTT_INGEST_ENABLED=false
 
 在默认设置下，一个探测器一次最多检查 50 个监视器：5 个 worker（`GLOBAL_PROBE_1_MONITORING_WORKERS`），每个检查 10 个监视器（`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`）。它一有空位就请求更多，因此每分钟不限于 50 个监视器：用 252 个每分钟检查一次的网站、API 和端口监视器测量时，它每分钟都检查了其中每一个。版本 15.0.0 的探测器每分钟只请求一次，所以每分钟最多检查 50 个监视器：为了让 100 个监视器每分钟都被检查，上面的测量在 `config.env` 中设置了 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`。落后的探测器会在管理员仪表板的 OneUptime 健康状况中提示：在 `config.env` 中调高其中任一设置，让它一次检查更多。
 
+## 内存上限
+
+在 Docker 可用内存少于 16 GB 的服务器上，`npm start` 会为每个服务设定各自的内存上限，并写入 `config.env`。这样，在负载高峰时，单个服务会在自己的上限内运行，而不会耗尽整台服务器的内存。连同 PostgreSQL 的共享缓冲区，这些上限合计约占内存的五分之四，`npm start` 会输出它设定的值。
+
+| 设置 | 限制的对象 | 占内存的比例 | 至少 |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | `app` 的 Node.js 堆，单位 MB | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse，单位字节 | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` 的 Node.js 堆，单位 MB | 1/16 | 384 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` 的 Node.js 堆，单位 MB | 1/20 | 384 MB |
+
+`npm start` 只填写为空或缺失的设置：你设定的值会保留，你清空的设置会在下次启动时重新计算。内存在 16 GB 及以上时，它不设定任何值，每个服务保留自己的默认值。使用低内存覆盖配置时它也不设定，因为该覆盖配置会自行限制每个容器。在这些设置出现之前安装的实例，在 `config.env` 中有 `VALKEY_MAX_MEMORY=2gb`，`npm start` 会保留它：当它提示上限合计占内存过多时，请清空该设置。
+
+需要超出上限内存的 Node.js 服务会在日志中留下 `JavaScript heap out of memory` 并停止，然后重新启动。如果它反复重启，`npm run doctor` 会指出需要调高的设置。ClickHouse 会拒绝会使其超出上限的查询，已满的 Valkey 会拒绝写入，遥测的发送方会重试这些写入。扩展覆盖配置中的 `worker` 和 `telemetry-writer` 服务以及 `probe-2` 读取 `WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB` 和 `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`，`npm start` 不会设置它们，由你自行决定。
+
 ## 低内存与扩展配置档
 
 除 `docker-compose.yml` 外，还随附两个 Compose 覆盖文件，无需修改基础文件即可为资源受限主机或多核服务器调整 OneUptime 规模。

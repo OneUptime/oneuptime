@@ -517,6 +517,23 @@ MQTT_INGEST_ENABLED=false
 
 프로브 하나는 기본 설정으로 한 번에 최대 50개의 모니터를 확인합니다. worker 5개(`GLOBAL_PROBE_1_MONITORING_WORKERS`)가 각각 10개씩(`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) 확인합니다. 자리가 나는 대로 더 요청하므로 1분에 50개로 제한되지 않습니다. 매분 확인하는 웹사이트, API, 포트 모니터 252개로 측정한 결과, 모두를 매분 확인했습니다. 릴리스 15.0.0의 프로브는 1분에 한 번만 요청했기 때문에 1분에 최대 50개만 확인했습니다. 그래서 위의 측정에서는 모니터 100개를 매분 확인하도록 `config.env`에 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`을 설정했습니다. 지연되는 프로브는 관리자 대시보드의 OneUptime 상태에 표시됩니다. `config.env`에서 두 설정 중 하나를 높이면 한 번에 더 많이 확인합니다.
 
+## 메모리 제한
+
+Docker의 메모리가 16 GB 미만인 서버에서는 `npm start`가 각 서비스에 자체 메모리 제한을 주고 이를 `config.env`에 기록합니다. 그러면 부하가 몰리는 순간에도 한 서비스가 서버 전체의 메모리를 바닥내는 대신 자신의 제한 안에서 동작합니다. PostgreSQL의 공유 버퍼를 포함하면 제한의 합은 메모리의 약 5분의 4이며, `npm start`는 설정한 내용을 출력합니다.
+
+| 설정 | 제한 대상 | 메모리 중 비율 | 최소 |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | `app`의 Node.js 힙(MB) | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse(바이트) | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1`의 Node.js 힙(MB) | 1/16 | 384 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | `ingress`의 Node.js 힙(MB) | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner`의 Node.js 힙(MB) | 1/20 | 384 MB |
+
+`npm start`는 비어 있거나 없는 설정만 채웁니다. 직접 설정한 값은 그대로 남고, 비운 설정은 다음 시작 때 다시 계산됩니다. 16 GB 이상이면 아무것도 설정하지 않으며 각 서비스는 자체 기본값을 유지합니다. 저사양 RAM 오버레이를 사용할 때도 오버레이가 각 컨테이너를 직접 제한하므로 아무것도 설정하지 않습니다. 이 설정들이 생기기 전에 설치한 경우 `VALKEY_MAX_MEMORY=2gb`가 `config.env`에 있으며, `npm start`는 이를 유지합니다. 제한의 합이 메모리에 비해 너무 크다고 표시되면 이 설정을 비우세요.
+
+제한보다 많은 메모리가 필요한 Node.js 서비스는 로그에 `JavaScript heap out of memory`를 남기고 멈춘 뒤 다시 시작합니다. 재시작을 반복하면 `npm run doctor`가 올려야 할 설정을 알려 줍니다. ClickHouse는 제한을 넘게 될 쿼리를 거부하고, 가득 찬 Valkey는 쓰기를 거부하며, 텔레메트리를 보내는 쪽은 이를 다시 시도합니다. 확장 오버레이의 `worker` 및 `telemetry-writer` 서비스와 `probe-2`는 `WORKER_NODE_MAX_HEAP_MB`, `TELEMETRY_WRITER_NODE_MAX_HEAP_MB`, `GLOBAL_PROBE_2_NODE_MAX_HEAP_MB`를 읽으며, 이 값들은 `npm start`가 설정하지 않으므로 직접 정하면 됩니다.
+
 ## 저사양 RAM 및 확장 프로필
 
 기본 파일을 수정하지 않고 자원이 제한된 호스트나 멀티코어 서버에 맞게 OneUptime 규모를 조정할 수 있도록 `docker-compose.yml`과 함께 두 개의 Compose 오버레이 파일이 제공됩니다.

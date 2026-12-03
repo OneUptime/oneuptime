@@ -517,6 +517,23 @@ MQTT_INGEST_ENABLED=false
 
 1 つのプローブは、既定の設定では一度に最大 50 件のモニターをチェックします。worker 5 つ (`GLOBAL_PROBE_1_MONITORING_WORKERS`) がそれぞれ 10 件ずつ (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`) です。空きができるとすぐに次を求めるので、1 分あたり 50 件に限られません。毎分チェックするウェブサイト、API、ポートのモニター 252 件で計測したところ、そのすべてを毎分チェックしました。リリース 15.0.0 のプローブは 1 分に 1 回しか求めなかったため、1 分あたり最大 50 件しかチェックしませんでした。そのため上の計測では、100 件のモニターを毎分チェックするよう、`config.env` に `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` を設定しました。遅れているプローブは、管理者ダッシュボードの OneUptime のヘルスに表示されます。`config.env` でどちらかの設定を引き上げると、一度により多くチェックします。
 
+## メモリ上限
+
+Docker のメモリが 16 GB 未満のサーバーでは、`npm start` が各サービスに専用のメモリ上限を与え、`config.env` に書き込みます。これにより、負荷が高まったときも、あるサービスがサーバー全体のメモリを使い果たすのではなく、自分の上限の中で動きます。PostgreSQL の共有バッファと合わせて、上限の合計はメモリの約 5 分の 4 になり、設定した内容は `npm start` が表示します。
+
+| 設定 | 制限するもの | メモリに占める割合 | 最小 |
+| --- | --- | --- | --- |
+| `APP_NODE_MAX_HEAP_MB` | `app` の Node.js ヒープ（MB） | 1/4 | 1536 MB |
+| `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE` | ClickHouse（バイト） | 1/3 | 1024 MB |
+| `VALKEY_MAX_MEMORY` | Valkey | 1/16 | 256 MB |
+| `GLOBAL_PROBE_1_NODE_MAX_HEAP_MB` | `probe-1` の Node.js ヒープ（MB） | 1/16 | 384 MB |
+| `INGRESS_NODE_MAX_HEAP_MB` | `ingress` の Node.js ヒープ（MB） | 1/20 | 384 MB |
+| `GLOBAL_RUNNER_NODE_MAX_HEAP_MB` | `global-runner` の Node.js ヒープ（MB） | 1/20 | 384 MB |
+
+`npm start` が埋めるのは、空または存在しない設定だけです。自分で設定した値はそのまま残り、空にした設定は次回の起動時に改めて算出されます。16 GB 以上では何も設定せず、各サービスは自身の既定値を使います。低 RAM オーバーレイを使う場合も、オーバーレイ自体が各コンテナを制限するため、何も設定しません。これらの設定より前のインストールでは `VALKEY_MAX_MEMORY=2gb` が `config.env` にあり、`npm start` はこれを残します。上限の合計がメモリに対して大きすぎると表示されたら、この設定を空にしてください。
+
+上限を超えるメモリを必要とした Node.js サービスは、ログに `JavaScript heap out of memory` を残して停止し、再起動します。再起動を繰り返す場合は、引き上げるべき設定を `npm run doctor` が示します。ClickHouse は上限を超えることになるクエリを拒否し、満杯の Valkey は書き込みを拒否します。テレメトリの送信元はそれを再試行します。スケールオーバーレイの `worker` と `telemetry-writer` サービス、および `probe-2` は、`WORKER_NODE_MAX_HEAP_MB`、`TELEMETRY_WRITER_NODE_MAX_HEAP_MB`、`GLOBAL_PROBE_2_NODE_MAX_HEAP_MB` を読み取ります。これらは `npm start` では設定されないため、必要に応じて自分で設定してください。
+
 ## 低 RAM およびスケール向けプロファイル
 
 基本ファイルを編集せずに、リソースの限られたホストやマルチコアサーバーへ OneUptime を合わせるため、2 つの Compose オーバーレイファイルが `docker-compose.yml` に同梱されています。
