@@ -299,7 +299,7 @@ El sondeo se configura en la página **Ajustes** del dispositivo, en la tarjeta 
 
 Todo lo que va de **Recorrer interfaces** hacia abajo necesita credenciales SNMP: en un dispositivo solo con ping, esos ajustes se guardan y no tienen ningún recorrido al que aplicarse.
 
-Una sonda sondea hasta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos a la vez, 25 de forma predeterminada, y pide más en cuanto tiene sitio, así que cada dispositivo se sondea en su intervalo por grande que sea la flota. El siguiente sondeo de un dispositivo se cuenta desde el minuto exacto más cercano al anterior. Cuando hay más dispositivos pendientes de los que la sonda puede sondear, su **Estado** muestra **Con retraso** y su página muestra **Sondeos de dispositivos de red**: [Una sonda va con retraso](/docs/probe/custom-probe#una-sonda-va-con-retraso) explica cómo ponerla al día.
+Una sonda sondea hasta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos a la vez, 25 de forma predeterminada, y pide más en cuanto tiene sitio, así que cada dispositivo se sondea en su intervalo por grande que sea la flota. El siguiente sondeo de un dispositivo se cuenta desde medio minuto antes del anterior, así que está pendiente cuando la sonda pregunta esos minutos después, en cualquier momento del minuto en que pregunte. Cuando hay más dispositivos pendientes de los que la sonda puede sondear, su **Estado** muestra **Con retraso** y su página muestra **Sondeos de dispositivos de red**: [Una sonda va con retraso](/docs/probe/custom-probe#una-sonda-va-con-retraso) explica cómo ponerla al día.
 
 ### Recorrido de interfaces
 
