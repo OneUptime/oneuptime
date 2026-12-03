@@ -12,10 +12,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * server of the release before ignores it, and a store with none watches
  * the tables it always did.
  */
-export class AddDataStoreWatchedTables1809188642552
+export class AddDataStoreWatchedTables1809188692552
   implements MigrationInterface
 {
-  public name: string = "AddDataStoreWatchedTables1809188642552";
+  public name: string = "AddDataStoreWatchedTables1809188692552";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
