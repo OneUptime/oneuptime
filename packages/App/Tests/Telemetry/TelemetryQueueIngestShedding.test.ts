@@ -144,6 +144,35 @@ describe("a batch of a project far ahead of the workers", () => {
   });
 });
 
+describe("a batch its producer asked about whole (#12291)", () => {
+  test("is not asked about again: queued, so a request is queued whole or refused whole", async () => {
+    getRefusal.mockReturnValue(shed);
+
+    await TelemetryQueueService.addMetricIngestJob({
+      ...metricsRequest(),
+      telemetryIngestShedDecided: true,
+    } as TelemetryRequest);
+
+    expect(getRefusal).not.toHaveBeenCalled();
+    expect(storeBody).toHaveBeenCalledTimes(1);
+    expect(addJob).toHaveBeenCalledTimes(1);
+  });
+
+  test("one not marked so is asked about as before", async () => {
+    getRefusal.mockReturnValue(shed);
+
+    await expect(
+      TelemetryQueueService.addMetricIngestJob({
+        ...metricsRequest(),
+        telemetryIngestShedDecided: false,
+      } as TelemetryRequest),
+    ).rejects.toBeInstanceOf(TelemetryIngestShedError);
+
+    expect(getRefusal).toHaveBeenCalledTimes(1);
+    expect(addJob).not.toHaveBeenCalled();
+  });
+});
+
 describe("a batch of any other project", () => {
   test("is queued under an id the sampler reads its project and signal from", async () => {
     await TelemetryQueueService.addMetricIngestJob(metricsRequest());

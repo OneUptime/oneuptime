@@ -1259,9 +1259,12 @@ export default class TelemetryQueueService {
        * HTTP and gRPC ingest refuse it before it gets here; this is for the
        * rest - MQTT, the cloud streams, the compatible endpoints,
        * OneUptime's own collectors - which answer a TooManyRequests as they
-       * answer a queue that cannot take the batch.
+       * answer a queue that cannot take the batch. Not asked again for a
+       * request its producer asked about whole before queuing any of it
+       * (telemetryIngestShedDecided: the compatible endpoints, Firehose),
+       * so it is queued whole or refused whole (#12291).
        */
-      if (budgetSignal) {
+      if (budgetSignal && !req.telemetryIngestShedDecided) {
         const shed: TelemetryIngestionBudgetRefusal | null =
           TelemetryIngestShedding.getRefusal({
             projectId: req.projectId,

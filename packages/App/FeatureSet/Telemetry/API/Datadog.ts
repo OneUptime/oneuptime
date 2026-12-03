@@ -1,5 +1,8 @@
-import TelemetryIngest from "Common/Server/Middleware/TelemetryIngest";
+import TelemetryIngest, {
+  TelemetryIngestRouteOptions,
+} from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
+import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import Express, {
   ExpressRequest,
@@ -75,6 +78,24 @@ const tracesIngestMetrics: RequestHandler = ingestMetricsMiddleware(
   TelemetryIngestSurface.Datadog,
 );
 
+/*
+ * What each route carries, for refusing it before its body is read while
+ * OneUptime catches up (TelemetryIngestShedding, #12291): a Datadog route
+ * carries one signal, and is answered 429 with a Retry-After, which the
+ * Agent's logs, metrics and traces senders all retry. The Agent's key
+ * check, its metadata and its APM stats carry none, and are never refused
+ * so.
+ */
+const CARRIES_LOGS: TelemetryIngestRouteOptions = {
+  sheddingSignals: [ProductType.Logs],
+};
+const CARRIES_METRICS: TelemetryIngestRouteOptions = {
+  sheddingSignals: [ProductType.Metrics],
+};
+const CARRIES_TRACES: TelemetryIngestRouteOptions = {
+  sheddingSignals: [ProductType.Traces],
+};
+
 type DatadogIngestHandlerName =
   | "ingestLogs"
   | "ingestSeriesV1"
@@ -131,7 +152,11 @@ router.post(
   logsIngestMetrics,
   credentials,
   DatadogIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_LOGS,
+  ),
   ingest("ingestLogs"),
 );
 
@@ -142,7 +167,11 @@ router.post(
   metricsIngestMetrics,
   credentials,
   DatadogIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_METRICS,
+  ),
   ingest("ingestSeriesV1"),
 );
 
@@ -153,7 +182,11 @@ router.post(
   metricsIngestMetrics,
   credentials,
   DatadogIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_METRICS,
+  ),
   ingest("ingestSeriesV2"),
 );
 
@@ -164,7 +197,11 @@ router.post(
   metricsIngestMetrics,
   credentials,
   DatadogIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_METRICS,
+  ),
   ingest("ingestSketches"),
 );
 
@@ -175,7 +212,11 @@ router.post(
   metricsIngestMetrics,
   credentials,
   DatadogIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_METRICS,
+  ),
   ingest("ingestCheckRuns"),
 );
 
@@ -216,7 +257,11 @@ router.post(
   tracesIngestMetrics,
   credentials,
   DatadogIngestService.setTracesProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_TRACES,
+  ),
   ingest("ingestTraces"),
 );
 
@@ -240,7 +285,11 @@ router.put(
   tracesIngestMetrics,
   tracerCredentials,
   DatadogIngestService.setTracesProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_TRACES,
+  ),
   tracerTraces("v0.3"),
 );
 
@@ -250,7 +299,11 @@ router.post(
   tracesIngestMetrics,
   tracerCredentials,
   DatadogIngestService.setTracesProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_TRACES,
+  ),
   tracerTraces("v0.3"),
 );
 
@@ -260,7 +313,11 @@ router.put(
   tracesIngestMetrics,
   tracerCredentials,
   DatadogIngestService.setTracesProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_TRACES,
+  ),
   tracerTraces("v0.4"),
 );
 
@@ -270,7 +327,11 @@ router.post(
   tracesIngestMetrics,
   tracerCredentials,
   DatadogIngestService.setTracesProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_TRACES,
+  ),
   tracerTraces("v0.4"),
 );
 
@@ -280,7 +341,11 @@ router.put(
   tracesIngestMetrics,
   tracerCredentials,
   DatadogIngestService.setTracesProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_TRACES,
+  ),
   tracerTraces("v0.5"),
 );
 
@@ -290,7 +355,11 @@ router.post(
   tracesIngestMetrics,
   tracerCredentials,
   DatadogIngestService.setTracesProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_TRACES,
+  ),
   tracerTraces("v0.5"),
 );
 
@@ -304,7 +373,11 @@ router.post(
   logsIngestMetrics,
   credentials,
   DatadogIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Datadog),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Datadog,
+    undefined,
+    CARRIES_LOGS,
+  ),
   ingest("ingestLogs"),
 );
 

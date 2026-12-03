@@ -6,7 +6,9 @@ import {
   headerValueToString,
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
+import { TelemetryIngestionBudgetRefusal } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import CompatibleIngestBody, {
   CompatibleUndecodedBody,
@@ -51,6 +53,11 @@ import CompatibleIngestService from "./CompatibleIngestService";
  * A body is read here, and decoded, counted, parsed and translated in a
  * translation thread (CompatibleTranslation), which says what HEC answers
  * a body it refuses.
+ *
+ * While OneUptime catches up (TelemetryIngestShedding), a batch is HEC's
+ * "Server is busy" with a Retry-After (answerShed): before its body is
+ * read when every signal it may carry is refused, and before any of it is
+ * queued when one it holds is (#12291).
  */
 export default class SplunkHecIngestService {
   public static setProductType(
@@ -60,6 +67,26 @@ export default class SplunkHecIngestService {
   ): void {
     (req as TelemetryRequest).productType = ProductType.Logs;
     next();
+  }
+
+  /*
+   * A batch refused while OneUptime catches up: answered as Splunk answers
+   * a HEC that cannot take more - 503, "Server is busy", code 9, which HEC
+   * clients send again - with a Retry-After saying when (#12291).
+   */
+  public static answerShed(data: {
+    res: ExpressResponse;
+    refusal: TelemetryIngestionBudgetRefusal;
+  }): void {
+    if (data.res.headersSent) {
+      return;
+    }
+
+    if (data.refusal.retryAfterSeconds) {
+      data.res.setHeader("Retry-After", String(data.refusal.retryAfterSeconds));
+    }
+
+    SplunkHecIngestService.answer(data.res, "serverBusy");
   }
 
   // HEC's health check: no token needed, as in Splunk.
@@ -188,6 +215,11 @@ export default class SplunkHecIngestService {
     res: ExpressResponse,
     next: NextFunction,
   ): void {
+    if (error instanceof TelemetryIngestShedError) {
+      SplunkHecIngestService.answerShed({ res: res, refusal: error.refusal });
+      return;
+    }
+
     const failure: CompatibleIngestFailure | null =
       CompatibleIngestFailureMapper.fromError(error, []);
 
