@@ -1,12 +1,12 @@
-import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import FilterGroups, {
   FilterGroup,
   FilterGroupsMatch,
 } from "Common/Types/BaseDatabase/FilterGroups";
-import IsNull from "Common/Types/BaseDatabase/IsNull";
-import NotEqualOrNull from "Common/Types/BaseDatabase/NotEqualOrNull";
-import NotNull from "Common/Types/BaseDatabase/NotNull";
-import Query from "Common/Types/BaseDatabase/Query";
+import {
+  CloudEnvironmentStatus,
+  buildCloudEnvironmentStatusQuery,
+  isCloudEnvironmentStatus,
+} from "Common/Types/Cloud/CloudEnvironmentStatus";
 import IconProp from "Common/Types/Icon/IconProp";
 import { translationKey } from "Common/Types/Translator";
 import {
@@ -40,14 +40,20 @@ import { ResourceFacet } from "../ResourceOwners/ResourceFacet";
  * tile counts the waiting ones by the same query, and links to the list
  * with the chip set to Disconnected while any are (AppPlatformsListRoutes).
  *
+ * The rule itself is Common's (Types/Cloud/CloudEnvironmentStatus): the
+ * server counts the tile's environments by it (AppPlatformsSummary,
+ * #12437). It is handed on from here, where the list and its chip read it.
+ *
  * React-free, and free of the route map, so App's tests can read it.
  */
 
-export enum CloudEnvironmentStatus {
-  Connected = "connected",
-  Disconnected = "disconnected",
-  Waiting = "waiting",
-}
+export {
+  CloudEnvironmentStatus,
+  buildCloudEnvironmentStatusQuery,
+  getCloudEnvironmentStatus,
+  isCloudEnvironmentStatus,
+} from "Common/Types/Cloud/CloudEnvironmentStatus";
+export type { CloudEnvironmentReporting } from "Common/Types/Cloud/CloudEnvironmentStatus";
 
 // All Environments' Status chip: its key in the list's facet state.
 export const ENVIRONMENT_STATUS_FACET_KEY: string = "environmentStatus";
@@ -63,54 +69,6 @@ export const CLOUD_ENVIRONMENT_STATUS_LABELS: Record<
   [CloudEnvironmentStatus.Disconnected]: translationKey("Disconnected"),
   [CloudEnvironmentStatus.Waiting]: translationKey("Waiting"),
 };
-
-// What an environment's status is read from.
-export interface CloudEnvironmentReporting {
-  otelCollectorStatus?: string | null | undefined;
-  lastSeenAt?: Date | string | null | undefined;
-}
-
-// An environment's status, as the Status column says it.
-export function getCloudEnvironmentStatus(
-  environment: CloudEnvironmentReporting,
-): CloudEnvironmentStatus {
-  if (environment.otelCollectorStatus === "connected") {
-    return CloudEnvironmentStatus.Connected;
-  }
-
-  return environment.lastSeenAt
-    ? CloudEnvironmentStatus.Disconnected
-    : CloudEnvironmentStatus.Waiting;
-}
-
-export function isCloudEnvironmentStatus(
-  value: unknown,
-): value is CloudEnvironmentStatus {
-  return (
-    typeof value === "string" &&
-    (Object.values(CloudEnvironmentStatus) as Array<string>).includes(value)
-  );
-}
-
-// The environments of one status, as a query (getCloudEnvironmentStatus's rule).
-export function buildCloudEnvironmentStatusQuery(
-  status: CloudEnvironmentStatus,
-): Query<CloudResource> {
-  switch (status) {
-    case CloudEnvironmentStatus.Connected:
-      return { otelCollectorStatus: "connected" } as Query<CloudResource>;
-    case CloudEnvironmentStatus.Disconnected:
-      return {
-        otelCollectorStatus: new NotEqualOrNull("connected"),
-        lastSeenAt: new NotNull(),
-      } as Query<CloudResource>;
-    default:
-      return {
-        otelCollectorStatus: new NotEqualOrNull("connected"),
-        lastSeenAt: new IsNull(),
-      } as Query<CloudResource>;
-  }
-}
 
 /*
  * The Status chip's filter: the environments whose status is one of

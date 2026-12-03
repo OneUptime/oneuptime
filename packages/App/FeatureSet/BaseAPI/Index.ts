@@ -690,6 +690,7 @@ import DetectionRuleExceptionService, {
 import SecurityEventConnectionAPI from "Common/Server/API/SecurityEventConnectionAPI";
 import LlmObservabilityConnectionAPI from "Common/Server/API/LlmObservabilityConnectionAPI";
 import CloudAccountAPI from "Common/Server/API/CloudAccountAPI";
+import CloudResourceAPI from "Common/Server/API/CloudResourceAPI";
 import CloudConnectionAPI from "Common/Server/API/CloudConnectionAPI";
 import CloudBudgetAPI from "Common/Server/API/CloudBudgetAPI";
 import CloudCostGroupAPI from "Common/Server/API/CloudCostGroupAPI";
@@ -1013,9 +1014,6 @@ import ServerlessFunctionLabelRuleService, {
 import ServerlessFunctionOwnerRuleService, {
   Service as ServerlessFunctionOwnerRuleServiceType,
 } from "Common/Server/Services/ServerlessFunctionOwnerRuleService";
-import CloudResourceService, {
-  Service as CloudResourceServiceType,
-} from "Common/Server/Services/CloudResourceService";
 import CloudResourceOwnerTeamService, {
   Service as CloudResourceOwnerTeamServiceType,
 } from "Common/Server/Services/CloudResourceOwnerTeamService";
@@ -1839,7 +1837,6 @@ import ServerlessFunctionOwnerTeam from "Common/Models/DatabaseModels/Serverless
 import ServerlessFunctionOwnerUser from "Common/Models/DatabaseModels/ServerlessFunctionOwnerUser";
 import ServerlessFunctionLabelRule from "Common/Models/DatabaseModels/ServerlessFunctionLabelRule";
 import ServerlessFunctionOwnerRule from "Common/Models/DatabaseModels/ServerlessFunctionOwnerRule";
-import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import CloudResourceOwnerTeam from "Common/Models/DatabaseModels/CloudResourceOwnerTeam";
 import CloudResourceOwnerUser from "Common/Models/DatabaseModels/CloudResourceOwnerUser";
 import CloudResourceLabelRule from "Common/Models/DatabaseModels/CloudResourceLabelRule";
@@ -6453,10 +6450,8 @@ const BaseAPIFeatureSet: FeatureSet = {
 
     app.use(
       `/${APP_NAME.toLocaleLowerCase()}`,
-      new BaseAPI<CloudResource, CloudResourceServiceType>(
-        CloudResource,
-        CloudResourceService,
-      ).getRouter(),
+      // The CRUD routes, and App Platforms' summary (#12437).
+      new CloudResourceAPI().getRouter(),
     );
 
     app.use(

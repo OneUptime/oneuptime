@@ -481,6 +481,13 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       "`${path}/:budgetId/spend`": READ,
     },
   },
+  // App Platforms' Overview reads its strip's counts in one request (#12437).
+  "packages/Common/Server/API/CloudResourceAPI.ts": {
+    products: [ProductKey.AppPlatforms],
+    leftAlone: {
+      "`${path}${APP_PLATFORMS_SUMMARY_ROUTE}`": READ,
+    },
+  },
   /*
    * Acting on savings (#11010): every route registers through its post
    * helper, which refuses a change while Cloud is off, and the pull request
