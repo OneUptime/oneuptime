@@ -21,6 +21,7 @@ import LlmUsageReader, {
 } from "../../../Server/Utils/Telemetry/LlmUsageReader";
 import { emptyLlmUsageResponse } from "../../../Types/Telemetry/LlmUsageApi";
 import Metric from "../../../Models/AnalyticsModels/Metric";
+import Profile from "../../../Models/AnalyticsModels/Profile";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
 import LlmSetupCheckReader, {
   LlmSetupCheckQuery,
@@ -57,6 +58,7 @@ import {
 import Response from "../../../Server/Utils/Response";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import InBetween from "../../../Types/BaseDatabase/InBetween";
 import IncludesNone from "../../../Types/BaseDatabase/IncludesNone";
 import PermissionScope from "../../../Types/Database/AccessControl/PermissionScope";
 import { JSONObject } from "../../../Types/JSON";
@@ -1245,6 +1247,123 @@ describe("/telemetry/profiles/:profileId/pprof", () => {
       }
     },
   );
+
+  // When the profile ran, as ProfileAggregationService.getProfileSampleTime answers it.
+  const RAN_FROM: Date = new Date("2026-11-23T11:10:00.000Z");
+  const RAN_TO: Date = new Date("2026-11-23T11:30:45.000Z");
+
+  function foundProfile(): Profile {
+    const profile: Profile = new Profile();
+    profile.profileId = "profile-1";
+    profile.profileType = "cpu";
+    profile.startTime = new Date("2026-11-23T11:20:00.000Z");
+    profile.endTime = new Date("2026-11-23T11:20:45.000Z");
+    return profile;
+  }
+
+  test.each(PRINCIPALS)(
+    "a %s reader's download of a profile found reads its samples over when it ran, narrowed as before (#12260)",
+    async (principalName: PrincipalName) => {
+      currentPrincipal = principalFor(principalName, Permission.ProjectMember);
+      spyOn(ProfileService, "findBy").mockResolvedValue([foundProfile()]);
+      const sampleTime: Spy = spyOn(
+        ProfileAggregationService,
+        "getProfileSampleTime",
+      );
+      sampleTime.mockResolvedValue({ startTime: RAN_FROM, endTime: RAN_TO });
+      const sampleRead: Spy = spyOn(ProfileSampleService, "findBy");
+      sampleRead.mockResolvedValue([]);
+
+      const result: CallResult = await callRoute({
+        method: "GET",
+        uri: "/telemetry/profiles/:profileId/pprof",
+        principal: currentPrincipal,
+        params: { profileId: "profile-1" },
+      });
+
+      expect(result.errorResponse).toBeUndefined();
+      expect(result.thrownToNext).toBeUndefined();
+
+      // Its time, by its id alone: the caller may read the profile.
+      expect(sampleTime.mock.calls).toHaveLength(1);
+      const lookup: Record<string, unknown> = sampleTime.mock
+        .calls[0]![0] as Record<string, unknown>;
+      expect(Object.keys(lookup).sort()).toEqual(["profileId", "projectId"]);
+      expect(String(lookup["projectId"])).toBe(PROJECT_ID.toString());
+      expect(lookup["profileId"]).toBe("profile-1");
+
+      expect(sampleRead.mock.calls).toHaveLength(1);
+      const query: Record<string, unknown> = (
+        sampleRead.mock.calls[0]![0] as { query: Record<string, unknown> }
+      ).query;
+      expect(query["profileId"]).toBe("profile-1");
+      expect(query["time"]).toBeInstanceOf(InBetween);
+      expect((query["time"] as InBetween<Date>).startValue).toEqual(RAN_FROM);
+      expect((query["time"] as InBetween<Date>).endValue).toEqual(RAN_TO);
+
+      const expected: ExpectedFilter = EXPECTED[principalName];
+      const operator: unknown = query["primaryEntityId"];
+
+      if (expected.serviceIds.length > 0) {
+        expect(operator).toBeInstanceOf(Includes);
+        expect(sortedIds(...(operator as Includes).values.map(String))).toEqual(
+          expected.serviceIds,
+        );
+      } else if (expected.excludedServiceIds.length > 0) {
+        expect(operator).toBeInstanceOf(IncludesNone);
+        expect(
+          sortedIds(...(operator as IncludesNone).values.map(String)),
+        ).toEqual(expected.excludedServiceIds);
+      } else {
+        expect(operator).toBeUndefined();
+      }
+    },
+  );
+
+  test("a profile whose time is not found has its samples read by its id, as before", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    spyOn(ProfileService, "findBy").mockResolvedValue([foundProfile()]);
+    spyOn(ProfileAggregationService, "getProfileSampleTime").mockResolvedValue(
+      null,
+    );
+    const sampleRead: Spy = spyOn(ProfileSampleService, "findBy");
+    sampleRead.mockResolvedValue([]);
+
+    const result: CallResult = await callRoute({
+      method: "GET",
+      uri: "/telemetry/profiles/:profileId/pprof",
+      principal: currentPrincipal,
+      params: { profileId: "profile-1" },
+    });
+
+    expect(result.errorResponse).toBeUndefined();
+    expect(result.thrownToNext).toBeUndefined();
+
+    const query: Record<string, unknown> = (
+      sampleRead.mock.calls[0]![0] as { query: Record<string, unknown> }
+    ).query;
+    expect(Object.keys(query).sort()).toEqual(["profileId", "projectId"]);
+  });
+
+  test("a profile not found looks no time up", async () => {
+    currentPrincipal = principalFor("project-wide", Permission.ProjectMember);
+    spyOn(ProfileService, "findBy").mockResolvedValue([]);
+    const sampleTime: Spy = spyOn(
+      ProfileAggregationService,
+      "getProfileSampleTime",
+    );
+    sampleTime.mockResolvedValue({ startTime: RAN_FROM, endTime: RAN_TO });
+
+    const result: CallResult = await callRoute({
+      method: "GET",
+      uri: "/telemetry/profiles/:profileId/pprof",
+      principal: currentPrincipal,
+      params: { profileId: "profile-1" },
+    });
+
+    expect(String(result.errorResponse)).toContain("Profile not found");
+    expect(sampleTime.mock.calls).toHaveLength(0);
+  });
 });
 
 describe("/telemetry/profiles/monitor-preview", () => {
