@@ -13,7 +13,6 @@ import "./Jobs/Incident/SendNotificationToSubscribers";
 import "./Jobs/Incident/SendPostmortemNotificationToSubscribers";
 import "./Jobs/Incident/SettlePostmortemDocuments";
 import "./Jobs/Incident/SendPostmortemMentionNotifications";
-import "./Jobs/Incident/KeepCurrentStateConsistent";
 import "./Jobs/Incident/DeleteResolvedIncidents";
 
 // Incident Owners
@@ -54,7 +53,6 @@ import "./Jobs/AlertOwners/SendNotePostedNotification";
 import "./Jobs/AlertOwners/SendOwnerAddedNotification";
 import "./Jobs/AlertOwners/SendStateChangeNotification";
 import "./Jobs/AlertOwners/SendUnresolvedReminderNotification";
-import "./Jobs/Alert/KeepCurrentStateConsistent";
 import "./Jobs/Alert/DeleteResolvedAlerts";
 
 // Alert Incident Rules
@@ -164,7 +162,6 @@ import "./Jobs/ScheduledMaintenance/ChangeStateToOngoing";
 import "./Jobs/ScheduledMaintenance/SendNotificationToSubscribers";
 import "./Jobs/ScheduledMaintenance/ScheduleRecurringEvents";
 import "./Jobs/ScheduledMaintenance/SendSubscriberRemindersOnEventScheduled";
-import "./Jobs/ScheduledMaintenance/KeepCurrentStateConsistent";
 import "./Jobs/ScheduledMaintenance/RefreshExternalCalendars";
 
 // Scheduled Event Owners
