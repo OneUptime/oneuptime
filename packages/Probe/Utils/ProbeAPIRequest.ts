@@ -143,11 +143,14 @@ export default class ProbeAPIRequest {
   }
 
   /*
-   * Every control-plane request to the server goes through this: proxy
-   * agents when a proxy is configured, plus an explicit timeout so a
-   * non-responding server produces a logged failure instead of an
-   * infinitely hung request (axios's default timeout is 0 = no timeout,
-   * and a hung request from a cron tick piles onto the next tick's).
+   * Every control-plane request to the server goes through this. It goes
+   * out on agents that keep their connections to OneUptime open between
+   * requests, through the probe's proxy when one is configured
+   * (ProxyConfig.getControlPlaneAgents, #12312). It carries an explicit
+   * timeout, so a non-responding server produces a logged failure instead
+   * of an infinitely hung request (axios's default timeout is 0 = no
+   * timeout, and a hung request from a cron tick piles onto the next
+   * tick's).
    *
    * It is also the one place every probe→server request passes through, so
    * the diagnostics observer is attached here rather than at fourteen call
@@ -167,7 +170,7 @@ export default class ProbeAPIRequest {
     const inFlightRequestId: number = ProbeApiDiagnostics.beginRequest(url);
 
     return {
-      ...ProxyConfig.getRequestProxyAgents(url),
+      ...ProxyConfig.getControlPlaneAgents(url),
       sameServerRedirectsOnly: true,
       timeout: options?.timeout ?? PROBE_API_REQUEST_TIMEOUT_IN_MS,
       onRequestComplete: (outcome: RequestOutcome): void => {
