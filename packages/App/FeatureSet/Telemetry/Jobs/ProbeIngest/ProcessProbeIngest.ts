@@ -55,6 +55,7 @@ import NetworkDeviceWalkUtil, {
 } from "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil";
 import SnmpMonitorResponse from "Common/Types/Monitor/SnmpMonitor/SnmpMonitorResponse";
 import SnmpTrapLogWriter from "../../Services/SnmpTrapLogWriter";
+import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import { JSONObject } from "Common/Types/JSON";
 import ExceptionMessages from "Common/Types/Exception/ExceptionMessages";
 import {
@@ -478,6 +479,47 @@ export async function processProbeBatchFromQueue(
 }
 
 /*
+ * A trap's history, in the telemetry Log table (SnmpTrapLogWriter): one row
+ * per device it matched. One from an address no device of the probe has is
+ * kept as from an unknown source, so its event offers Add as device, where
+ * it can be told whose it is - a project probe's own project, or the one
+ * project whose credential signed it on a global probe, with the site whose
+ * default signed it (#11174, SnmpTrapUnmatchedHome).
+ */
+async function keepSnmpTrapHistory(data: {
+  // The trap as it is kept, without the records that hold its credential.
+  snmpTrap: SnmpTrap;
+  // The trap as the probe forwarded it, which only matching reads.
+  receivedTrap: SnmpTrap;
+  probeId: ObjectID;
+  matchingDevices: Array<NetworkDevice>;
+}): Promise<void> {
+  if (data.matchingDevices.length > 0) {
+    await SnmpTrapLogWriter.writeTrapLogRows({
+      snmpTrap: data.snmpTrap,
+      probeId: data.probeId,
+      devices: data.matchingDevices,
+    });
+    return;
+  }
+
+  const home: SnmpTrapUnmatchedHomeResult | null =
+    await SnmpTrapUnmatchedHome.find({
+      probeId: data.probeId,
+      trap: data.receivedTrap,
+    });
+
+  if (home) {
+    await SnmpTrapLogWriter.writeUnmatchedTrapLogRow({
+      snmpTrap: data.snmpTrap,
+      probeId: data.probeId,
+      projectId: home.projectId,
+      siteId: home.siteId,
+    });
+  }
+}
+
+/*
  * Fans an SNMP trap out to the SNMP monitors it belongs to: monitors that
  * are (a) assigned to the probe that received the trap and (b) configured
  * with a hostname matching the trap's source IP address (exact match, or
@@ -487,9 +529,9 @@ export async function processProbeBatchFromQueue(
  * the monitor's check state.
  *
  * Every trap is also persisted to the telemetry Log table (one row per
- * matched device; unmatched traps land in the probe's project when the
- * probe is project-scoped) so trap history is queryable — see
- * SnmpTrapLogWriter.
+ * matched device; unmatched traps land in the project they can be told
+ * are theirs) so trap history is queryable — see keepSnmpTrapHistory -
+ * unless telemetry ingestion is switched off.
  */
 export async function processSnmpTrapFromQueue(
   jobData: ProbeIngestJobData,
@@ -585,35 +627,22 @@ export async function processSnmpTrapFromQueue(
     });
   }
 
-  // Persist trap history first — it must not depend on monitor matching.
-  if (matchingDevices.length > 0) {
-    await SnmpTrapLogWriter.writeTrapLogRows({
+  /*
+   * Persist trap history first — it must not depend on monitor matching.
+   *
+   * Trap history is log rows, and those are telemetry: with ingestion
+   * switched off (DISABLE_TELEMETRY_INGESTION) none is written, as no other
+   * log is kept then (issue #12637). The Network Device monitors that watch
+   * for the trap are monitoring, not telemetry, and still evaluate it below,
+   * so it still raises incidents and alerts.
+   */
+  if (!TelemetryIngestionDisabled.isDisabled()) {
+    await keepSnmpTrapHistory({
       snmpTrap: snmpTrap,
+      receivedTrap: receivedTrap,
       probeId: probeId,
-      devices: matchingDevices,
+      matchingDevices: matchingDevices,
     });
-  } else {
-    /*
-     * From an address no device of it has: kept as from an unknown source,
-     * so its event offers Add as device, where it can be told whose it is
-     * - a project probe's own project, or the one project whose credential
-     * signed it on a global probe, with the site whose default signed it
-     * (#11174, SnmpTrapUnmatchedHome).
-     */
-    const home: SnmpTrapUnmatchedHomeResult | null =
-      await SnmpTrapUnmatchedHome.find({
-        probeId: probeId,
-        trap: receivedTrap,
-      });
-
-    if (home) {
-      await SnmpTrapLogWriter.writeUnmatchedTrapLogRow({
-        snmpTrap: snmpTrap,
-        probeId: probeId,
-        projectId: home.projectId,
-        siteId: home.siteId,
-      });
-    }
   }
 
   const matchingDeviceIds: Set<string> = new Set(
@@ -660,7 +689,7 @@ export async function processSnmpTrapFromQueue(
 
   if (monitors.length === 0) {
     logger.debug(
-      `SNMP trap from ${snmpTrap.sourceIpAddress}: no Network Device monitor references the matched device(s). Trap logged; skipping criteria evaluation.`,
+      `SNMP trap from ${snmpTrap.sourceIpAddress}: no Network Device monitor references the matched device(s). Skipping criteria evaluation.`,
     );
     return;
   }
