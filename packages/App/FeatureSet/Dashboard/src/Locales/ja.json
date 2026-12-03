@@ -71372,5 +71372,8 @@
   "Run Log Retention (Days)": "実行ログの保持期間 (日)",
   "Spec Changed At": "仕様の変更日時",
   "Spec Fingerprint": "仕様のフィンガープリント",
-  "Status Fingerprint": "ステータスのフィンガープリント"
+  "Status Fingerprint": "ステータスのフィンガープリント",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker ホスト {{host}} は OneUptime に報告していますが、それをアラートするモニターがありません。",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "ホスト {{host}} は OneUptime に報告していますが、それをアラートするモニターがありません。",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes クラスター {{cluster}} は OneUptime に報告していますが、それをアラートするモニターがありません。"
 }

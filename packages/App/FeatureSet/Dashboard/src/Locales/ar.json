@@ -71372,5 +71372,8 @@
   "Run Log Retention (Days)": "مدة الاحتفاظ بسجلات التشغيل (بالأيام)",
   "Spec Changed At": "وقت تغيير المواصفات (Spec)",
   "Spec Fingerprint": "بصمة المواصفات (Spec)",
-  "Status Fingerprint": "بصمة الحالة"
+  "Status Fingerprint": "بصمة الحالة",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "يرسل مضيف Docker {{host}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "يرسل المضيف {{host}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "يرسل عنقود Kubernetes {{cluster}} بياناته إلى OneUptime، لكن لا توجد مراقبة تنبّه عليه."
 }

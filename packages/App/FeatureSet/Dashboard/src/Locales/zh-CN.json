@@ -71372,5 +71372,8 @@
   "Run Log Retention (Days)": "运行日志保留期（天）",
   "Spec Changed At": "规格更改时间",
   "Spec Fingerprint": "规格指纹",
-  "Status Fingerprint": "状态指纹"
+  "Status Fingerprint": "状态指纹",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker 主机 {{host}} 正在向 OneUptime 上报数据，但没有监视器针对它发出警报。",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "主机 {{host}} 正在向 OneUptime 上报数据，但没有监视器针对它发出警报。",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 集群 {{cluster}} 正在向 OneUptime 上报数据，但没有监视器针对它发出警报。"
 }

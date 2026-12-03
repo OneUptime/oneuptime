@@ -71372,5 +71372,8 @@
   "Run Log Retention (Days)": "Хранение журналов запусков (дни)",
   "Spec Changed At": "Спецификация изменена",
   "Spec Fingerprint": "Отпечаток спецификации",
-  "Status Fingerprint": "Отпечаток статуса"
+  "Status Fingerprint": "Отпечаток статуса",
+  "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Хост Docker {{host}} отправляет данные в OneUptime, но ни один монитор не оповещает о нём.",
+  "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Хост {{host}} отправляет данные в OneUptime, но ни один монитор не оповещает о нём.",
+  "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Кластер Kubernetes {{cluster}} отправляет данные в OneUptime, но ни один монитор не оповещает о нём."
 }
