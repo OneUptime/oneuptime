@@ -153,6 +153,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
    * second, not five times (#12455).
    * 0.165.3: GOMEMLIMIT on every collector, and a container memory limit on
    * the logs and traces collectors (#12456).
+   * 0.165.4: the main collector the first thing the kernel stops should it
+   * outgrow the machine (oom_score_adj, #12617).
    */
   {
     kind: AgentKind.OpenStackAgent,
@@ -166,8 +168,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/OpenStackAgent/docker-compose.traces.yml",
       "agents/OpenStackAgent/otel-collector-traces.yaml",
     ],
-    version: "0.165.3",
-    digest: "88173e32074e1811e2df45b07baf6b97a2566df54472f2c55e4230a53631f6af",
+    version: "0.165.4",
+    digest: "0589f8b94e8730a69d5a3f8d0233f1912ea7a5b43ef394d57a8e083fad5e6516",
   },
   {
     kind: AgentKind.CephAgent,

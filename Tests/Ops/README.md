@@ -1049,7 +1049,9 @@ limit a quarter above that, as `mem_limit` in a compose file, `--memory` in the
 Docker and Podman agents' `install.sh`, and `MemoryMax` in the systemd unit of
 an install without Docker. The OpenStack agent's own limiter follows
 `OPENSTACK_AGENT_MEMORY_LIMIT_MIB`, which a very large cloud raises, so its
-collector has no fixed limit, in Compose or under systemd (#12617).
+collector has no fixed limit, in Compose or under systemd: `GOMEMLIMIT` follows
+the setting, and should the collector ever outgrow the machine it is the first
+thing the kernel stops (`oom_score_adj` and `OOMScoreAdjust` at 1000, #12617).
 
 ### `AgentTroubleshootTokenCheck.test.js`
 

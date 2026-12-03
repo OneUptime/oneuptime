@@ -58,11 +58,16 @@ services:
       - OPENSTACK_WORKER_STATE_CLOUDS=${OPENSTACK_WORKER_STATE_CLOUDS:-[]}
       - OPENSTACK_WORKER_STATE_EXPORTER_ADDRESS=${OPENSTACK_WORKER_STATE_EXPORTER_ADDRESS:-openstack-worker-state-exporter:9180}
       # The Go runtime's soft memory limit: the memory limiter's, which
-      # OPENSTACK_AGENT_MEMORY_LIMIT_MIB sets. There is no mem_limit here, as
-      # there is on the logs and traces collectors: it would have to rise with
-      # that setting, and the agent of a very large cloud that raised only the
-      # setting would be stopped by it (#12617).
+      # OPENSTACK_AGENT_MEMORY_LIMIT_MIB sets.
       - GOMEMLIMIT=${OPENSTACK_AGENT_MEMORY_LIMIT_MIB:-512}MiB
+    # No mem_limit, as the logs and traces collectors have: it would have to
+    # be a quarter above OPENSTACK_AGENT_MEMORY_LIMIT_MIB, which Compose cannot
+    # work out, and a fixed one would stop the collector of a very large cloud
+    # that raised the setting. Instead, should the collector ever outgrow the
+    # machine, the kernel stops it before anything else, so monitoring is
+    # never what takes a controller's services down; Docker starts it again
+    # (#12617).
+    oom_score_adj: 1000
     restart: unless-stopped
     logging:
       driver: json-file
