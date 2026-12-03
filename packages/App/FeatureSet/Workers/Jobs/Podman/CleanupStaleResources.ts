@@ -2,15 +2,14 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import RunCron from "../../Utils/Cron";
 import logger from "Common/Server/Utils/Logger";
 import PodmanHostService from "Common/Server/Services/PodmanHostService";
-import PodmanResourceService, {
-  PodmanHostInventoryCounts,
-} from "Common/Server/Services/PodmanResourceService";
+import PodmanResourceService from "Common/Server/Services/PodmanResourceService";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
+import { HostStaleCutoff } from "Common/Server/Utils/Database/HostInventorySweep";
 
 /*
  * ------------------------------------------------------------------
@@ -27,6 +26,10 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
  *      the live inventory so the Hosts list and Podman Hosts widget
  *      show accurate numbers without doing a SQL aggregation per
  *      render.
+ *
+ * Both take one statement for each page of up to 10,000 connected
+ * hosts, not three for each host, and a host's counts are written only
+ * when they moved (#12362, HostInventorySweep).
  *
  * Marking disconnected hosts happens first in this cron via
  * PodmanHostService.markDisconnectedHosts, so the inventory pruning
@@ -62,7 +65,6 @@ RunCron(
             },
             select: {
               _id: true,
-              projectId: true,
               lastSeenAt: true,
             },
             sort: {
@@ -79,55 +81,40 @@ RunCron(
 
         totalHosts += connectedHosts.length;
 
-        for (const host of connectedHosts) {
-          if (deadline.hasPassed()) {
-            break;
-          }
+        const cutoffs: Array<HostStaleCutoff> = [];
 
-          if (!host._id || !host.projectId) {
+        for (const host of connectedHosts) {
+          if (!host._id) {
             continue;
           }
 
-          const hostId: ObjectID = new ObjectID(host._id.toString());
-          const projectId: ObjectID = new ObjectID(host.projectId.toString());
-          const cutoff: Date = PodmanResourceService.getStaleThresholdDate(
-            host.lastSeenAt || undefined,
+          cutoffs.push({
+            hostId: new ObjectID(host._id.toString()),
+            olderThan: PodmanResourceService.getStaleThresholdDate(
+              host.lastSeenAt || undefined,
+            ),
+          });
+        }
+
+        try {
+          totalDeleted +=
+            await PodmanResourceService.deleteStaleForHosts(cutoffs);
+        } catch (err) {
+          logger.error(
+            `Podman:CleanupStaleResources: deleteStaleForHosts failed for ${cutoffs.length} host(s): ${err instanceof Error ? err.message : String(err)}`,
           );
+        }
 
-          try {
-            const deleted: number =
-              await PodmanResourceService.deleteStaleForHost({
-                podmanHostId: hostId,
-                olderThan: cutoff,
-              });
-            totalDeleted += deleted;
-          } catch (err) {
-            logger.error(
-              `Podman:CleanupStaleResources: deleteStaleForHost failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
-
-          try {
-            const counts: PodmanHostInventoryCounts =
-              await PodmanResourceService.getContainerCountsForHost({
-                projectId,
-                podmanHostId: hostId,
-              });
-
-            await PodmanHostService.updateOneById({
-              id: hostId,
-              data: {
-                containersRunning: counts.containersRunning,
-                containersStopped: counts.containersStopped,
-                containersPaused: counts.containersPaused,
-              },
-              props: { isRoot: true },
-            });
-          } catch (err) {
-            logger.error(
-              `Podman:CleanupStaleResources: cached count refresh failed for host ${host._id.toString()}: ${err instanceof Error ? err.message : String(err)}`,
-            );
-          }
+        try {
+          await PodmanResourceService.refreshContainerCountsForHosts(
+            cutoffs.map((cutoff: HostStaleCutoff): ObjectID => {
+              return cutoff.hostId;
+            }),
+          );
+        } catch (err) {
+          logger.error(
+            `Podman:CleanupStaleResources: cached count refresh failed for ${cutoffs.length} host(s): ${err instanceof Error ? err.message : String(err)}`,
+          );
         }
 
         const lastId: string | undefined =

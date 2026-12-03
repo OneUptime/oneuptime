@@ -10,6 +10,15 @@ import {
   truncateShortText,
 } from "../Utils/Database/TruncateColumnValue";
 import { getCoalescedColumnsChangedSql } from "../Utils/Database/InventoryUpsertChange";
+import {
+  HostStaleCutoff,
+  HostSweepStatement,
+  PODMAN_INVENTORY_TABLES,
+  getContainerCountsOfHostsStatement,
+  getStaleRowsOfHostsStatement,
+  readAffectedRowCount,
+  readDeletedPerHost,
+} from "../Utils/Database/HostInventorySweep";
 import logger from "../Utils/Logger";
 
 /*
@@ -402,6 +411,65 @@ export class Service extends DatabaseService<Model> {
       containersStopped: row ? parseInt(row.stopped, 10) || 0 : 0,
       containersPaused: row ? parseInt(row.paused, 10) || 0 : 0,
     };
+  }
+
+  /**
+   * The stale rows of a page of hosts, each against its own cutoff, in one
+   * statement (#12362): deleteStaleForHost for every host at once. Returns
+   * how many rows went.
+   */
+  @CaptureSpan()
+  public async deleteStaleForHosts(
+    hosts: Array<HostStaleCutoff>,
+  ): Promise<number> {
+    if (hosts.length === 0) {
+      return 0;
+    }
+
+    const statement: HostSweepStatement = getStaleRowsOfHostsStatement(
+      PODMAN_INVENTORY_TABLES,
+      hosts,
+    );
+    const deletedPerHost: Map<string, number> = readDeletedPerHost(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
+
+    let total: number = 0;
+
+    for (const [hostId, deleted] of deletedPerHost) {
+      total += deleted;
+
+      if (deleted > STALE_DELETE_WARN_THRESHOLD) {
+        logger.warn(
+          `PodmanResource cleanup deleted ${deleted} stale rows for host ${hostId} — larger than expected; investigate agent health.`,
+        );
+      }
+    }
+
+    return total;
+  }
+
+  /**
+   * The cached container counts of a page of hosts, from the inventory,
+   * in one statement, written only where they moved and without the ORM
+   * (#12362, HostInventorySweep). Returns how many hosts were written.
+   */
+  @CaptureSpan()
+  public async refreshContainerCountsForHosts(
+    podmanHostIds: Array<ObjectID>,
+  ): Promise<number> {
+    if (podmanHostIds.length === 0) {
+      return 0;
+    }
+
+    const statement: HostSweepStatement = getContainerCountsOfHostsStatement(
+      PODMAN_INVENTORY_TABLES,
+      podmanHostIds,
+    );
+
+    return readAffectedRowCount(
+      await this.getRepository().manager.query(statement.sql, statement.params),
+    );
   }
 
   public getStaleThresholdDate(nowOverride?: Date): Date {
