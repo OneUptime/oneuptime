@@ -262,6 +262,8 @@ async function callIncidentRoute(data?: {
   run?: AIRun | undefined;
   events?: Array<AIRunEvent> | undefined;
   analysisMarkdown?: string | null | undefined;
+  // What the panel says it holds (#12430).
+  held?: unknown;
 }): Promise<void> {
   const run: AIRun | undefined = data?.run;
   jest.spyOn(AIRunService, "findBy").mockResolvedValue(run ? [run] : []);
@@ -278,6 +280,7 @@ async function callIncidentRoute(data?: {
 
   const req: ExpressRequest = requestFor({
     incidentId: INCIDENT_ID.toString(),
+    ...(data?.held !== undefined ? { held: data.held as JSONObject } : {}),
   });
   const res: ExpressResponse = response();
   const next: ReturnType<typeof jest.fn> = jest.fn();
@@ -1202,6 +1205,317 @@ describe("AIInvestigationAPI latest-investigation evidence and references", () =
     expect(payload["evidence"]).toEqual([]);
     expect(payload["references"]).toEqual([]);
     expect(incidentFindBy).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * #12430: the panel looks again every 2.5 seconds while a run is going and
+ * every 30 seconds after, and each look brought the run's latest 500 events
+ * again - and a finished run's report, its evidence and its references. It
+ * now says what it holds of the run: the run, the status it read it in, its
+ * newest event's sequence, and whether it holds the report. It is sent only
+ * what changed: the events after its newest, and nothing of a report it
+ * shows. Whatever does not match what it holds is sent whole, as before.
+ */
+describe("AIInvestigationAPI latest-investigation sends only what changed (#12430)", () => {
+  const RUN_ID: string = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  const OTHER_RUN_ID: string = "fefefefe-fefe-4efe-8efe-fefefefefefe";
+  const REPORT: string =
+    "## AI — Automated Root Cause Analysis\n\nThe pool was exhausted.";
+
+  function eventAt(
+    sequence: number,
+    eventType: AIRunEventType = AIRunEventType.ToolCallStarted,
+  ): AIRunEvent {
+    const event: AIRunEvent = new AIRunEvent(ObjectID.generate());
+    event.sequence = sequence;
+    event.eventType = eventType;
+    event.toolName = "search_logs";
+    return event;
+  }
+
+  function runningRun(): AIRun {
+    return investigationRun({
+      status: AIRunStatus.Running,
+      createdAt: new Date("2026-09-14T18:00:00.000Z"),
+    });
+  }
+
+  function completedRun(): AIRun {
+    return investigationRun({
+      status: AIRunStatus.Completed,
+      createdAt: new Date("2026-09-14T18:00:00.000Z"),
+      completedAt: new Date("2026-09-14T18:04:00.000Z"),
+      analysisTldr: "  The pool was exhausted.  ",
+    });
+  }
+
+  function heldRunning(changes: JSONObject = {}): JSONObject {
+    return {
+      runId: RUN_ID,
+      runStatus: AIRunStatus.Running,
+      lastEventSequence: 7,
+      ...changes,
+    };
+  }
+
+  function sequencesSent(): Array<unknown> {
+    return (sentPayload()["events"] as Array<JSONObject>).map(
+      (event: JSONObject): unknown => {
+        return event["sequence"];
+      },
+    );
+  }
+
+  let eventsSince: SpyInstance<
+    typeof AIRunEventService.findEventsOfRunAfterSequence
+  >;
+  let latestEvents: SpyInstance<typeof AIRunEventService.findLatestEventsOfRun>;
+
+  function readSince(): Parameters<
+    typeof AIRunEventService.findEventsOfRunAfterSequence
+  >[0] {
+    return eventsSince.mock.calls[0]![0];
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    jest
+      .spyOn(CommonAPI, "getDatabaseCommonInteractionProps")
+      .mockResolvedValue(props);
+    jest
+      .spyOn(IncidentService, "findOneById")
+      .mockResolvedValue(incidentInProject(PROJECT_ID));
+    jest.spyOn(IncidentService, "findBy").mockResolvedValue([]);
+    jest
+      .spyOn(KubernetesClusterAiAccessService, "getStatusesForSubject")
+      .mockResolvedValue([]);
+    eventsSince = jest
+      .spyOn(AIRunEventService, "findEventsOfRunAfterSequence")
+      .mockResolvedValue({ events: [], hasMoreEvents: false });
+    latestEvents = jest
+      .spyOn(AIRunEventService, "findLatestEventsOfRun")
+      .mockResolvedValue({
+        events: [eventAt(1), eventAt(2)],
+        hasEarlierEvents: false,
+      });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("a going run the panel holds: only the events after its newest, for it to add to the ones it has", async () => {
+    eventsSince.mockResolvedValue({
+      events: [eventAt(8), eventAt(9)],
+      hasMoreEvents: false,
+    });
+
+    await callIncidentRoute({ run: runningRun(), held: heldRunning() });
+
+    expect(eventsSince).toHaveBeenCalledTimes(1);
+    expect(readSince().afterSequence).toBe(7);
+    expect(readSince().aiRunId.toString()).toBe(RUN_ID);
+    // Pinned to the request's project, as the run's latest are.
+    expect(readSince().projectId).toEqual(PROJECT_ID);
+    expect(readSince().limit).toBe(500);
+    // A going run's raw tool arguments are not read, as before.
+    expect(readSince().select).not.toHaveProperty("toolArguments");
+    expect(readSince().select).not.toHaveProperty("citationId");
+    expect(latestEvents).not.toHaveBeenCalled();
+
+    const payload: JSONObject = sentPayload();
+    expect(sequencesSent()).toEqual([8, 9]);
+    expect(payload["eventsAfterSequence"]).toBe(7);
+    // Whether earlier ones were left out is the panel's to know: it holds them.
+    expect(payload).not.toHaveProperty("hasEarlierEvents");
+    expect(payload["analysisMarkdown"]).toBeNull();
+    expect(payload["isAnalysisPending"]).toBe(false);
+    expect(payload).not.toHaveProperty("isReportUnchanged");
+    expect(payload["run"]).toEqual(
+      expect.objectContaining({ status: AIRunStatus.Running }),
+    );
+  });
+
+  it("nothing new since: no events, rather than the run's latest 500 again", async () => {
+    await callIncidentRoute({ run: runningRun(), held: heldRunning() });
+
+    expect(sentPayload()["events"]).toEqual([]);
+    expect(sentPayload()["eventsAfterSequence"]).toBe(7);
+    expect(latestEvents).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      "its status changed since it read it",
+      { runStatus: AIRunStatus.Queued } as JSONObject,
+    ],
+    ["it holds another run", { runId: OTHER_RUN_ID } as JSONObject],
+    [
+      "it holds none of its events",
+      { lastEventSequence: undefined } as unknown as JSONObject,
+    ],
+  ])(
+    "the run is read whole when %s",
+    async (_: string, changes: JSONObject) => {
+      await callIncidentRoute({
+        run: runningRun(),
+        held: heldRunning(changes),
+      });
+
+      expect(eventsSince).not.toHaveBeenCalled();
+      expect(latestEvents).toHaveBeenCalledTimes(1);
+      expect(sequencesSent()).toEqual([1, 2]);
+      expect(sentPayload()).not.toHaveProperty("eventsAfterSequence");
+      expect(sentPayload()["hasEarlierEvents"]).toBe(false);
+    },
+  );
+
+  it.each([
+    ["no object", "held" as unknown],
+    ["a list", [RUN_ID] as unknown],
+    ["a run id that is no id", heldRunning({ runId: "run-1" }) as unknown],
+    [
+      "no status",
+      { runId: RUN_ID, lastEventSequence: 7 } as unknown as JSONObject,
+    ],
+    ["a negative sequence", heldRunning({ lastEventSequence: -1 }) as unknown],
+    [
+      "a sequence in pieces",
+      heldRunning({ lastEventSequence: 6.5 }) as unknown,
+    ],
+    ["a sequence as text", heldRunning({ lastEventSequence: "7" }) as unknown],
+  ])(
+    "a hint with %s is no hint: the run is read whole",
+    async (_: string, held: unknown) => {
+      await callIncidentRoute({ run: runningRun(), held });
+
+      expect(eventsSince).not.toHaveBeenCalled();
+      expect(latestEvents).toHaveBeenCalledTimes(1);
+      expect(sentPayload()).not.toHaveProperty("eventsAfterSequence");
+    },
+  );
+
+  it("the run's id is read whatever its case", async () => {
+    await callIncidentRoute({
+      run: runningRun(),
+      held: heldRunning({ runId: RUN_ID.toUpperCase() }),
+    });
+
+    expect(eventsSince).toHaveBeenCalledTimes(1);
+    expect(latestEvents).not.toHaveBeenCalled();
+  });
+
+  it("more new events than the panel is ever sent: the run's latest instead, saying earlier ones were left out", async () => {
+    eventsSince.mockResolvedValue({
+      events: Array.from({ length: 500 }, (_: unknown, index: number) => {
+        return eventAt(8 + index);
+      }),
+      hasMoreEvents: true,
+    });
+    latestEvents.mockResolvedValue({
+      events: [eventAt(600), eventAt(601)],
+      hasEarlierEvents: true,
+    });
+
+    await callIncidentRoute({ run: runningRun(), held: heldRunning() });
+
+    expect(eventsSince).toHaveBeenCalledTimes(1);
+    expect(latestEvents).toHaveBeenCalledTimes(1);
+    expect(sequencesSent()).toEqual([600, 601]);
+    expect(sentPayload()).not.toHaveProperty("eventsAfterSequence");
+    expect(sentPayload()["hasEarlierEvents"]).toBe(true);
+  });
+
+  it("a completed run whose report the panel shows: the report, its evidence and its references are neither read nor sent again", async () => {
+    eventsSince.mockResolvedValue({
+      events: [eventAt(4, AIRunEventType.RunCompleted)],
+      hasMoreEvents: false,
+    });
+
+    await callIncidentRoute({
+      run: completedRun(),
+      analysisMarkdown: REPORT,
+      held: {
+        runId: RUN_ID,
+        runStatus: AIRunStatus.Completed,
+        lastEventSequence: 3,
+        hasReport: true,
+      },
+    });
+
+    expect(PostedRootCause.getForInvestigation).not.toHaveBeenCalled();
+    expect(latestEvents).not.toHaveBeenCalled();
+    // Evidence is not built again, so its raw arguments are not read.
+    expect(readSince().select).not.toHaveProperty("toolArguments");
+    expect(readSince().select).not.toHaveProperty("citationId");
+
+    const payload: JSONObject = sentPayload();
+    expect(payload["isReportUnchanged"]).toBe(true);
+    expect(payload).not.toHaveProperty("analysisMarkdown");
+    expect(payload).not.toHaveProperty("evidence");
+    expect(payload).not.toHaveProperty("references");
+    expect(payload["isAnalysisPending"]).toBe(false);
+    expect(sequencesSent()).toEqual([4]);
+    expect(payload["eventsAfterSequence"]).toBe(3);
+    // The TL;DR stays beside the report the panel shows, in the run too.
+    expect(payload["analysisTldr"]).toBe("The pool was exhausted.");
+    expect((payload["run"] as JSONObject)["analysisTldr"]).toBe(
+      "The pool was exhausted.",
+    );
+  });
+
+  it("a completed run whose report the panel does not hold yet is read whole, as before: whether the report is still being written is told from all its events", async () => {
+    await callIncidentRoute({
+      run: completedRun(),
+      analysisMarkdown: REPORT,
+      held: {
+        runId: RUN_ID,
+        runStatus: AIRunStatus.Completed,
+        lastEventSequence: 3,
+      },
+    });
+
+    expect(eventsSince).not.toHaveBeenCalled();
+    expect(latestEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({
+          citationId: true,
+          toolArguments: true,
+        }),
+      }),
+    );
+    expect(PostedRootCause.getForInvestigation).toHaveBeenCalledTimes(1);
+    expect(sentPayload()["analysisMarkdown"]).toBe(REPORT);
+    expect(sentPayload()).not.toHaveProperty("isReportUnchanged");
+  });
+
+  it("a report held of a run that is not completed is no report: there is none to keep", async () => {
+    await callIncidentRoute({
+      run: runningRun(),
+      held: heldRunning({ hasReport: true }),
+    });
+
+    expect(eventsSince).toHaveBeenCalledTimes(1);
+    expect(sentPayload()).not.toHaveProperty("isReportUnchanged");
+    expect(sentPayload()["analysisMarkdown"]).toBeNull();
+  });
+
+  it("a request that says nothing it holds is answered whole, as every panel before this one was", async () => {
+    await callIncidentRoute({ run: runningRun() });
+
+    expect(eventsSince).not.toHaveBeenCalled();
+    expect(latestEvents).toHaveBeenCalledTimes(1);
+    expect(sentPayload()).toEqual(
+      expect.objectContaining({
+        hasEarlierEvents: false,
+        analysisMarkdown: null,
+        evidence: [],
+        references: [],
+      }),
+    );
+    expect(sentPayload()).not.toHaveProperty("eventsAfterSequence");
+    expect(sentPayload()).not.toHaveProperty("isReportUnchanged");
   });
 });
 

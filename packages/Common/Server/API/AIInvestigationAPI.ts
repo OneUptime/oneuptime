@@ -18,6 +18,7 @@ import ObjectID from "../../Types/ObjectID";
 import BadDataException from "../../Types/Exception/BadDataException";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import Query from "../../Types/BaseDatabase/Query";
+import Select from "../Types/Database/Select";
 import { JSONArray, JSONObject } from "../../Types/JSON";
 import AIRunType from "../../Types/AI/AIRunType";
 import AIRunHumanVerdict from "../../Types/AI/AIRunHumanVerdict";
@@ -35,7 +36,13 @@ import AlertService from "../Services/AlertService";
 import AIRunService from "../Services/AIRunService";
 import AIRunEventService, {
   LatestRunEvents,
+  RunEventsAfterSequence,
 } from "../Services/AIRunEventService";
+import {
+  HeldInvestigation,
+  MAX_INVESTIGATION_PANEL_EVENTS,
+  parseHeldInvestigation,
+} from "../../Types/AI/InvestigationPanelRead";
 import ServiceService from "../Services/ServiceService";
 import FixFromIncidentTaskTrigger from "../Utils/AI/SRE/FixFromIncidentTaskTrigger";
 import {
@@ -127,7 +134,7 @@ export {
  */
 const router: ExpressRouter = Express.getRouter();
 
-const MAX_EVENTS: number = 500;
+const MAX_EVENTS: number = MAX_INVESTIGATION_PANEL_EVENTS;
 
 /*
  * `aiRunId` is the established dashboard API field. The investigation panel
@@ -546,43 +553,104 @@ async function sendLatestInvestigation(
   }
 
   /*
-   * Evidence is only ever built next to a published report, which requires a
-   * Completed run. The panel polls every few seconds while a run is active,
-   * so the (potentially large) raw tool arguments are not read until then.
+   * What the panel already holds of this run, when it says (#12430): the
+   * run, read in the status it still has. A change of status - Queued to
+   * Running, a retried attempt, the end - is read whole, so the panel reads
+   * once more whatever was written around it.
    */
-  const isEvidenceEligible: boolean = run.status === AIRunStatus.Completed;
+  const held: HeldInvestigation | null = parseHeldInvestigation(
+    req.body["held"],
+  );
+  const holdsThisRun: boolean = Boolean(
+    held &&
+      held.runId === run.id!.toString().toLowerCase() &&
+      held.runStatus === run.status,
+  );
+  /*
+   * A completed run's report, once the panel shows it, is not sent again:
+   * the run posts it once (PostedRootCause), and its evidence and
+   * references come from it and from the run's steps, which were all
+   * written before it.
+   */
+  const holdsReport: boolean =
+    holdsThisRun &&
+    held?.hasReport === true &&
+    run.status === AIRunStatus.Completed;
 
   /*
-   * The newest events, in order: a long run's latest steps - its last
-   * attempt, and how it ended - are what the panel must show. Reading the
-   * oldest ones left the end of a run past the cap out, and its last steps
-   * open forever (issue #6437). And whether earlier ones were left out, so
-   * the panel says so rather than showing a long run's start as if it were
-   * all of it (issue #6489).
+   * Evidence is only ever built next to a published report, which requires a
+   * Completed run. The panel polls every few seconds while a run is active,
+   * so the (potentially large) raw tool arguments are not read until then -
+   * nor for a report the panel already holds.
    */
-  const latest: LatestRunEvents = await AIRunEventService.findLatestEventsOfRun(
-    {
-      aiRunId: run.id!,
-      projectId: viewer.projectId,
-      select: {
-        _id: true,
-        sequence: true,
-        eventType: true,
-        toolName: true,
-        resultSummary: true,
-        createdAt: true,
-        /*
-         * Read for the structured evidence list only — toClientEventJson
-         * strips both from the event JSON sent to the panel.
-         */
-        ...(isEvidenceEligible
-          ? { citationId: true, toolArguments: true }
-          : {}),
-      },
-      limit: MAX_EVENTS,
-    },
-  );
-  const events: Array<AIRunEvent> = latest.events;
+  const isEvidenceEligible: boolean =
+    run.status === AIRunStatus.Completed && !holdsReport;
+
+  const eventSelect: Select<AIRunEvent> = {
+    _id: true,
+    sequence: true,
+    eventType: true,
+    toolName: true,
+    resultSummary: true,
+    createdAt: true,
+    /*
+     * Read for the structured evidence list only — toClientEventJson
+     * strips both from the event JSON sent to the panel.
+     */
+    ...(isEvidenceEligible ? { citationId: true, toolArguments: true } : {}),
+  };
+
+  /*
+   * Only the events after the newest the panel holds, while it holds this
+   * run - and, for a completed one, its report: until then, whether the
+   * report is still being written and its evidence are read from all of the
+   * run's events. Past the cap, the run's latest are read instead.
+   */
+  const heldLastEventSequence: number | undefined = holdsThisRun
+    ? held?.lastEventSequence
+    : undefined;
+  let eventsAfterSequence: number | null = null;
+  let events: Array<AIRunEvent> = [];
+  let hasEarlierEvents: boolean = false;
+
+  if (
+    heldLastEventSequence !== undefined &&
+    (run.status !== AIRunStatus.Completed || holdsReport)
+  ) {
+    const since: RunEventsAfterSequence =
+      await AIRunEventService.findEventsOfRunAfterSequence({
+        aiRunId: run.id!,
+        projectId: viewer.projectId,
+        afterSequence: heldLastEventSequence,
+        select: eventSelect,
+        limit: MAX_EVENTS,
+      });
+
+    if (!since.hasMoreEvents) {
+      eventsAfterSequence = heldLastEventSequence;
+      events = since.events;
+    }
+  }
+
+  if (eventsAfterSequence === null) {
+    /*
+     * The newest events, in order: a long run's latest steps - its last
+     * attempt, and how it ended - are what the panel must show. Reading the
+     * oldest ones left the end of a run past the cap out, and its last steps
+     * open forever (issue #6437). And whether earlier ones were left out, so
+     * the panel says so rather than showing a long run's start as if it were
+     * all of it (issue #6489).
+     */
+    const latest: LatestRunEvents =
+      await AIRunEventService.findLatestEventsOfRun({
+        aiRunId: run.id!,
+        projectId: viewer.projectId,
+        select: eventSelect,
+        limit: MAX_EVENTS,
+      });
+    events = latest.events;
+    hasEarlierEvents = latest.hasEarlierEvents;
+  }
 
   /*
    * Try again, for an investigation that did not finish, to whoever may
@@ -614,7 +682,7 @@ async function sendLatestInvestigation(
    */
   let analysisMarkdown: string | null = null;
 
-  if (run.status === AIRunStatus.Completed && run.completedAt) {
+  if (run.status === AIRunStatus.Completed && run.completedAt && !holdsReport) {
     analysisMarkdown = await PostedRootCause.getForInvestigation({
       ...subject,
       aiRunId: run.id!,
@@ -622,22 +690,27 @@ async function sendLatestInvestigation(
     });
   }
 
-  const isAnalysisPending: boolean = isAnalysisPendingForRun({
-    run,
-    events,
-    analysisMarkdown,
-  });
+  // A report the panel holds is a report that has been posted.
+  const isAnalysisPending: boolean = holdsReport
+    ? false
+    : isAnalysisPendingForRun({
+        run,
+        events,
+        analysisMarkdown,
+      });
 
   /*
    * The TL;DR summarizes the report, so it is only meaningful alongside one.
    * A run whose report is still settling (or which never published one) must
    * not show a summary of something the reader cannot yet see, and the
    * trimmed empty string is normalized to null so the panel has exactly one
-   * "no TL;DR" shape to render.
+   * "no TL;DR" shape to render. The run writes it before it posts the
+   * report, so a report the panel holds has its TL;DR beside it.
    */
-  const analysisTldr: string | null = analysisMarkdown
-    ? (run.analysisTldr || "").trim() || null
-    : null;
+  const analysisTldr: string | null =
+    analysisMarkdown || holdsReport
+      ? (run.analysisTldr || "").trim() || null
+      : null;
 
   /*
    * The selected column also travels inside the serialized run, so the gate
@@ -673,12 +746,26 @@ async function sendLatestInvestigation(
     waitingInvestigation: null,
     mayTryAgain,
     events: eventsJson,
-    hasEarlierEvents: latest.hasEarlierEvents,
-    analysisMarkdown,
+    /*
+     * `events` are the run's events after the newest the panel holds, which
+     * it adds to the ones it has; without it, they are the run's latest.
+     */
+    ...(eventsAfterSequence !== null
+      ? { eventsAfterSequence }
+      : { hasEarlierEvents }),
     analysisTldr,
     isAnalysisPending,
-    evidence: evidence as unknown as JSONArray,
-    references: references as unknown as JSONArray,
+    /*
+     * The report the panel holds is still the run's: it keeps it, with its
+     * evidence and references, rather than being sent them again.
+     */
+    ...(holdsReport
+      ? { isReportUnchanged: true }
+      : {
+          analysisMarkdown,
+          evidence: evidence as unknown as JSONArray,
+          references: references as unknown as JSONArray,
+        }),
     clusterAccess: clusterAccess as unknown as JSONArray,
   });
 }
