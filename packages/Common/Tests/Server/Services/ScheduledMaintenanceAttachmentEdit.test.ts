@@ -314,6 +314,7 @@ let timelineFindBy: jest.SpyInstance;
 let enableActiveMonitoring: jest.SpyInstance;
 let recomputeSiteRollups: jest.SpyInstance;
 let monitorUpdateOneById: jest.SpyInstance;
+let monitorUpdateBy: jest.SpyInstance;
 let changeMonitorStatus: jest.SpyInstance;
 let uptimeMarks: jest.SpyInstance;
 let monitorFindBy: jest.SpyInstance;
@@ -399,7 +400,24 @@ function restoredMonitorIds(call: number = 0): Array<string> {
   );
 }
 
-function flaggedMonitorIds(): Array<string> {
+// The monitors of each write of the flag for many at once (#12190), in order.
+function monitorsPausedTogether(): Array<Array<string>> {
+  return monitorUpdateBy.mock.calls.map(
+    (call: Array<unknown>): Array<string> => {
+      const updateBy: { query: Dictionary<unknown>; data: JSONObject } =
+        call[0] as { query: Dictionary<unknown>; data: JSONObject };
+
+      expect(updateBy.data).toEqual({
+        disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
+      });
+
+      return idsInOperator(updateBy.query["_id"]);
+    },
+  );
+}
+
+// The monitors whose flag each write of one monitor tried.
+function monitorsPausedOnTheirOwn(): Array<string> {
   return idsOf(
     monitorUpdateOneById.mock.calls.map((call: Array<unknown>): ObjectID => {
       return (call[0] as { id: ObjectID }).id;
@@ -407,9 +425,18 @@ function flaggedMonitorIds(): Array<string> {
   );
 }
 
+// Every monitor whose flag was written: together, or on its own.
+function flaggedMonitorIds(): Array<string> {
+  return [
+    ...monitorsPausedTogether().flat(),
+    ...monitorsPausedOnTheirOwn(),
+  ].sort();
+}
+
 function expectNoMonitorSideEffects(): void {
   expect(enableActiveMonitoring).not.toHaveBeenCalled();
   expect(monitorUpdateOneById).not.toHaveBeenCalled();
+  expect(monitorUpdateBy).not.toHaveBeenCalled();
   expect(changeMonitorStatus).not.toHaveBeenCalled();
   expect(recomputeSiteRollups).not.toHaveBeenCalled();
 }
@@ -519,6 +546,15 @@ beforeEach(() => {
   monitorUpdateOneById = jest
     .spyOn(MonitorService, "updateOneById")
     .mockResolvedValue(undefined as never);
+
+  // The flag written for every attached monitor at once (#12190).
+  monitorUpdateBy = jest
+    .spyOn(MonitorService, "updateBy")
+    .mockImplementation((async (updateBy: {
+      query: Dictionary<unknown>;
+    }): Promise<number> => {
+      return idsInOperator(updateBy.query["_id"]).length;
+    }) as never);
 
   changeMonitorStatus = jest
     .spyOn(MonitorService, "changeMonitorStatus")
@@ -932,7 +968,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: editing the monitors of a
     expect(idsOf(restored.monitors)).toEqual([MONITOR_B]);
     expect(restored.projectId?.toString()).toBe(PROJECT_ID.toString());
 
-    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(flaggedMonitorIds()).toEqual([]);
     expect(changeMonitorStatus).not.toHaveBeenCalled();
   });
 
@@ -950,21 +986,23 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: editing the monitors of a
 
     await edit({ monitors: [{ _id: MONITOR_A }, { _id: MONITOR_C }] });
 
-    // The flag the ongoing transition writes, on the attached monitor only.
-    expect(monitorUpdateOneById).toHaveBeenCalledTimes(1);
+    /*
+     * The flag the ongoing transition writes, on the attached monitor only,
+     * in the one write of the attached monitors (#12190).
+     */
+    expect(monitorsPausedTogether()).toEqual([[MONITOR_C]]);
+    expect(monitorUpdateOneById).not.toHaveBeenCalled();
     const flagWrite: {
-      id: ObjectID;
-      data: JSONObject;
+      limit: number;
+      skip: number;
       props: JSONObject;
-    } = monitorUpdateOneById.mock.calls[0]![0] as {
-      id: ObjectID;
-      data: JSONObject;
+    } = monitorUpdateBy.mock.calls[0]![0] as {
+      limit: number;
+      skip: number;
       props: JSONObject;
     };
-    expect(flagWrite.id.toString()).toBe(MONITOR_C);
-    expect(flagWrite.data).toEqual({
-      disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
-    });
+    expect(flagWrite.limit).toBe(1);
+    expect(flagWrite.skip).toBe(0);
     expect(flagWrite.props).toEqual({ isRoot: true });
 
     // The status the event applies, with the transition's root cause.
@@ -1127,7 +1165,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: editing the monitors of a
 
     // Sites are not monitors.
     expect(enableActiveMonitoring).not.toHaveBeenCalled();
-    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(flaggedMonitorIds()).toEqual([]);
   });
 
   test("an unchanged network site list re-rolls nothing", async () => {
@@ -1168,7 +1206,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: editing the monitors of a
     // B left the event while it was held; nothing else would reach it.
     expect(restoredMonitorIds()).toEqual([MONITOR_B]);
     // C would be held after the window closed, for good.
-    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(flaggedMonitorIds()).toEqual([]);
     expect(changeMonitorStatus).not.toHaveBeenCalled();
   });
 
@@ -1282,7 +1320,9 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: editing the monitors of a
     expect(restored.id?.toString()).toBe(EVENT_ID);
     expect(idsOf(restored.monitors)).toEqual([MONITOR_A]);
 
-    expect(monitorUpdateOneById).toHaveBeenCalledTimes(1);
+    // Paused for the ongoing event only, in one write.
+    expect(monitorsPausedTogether()).toEqual([[MONITOR_C]]);
+    expect(monitorUpdateOneById).not.toHaveBeenCalled();
     expect(changeMonitorStatus).toHaveBeenCalledTimes(1);
     expect(changeMonitorStatus.mock.calls[0]![4]).toBe(
       "Changed because of maintenance event: " + EVENT_ID,
@@ -1383,7 +1423,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: an event in a state of th
     // Ending the event later only reaches A; B has to be restored now.
     expect(enableActiveMonitoring).toHaveBeenCalledTimes(1);
     expect(restoredMonitorIds()).toEqual([MONITOR_B]);
-    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(flaggedMonitorIds()).toEqual([]);
   });
 
   test("past ongoing, an attached monitor is held with the event's status", async () => {
@@ -1931,7 +1971,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: a state change racing the
 
     expect(flagReads()).toHaveLength(1);
     expect(enableActiveMonitoring).not.toHaveBeenCalled();
-    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(flaggedMonitorIds()).toEqual([]);
     expect(changeMonitorStatus).not.toHaveBeenCalled();
   });
 
@@ -1950,7 +1990,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: a state change racing the
     await edit({ monitors: [{ _id: MONITOR_A }, { _id: MONITOR_C }] });
 
     expect(restoredMonitorIds()).toEqual([MONITOR_B]);
-    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(flaggedMonitorIds()).toEqual([]);
   });
 
   test("an event holding nothing on either side of the write reads no flag and touches nothing", async () => {
@@ -2090,7 +2130,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: a failure after the write
     expectLoggedFor(EVENT_ID);
   });
 
-  test("putting one attached monitor into maintenance fails: the others are still held, and the feed written", async () => {
+  test("the attached monitors stop being probed in one write, before any of them is put in the event's status (#12190)", async () => {
     eventsBeforeWrite = [
       maintenanceEvent({ state: "ongoing", monitors: [MONITOR_A] }),
     ];
@@ -2101,6 +2141,42 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: a failure after the write
         changeMonitorStatusToId: MAINTENANCE_STATUS_ID,
       }),
     );
+
+    await edit({
+      monitors: [{ _id: MONITOR_A }, { _id: MONITOR_C }, { _id: MONITOR_D }],
+    });
+
+    expect(
+      monitorsPausedTogether().map((monitorIds: Array<string>) => {
+        return [...monitorIds].sort();
+      }),
+    ).toEqual([[MONITOR_C, MONITOR_D].sort()]);
+    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+
+    // Then each on its own: its status, and what its time counts as.
+    expect(changeMonitorStatus).toHaveBeenCalledTimes(2);
+    expect(uptimeMarks).toHaveBeenCalledTimes(2);
+    expect(monitorUpdateBy.mock.invocationCallOrder[0]!).toBeLessThan(
+      changeMonitorStatus.mock.invocationCallOrder[0]!,
+    );
+    expect(monitorUpdateBy.mock.invocationCallOrder[0]!).toBeLessThan(
+      uptimeMarks.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("the one write failing: each attached monitor is put into maintenance on its own, and one failing leaves the others held, and the feed written", async () => {
+    eventsBeforeWrite = [
+      maintenanceEvent({ state: "ongoing", monitors: [MONITOR_A] }),
+    ];
+    afterWrite(
+      maintenanceEvent({
+        state: "ongoing",
+        monitors: [MONITOR_A, MONITOR_C, MONITOR_D],
+        changeMonitorStatusToId: MAINTENANCE_STATUS_ID,
+      }),
+    );
+
+    monitorUpdateBy.mockRejectedValue(new Error("statement timeout") as never);
 
     monitorUpdateOneById.mockImplementation((async (updateOneById: {
       id: ObjectID;
@@ -2114,8 +2190,9 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: a failure after the write
       monitors: [{ _id: MONITOR_A }, { _id: MONITOR_C }, { _id: MONITOR_D }],
     });
 
-    // Both were tried; D went all the way.
-    expect(flaggedMonitorIds()).toEqual([MONITOR_C, MONITOR_D]);
+    // Tried together, then each on its own; D went all the way.
+    expect(monitorsPausedTogether()).toHaveLength(1);
+    expect(monitorsPausedOnTheirOwn()).toEqual([MONITOR_C, MONITOR_D]);
     expect(changeMonitorStatus).toHaveBeenCalledTimes(1);
     expect(
       idsOf(changeMonitorStatus.mock.calls[0]![1] as Array<ObjectID>),
@@ -2272,7 +2349,7 @@ describe("ScheduledMaintenanceService.onUpdateSuccess: a failure after the write
     expect(timelineFindBy).toHaveBeenCalledTimes(2);
     expect(restoredMonitorIds()).toEqual([MONITOR_B]);
     // Left probed rather than disabled with nothing to restore it.
-    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+    expect(flaggedMonitorIds()).toEqual([]);
     expect(changeMonitorStatus).not.toHaveBeenCalled();
     expect(feedItem).toHaveBeenCalledTimes(1);
     expectLoggedFor(EVENT_ID);

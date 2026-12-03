@@ -1,10 +1,7 @@
 import RunCron from "../../Utils/Cron";
 import {
-  INSTANCE_CAPACITY_EVENT_TYPES,
   INSTANCE_CAPACITY_HEALTH_PAGE_BUTTON_TEXT,
   INSTANCE_CAPACITY_HEALTH_ROUTE,
-  InstanceCapacityLatestLogs,
-  readInstanceCapacity,
   toInstanceHealthCheckResult,
 } from "./InstanceCapacityNotification";
 import {
@@ -17,6 +14,11 @@ import {
   getErrorMessage,
   InstanceHealthCheckResult,
 } from "./InstanceHealthNotification";
+import {
+  INSTANCE_CAPACITY_EVENT_TYPES,
+  InstanceCapacityLatestLogs,
+  readInstanceCapacity,
+} from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import EmailTemplateType from "Common/Types/Email/EmailTemplateType";

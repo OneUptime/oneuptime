@@ -144,12 +144,16 @@ async function deliver(
   methods: Record<string, unknown>,
   overrides: Partial<ExecuteNotificationRuleOptions> = {},
   language: string = "en",
+  // The server's policy for numbers an admin added (#11265): off unless a test turns it on.
+  allowUnverifiedAdminPhoneNotifications: boolean = false,
 ): Promise<boolean> {
   const attempted: boolean = await OnCallTestPageDelivery.deliver({
     rule: rule(methods),
     options: options(overrides),
     translator: getServerTranslator(language),
     newTimelineRow: newRow,
+    allowUnverifiedAdminPhoneNotifications:
+      allowUnverifiedAdminPhoneNotifications,
   });
 
   // Sends are not awaited: let their .catch run before asserting.
@@ -926,6 +930,96 @@ describe("call", () => {
     // No voice of Twilio's speaks Persian: through it, the call is the English one.
     expect(getSpokenCall(callRequest, "Polly.Joanna-Neural").language).toBe(
       "en",
+    );
+  });
+});
+
+/*
+ * A number an administrator added that nobody verified yet (#12627). A
+ * self-hosted server may page it (#11265); a test of the ladder that names
+ * it texts and calls it exactly when a real page would, so the test tells
+ * the truth about the page.
+ */
+describe("a number an administrator added, not verified yet (#12627)", () => {
+  const adminAddedNumber: (isAddedByAdmin?: boolean) => JSONObject = (
+    isAddedByAdmin: boolean = true,
+  ): JSONObject => {
+    return {
+      id: METHOD_ID,
+      phone: new Phone("+15550100"),
+      isVerified: false,
+      isAddedByAdmin: isAddedByAdmin,
+    } as unknown as JSONObject;
+  };
+
+  test("with the server's policy on, the test texts it, as a real page would", async () => {
+    const attempted: boolean = await deliver(
+      { userSms: adminAddedNumber() },
+      {},
+      "en",
+      true,
+    );
+
+    expect(attempted).toBe(true);
+    expect(SmsService.sendSms).toHaveBeenCalledTimes(1);
+    expect(createdRows[0]!.statusMessage).toBe("Sending SMS to +15550100.");
+    expect(createdRows[0]!.userSmsId?.toString()).toBe(METHOD_ID.toString());
+  });
+
+  test("with the server's policy on, the test calls it, as a real page would", async () => {
+    const attempted: boolean = await deliver(
+      { userCall: adminAddedNumber() },
+      {},
+      "en",
+      true,
+    );
+
+    expect(attempted).toBe(true);
+    expect(CallService.makeCall).toHaveBeenCalledTimes(1);
+    expect(createdRows[0]!.statusMessage).toBe("Making a call to +15550100.");
+  });
+
+  test("with the policy off, neither: each gets the row a real page writes", async () => {
+    const attempted: boolean = await deliver({
+      userSms: adminAddedNumber(),
+      userCall: adminAddedNumber(),
+    });
+
+    expect(attempted).toBe(false);
+    expect(SmsService.sendSms).not.toHaveBeenCalled();
+    expect(CallService.makeCall).not.toHaveBeenCalled();
+    expect(
+      createdRows.map((row: UserOnCallLogTimeline) => {
+        return row.statusMessage;
+      }),
+    ).toEqual([
+      "SMS not sent because phone +15550100 is not verified.",
+      "Call not sent because phone +15550100 is not verified.",
+    ]);
+  });
+
+  test("a number its owner added is not texted or called even with the policy on", async () => {
+    await deliver(
+      {
+        userSms: adminAddedNumber(false),
+        userCall: adminAddedNumber(false),
+      },
+      {},
+      "en",
+      true,
+    );
+
+    expect(SmsService.sendSms).not.toHaveBeenCalled();
+    expect(CallService.makeCall).not.toHaveBeenCalled();
+    expect(createdRows).toHaveLength(2);
+  });
+
+  test("the policy is for SMS and calls: a WhatsApp number an admin added is not messaged", async () => {
+    await deliver({ userWhatsApp: adminAddedNumber() }, {}, "en", true);
+
+    expect(WhatsAppService.sendWhatsAppMessage).not.toHaveBeenCalled();
+    expect(createdRows[0]!.statusMessage).toBe(
+      "WhatsApp message not sent because phone +15550100 is not verified.",
     );
   });
 });

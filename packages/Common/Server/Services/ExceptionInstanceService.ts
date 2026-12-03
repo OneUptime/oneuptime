@@ -2,6 +2,7 @@ import ClickhouseDatabase from "../Infrastructure/ClickhouseDatabase";
 import AnalyticsDatabaseService, {
   Results,
   WindowCount,
+  WindowValueCount,
 } from "./AnalyticsDatabaseService";
 import ExceptionInstance from "../../Models/AnalyticsModels/ExceptionInstance";
 import AggregateBy from "../Types/AnalyticsDatabase/AggregateBy";
@@ -148,6 +149,22 @@ export class ExceptionInstanceService extends AnalyticsDatabaseService<Exception
     props: DatabaseCommonInteractionProps;
   }): Promise<Array<WindowCount>> {
     return await super.countPerWindow({
+      ...data,
+      query: readsOriginalOccurrences(data.query),
+    });
+  }
+
+  public override async countPerWindowAndValue(data: {
+    query: Query<ExceptionInstance>;
+    timeColumnName: string;
+    valueColumnName: string;
+    windowInSeconds: number;
+    windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
+    props: DatabaseCommonInteractionProps;
+    onRow: (count: WindowValueCount) => void;
+  }): Promise<void> {
+    return await super.countPerWindowAndValue({
       ...data,
       query: readsOriginalOccurrences(data.query),
     });
@@ -335,6 +352,89 @@ export class ExceptionInstanceService extends AnalyticsDatabaseService<Exception
     }
 
     return counts;
+  }
+
+  /*
+   * How many occurrences a query matches per fingerprint: every fingerprint
+   * among them, "" for those that carry none. An Exceptions monitor reads
+   * its window this way, once a check (#12264): what it counts adds up the
+   * fingerprints of the exceptions it does not leave out, and the new and
+   * regressed exceptions of an entity filter are those fingerprints' groups
+   * (ExceptionMonitorExclusion). Read as countBy reads its query - its count
+   * hook, its binding, then the read permission - so the counts add up to
+   * what a count of the same query counts, and handed on as they arrive.
+   * A read the time limit stops fails (QueryTimeoutException): ClickHouse
+   * answers a grouped read it breaks off with an empty or cut-off body,
+   * never with counts to trust.
+   */
+  @CaptureSpan()
+  public async countByFingerprint(data: {
+    query: Query<ExceptionInstance>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<Map<string, number>> {
+    let countBy: CountBy<ExceptionInstance> = {
+      query: data.query,
+      props: data.props,
+      skip: 0,
+      limit: 1,
+    };
+
+    if (!countBy.props?.ignoreHooks) {
+      countBy = await this.onBeforeCount(countBy);
+    }
+
+    const permission: CheckReadPermissionType<ExceptionInstance> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        await this.bindReadQueryOf(countBy.query, countBy.props),
+        null,
+        countBy.props,
+      );
+
+    const counts: Map<string, number> = new Map<string, number>();
+
+    await this.readRowsAsTheyArrive({
+      statement: this.toCountByFingerprintStatement(permission.query),
+      onRow: (row: JSONObject): void => {
+        // A UInt64 arrives as a JSON string or a number (see countBy).
+        const count: number = Number(row["occurrenceCount"]);
+
+        if (!Number.isFinite(count)) {
+          return;
+        }
+
+        const fingerprint: string =
+          typeof row["fingerprint"] === "string" ? row["fingerprint"] : "";
+
+        counts.set(fingerprint, (counts.get(fingerprint) || 0) + count);
+      },
+    });
+
+    return counts;
+  }
+
+  // The statement of countByFingerprint, its count named apart from every column.
+  public toCountByFingerprintStatement(
+    query: Query<ExceptionInstance>,
+  ): Statement {
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string =
+      this.database!.getDatasourceOptions().database!;
+
+    const statement: Statement = new Statement();
+
+    statement.append("SELECT fingerprint, count() AS occurrenceCount");
+    statement
+      .append(SQL` FROM ${databaseName}.${this.model.tableName} WHERE TRUE `)
+      .append(this.statementGenerator.toWhereStatement(query))
+      .append(this.getReadFilter())
+      .append(" GROUP BY fingerprint")
+      .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+
+    return statement;
   }
 
   /*

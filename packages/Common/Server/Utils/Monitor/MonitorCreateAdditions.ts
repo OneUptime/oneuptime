@@ -41,7 +41,7 @@ import OpenStackScopedRules, {
  * server stops first (RecordCreatedFollowUp), so a stop loses none of it:
  *
  *   - the owners go in with the create's own owners (miscDataProps
- *     ownerUsers, ownerTeams and notifyOwners);
+ *     ownerUsers, ownerTeams and notifyOwners: HandedOverOwners);
  *   - the rest, read here, is one first step of its own
  *     (MONITOR_ADDITIONS_STEP), ahead of those owners as the monitor added
  *     them. Once it is done here, the job is told (CreatedFollowUpSteps), so a
@@ -125,28 +125,6 @@ export default class MonitorCreateAdditionsUtil {
 
     return {
       [MONITOR_CREATE_ADDITIONS_KEY]: carried as unknown as JSONObject,
-    };
-  }
-
-  /*
-   * The create's miscDataProps that hand its owners over, notified: the
-   * people the record is meant to reach. The record's first steps add them
-   * with the owners any create hands over (IncidentService, AlertService),
-   * which notify them only for OneUptime's own create. Nothing when there is
-   * nobody.
-   */
-  public static ownersToMiscDataProps(data: {
-    userIds: Array<ObjectID>;
-    teamIds: Array<ObjectID>;
-  }): JSONObject {
-    if (data.userIds.length === 0 && data.teamIds.length === 0) {
-      return {};
-    }
-
-    return {
-      ownerUsers: data.userIds,
-      ownerTeams: data.teamIds,
-      notifyOwners: true,
     };
   }
 

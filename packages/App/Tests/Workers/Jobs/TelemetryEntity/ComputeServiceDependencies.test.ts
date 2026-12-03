@@ -4225,10 +4225,14 @@ clickhouseIntegration(
         maxEntrySpans: 1000,
         maxRows: maxRows,
       });
+      /*
+       * As the job sends it: the table is named without a database, so it
+       * is the connection's, this suite's own (#12647).
+       */
+      expect(sql).toContain(`FROM ${model.tableName}`);
+      expect(sql).not.toContain(`.${model.tableName}`);
       const response: { json: () => Promise<unknown> } = await client.query({
-        query: sql
-          .split(`oneuptime.${model.tableName}`)
-          .join(`${database}.${model.tableName}`),
+        query: sql,
         format: "JSON",
       });
       return (

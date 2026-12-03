@@ -203,7 +203,7 @@ La **Panoramica** di un incidente ha una scheda **Chi è stato avvisato**. Dice 
 - Le sue prime parole contano le persone e i canali avvisati, dicono chi ha riconosciuto l'incidente e quanto tempo dopo la prima chiamata, e quante notifiche non sono riuscite.
 - Ogni persona ha una riga: come la chiamata l'ha raggiunta (la policy di reperibilità, il livello, il team o il turno), con quale mezzo e a che punto è: **Riconosciuto**, **Notificato**, **Invio in corso**, **Non riuscito** o **Non chiamato**. **Mostra dettagli** elenca ogni chiamata e ogni notifica in ordine di tempo, con il motivo per cui una non è riuscita o per cui qualcuno non è stato chiamato.
 - Un team o un turno che non ha raggiunto nessuno, una policy che non ha ancora chiamato (per esempio una che attende l'orario di lavoro), i canali in cui è stato pubblicato e gli iscritti alla pagina di stato hanno anch'essi una riga ciascuno. Un incidente affollato elenca le sue prime persone, e le altre sono a un clic.
-- Finché l'incidente è aperto, la scheda si rilegge a intervalli di pochi secondi.
+- Finché l'incidente è aperto, la scheda si rilegge a intervalli di pochi secondi nei primi cinque minuti dell'incidente, poi una volta al minuto.
 - Mostra solo ciò che puoi già leggere: la scheda di un incidente privato è per chi può aprire l'incidente, e le notifiche o le esecuzioni di policy di reperibilità che non puoi aprire sono contate sotto l'elenco, mai nominate. I **Log di notifica** contengono ogni messaggio per intero.
 
 ## Come si inseriscono gli incidenti nel resto di OneUptime

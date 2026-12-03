@@ -18,6 +18,7 @@ import { SourceMapMaxFileSizeInBytes } from "../../EnvironmentConfig";
 import {
   AnyMap,
   TraceMap,
+  decodedMappings,
   originalPositionFor,
 } from "@jridgewell/trace-mapping";
 
@@ -64,7 +65,22 @@ export const MAX_FRAMES_TO_RESOLVE: number = 500;
  */
 export const MAX_FRAMES_PER_RESOLVE_REQUEST: number = 10000;
 
-interface ParsedBundle {
+/*
+ * About how many bytes of heap one decoded mapping segment takes: the
+ * segment's own array and its share of its line's. Measured on real
+ * bundles' maps (#12288), parsed and decoded as resolution does:
+ *   - mermaid.min.js.map: 13.3 MB, 760,000 segments, 84 MB of heap;
+ *   - botframework-connector's browser.js.map: 3.8 MB, 270,000 segments,
+ *     28 MB;
+ *   - onnxruntime-web's ort.all.min.js.map: 3.2 MB, 151,000 segments,
+ *     17 MB.
+ * Each is its text plus about 90 bytes a segment. A map's segments, not its
+ * text, are most of what it takes once parsed: six to eight times its size.
+ */
+const HEAP_BYTES_PER_SEGMENT: number = 96;
+
+// A source map parsed for resolving frames, as a resolve reads it.
+export interface ParsedBundle {
   bundlePath: string;
   normalizedPath: string;
   traceMap: TraceMap;
@@ -243,6 +259,95 @@ export default class SourceMapResolver {
   }
 
   /**
+   * A source map parsed for resolving frames, or null when it is malformed
+   * (treated as absent).
+   */
+  public static parseBundle(bundle: SourceMapBundle): ParsedBundle | null {
+    try {
+      /*
+       * AnyMap, not TraceMap: it accepts both plain v3 maps and indexed
+       * ("sections") maps — which the upload validator deliberately
+       * admits — and flattens the latter, exposing the combined
+       * sources / resolvedSources / sourcesContent.
+       */
+      const traceMap: TraceMap = new AnyMap(bundle.content);
+
+      return {
+        bundlePath: bundle.bundlePath,
+        normalizedPath: SourceMapResolver.normalizePath(bundle.bundlePath),
+        traceMap: traceMap,
+        sourcesContent: Array.isArray(traceMap.sourcesContent)
+          ? traceMap.sourcesContent
+          : [],
+        sources: Array.isArray(traceMap.sources) ? traceMap.sources : [],
+        resolvedSources: Array.isArray(traceMap.resolvedSources)
+          ? traceMap.resolvedSources
+          : [],
+      };
+    } catch {
+      // Malformed map — treat as absent.
+      return null;
+    }
+  }
+
+  /**
+   * About how many bytes of heap a parsed map takes once its mappings are
+   * decoded, as the first frame resolved through it decodes them: its
+   * text's length, and HEAP_BYTES_PER_SEGMENT for each segment. Decodes the
+   * mappings if they were not decoded yet. Mappings that will not decode
+   * are reckoned at eight times the text, the most any map measured took.
+   */
+  public static heapBytesOf(
+    parsed: ParsedBundle,
+    contentLength: number,
+  ): number {
+    try {
+      let segments: number = 0;
+
+      for (const line of decodedMappings(parsed.traceMap)) {
+        segments += line.length;
+      }
+
+      return contentLength + segments * HEAP_BYTES_PER_SEGMENT;
+    } catch {
+      return contentLength * 8;
+    }
+  }
+
+  /**
+   * Whether a frame can be resolved at all: it names its file and a line.
+   */
+  public static canResolve(frame: MinifiedStackFrame): boolean {
+    return Boolean(frame.fileName && frame.lineNumber && frame.lineNumber >= 1);
+  }
+
+  /**
+   * The map a frame resolves through: the one whose path shares the most
+   * trailing segments with the frame's file, the first of those that share
+   * as many. Null when none shares its file name.
+   */
+  public static pickBundle<T extends { bundlePath: string }>(
+    frame: MinifiedStackFrame,
+    bundles: Array<T>,
+  ): T | null {
+    let bestBundle: T | null = null;
+    let bestScore: number = 0;
+
+    for (const bundle of bundles) {
+      const score: number = SourceMapResolver.getMatchScore(
+        frame.fileName,
+        bundle.bundlePath,
+      );
+      if (score > bestScore) {
+        bestScore = score;
+        bestBundle = bundle;
+      }
+    }
+
+    return bestBundle;
+  }
+
+  /**
    * Resolve parsed stack frames against a set of uploaded source maps.
    * Frames that cannot be resolved (no matching map, no mapping at that
    * position, malformed map) pass through unchanged with resolved: false —
@@ -263,33 +368,7 @@ export default class SourceMapResolver {
         return parsedBundleCache.get(bundle.bundlePath) || null;
       }
 
-      let parsed: ParsedBundle | null = null;
-
-      try {
-        /*
-         * AnyMap, not TraceMap: it accepts both plain v3 maps and indexed
-         * ("sections") maps — which the upload validator deliberately
-         * admits — and flattens the latter, exposing the combined
-         * sources / resolvedSources / sourcesContent.
-         */
-        const traceMap: TraceMap = new AnyMap(bundle.content);
-
-        parsed = {
-          bundlePath: bundle.bundlePath,
-          normalizedPath: SourceMapResolver.normalizePath(bundle.bundlePath),
-          traceMap: traceMap,
-          sourcesContent: Array.isArray(traceMap.sourcesContent)
-            ? traceMap.sourcesContent
-            : [],
-          sources: Array.isArray(traceMap.sources) ? traceMap.sources : [],
-          resolvedSources: Array.isArray(traceMap.resolvedSources)
-            ? traceMap.resolvedSources
-            : [],
-        };
-      } catch {
-        // Malformed map — treat as absent.
-        parsed = null;
-      }
+      const parsed: ParsedBundle | null = SourceMapResolver.parseBundle(bundle);
 
       parsedBundleCache.set(bundle.bundlePath, parsed);
       return parsed;
@@ -323,37 +402,38 @@ export default class SourceMapResolver {
     bundles: Array<SourceMapBundle>,
     parseBundle: (bundle: SourceMapBundle) => ParsedBundle | null,
   ): ResolvedStackFrame {
+    if (!SourceMapResolver.canResolve(frame)) {
+      return { ...frame, resolved: false };
+    }
+
+    // Pick the bundle whose path shares the most trailing segments.
+    const bestBundle: SourceMapBundle | null = SourceMapResolver.pickBundle(
+      frame,
+      bundles,
+    );
+
+    if (!bestBundle) {
+      return { ...frame, resolved: false };
+    }
+
+    return SourceMapResolver.resolveFrameIn(frame, parseBundle(bestBundle));
+  }
+
+  /**
+   * A frame resolved through the map picked for it (pickBundle); as it came,
+   * with resolved: false, when the map is malformed (null) or holds no
+   * mapping at its position.
+   */
+  public static resolveFrameIn(
+    frame: MinifiedStackFrame,
+    parsed: ParsedBundle | null,
+  ): ResolvedStackFrame {
     const unresolved: ResolvedStackFrame = {
       ...frame,
       resolved: false,
     };
 
-    if (!frame.fileName || !frame.lineNumber || frame.lineNumber < 1) {
-      return unresolved;
-    }
-
-    // Pick the bundle whose path shares the most trailing segments.
-    let bestBundle: SourceMapBundle | null = null;
-    let bestScore: number = 0;
-
-    for (const bundle of bundles) {
-      const score: number = SourceMapResolver.getMatchScore(
-        frame.fileName,
-        bundle.bundlePath,
-      );
-      if (score > bestScore) {
-        bestScore = score;
-        bestBundle = bundle;
-      }
-    }
-
-    if (!bestBundle) {
-      return unresolved;
-    }
-
-    const parsed: ParsedBundle | null = parseBundle(bestBundle);
-
-    if (!parsed) {
+    if (!parsed || !SourceMapResolver.canResolve(frame)) {
       return unresolved;
     }
 

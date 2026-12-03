@@ -1,5 +1,6 @@
 import http from "http";
 import { AddressInfo } from "net";
+import * as zlib from "zlib";
 
 /*
  * A local HTTP server playing OneUptime's /kubernetes-ai-agent-ingest API
@@ -87,7 +88,14 @@ export default class FakeOneUptime {
           chunks.push(chunk);
         });
         req.on("end", (): void => {
-          this.handle(req, res, Buffer.concat(chunks).toString("utf8"));
+          const raw: Buffer = Buffer.concat(chunks);
+          // A gzipped body, inflated as OneUptime inflates it.
+          const decoded: Buffer =
+            String(req.headers["content-encoding"] || "").toLowerCase() ===
+            "gzip"
+              ? zlib.gunzipSync(raw)
+              : raw;
+          this.handle(req, res, decoded.toString("utf8"));
         });
       },
     );

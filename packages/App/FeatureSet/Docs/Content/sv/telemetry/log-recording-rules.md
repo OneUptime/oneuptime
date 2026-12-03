@@ -31,7 +31,7 @@ flowchart TB
 
 - **En punkt per minut och serie.** Loggar grupperas i buckets på 1 minut efter sin tidsstämpel. Varje bucket ger en punkt för varje unik kombination av grupperingsattributens värden.
 - **Beräknas 30 sekunder efter att minuten är slut.** Den korta väntan låter loggar som kommer lite sent ändå hamna i sin minut. En logg som kommer senare än så räknas inte.
-- **Inga luckor, ingen dubbelräkning.** Varje regel kommer ihåg den senaste minut den skrev (visas som **Computed Until** i regellistan). Efter en omstart av workern eller annat avbrott kör den ikapp de minuter den missade, upp till 60 minuter bakåt, och skriver aldrig samma minut två gånger.
+- **Inga luckor, ingen dubbelräkning.** Varje regel kommer ihåg den senaste minut den skrev (visas som **Beräknat till** i regellistan). Efter en omstart av workern eller annat avbrott kör den ikapp de minuter den missade, upp till 60 minuter bakåt, och skriver aldrig samma minut två gånger.
 - **En räkning utan gruppering har aldrig luckor.** En minut utan matchande loggar skrivs som `0`. Alla andra regler skriver ingenting för en minut utan något att aggregera, så diagram och monitorer ser inga data i stället för en påhittad nolla.
 - **Skrivs som vilket annat härlett mått som helst.** Punkterna är Gauge-datapunkter med regelns **Namn på utdatamätvärde**, de bär grupperingsattributen och `oneuptime.derived.log_rule_id` (regelns ID), och de följer samma lagring som punkterna från inspelningsreglerna för mätvärden och spår: 15 dagar.
 
@@ -54,7 +54,7 @@ Begränsa regeln under **Which Logs** med telemetritjänster, allvarlighetsgrade
 
 ### Dela upp resultatet och spara
 
-Lägg eventuellt till attribut under **Gruppera efter** och en **Enhet**. Kontrollera raden längst ned i redigeraren och spara sedan. Inom några minuter visar regellistan en tid under **Computed Until**.
+Lägg eventuellt till attribut under **Gruppera efter** och en **Enhet**. Kontrollera raden längst ned i redigeraren och spara sedan. Inom några minuter visar regellistan en tid under **Beräknat till**.
 :::
 
 | Fält | Vad det gör |
@@ -160,7 +160,7 @@ Via API:t, MCP eller Terraform är samma regels **definition**:
 
 Upprepa med `jitter` (`sdwan.gateway.jitter.ms`, enhet `ms`) och `packet_loss` (`sdwan.gateway.packet_loss.percent`, enhet `%`) för de två andra SLA-mätningarna. En regel **Count of logs** som filtrerats på `gw_status` = `down` och grupperats efter `gw_name` räknar rapporterna om nedlagda gateways per gateway.
 
-Inom några minuter visar regellistan en tid under **Computed Until**, och `sdwan.gateway.latency.ms` dyker upp i mätvärdesutforskaren: välj det, gruppera efter `gw_name`, så har du en latenslinje per gateway.
+Inom några minuter visar regellistan en tid under **Beräknat till**, och `sdwan.gateway.latency.ms` dyker upp i mätvärdesutforskaren: välj det, gruppera efter `gw_name`, så har du en latenslinje per gateway.
 
 ### Få larm när en gateways latens förblir hög
 

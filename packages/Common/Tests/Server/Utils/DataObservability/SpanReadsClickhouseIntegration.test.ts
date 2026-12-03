@@ -13,7 +13,6 @@ import {
 } from "@jest/globals";
 import Span, { SpanKind } from "../../../../Models/AnalyticsModels/Span";
 import DataAsset from "../../../../Models/DatabaseModels/DataAsset";
-import DataAssetUsage from "../../../../Models/DatabaseModels/DataAssetUsage";
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import Service from "../../../../Models/DatabaseModels/Service";
 import ClickhouseDatabase from "../../../../Server/Infrastructure/ClickhouseDatabase";
@@ -39,6 +38,7 @@ import TableUsageDiscovery, {
   getTableUsageWindow,
   readSpanTableUsageRow,
   TableUsageWindow,
+  USAGE_UPSERT_SQL,
   UsageDraft,
 } from "../../../../Server/Utils/DataObservability/TableUsageDiscovery";
 import {
@@ -504,6 +504,43 @@ function usageKeyOf(data: {
   return `${data.dataAssetId}:${data.serviceId}:${data.accessKind}`;
 }
 
+// One usage a run wrote, as its statement carried it.
+interface WrittenUsage {
+  dataAssetId: string;
+  serviceId: string;
+  accessKind: string;
+  operations: Array<string>;
+  callCount: number;
+  errorCount: number;
+  lastSeenAt: string;
+}
+
+/*
+ * The usages one statement of a run writes (#12364): USAGE_UPSERT_SQL's
+ * parameters are the project, then a list a column, a usage at the same
+ * place in each (getUsageUpsertParameters).
+ */
+function readUpsertedUsages(parameters: Array<unknown>): Array<WrittenUsage> {
+  const column: (index: number) => Array<unknown> = (
+    index: number,
+  ): Array<unknown> => {
+    return parameters[index] as Array<unknown>;
+  };
+  const dataAssetIds: Array<unknown> = column(1);
+
+  return dataAssetIds.map((dataAssetId: unknown, row: number): WrittenUsage => {
+    return {
+      dataAssetId: String(dataAssetId),
+      serviceId: String(column(3)[row]),
+      accessKind: String(column(5)[row]),
+      operations: JSON.parse(String(column(7)[row])) as Array<string>,
+      callCount: column(8)[row] as number,
+      errorCount: column(9)[row] as number,
+      lastSeenAt: String(column(10)[row]),
+    };
+  });
+}
+
 integration("Data Observability's span reads, in a real ClickHouse", () => {
   beforeAll(async (): Promise<void> => {
     // The real ClickHouse HTTP client needs Node timers with unref().
@@ -907,7 +944,7 @@ integration("Data Observability's span reads, in a real ClickHouse", () => {
     const kept: Map<string, string> = new Map();
     const usageReads: Array<{ runIndex: number; queryId: string }> = [];
     let runIndex: number = 0;
-    let made: Array<DataAssetUsage> = [];
+    let written: Array<WrittenUsage> = [];
 
     jest.spyOn(logger, "debug").mockImplementation(() => {
       return undefined;
@@ -948,13 +985,27 @@ integration("Data Observability's span reads, in a real ClickHouse", () => {
       .mockImplementation((async () => {
         return [];
       }) as never);
-    jest
-      .spyOn(DataAssetUsageService, "create")
-      .mockImplementation((async (data: { data: DataAssetUsage }) => {
-        made.push(data.data);
+    /*
+     * What a run writes, as it writes it since #12364: its usages in a
+     * statement a batch (USAGE_UPSERT_SQL), read back from the lists it
+     * sends. Any other statement fails the run.
+     */
+    jest.spyOn(DataAssetUsageService, "getRepository").mockReturnValue({
+      manager: {
+        query: async (
+          query: string,
+          parameters: Array<unknown>,
+        ): Promise<Array<JSONObject>> => {
+          if (query !== USAGE_UPSERT_SQL) {
+            throw new Error(`An unexpected statement: ${query}`);
+          }
 
-        return data.data;
-      }) as never);
+          written.push(...readUpsertedUsages(parameters));
+
+          return [];
+        },
+      },
+    } as never);
     jest
       .spyOn(DataAssetUsageService, "deleteBy")
       .mockImplementation((async () => {
@@ -996,7 +1047,7 @@ integration("Data Observability's span reads, in a real ClickHouse", () => {
 
     for (const [index, now] of RUNS.entries()) {
       runIndex = index;
-      made = [];
+      written = [];
 
       await TableUsageDiscovery.discoverProject({
         projectId: SERVICES_PROJECT,
@@ -1020,21 +1071,17 @@ integration("Data Observability's span reads, in a real ClickHouse", () => {
       );
       const counted: Map<string, JSONObject> = new Map();
 
-      for (const usage of made) {
-        counted.set(
-          usageKeyOf({
-            dataAssetId: usage.dataAssetId!.toString(),
-            serviceId: usage.serviceId!.toString(),
-            accessKind: usage.accessKind!,
-          }),
-          {
-            callCount: usage.callCount!,
-            errorCount: usage.errorCount!,
-            lastSeenAt: usage.lastSeenAt!.toISOString(),
-            operations: [...usage.operations!].sort(),
-          },
-        );
+      for (const usage of written) {
+        counted.set(usageKeyOf(usage), {
+          callCount: usage.callCount,
+          errorCount: usage.errorCount,
+          lastSeenAt: usage.lastSeenAt,
+          operations: [...usage.operations].sort(),
+        });
       }
+
+      // Each usage written once a run.
+      expect(written).toHaveLength(counted.size);
 
       const expected: Map<string, JSONObject> = new Map();
 

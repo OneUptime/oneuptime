@@ -35,11 +35,13 @@ import logger, { LogAttributes } from "Common/Server/Utils/Logger";
  * its first rule.
  *
  * "Scans" here means finished AND running ones
- * (DISCOVERY_SCAN_IMPORTABLE_STATUSES). A sweep uploads what it has found
- * every 30 seconds and each upload clears the marker, so a long scan feeds
- * this job in batches rather than in one lump at the end — which is the whole
- * of OneUptime issue #3599: 527 already-discovered switches were unimportable
- * for a day because the sweep that found them had not finished.
+ * (DISCOVERY_SCAN_IMPORTABLE_STATUSES). A sweep reports its progress every
+ * 30 seconds, with the hosts it has found whenever they changed, and each
+ * report that carries hosts clears the marker (one of progress alone does
+ * not: issue #12375). So a long scan feeds this job in batches rather than in
+ * one lump at the end — which is the whole of OneUptime issue #3599: 527
+ * already-discovered switches were unimportable for a day because the sweep
+ * that found them had not finished.
  *
  * Evaluation deliberately does NOT run inside the ingest request: importing
  * hundreds of devices is minutes of paced work, the probe synchronously

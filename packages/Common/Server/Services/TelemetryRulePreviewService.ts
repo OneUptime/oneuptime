@@ -1,8 +1,9 @@
-import ExceptionInstanceService from "./ExceptionInstanceService";
 import LogService from "./LogService";
 import SpanService from "./SpanService";
-import TelemetryExceptionService from "./TelemetryExceptionService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+} from "../Utils/Monitor/ExceptionMonitorExclusion";
 import TelemetryReadScopeUtil, {
   TelemetryReadScope,
 } from "../Utils/Telemetry/TelemetryReadScope";
@@ -10,7 +11,6 @@ import ExceptionInstance from "../../Models/AnalyticsModels/ExceptionInstance";
 import Log from "../../Models/AnalyticsModels/Log";
 import Span from "../../Models/AnalyticsModels/Span";
 import InBetween from "../../Types/BaseDatabase/InBetween";
-import IncludesNone from "../../Types/BaseDatabase/IncludesNone";
 import Query from "../../Types/BaseDatabase/Query";
 import OneUptimeDate from "../../Types/Date";
 import MonitorStepExceptionMonitor, {
@@ -133,32 +133,23 @@ export default class TelemetryRulePreviewService {
     query.projectId = data.projectId;
     query.time = new InBetween(range.startTime, range.endTime);
 
-    const excludeResolved: boolean = !data.exceptionMonitor.includeResolved;
-    const excludeArchived: boolean = !data.exceptionMonitor.includeArchived;
-
-    if (excludeResolved || excludeArchived) {
-      const excludedFingerprints: Array<string> =
-        await TelemetryExceptionService.getResolvedOrArchivedFingerprints({
-          projectId: data.projectId,
-          telemetryServiceIds: data.exceptionMonitor.telemetryServiceIds,
-          resolved: excludeResolved,
-          archived: excludeArchived,
-        });
-
-      if (excludedFingerprints.length > 0) {
-        query.fingerprint = new IncludesNone(excludedFingerprints);
-      }
-    }
+    /*
+     * Left out as the check leaves them out: counted per fingerprint, and
+     * added up without them (ExceptionMonitorExclusion, #12264).
+     */
+    const excluded: ExcludedExceptions = await ExceptionMonitorExclusion.read({
+      projectId: data.projectId,
+      config: data.exceptionMonitor,
+    });
 
     return TelemetryRulePreviewService.toAnswer({
       range,
-      windows: await ExceptionInstanceService.countPerWindow({
-        query,
-        timeColumnName: "time",
+      windows: await ExceptionMonitorExclusion.countKeptPerWindow({
+        countQuery: query,
+        excluded,
         windowInSeconds: range.windowInSeconds,
         // The newest window ends at now, as the monitor's check counts.
         windowsStartAt: range.startTime,
-        props: { isRoot: true },
       }),
     });
   }

@@ -25,8 +25,27 @@ or `packages/Home/Views`.
 | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `tailwind/tailwind-3.4.5.js`          | Tailwind Play CDN build 3.4.5                                                                                                                                                                                                                    |
 | `highlight/`                          | highlight.js 11.11.1, from cdnjs                                                                                                                                                                                                                 |
-| `fonts/InterVariable.woff2`           | Inter variable font, byte-identical to the copies under `packages/App/FeatureSet/{Docs,APIReference}/Static/fonts/`                                                                                                                              |
+| `fonts/InterVariable.woff2`           | Inter variable font (rsms/inter), the only copy in the tree: the source of `fonts/inter/`                                                                                                                                                        |
+| `fonts/inter/`                        | Inter split by script, written from `fonts/InterVariable.woff2` by `Scripts/Fonts/subset-inter.py`                                                                                                                                               |
 | `fonts/VazirmatnArabicVariable.woff2` | Vazirmatn variable font (Google Fonts v16), Arabic subset (`vazirmatn-arabic-wght-normal.woff2` of `@fontsource-variable/vazirmatn` 5.3.0, SIL Open Font License 1.1), byte-identical to the copies under each frontend's `public/assets/fonts/` |
+
+Every page draws Inter from `fonts/inter/`, never from `InterVariable.woff2`
+itself (#12399). `Scripts/Fonts/subset-inter.py` splits the font as Google
+Fonts splits it - latin, latin-ext, cyrillic, cyrillic-ext, greek, greek-ext,
+vietnamese - plus `symbols`, every other character it draws but its private
+use area. latin also holds the few other characters OneUptime's English
+pages write (arrows, the keys its shortcuts name, comparisons, a check mark,
+the Greek mu and sigma). Each subset keeps both axes and every OpenType
+feature and is named for its content (`inter-<subset>.<hash>.woff2`, kept a
+year, immutable). The script also writes the two partials every page
+includes, `Views/Partials/InterFontFaces.ejs` (one `@font-face` per subset,
+with the characters it draws as its `unicode-range`) and
+`Views/Partials/InterFontPreload.ejs` (the preload of latin). A page that
+draws only English downloads latin alone, under a third of the font, and
+every part of the product - the frontends, the docs, the API reference, the
+server's own pages - names the same files at `/oneuptime-assets`, so a
+browser downloads each once. Run the script again when
+`InterVariable.woff2` changes; its own header says how.
 
 Vazirmatn draws the Arabic and Persian letters Inter does not have: every page
 declares it as a second `Inter` face with an Arabic `unicode-range`, so a font

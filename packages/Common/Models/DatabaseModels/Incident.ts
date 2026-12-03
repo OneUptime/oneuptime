@@ -114,6 +114,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
 })
 @CrudApiEndpoint(new Route("/incident"))
 @SlugifyColumn("title", "slug")
+/*
+ * The incidents whose owners are not yet told of their creation, by when
+ * they were created, as findCreatedNotificationsDue reads them: only those
+ * - the index stays a few pages however many incidents were told of before
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfResourceCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "Incident",
 })
@@ -2617,7 +2626,6 @@ export default class Incident extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,

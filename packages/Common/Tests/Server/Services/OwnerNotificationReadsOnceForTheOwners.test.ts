@@ -1118,6 +1118,191 @@ describe("a notification's owners read what is theirs once (#12334)", () => {
     }
   });
 
+  /*
+   * A person's setting for an event, seeded as the jobs seed it
+   * (ensureSettingExistsForUser): counted, and made - email on - when they
+   * have none. Returns the people whose setting was made, in turn.
+   */
+  function seedSettingsAsTheJobsDo(): Array<string> {
+    const made: Array<string> = [];
+
+    jest
+      .spyOn(UserNotificationSettingService, "countBy")
+      .mockImplementation((async (countBy: {
+        query: Conditions;
+      }): Promise<PositiveNumber> => {
+        const userId: string = String(countBy.query["userId"]).toLowerCase();
+        reads.push({
+          table: "settingCounts",
+          isForEverybody: false,
+          people: 1,
+        });
+
+        return new PositiveNumber(
+          tables.settings.filter((row: Row): boolean => {
+            return (
+              row.userId === userId &&
+              row.projectId === String(countBy.query["projectId"]) &&
+              row["eventType"] === countBy.query["eventType"]
+            );
+          }).length,
+        );
+      }) as never);
+
+    jest
+      .spyOn(UserNotificationSettingService, "create")
+      .mockImplementation((async (createBy: {
+        data: UserNotificationSetting;
+      }): Promise<UserNotificationSetting> => {
+        const userId: string = createBy.data.userId!.toString().toLowerCase();
+        made.push(userId);
+        tables.settings.push({
+          _id: rowId(),
+          userId: userId,
+          projectId: createBy.data.projectId!.toString(),
+          eventType: createBy.data.eventType,
+          alertByEmail: createBy.data.alertByEmail,
+          alertByPush: createBy.data.alertByPush,
+        });
+
+        return createBy.data;
+      }) as never);
+
+    return made;
+  }
+
+  // Each owner's setting seeded as they are told, as the owner-added jobs tell them.
+  async function seedAndTellThroughADelivery(
+    owners: Array<User>,
+  ): Promise<void> {
+    const delivery: OwnerNotificationDelivery = new OwnerNotificationDelivery({
+      notification: {
+        kind: OwnerNotificationKind.IncidentCreated,
+        projectId: PROJECT_ID,
+        resourceId: INCIDENT_ID,
+        eventId: INCIDENT_ID,
+        occurrence: 1,
+      },
+      isProjectOwners: false,
+      owners: owners.map((user: User): { user: User; rowId: null } => {
+        return { user: user, rowId: null };
+      }),
+      toldEarlier: [],
+    });
+
+    for (const owner of owners) {
+      expect(
+        await delivery.tell(owner, async (): Promise<void> => {
+          await UserNotificationSettingService.ensureSettingExistsForUser({
+            userId: owner.id!,
+            projectId: PROJECT_ID,
+            eventType: EVENT_TYPE,
+          });
+          await UserNotificationSettingService.sendUserNotification(
+            notificationFor(owner),
+          );
+        }),
+      ).toBe(true);
+    }
+
+    await settle();
+  }
+
+  function emailsSentTo(): Array<string> {
+    return sent
+      .filter((one: Sent): boolean => {
+        return one.channel === "email";
+      })
+      .map((one: Sent): string => {
+        return emailAddressOf(one);
+      })
+      .sort();
+  }
+
+  /*
+   * The owner-added jobs seed each owner's setting for their event as they
+   * tell them (ResourceOwnersAdded.tellOwnerAdded): the events are newer
+   * than most members. The pass read every owner's setting at the first
+   * owner's notification, before the others' settings were made, and
+   * handed each of them none: they were not told.
+   */
+  test("REGRESSION: owners whose setting for the event is made as they are told are each told", async () => {
+    // Nobody has a setting for the event yet, but owner 4.
+    const made: Array<User> = [
+      addOwner(tables, 1, { hasSetting: false }),
+      addOwner(tables, 2, { hasSetting: false }),
+      addOwner(tables, 3, { hasSetting: false }),
+      addOwner(tables, 4, { channels: { alertBySMS: false } }),
+    ];
+    const seeded: Array<string> = seedSettingsAsTheJobsDo();
+
+    await seedAndTellThroughADelivery(made);
+
+    expect(seeded).toEqual(
+      [1, 2, 3].map((index: number): string => {
+        return ownerId(index).toString();
+      }),
+    );
+    expect(emailsSentTo()).toEqual([
+      "owner1@example.com",
+      "owner2@example.com",
+      "owner3@example.com",
+      "owner4@example.com",
+    ]);
+
+    // Each as their setting says: a made one emails alone, owner 4's calls too.
+    expect(
+      sent.filter((one: Sent): boolean => {
+        return one.channel === "call";
+      }),
+    ).toHaveLength(1);
+  });
+
+  test("what owners whose setting is made as they are told are sent is what each was sent reading their own", async () => {
+    const build: () => Array<User> = (): Array<User> => {
+      nextRowNumber = 0;
+      tables = emptyTables();
+
+      return [
+        addOwner(tables, 1),
+        addOwner(tables, 2, { hasSetting: false }),
+        addOwner(tables, 3, { hasSetting: false }),
+        addOwner(tables, 4),
+        addOwner(tables, 5, { hasSetting: false, isMember: false }),
+      ];
+    };
+
+    seedSettingsAsTheJobsDo();
+
+    const eachOnTheirOwn: Array<User> = build();
+
+    for (const owner of eachOnTheirOwn) {
+      await UserNotificationSettingService.ensureSettingExistsForUser({
+        userId: owner.id!,
+        projectId: PROJECT_ID,
+        eventType: EVENT_TYPE,
+      });
+      await UserNotificationSettingService.sendUserNotification(
+        notificationFor(owner),
+      );
+    }
+
+    await settle();
+    const sentEachOnTheirOwn: Array<string> = sentInOrder();
+
+    sent.length = 0;
+    await seedAndTellThroughADelivery(build());
+
+    expect(sentInOrder()).toEqual(sentEachOnTheirOwn);
+    // Owner 5 left the project: their seeded setting tells them nothing.
+    expect(emailsSentTo()).toEqual([
+      "owner1@example.com",
+      "owner2@example.com",
+      "owner3@example.com",
+      "owner4@example.com",
+    ]);
+  });
+
   test("the burst rollup holds back exactly the emails it held back, its count read once", async () => {
     /*
      * In the window already: owner 1 three emails of incidents (one under the

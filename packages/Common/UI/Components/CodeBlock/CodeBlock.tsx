@@ -1,11 +1,6 @@
 import "highlight.js/styles/a11y-dark.css";
 import React, { FunctionComponent, ReactElement, useMemo, useRef } from "react";
-/*
- * Trimmed highlight.js instance — lib/core plus only the languages CodeBlock
- * callers actually pass (see the audit in LanguageRegistry.ts). Replaces
- * react-highlight, which imported all 194 grammars (~1.5MB) eagerly.
- */
-import hljs, { resolveRegisteredLanguage } from "./LanguageRegistry";
+import { LazyLibrary, useLazyLibrary } from "../../Utils/LazyLibrary";
 import Icon from "../Icon/Icon";
 import IconProp from "../../../Types/Icon/IconProp";
 import Clipboard from "../../Utils/Clipboard";
@@ -18,6 +13,56 @@ import {
   getCodeBlockLines,
   splitTextAtSlashBreaks,
 } from "./CodeBlockLines";
+
+/*
+ * What a code block asks of highlight.js: the trimmed instance in
+ * LanguageRegistry, lib/core plus only the languages CodeBlock callers pass
+ * (see the audit there), which replaced react-highlight and its 194
+ * grammars (~1.5MB).
+ */
+export interface CodeBlockHighlighter {
+  // The name to highlight a language with, or null for plain text.
+  resolveRegisteredLanguage: (language: string) => string | null;
+  // The code as hljs token markup, escaped before it is wrapped in spans.
+  highlight: (code: string, language: string) => string;
+}
+
+/*
+ * The highlighter loads the first time a code block shows code (#12635).
+ * Detail draws its code fields with this component, and tables, lists and
+ * a record's card draw their rows and fields through Detail (List, ListRow,
+ * ModelDetail). So highlight.js's core and grammars, some 92 KB before
+ * compression, came with every page that draws one, whether it showed code
+ * or not. Until the highlighter arrives, a code block shows its code plain,
+ * in the same box, with the same characters in the same places. It shows
+ * in colour once the highlighter is there, and every code block drawn after
+ * is in colour from its first frame. A load that fails leaves the code
+ * plain, and the next code block drawn asks again (LazyLibrary).
+ */
+const codeBlockHighlighter: LazyLibrary<CodeBlockHighlighter> =
+  new LazyLibrary<CodeBlockHighlighter>(
+    async (): Promise<CodeBlockHighlighter> => {
+      const registry: typeof import("./LanguageRegistry") = await import(
+        "./LanguageRegistry"
+      );
+
+      return {
+        resolveRegisteredLanguage: registry.resolveRegisteredLanguage,
+        highlight: (code: string, language: string): string => {
+          return registry.default.highlight(code, {
+            language: language,
+            ignoreIllegals: true,
+          }).value;
+        },
+      };
+    },
+  );
+
+// Loads the highlighter, once however many code blocks ask.
+export const loadCodeBlockHighlighter: () => Promise<CodeBlockHighlighter> =
+  (): Promise<CodeBlockHighlighter> => {
+    return codeBlockHighlighter.load();
+  };
 
 export interface ComponentProps {
   code: string | ReactElement;
@@ -114,31 +159,35 @@ const CodeBlock: FunctionComponent<ComponentProps> = (
   const maxHeight: string = props.maxHeight || "500px";
   const showCopyButton: boolean = props.showCopyButton !== false;
 
+  // The highlighter, once it is there; a ReactElement child loads nothing.
+  const highlighter: CodeBlockHighlighter | null = useLazyLibrary(
+    codeBlockHighlighter,
+    typeof props.code === "string",
+  );
+
   /*
    * react-highlight rendered <pre><code className>…</code></pre> and then ran
    * hljs.highlightBlock over the DOM after mount (reading the language from
    * the `language-*` class and adding the theme's `hljs` class). We keep that
-   * exact DOM shape but highlight synchronously: registered language → hljs
-   * token markup (hljs.highlight escapes the source before wrapping it in
-   * spans, so the HTML is safe to inject); unregistered language or a
-   * ReactElement child → plain React-escaped rendering. hljs is never called
-   * with an unknown language, so it never logs lookup warnings.
+   * exact DOM shape but highlight as we render, once the highlighter is
+   * there: registered language → hljs token markup (hljs.highlight escapes
+   * the source before wrapping it in spans, so the HTML is safe to inject);
+   * unregistered language, a ReactElement child, or a highlighter still on
+   * its way → plain React-escaped rendering. hljs is never called with an
+   * unknown language, so it never logs lookup warnings.
    */
   const registeredLanguage: string | null =
-    typeof props.code === "string"
-      ? resolveRegisteredLanguage(props.language)
+    typeof props.code === "string" && highlighter
+      ? highlighter.resolveRegisteredLanguage(props.language)
       : null;
 
   const highlightedHtml: string | null = useMemo((): string | null => {
-    if (typeof props.code !== "string" || !registeredLanguage) {
+    if (typeof props.code !== "string" || !registeredLanguage || !highlighter) {
       return null;
     }
 
-    return hljs.highlight(props.code, {
-      language: registeredLanguage,
-      ignoreIllegals: true,
-    }).value;
-  }, [props.code, registeredLanguage]);
+    return highlighter.highlight(props.code, registeredLanguage);
+  }, [props.code, registeredLanguage, highlighter]);
 
   // Wrapped code, line by line: null draws it whole, as code that scrolls.
   const lines: Array<CodeBlockLine> | null =

@@ -3,6 +3,7 @@ import InvestigationCoverage, {
   CoverageOutcome,
   MAX_ALERTS_COVERED_PER_RUN,
 } from "../../../../Server/Utils/AI/SRE/InvestigationCoverage";
+import InvestigationRules from "../../../../Server/Utils/AI/SRE/InvestigationRules";
 import Redis, { ClientType } from "../../../../Server/Infrastructure/Redis";
 import AIRunService from "../../../../Server/Services/AIRunService";
 import AlertService from "../../../../Server/Services/AlertService";
@@ -26,12 +27,14 @@ import {
 } from "@jest/globals";
 
 /*
- * A STORM OF ONE SIGNAL, THROUGH THE REAL LOCK (#12350).
+ * A STORM OF ONE SIGNAL, OF ONE CRITERIA'S SERIES OR OF ONE EPISODE, THROUGH
+ * THE REAL LOCK (#12350, #12573).
  *
  * The alerts of a storm arrive together: each looks for an investigation of
- * its signal to join before any exists, finds none, and would start one of
- * its own. InvestigationCoverage takes the signal's lock (Semaphore, on
- * Valkey) to start the first run, and every alert looks again under it.
+ * its storm to join before any exists, finds none, and would start one of
+ * its own. InvestigationCoverage takes the storm's lock - of the episode,
+ * else of the monitor's criteria whatever the series (Semaphore, on
+ * Valkey) - to start the first run, and every alert looks again under it.
  * Here the alerts go through the real coverOrEnqueue and the real lock, all
  * at once, against a table of runs and alerts kept in memory that answers
  * after a little while, as the database does, and that joins a run as
@@ -85,13 +88,30 @@ function newAlert(signal: AlertSignal): ObjectID {
 
   alerts.set(id.toString(), {
     id,
+    monitorId: signal.monitorId,
     createdCriteriaId: signal.criteriaId,
     seriesFingerprint: signal.seriesFingerprint,
+    alertEpisodeId: signal.alertEpisodeId,
     isPrivate: false,
     alertNumber: alerts.size + 1,
   } as unknown as Alert);
 
   return id;
+}
+
+// The values a QueryHelper operator binds apart from its SQL.
+function boundValues(operator: unknown): Array<string> {
+  return Object.values(
+    (
+      operator as
+        | { objectLiteralParameters?: Record<string, unknown> }
+        | undefined
+    )?.objectLiteralParameters || {},
+  )
+    .flat()
+    .map((value: unknown): string => {
+      return String(value);
+    });
 }
 
 // AIInvestigationQueue.enqueue, as far as coverage goes: a Queued run.
@@ -101,7 +121,7 @@ function enqueueFor(alertId: ObjectID): () => Promise<ObjectID | null> {
     const id: ObjectID = ObjectID.generate();
     runs.push({
       id,
-      monitorId,
+      monitorId: alerts.get(alertId.toString())!.monitorId!,
       alertId,
       status: "Queued",
       coveredAlertIds: [],
@@ -166,16 +186,38 @@ beforeEach(() => {
   jest
     .spyOn(ReadAudienceReader, "readNarrowingPermissions")
     .mockResolvedValue({ ownedOnlyPermissions: [], labelledPermissions: [] });
+  // A project with no AI rules: the same (none) decide every alert.
+  jest
+    .spyOn(InvestigationRules, "getAlertRuleKeys")
+    .mockImplementation(
+      async (data: {
+        alertIds: Array<ObjectID>;
+      }): Promise<Map<string, string>> => {
+        await databaseLatency();
+        return new Map<string, string>(
+          data.alertIds.map((id: ObjectID): [string, string] => {
+            return [id.toString(), ""];
+          }),
+        );
+      },
+    );
 
-  // The runs of the monitor in flight, oldest first.
-  jest.spyOn(AIRunService, "findBy").mockImplementation((async (): Promise<
-    Array<AIRun>
-  > => {
+  // The runs in flight of a monitor, or of some alerts, oldest first.
+  jest.spyOn(AIRunService, "findBy").mockImplementation((async (data: {
+    query: { monitorId?: ObjectID; triggeredByAlertId?: unknown };
+  }): Promise<Array<AIRun>> => {
     await databaseLatency();
+    const ofMonitor: string | undefined = data.query.monitorId?.toString();
+    const ofAlerts: Array<string> = ofMonitor
+      ? []
+      : boundValues(data.query.triggeredByAlertId);
+
     return runs
       .filter((run: RunRow): boolean => {
         return (
-          run.monitorId.toString() === monitorId.toString() &&
+          (ofMonitor
+            ? run.monitorId.toString() === ofMonitor
+            : ofAlerts.includes(run.alertId.toString())) &&
           (run.status === "Queued" || run.status === "Running")
         );
       })
@@ -189,21 +231,31 @@ beforeEach(() => {
   }) as unknown as typeof AIRunService.findBy);
 
   jest.spyOn(AlertService, "findBy").mockImplementation((async (data: {
-    query: { _id: unknown };
+    query: { _id: unknown; alertEpisodeId?: ObjectID };
+    limit: number;
   }): Promise<Array<Alert>> => {
     await databaseLatency();
-    // QueryHelper.any's values, bound apart from its SQL.
-    const ids: Array<unknown> = Object.values(
-      (
-        data.query._id as {
-          objectLiteralParameters?: Record<string, unknown>;
-        }
-      ).objectLiteralParameters || {},
-    ).flat();
 
-    return ids
-      .map((id: unknown): Alert | undefined => {
-        return alerts.get(String(id));
+    // An episode's other alerts (QueryHelper.notEquals), latest first.
+    if (data.query.alertEpisodeId) {
+      const episodeId: string = data.query.alertEpisodeId.toString();
+      const leftOut: Array<string> = boundValues(data.query._id);
+
+      return [...alerts.values()]
+        .filter((alert: Alert): boolean => {
+          return (
+            alert.alertEpisodeId?.toString() === episodeId &&
+            !leftOut.includes(alert.id!.toString())
+          );
+        })
+        .reverse()
+        .slice(0, data.limit);
+    }
+
+    // The alerts QueryHelper.any names.
+    return boundValues(data.query._id)
+      .map((id: string): Alert | undefined => {
+        return alerts.get(id);
       })
       .filter((alert: Alert | undefined): alert is Alert => {
         return alert !== undefined;
@@ -293,14 +345,56 @@ describe("a storm of alerts of one signal, through the real lock on Valkey", () 
     );
   });
 
-  test("the alerts of two series of one monitor, interleaved, start one investigation each", async () => {
-    const otherSeries: AlertSignal = {
-      ...signal,
-      seriesFingerprint: "series-host-b",
+  test("50 alerts of one criteria on 50 series, within a minute, start one investigation, which covers the other 49 (#12573)", async () => {
+    const ofSeries: (index: number) => {
+      alertId: ObjectID;
+      signal: AlertSignal;
+    } = (index: number): { alertId: ObjectID; signal: AlertSignal } => {
+      const each: AlertSignal = {
+        ...signal,
+        seriesFingerprint: `series-host-${index}`,
+      };
+      return { alertId: newAlert(each), signal: each };
     };
+
+    await storm(
+      Array.from({ length: 30 }, (_value: unknown, index: number) => {
+        return ofSeries(index);
+      }),
+    );
+
+    // The run has started by the time the rest of the minute's alerts come.
+    expect(runs).toHaveLength(1);
+    runs[0]!.status = "Running";
+
+    await storm(
+      Array.from({ length: 20 }, (_value: unknown, index: number) => {
+        return ofSeries(30 + index);
+      }),
+    );
+
+    expect(runsStarted).toBe(1);
+    expect(runs[0]!.coveredAlertIds).toHaveLength(49);
+    // Each of the 50 series, once.
+    expect(
+      new Set(
+        [runs[0]!.alertId.toString(), ...runs[0]!.coveredAlertIds].map(
+          (id: string): string | undefined => {
+            return alerts.get(id)?.seriesFingerprint;
+          },
+        ),
+      ).size,
+    ).toBe(50);
+  });
+
+  test("the alerts of two criteria of one monitor, on many series, interleaved, start one investigation each", async () => {
     const storming: Array<{ alertId: ObjectID; signal: AlertSignal }> =
       Array.from({ length: 40 }, (_value: unknown, index: number) => {
-        const each: AlertSignal = index % 2 === 0 ? signal : otherSeries;
+        const each: AlertSignal = {
+          monitorId,
+          criteriaId: index % 2 === 0 ? "criteria-offline" : "criteria-slow",
+          seriesFingerprint: `series-host-${index}`,
+        };
         return { alertId: newAlert(each), signal: each };
       });
 
@@ -309,16 +403,40 @@ describe("a storm of alerts of one signal, through the real lock on Valkey", () 
     expect(runs).toHaveLength(2);
 
     for (const run of runs) {
-      const runSeries: string | undefined = alerts.get(
+      const runCriteria: string | undefined = alerts.get(
         run.alertId.toString(),
-      )?.seriesFingerprint;
+      )?.createdCriteriaId;
 
       expect(run.coveredAlertIds).toHaveLength(19);
 
       for (const id of run.coveredAlertIds) {
-        expect(alerts.get(id)?.seriesFingerprint).toBe(runSeries);
+        expect(alerts.get(id)?.createdCriteriaId).toBe(runCriteria);
       }
     }
+  });
+
+  test("the alerts of one episode, from three monitors, arriving together start one investigation (#12573)", async () => {
+    const alertEpisodeId: ObjectID = ObjectID.generate();
+    const monitorIds: Array<ObjectID> = [
+      monitorId,
+      ObjectID.generate(),
+      ObjectID.generate(),
+    ];
+    const storming: Array<{ alertId: ObjectID; signal: AlertSignal }> =
+      Array.from({ length: 60 }, (_value: unknown, index: number) => {
+        const each: AlertSignal = {
+          monitorId: monitorIds[index % 3]!,
+          criteriaId: `criteria-${index % 3}`,
+          seriesFingerprint: `series-host-${index}`,
+          alertEpisodeId,
+        };
+        return { alertId: newAlert(each), signal: each };
+      });
+
+    await storm(storming);
+
+    expect(runsStarted).toBe(1);
+    expect(runs[0]!.coveredAlertIds).toHaveLength(59);
   });
 
   test("a storm larger than one run may cover starts the next run when the first is full", async () => {

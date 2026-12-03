@@ -195,12 +195,23 @@ describe("one reading of the header", () => {
     expect(source.includes('.split(",")')).toBe(false);
   });
 
-  it("the about page asks GitHub for its contributors only: no commit listing, no Link header", () => {
+  it("the about page's contributors are all it takes of GitHub's, read by the job: no commit listing, no Link header", () => {
     const route: string = aboutRoute();
-    // The route reads them through Utils/GitHubContributors, which bounds the walk.
+    // The job reads them through Utils/GitHubContributors, which bounds the walk.
     const contributors: string = sourceOf("Utils/GitHubContributors.ts");
+    const job: string = sourceOf("Jobs/FetchGitHubStats.ts");
 
-    expect(route.includes("await fetchGitHubContributors()")).toBe(true);
+    // The route shows the job's list and waits on nothing (#12402).
+    expect(route.includes("getGitHubContributors()")).toBe(true);
+    expect(route.includes("fetchGitHubContributors")).toBe(false);
+    expect(route.includes("await ")).toBe(false);
+    expect(job.includes("await fetchGitHubContributors()")).toBe(true);
+    expect(
+      occurrences(
+        job,
+        "https://api.github.com/repos/oneuptime/oneuptime/contributors",
+      ),
+    ).toBe(0);
     expect(occurrences(route, "https://api.github.com/")).toBe(0);
     expect(occurrences(contributors, "https://api.github.com/")).toBe(1);
     expect(

@@ -16,10 +16,10 @@
  * Before #12637 a trap was kept as a log whatever the setting, while every
  * other source a probe forwards was not.
  *
- * Each trap goes the whole way: posted to the route a probe posts it to,
- * queued by the real queue service, and processed by the real trap ingest
- * with the real trap log writer. The queue, the database, the log table and
- * the monitors' evaluation stand in.
+ * Each trap goes the whole way: posted to the route a probe posts it to -
+ * on its own, or in a batch (#12315) - queued by the real queue service,
+ * and processed by the real trap ingest with the real trap log writer. The
+ * queue, the database, the log table and the monitors' evaluation stand in.
  */
 
 import { mockRouter } from "Common/Tests/Server/API/Helpers";
@@ -86,6 +86,7 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
     __esModule: true,
     default: {
       addJob: jest.fn(),
+      addJobs: jest.fn(),
     },
     QueueName: {
       Telemetry: "Telemetry",
@@ -100,6 +101,7 @@ jest.mock("../../FeatureSet/Telemetry/Utils/SnmpTrapPendingStore", () => {
     __esModule: true,
     default: {
       push: jest.fn(),
+      pushMany: jest.fn(),
     },
   };
 });
@@ -175,6 +177,7 @@ const UNKNOWN_ADDRESS: string = "10.126.37.99";
 const COLD_START: string = "1.3.6.1.6.3.1.1.5.1";
 
 const URI: string = "/probe/snmp-trap";
+const BATCH_URI: string = "/probe/snmp-trap/batch";
 
 const monitorResource: Mock<(response: ProbeMonitorResponse) => Promise<void>> =
   MonitorResourceUtil.monitorResource as unknown as Mock<
@@ -184,6 +187,21 @@ const pushTrap: Mock<(data: { payload: ProbeIngestJobData }) => Promise<void>> =
   SnmpTrapPendingStore.push as unknown as Mock<
     (data: { payload: ProbeIngestJobData }) => Promise<void>
   >;
+const pushTraps: Mock<
+  (
+    senders: Array<{
+      sourceIpAddress: string;
+      payloads: Array<ProbeIngestJobData>;
+    }>,
+  ) => Promise<void>
+> = SnmpTrapPendingStore.pushMany as unknown as Mock<
+  (
+    senders: Array<{
+      sourceIpAddress: string;
+      payloads: Array<ProbeIngestJobData>;
+    }>,
+  ) => Promise<void>
+>;
 const sendJson: Mock<(...args: Array<unknown>) => void> =
   Response.sendJsonObjectResponse as unknown as Mock<
     (...args: Array<unknown>) => void
@@ -196,16 +214,16 @@ let findServiceByName: Mock<
 >;
 let findUnmatchedHome: Mock<(...args: Array<unknown>) => Promise<unknown>>;
 
-// The middlewares and the handler the route is registered with, in order.
-function routeSteps(): Array<unknown> {
+// The middlewares and the handler a route is registered with, in order.
+function routeSteps(uri: string = URI): Array<unknown> {
   const call: Array<unknown> | undefined = (
     mockRouter.post as unknown as Mock<(...args: Array<unknown>) => void>
   ).mock.calls.find((entry: Array<unknown>): boolean => {
-    return entry[0] === URI;
+    return entry[0] === uri;
   });
 
   if (!call) {
-    throw new Error(`POST route not registered: ${URI}`);
+    throw new Error(`POST route not registered: ${uri}`);
   }
 
   return call.slice(1);
@@ -260,6 +278,39 @@ async function aProbeForwards(sourceIpAddress: string): Promise<{
   return { queued: queued };
 }
 
+/*
+ * Posts traps from these addresses in one batch, as a probe does, and hands
+ * each pushed onto its sender's list to the trap ingest, in order, as the
+ * sender's job does.
+ */
+async function aProbeForwardsABatch(
+  sourceIpAddresses: Array<string>,
+): Promise<void> {
+  const steps: Array<unknown> = routeSteps(BATCH_URI);
+  const handler: RouteStep = steps[steps.length - 1] as RouteStep;
+  const next: Mock<NextFunction> = jest.fn() as unknown as Mock<NextFunction>;
+
+  await handler(
+    {
+      body: { snmpTraps: sourceIpAddresses.map(forwarded) },
+      probe: new Probe(PROBE_ID),
+    } as unknown as ExpressRequest,
+    {} as ExpressResponse,
+    next as unknown as NextFunction,
+  );
+
+  expect(next).not.toHaveBeenCalled();
+  expect(pushTraps).toHaveBeenCalledTimes(1);
+
+  for (const sender of pushTraps.mock.calls[0]![0]) {
+    for (const payload of sender.payloads) {
+      await processSnmpTrapFromQueue(
+        JSON.parse(JSON.stringify(payload)) as ProbeIngestJobData,
+      );
+    }
+  }
+}
+
 function device(): NetworkDevice {
   const networkDevice: NetworkDevice = new NetworkDevice(DEVICE_ID);
   networkDevice.projectId = PROJECT_ID;
@@ -294,6 +345,8 @@ beforeEach(() => {
   monitorResource.mockResolvedValue(undefined);
   pushTrap.mockReset();
   pushTrap.mockResolvedValue(undefined);
+  pushTraps.mockReset();
+  pushTraps.mockResolvedValue(undefined);
   sendJson.mockClear();
   NetworkDeviceHydrationUtil.clearSourceMatchCache();
   SnmpTrapUnmatchedHome.clearCache();
@@ -370,6 +423,59 @@ describe("the route a probe posts a trap to", () => {
 
     expect(sendJson).toHaveBeenCalledTimes(1);
     expect(sendJson.mock.calls[0]![2]).toEqual({ result: "processing" });
+  });
+});
+
+describe("the route a probe posts a batch of traps to (#12315)", () => {
+  test("is not answered unread with ingestion off either: it still queues the traps, for their monitors", async () => {
+    expect(routeSteps(BATCH_URI)).not.toContain(
+      TelemetryIngestionDisabled.middleware,
+    );
+
+    telemetryIngestion("off");
+
+    await aProbeForwardsABatch([DEVICE_ADDRESS, UNKNOWN_ADDRESS]);
+
+    expect(sendJson).toHaveBeenCalledTimes(1);
+    expect(sendJson.mock.calls[0]![2]).toEqual({
+      result: "processing",
+      accepted: 2,
+    });
+  });
+
+  test("with ingestion off, its traps are kept nowhere, and a device's still raises its monitor's incidents and alerts", async () => {
+    telemetryIngestion("off");
+
+    await aProbeForwardsABatch([DEVICE_ADDRESS, UNKNOWN_ADDRESS]);
+
+    expect(insertRows).not.toHaveBeenCalled();
+    expect(findServiceByName).not.toHaveBeenCalled();
+    expect(findUnmatchedHome).not.toHaveBeenCalled();
+    expect(monitorResource).toHaveBeenCalledTimes(1);
+    expect(
+      monitorResource.mock.calls[0]![0].snmpTrapResponse?.sourceIpAddress,
+    ).toBe(DEVICE_ADDRESS);
+  });
+
+  test("with ingestion on, its traps are kept as the same rows one trap at a time would be", async () => {
+    telemetryIngestion("on");
+
+    await aProbeForwardsABatch([DEVICE_ADDRESS, UNKNOWN_ADDRESS]);
+
+    expect(
+      writtenRows.map((row: JSONObject) => {
+        const attributes: JSONObject = row["attributes"] as JSONObject;
+        return [
+          row["projectId"],
+          attributes["snmpTrap.sourceIp"],
+          attributes["snmpTrap.oid"],
+        ];
+      }),
+    ).toEqual([
+      [PROJECT_ID.toString(), DEVICE_ADDRESS, COLD_START],
+      [PROJECT_ID.toString(), UNKNOWN_ADDRESS, COLD_START],
+    ]);
+    expect(monitorResource).toHaveBeenCalledTimes(1);
   });
 });
 

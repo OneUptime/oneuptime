@@ -227,6 +227,17 @@ const NOTIFICATION_SETTING_CHANNELS_SELECT: Select<UserNotificationSetting> = {
   alertByCustomChannel: true,
 };
 
+/*
+ * What a pass reads of a person's setting for an event in a project
+ * (readNotificationSettingOf), by its key in the pass (SharedReads).
+ */
+function settingReadKey(
+  projectId: ObjectID,
+  eventType: NotificationSettingEventType,
+): string {
+  return `UserNotificationSettingService:setting:${projectId.toString()}:${eventType}`;
+}
+
 export class Service extends DatabaseService<UserNotificationSetting> {
   public constructor() {
     super(UserNotificationSetting);
@@ -1261,7 +1272,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     eventType: NotificationSettingEventType;
   }): Promise<UserNotificationSetting | null> {
     return await SharedReads.forPerson<UserNotificationSetting | null>({
-      key: `UserNotificationSettingService:setting:${data.projectId.toString()}:${data.eventType}`,
+      key: settingReadKey(data.projectId, data.eventType),
       userId: data.userId,
       readForPeople: async (
         userIds: Array<string>,
@@ -2260,12 +2271,27 @@ export class Service extends DatabaseService<UserNotificationSetting> {
         item.alertByPush = true;
       }
 
-      await this.create({
-        data: item,
-        props: {
-          isRoot: true,
-        },
-      });
+      try {
+        await this.create({
+          data: item,
+          props: {
+            isRoot: true,
+          },
+        });
+      } finally {
+        /*
+         * Made as a notification tells them, in a pass that may have read
+         * the settings of everybody it tells before this one existed (and
+         * a create that failed may have lost to another server's): their
+         * notification reads their own setting, and finds it. Read with
+         * everybody's, it was missed - of owners added together, none of
+         * them with a setting for the event yet, only the first was told.
+         */
+        SharedReads.forgetPerson({
+          key: settingReadKey(projectId, eventType),
+          userId: userId,
+        });
+      }
     }
   }
 

@@ -128,7 +128,11 @@ describe("assets", () => {
     expect(html).toContain(
       "/oneuptime-assets/highlight/styles/github-dark.min.css",
     );
-    expect(html).toContain("/reference/fonts/InterVariable.woff2");
+    // Inter as every page of the product draws it (#12399).
+    expect(html).toMatch(
+      /\/oneuptime-assets\/fonts\/inter\/inter-latin\.[0-9a-f]{10}\.woff2/,
+    );
+    expect(html).not.toContain("InterVariable");
     expect(html).toContain("/reference/fonts/JetBrainsMono-Regular.woff2");
     expect(html).not.toContain(
       "/oneuptime-assets/highlight/languages/csharp.min.js",

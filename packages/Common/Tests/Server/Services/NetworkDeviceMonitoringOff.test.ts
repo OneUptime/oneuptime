@@ -1486,7 +1486,7 @@ describe("NetworkSiteService.recomputeRollupForSite when nothing at the site rep
     expect(errors).toHaveBeenCalled();
   });
 
-  it("a site with no status yet only has its run stamped", async () => {
+  it("a site with no status yet only has its run stamped, and when it is next due (#12374)", async () => {
     const writes: SpyInstance<
       typeof NetworkSiteService.updateColumnsByIdWithoutHooks
     > = jest.spyOn(NetworkSiteService, "updateColumnsByIdWithoutHooks");
@@ -1496,6 +1496,7 @@ describe("NetworkSiteService.recomputeRollupForSite when nothing at the site rep
     expect(writes).toHaveBeenCalledTimes(1);
     expect(Object.keys(writes.mock.calls[0]![0].data)).toEqual([
       "lastRollupAt",
+      "nextRollupDueAt",
     ]);
   });
 

@@ -55,7 +55,7 @@ import {
   MonitorUptimeWindowKey,
   MonitorUptimeWindowTotal,
 } from "../../Types/Monitor/MonitorUptimeSummary";
-import { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
+import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import MonitorUptimeSummaryUtil from "../../Utils/Monitor/MonitorUptimeSummaryUtil";
 import UptimeDailyAggregateUtil from "../../Utils/StatusPage/UptimeDailyAggregateUtil";
 import UptimeDayGrid from "../../Utils/Uptime/UptimeDayGrid";
@@ -273,6 +273,13 @@ export const MAX_STATUS_CHANGES_FOLLOWED_UP_PER_JOB: number = 50;
  * devices.
  */
 export const BRIDGE_MONITORS_PER_CALL: number = 1000;
+
+/*
+ * The most monitors whose current status one read asks for
+ * (getCurrentStatusIdsOfMonitors): a thousand, as the bridge takes them,
+ * read in one statement each with their ids sent as one array.
+ */
+export const CURRENT_STATUSES_PER_READ: number = 1000;
 
 /*
  * A status change made together with others, as its Slack and Microsoft
@@ -3492,6 +3499,101 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         }
       }
     }
+  }
+
+  /*
+   * The status each of these monitors is in now, by monitor id (lower
+   * case), as a change of many reads them first (MonitorService
+   * .changeMonitorStatus): for all of them at once, CURRENT_STATUSES_PER_READ
+   * monitors a statement (#12189), where it read each monitor's latest
+   * status event one at a time. A monitor's status is its one status event
+   * that has not ended - the partial index on (monitorId, startsAt) holds
+   * just those, so the read takes an index entry a monitor, not its history.
+   *
+   * A monitor is left out when it has none, or more than one - rows a race
+   * long since fixed left open, until the reconciler closes them - as
+   * refreshMonitorCurrentStatus leaves it. Left out, its status change goes
+   * through create(), whose check under the monitor's lock reads the
+   * timeline itself: a monitor already in the status gets no row.
+   */
+  @CaptureSpan()
+  public async getCurrentStatusIdsOfMonitors(data: {
+    projectId: ObjectID;
+    monitorIds: Array<ObjectID>;
+  }): Promise<Map<string, string>> {
+    const currentStatusIds: Map<string, string> = new Map<string, string>();
+
+    for (
+      let start: number = 0;
+      start < data.monitorIds.length;
+      start += CURRENT_STATUSES_PER_READ
+    ) {
+      const someMonitorIds: Array<ObjectID> = data.monitorIds.slice(
+        start,
+        start + CURRENT_STATUSES_PER_READ,
+      );
+
+      const rows: Array<MonitorStatusTimeline> = await this.findBy({
+        query: {
+          projectId: data.projectId,
+          monitorId: QueryHelper.anyOfIds(someMonitorIds),
+          endsAt: QueryHelper.isNull(),
+        },
+        select: {
+          monitorId: true,
+          monitorStatusId: true,
+        },
+        skip: 0,
+        limit: LIMIT_MAX,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      if (rows.length >= LIMIT_MAX) {
+        /*
+         * Not every open row was read, so a monitor that has several could
+         * seem to have one: none of these monitors' statuses is known.
+         */
+        logger.warn(
+          `MonitorStatusTimeline: ${someMonitorIds.length} monitors have ${LIMIT_MAX} or more status events that have not ended; their current statuses are left to each status change to read.`,
+          {
+            projectId: data.projectId.toString(),
+          } as LogAttributes,
+        );
+        continue;
+      }
+
+      // Each monitor's status events that have not ended: their statuses.
+      const openStatusIds: Map<string, Array<string>> = new Map<
+        string,
+        Array<string>
+      >();
+
+      for (const row of rows) {
+        if (!row.monitorId) {
+          continue;
+        }
+
+        const monitorId: string = row.monitorId.toString().toLowerCase();
+
+        if (!openStatusIds.has(monitorId)) {
+          openStatusIds.set(monitorId, []);
+        }
+
+        openStatusIds
+          .get(monitorId)!
+          .push(row.monitorStatusId?.toString().toLowerCase() || "");
+      }
+
+      for (const [monitorId, statusIds] of openStatusIds) {
+        if (statusIds.length === 1 && statusIds[0]) {
+          currentStatusIds.set(monitorId, statusIds[0]);
+        }
+      }
+    }
+
+    return currentStatusIds;
   }
 
   // Which of these status changes have no end yet: still their monitor's status.

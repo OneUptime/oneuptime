@@ -95,8 +95,69 @@ describe("Semaphore distributed permits", () => {
       expect.anything(),
       "workflow-ai-project-1",
       3,
-      { lockTimeout: 5_000 },
+      { lockTimeout: 5_000, retryInterval: expect.any(Number) },
     );
+  });
+
+  /*
+   * redis-semaphore's own 10 ms had every waiter for a full pool run the
+   * acquire script up to 100 times a second (#12181). Drawn for each call,
+   * so waiters that start together do not try in step.
+   */
+  test("waits 50 to 100 ms between tries when the caller does not say, drawn for each call", async () => {
+    mockRedisClient();
+    const random: jest.SpyInstance = jest.spyOn(Math, "random");
+
+    random.mockReturnValue(0);
+    await Semaphore.acquirePermit({
+      key: "project-1",
+      namespace: "workflow-ai",
+      limit: 3,
+    });
+
+    random.mockReturnValue(0.9999);
+    await Semaphore.acquirePermit({
+      key: "project-1",
+      namespace: "workflow-ai",
+      limit: 3,
+    });
+
+    const retryIntervals: Array<number | undefined> =
+      redisSemaphoreConstructor.mock.calls.map(
+        (
+          call: ConstructorParameters<typeof RedisSemaphore>,
+        ): number | undefined => {
+          return call[3]?.retryInterval;
+        },
+      );
+
+    expect(retryIntervals).toEqual([50, 100]);
+  });
+
+  test("keeps a retryInterval of 0 the caller gives, and adds none for a caller that tries once", async () => {
+    mockRedisClient();
+
+    await Semaphore.acquirePermit({
+      key: "project-1",
+      namespace: "workflow-ai",
+      limit: 3,
+      retryInterval: 0,
+    });
+    await Semaphore.acquirePermit({
+      key: "project-1",
+      namespace: "workflow-ai",
+      limit: 3,
+      acquireAttemptsLimit: 1,
+    });
+
+    expect(redisSemaphoreConstructor.mock.calls[0]![3]).toEqual({
+      lockTimeout: 5_000,
+      retryInterval: 0,
+    });
+    expect(redisSemaphoreConstructor.mock.calls[1]![3]).toEqual({
+      lockTimeout: 5_000,
+      acquireAttemptsLimit: 1,
+    });
   });
 
   test.each([0, -1, 1.5])(

@@ -42,6 +42,7 @@ import {
   TimeoutOverflowMode,
 } from "../Utils/AnalyticsDatabase/QuerySettingsHelper";
 import ClickhouseReadResult, {
+  ClickhouseReadLimits,
   ClickhouseRowsRead,
 } from "../Utils/AnalyticsDatabase/ClickhouseReadResult";
 import {
@@ -139,12 +140,25 @@ export interface WindowCount {
   visibleUntil?: Date | undefined;
 }
 
+// One window's count of the rows with one value (countPerWindowAndValue).
+export interface WindowValueCount extends WindowCount {
+  value: string;
+}
+
+// A count per window: its statement, and how one of its rows reads.
+interface CountPerWindowRead {
+  statement: Statement;
+  toWindowCount: (row: JSONObject) => WindowCount;
+}
+
 // How a read is sent (AnalyticsDatabaseService.toReadRequest).
 interface ClickhouseReadRequest {
   client: ClickhouseClient;
   query: string;
   queryParams: Record<string, unknown> | undefined;
   timeLimitInSeconds: number | undefined;
+  // The rows and bytes it may read, named when it is refused for its size.
+  readLimits: ClickhouseReadLimits;
   clickhouseSettings: ClickHouseSettings | undefined;
 }
 export type DbJSONResponse = ResponseJSON<{
@@ -923,108 +937,177 @@ export default class AnalyticsDatabaseService<
     props: DatabaseCommonInteractionProps;
   }): Promise<Array<WindowCount>> {
     try {
-      if (!this.model.getTableColumn(data.timeColumnName)) {
-        throw new BadDataException(
-          `Invalid time column: ${data.timeColumnName}`,
-        );
-      }
+      const read: CountPerWindowRead = await this.toCountPerWindowRead(data);
 
-      if (
-        !Number.isInteger(data.windowInSeconds) ||
-        data.windowInSeconds <= 0
-      ) {
-        throw new BadDataException(
-          "windowInSeconds must be a whole number of seconds",
-        );
-      }
-
-      const windowsStartAtMs: number | undefined = data.windowsStartAt
-        ? data.windowsStartAt.getTime()
-        : undefined;
-
-      if (
-        windowsStartAtMs !== undefined &&
-        (!Number.isFinite(windowsStartAtMs) || windowsStartAtMs % 1000 !== 0)
-      ) {
-        throw new BadDataException(
-          "The time the windows start at (windowsStartAt) is not on a whole second. Round it to the second and ask again.",
-        );
-      }
-
-      const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
-        await ModelPermission.checkReadPermission(
-          this.modelType,
-          await this.bindReadQueryOf(data.query, data.props),
-          null,
-          data.props,
-        );
-
-      if (!this.database) {
-        this.useDefaultDatabase();
-      }
-
-      const databaseName: string =
-        this.database.getDatasourceOptions().database!;
-
-      /*
-       * A window from an instant of the caller's is counted in whole seconds
-       * from it: the row's second, less the start's, rounded down to the
-       * window, read back as the second its window starts on. Plain integer
-       * arithmetic, so it reads the same on every ClickHouse version.
-       */
-      const statement: Statement =
-        windowsStartAtMs !== undefined
-          ? SQL`
-            SELECT
-                intDiv(toUnixTimestamp(${data.timeColumnName}) - ${{
-                  type: TableColumnType.BigNumber,
-                  value: windowsStartAtMs / 1000,
-                }}, ${{
-                  type: TableColumnType.Number,
-                  value: data.windowInSeconds,
-                }}) * ${{
-                  type: TableColumnType.Number,
-                  value: data.windowInSeconds,
-                }} + ${{
-                  type: TableColumnType.BigNumber,
-                  value: windowsStartAtMs / 1000,
-                }} AS windowStart,
-                count() AS windowCount`
-          : SQL`
-            SELECT
-                toStartOfInterval(${data.timeColumnName}, INTERVAL ${{
-                  type: TableColumnType.Number,
-                  value: data.windowInSeconds,
-                }} SECOND) AS windowStart,
-                count() AS windowCount`;
-
-      // In whole seconds since the epoch, whatever the server's time zone.
-      if (data.withVisibleUntil && this.model.getTableColumn("retentionDate")) {
-        statement.append(
-          ",\n                toUnixTimestamp(min(retentionDate)) AS windowVisibleUntil",
-        );
-      }
-
-      statement
-        .append(
-          SQL`
-            FROM ${databaseName}.${this.model.tableName}
-            WHERE TRUE `,
-        )
-        .append(
-          this.statementGenerator.toWhereStatement(
-            checkReadPermissionType.query,
-          ),
-        )
-        .append(this.getReadFilter())
-        .append(" GROUP BY windowStart ORDER BY windowStart ASC")
-        .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
-
-      const dbResult: ResultSet<"JSON"> = await this.executeQuery(statement);
+      const dbResult: ResultSet<"JSON"> = await this.executeQuery(
+        read.statement,
+      );
       const resultInJSON: ResponseJSON<JSONObject> =
         await dbResult.json<JSONObject>();
 
-      return (resultInJSON.data || []).map((row: JSONObject): WindowCount => {
+      return (resultInJSON.data || []).map(read.toWindowCount);
+    } catch (error) {
+      throw this.getException(error as Exception);
+    }
+  }
+
+  /**
+   * countPerWindow with each window's rows counted per value of a column
+   * too: one count per window and value, handed to onRow as it arrives, in
+   * no order. The same read in every other way - the same windows, filters,
+   * permission check, retention filter and time limit - so the counts of a
+   * window's values add up to its countPerWindow count. An Exceptions
+   * monitor reads its occurrences per fingerprint this way, and leaves out
+   * those of the exceptions it does not count as it adds them up (#12264).
+   */
+  @CaptureSpan()
+  public async countPerWindowAndValue(data: {
+    query: Query<TBaseModel>;
+    timeColumnName: string;
+    valueColumnName: string;
+    windowInSeconds: number;
+    windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
+    props: DatabaseCommonInteractionProps;
+    onRow: (count: WindowValueCount) => void;
+  }): Promise<void> {
+    try {
+      if (!this.model.getTableColumn(data.valueColumnName)) {
+        throw new BadDataException(
+          `This table has no column named ${data.valueColumnName}. Name one of its columns.`,
+        );
+      }
+
+      const read: CountPerWindowRead = await this.toCountPerWindowRead(data);
+
+      await this.readRowsAsTheyArrive({
+        statement: read.statement,
+        onRow: (row: JSONObject): void => {
+          data.onRow({
+            ...read.toWindowCount(row),
+            value: String(row["countedValue"] ?? ""),
+          });
+        },
+      });
+    } catch (error) {
+      throw this.getException(error as Exception);
+    }
+  }
+
+  /*
+   * The statement of a count per window - per window and value, with
+   * `valueColumnName` - and how one of its rows reads as a WindowCount.
+   */
+  private async toCountPerWindowRead(data: {
+    query: Query<TBaseModel>;
+    timeColumnName: string;
+    valueColumnName?: string | undefined;
+    windowInSeconds: number;
+    windowsStartAt?: Date | undefined;
+    withVisibleUntil?: boolean | undefined;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<CountPerWindowRead> {
+    if (!this.model.getTableColumn(data.timeColumnName)) {
+      throw new BadDataException(`Invalid time column: ${data.timeColumnName}`);
+    }
+
+    if (!Number.isInteger(data.windowInSeconds) || data.windowInSeconds <= 0) {
+      throw new BadDataException(
+        "windowInSeconds must be a whole number of seconds",
+      );
+    }
+
+    const windowsStartAtMs: number | undefined = data.windowsStartAt
+      ? data.windowsStartAt.getTime()
+      : undefined;
+
+    if (
+      windowsStartAtMs !== undefined &&
+      (!Number.isFinite(windowsStartAtMs) || windowsStartAtMs % 1000 !== 0)
+    ) {
+      throw new BadDataException(
+        "The time the windows start at (windowsStartAt) is not on a whole second. Round it to the second and ask again.",
+      );
+    }
+
+    const checkReadPermissionType: CheckReadPermissionType<TBaseModel> =
+      await ModelPermission.checkReadPermission(
+        this.modelType,
+        await this.bindReadQueryOf(data.query, data.props),
+        null,
+        data.props,
+      );
+
+    if (!this.database) {
+      this.useDefaultDatabase();
+    }
+
+    const databaseName: string = this.database.getDatasourceOptions().database!;
+
+    /*
+     * A window from an instant of the caller's is counted in whole seconds
+     * from it: the row's second, less the start's, rounded down to the
+     * window, read back as the second its window starts on. Plain integer
+     * arithmetic, so it reads the same on every ClickHouse version.
+     */
+    const statement: Statement =
+      windowsStartAtMs !== undefined
+        ? SQL`
+          SELECT
+              intDiv(toUnixTimestamp(${data.timeColumnName}) - ${{
+                type: TableColumnType.BigNumber,
+                value: windowsStartAtMs / 1000,
+              }}, ${{
+                type: TableColumnType.Number,
+                value: data.windowInSeconds,
+              }}) * ${{
+                type: TableColumnType.Number,
+                value: data.windowInSeconds,
+              }} + ${{
+                type: TableColumnType.BigNumber,
+                value: windowsStartAtMs / 1000,
+              }} AS windowStart,
+              count() AS windowCount`
+        : SQL`
+          SELECT
+              toStartOfInterval(${data.timeColumnName}, INTERVAL ${{
+                type: TableColumnType.Number,
+                value: data.windowInSeconds,
+              }} SECOND) AS windowStart,
+              count() AS windowCount`;
+
+    // In whole seconds since the epoch, whatever the server's time zone.
+    if (data.withVisibleUntil && this.model.getTableColumn("retentionDate")) {
+      statement.append(
+        ",\n                toUnixTimestamp(min(retentionDate)) AS windowVisibleUntil",
+      );
+    }
+
+    if (data.valueColumnName) {
+      statement.append(SQL`,
+              ${data.valueColumnName} AS countedValue`);
+    }
+
+    statement
+      .append(
+        SQL`
+          FROM ${databaseName}.${this.model.tableName}
+          WHERE TRUE `,
+      )
+      .append(
+        this.statementGenerator.toWhereStatement(checkReadPermissionType.query),
+      )
+      .append(this.getReadFilter())
+      .append(
+        data.valueColumnName
+          ? " GROUP BY windowStart, countedValue"
+          : " GROUP BY windowStart ORDER BY windowStart ASC",
+      )
+      .append(getQuerySettings({ ...INTERACTIVE_READ_TIME_LIMIT }));
+
+    return {
+      statement,
+      toWindowCount: (row: JSONObject): WindowCount => {
         const window: WindowCount = {
           // Seconds since the epoch, or ClickHouse's DateTime text.
           time:
@@ -1041,10 +1124,8 @@ export default class AnalyticsDatabaseService<
         }
 
         return window;
-      });
-    } catch (error) {
-      throw this.getException(error as Exception);
-    }
+      },
+    };
   }
 
   /**
@@ -3795,11 +3876,13 @@ export default class AnalyticsDatabaseService<
     } catch (error) {
       throw ClickhouseReadResult.toReadError(error, {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
       });
     }
 
     return ClickhouseReadResult.guard(resultSet, {
       timeLimitInSeconds: read.timeLimitInSeconds,
+      readLimits: read.readLimits,
     });
   }
 
@@ -3839,6 +3922,7 @@ export default class AnalyticsDatabaseService<
     } catch (error) {
       throw ClickhouseReadResult.toReadError(error, {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
       });
     }
 
@@ -3850,6 +3934,7 @@ export default class AnalyticsDatabaseService<
       data.onRow,
       {
         timeLimitInSeconds: read.timeLimitInSeconds,
+        readLimits: read.readLimits,
         exceptionTag: Array.isArray(exceptionTag)
           ? String(exceptionTag[0] || "") || undefined
           : typeof exceptionTag === "string"
@@ -3884,16 +3969,20 @@ export default class AnalyticsDatabaseService<
         options?.clickhouseSettings,
       );
 
+    const clickhouseSettings: ClickHouseSettings | undefined =
+      AnalyticsDatabaseService.getReadSettings({
+        clickhouseSettings: options?.clickhouseSettings,
+        hasTimeLimit: timeLimitInSeconds !== undefined,
+        useMigrationConnection: Boolean(options?.useMigrationConnection),
+      });
+
     return {
       client: client,
       query: query,
       queryParams: queryParams,
       timeLimitInSeconds: timeLimitInSeconds,
-      clickhouseSettings: AnalyticsDatabaseService.getReadSettings({
-        clickhouseSettings: options?.clickhouseSettings,
-        hasTimeLimit: timeLimitInSeconds !== undefined,
-        useMigrationConnection: Boolean(options?.useMigrationConnection),
-      }),
+      readLimits: ClickhouseReadResult.getReadLimits(query, clickhouseSettings),
+      clickhouseSettings: clickhouseSettings,
     };
   }
 

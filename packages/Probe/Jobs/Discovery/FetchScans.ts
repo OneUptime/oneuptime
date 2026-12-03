@@ -58,6 +58,7 @@ import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import { DiscoveredHostNetbiosStatus } from "Common/Types/NetworkDevice/DiscoveredHostNamingStatus";
 import { withoutTrailingRun } from "Common/Utils/TrailingRuns";
 import { isWhiteSpaceCode } from "Common/Utils/RegExpCharacterClasses";
+import { createHash } from "crypto";
 
 // The work the scan list hands out, as a busy answer names it (ServerBusy).
 const DISCOVERY_SCANS_WORK: string = "discovery scans";
@@ -1378,6 +1379,17 @@ export function buildScanProgressMessage(progress: SubnetScanProgress): string {
 }
 
 /*
+ * What a progress upload's hosts are, to tell whether the server has them
+ * already (ScanProgressReporter): a digest of the list as it is sent. A
+ * snapshot's hosts are in address order (SubnetScanProgress), so the same
+ * hosts give the same digest. A new host, or anything more learned about
+ * one (its hardware identity, read just after it answered), gives another.
+ */
+export function getHostListDigest(hosts: Array<DiscoveredHost>): string {
+  return createHash("sha256").update(JSON.stringify(hosts)).digest("hex");
+}
+
+/*
  * Uploads what a running sweep has found so far, at most once every
  * PROBE_DISCOVERY_PROGRESS_INTERVAL_IN_MS.
  *
@@ -1404,6 +1416,14 @@ export function buildScanProgressMessage(progress: SubnetScanProgress): string {
  * land after it. The server refuses a partial for a scan that is no longer In
  * Progress as well — belt and braces, because only the server can see the
  * order the writes actually arrive in.
+ *
+ * An upload carries the hosts only when they are not the list the server
+ * last took from this sweep (issue #12375). On a sparse range most uploads
+ * find nothing new, and each used to send every host found so far, which
+ * the server wrote over the scan's whole list and handed back to auto
+ * import. Without the list an upload is progress alone, the count and the
+ * sentence, which the server has always taken as leaving the hosts it holds
+ * where they are.
  */
 export class ScanProgressReporter {
   private readonly scanId: string;
@@ -1413,6 +1433,13 @@ export class ScanProgressReporter {
   private inFlight: Promise<void> | null = null;
   private pending: SubnetScanProgress | null = null;
   private isClosed: boolean = false;
+  /*
+   * The digest of the host list the server last took from this sweep
+   * (getHostListDigest), or null before any. Set only once the server has
+   * answered, so a list it refused, or that never reached it, goes again
+   * with the next upload.
+   */
+  private acceptedHostListDigest: string | null = null;
 
   public constructor(data: {
     scanId: string;
@@ -1496,6 +1523,10 @@ export class ScanProgressReporter {
   }
 
   private async upload(progress: SubnetScanProgress): Promise<boolean> {
+    const hostListDigest: string = getHostListDigest(progress.discoveredHosts);
+    const isHostListNew: boolean =
+      hostListDigest !== this.acceptedHostListDigest;
+
     try {
       const result: HTTPResponse<JSONArray> | HTTPErrorResponse =
         await API.fetch<JSONArray>({
@@ -1512,7 +1543,13 @@ export class ScanProgressReporter {
             isPartial: true,
             success: true,
             statusMessage: buildScanProgressMessage(progress),
-            discoveredDevices: progress.discoveredHosts as unknown as JSONArray,
+            // Only hosts the server does not have yet: see the class header.
+            ...(isHostListNew
+              ? {
+                  discoveredDevices:
+                    progress.discoveredHosts as unknown as JSONArray,
+                }
+              : {}),
             /*
              * Addresses swept so far, not the size of the range: the scans
              * list renders this as the denominator of "N of M hosts", and the
@@ -1530,6 +1567,8 @@ export class ScanProgressReporter {
         logger.debug(
           `The server did not accept a progress update for discovery scan ${this.scanId}: ${rejection}. The sweep continues and its final result is what counts.`,
         );
+      } else if (isHostListNew) {
+        this.acceptedHostListDigest = hostListDigest;
       }
       return !rejection;
     } catch (err) {

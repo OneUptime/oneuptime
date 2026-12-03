@@ -98,7 +98,6 @@ import {
 } from "./API/ResellerInquiryAPI";
 import { redirectPreservingQuery } from "./Utils/Redirect";
 import { redirectLegacyUrl } from "./Utils/LegacyRedirects";
-import { fetchGitHubContributors } from "./Utils/GitHubContributors";
 import { BackToMetal } from "./Utils/Books/BookCatalog";
 import { DefaultBookStore } from "./Utils/Books/BookStore";
 import { handleBookContent } from "./Utils/Books/BookContentRoute";
@@ -148,6 +147,7 @@ import logger from "Common/Server/Utils/Logger";
 import "./Jobs/UpdateBlog";
 import { getGitHubStarsCount, formatStarCount } from "./Jobs/FetchGitHubStars";
 import {
+  getGitHubContributors,
   getGitHubContributorsCount,
   getGitHubCommitsCount,
   formatCount,
@@ -834,29 +834,23 @@ const HomeFeatureSet: FeatureSet = {
       redirectPreservingQuery(req, res, "/product/logs-management", 301);
     });
 
-    let gitHubContributors: Array<JSONObject> = [];
-
-    app.get("/about", async (_req: ExpressRequest, res: ExpressResponse) => {
-      if (gitHubContributors.length === 0) {
-        /*
-         * Bounded and never throws (Utils/GitHubContributors.ts): when GitHub
-         * refuses, the page renders with what arrived, or with none, and the
-         * next visit asks again. A list that arrived is kept.
-         */
-        gitHubContributors = await fetchGitHubContributors();
-      }
-
+    app.get("/about", (_req: ExpressRequest, res: ExpressResponse) => {
       const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
         "/about",
         res.locals["homeUrl"] as string,
       );
       res.render(`${ViewsPath}/about`, {
         /*
-         * Only the contributors: the page shows nothing else of GitHub's (the
-         * commit count it used to ask GitHub for on every visit, and the
-         * repository's details, were never on it).
+         * The contributors the hourly job keeps (Jobs/FetchGitHubStats.ts):
+         * the page asks GitHub nothing, so it never waits on GitHub, nor
+         * spends the requests GitHub allows this server (#12402). Until the
+         * job's first walk lands the list is empty, and Views/about.ejs
+         * links to GitHub's own. Only the contributors: the page shows
+         * nothing else of GitHub's (the commit count it used to ask GitHub
+         * for on every visit, and the repository's details, were never on
+         * it).
          */
-        contributors: gitHubContributors,
+        contributors: getGitHubContributors(),
         enableGoogleTagManager: GoogleTagManagerEnabled,
         seo,
       });

@@ -5,6 +5,7 @@ import {
   NextFunction,
   OneUptimeRequest,
   headerValueToString,
+  noteBodyBytesRead,
 } from "../Utils/Express";
 import logger, { getLogAttributesFromRequest } from "../Utils/Logger";
 import {
@@ -266,6 +267,7 @@ export default class GzipRequestBodyMiddleware {
       if (compressedBytes === 0) {
         settle((): void => {
           req.body = Buffer.alloc(0);
+          noteBodyBytesRead(req, 0);
           next();
         });
         return;
@@ -334,6 +336,8 @@ export default class GzipRequestBodyMiddleware {
 
       settle((): void => {
         req.body = body;
+        // As it arrived, compressed: what the ingest metrics record (#12290).
+        noteBodyBytesRead(req, compressedBytes);
         next();
       });
     });

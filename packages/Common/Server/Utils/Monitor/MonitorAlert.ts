@@ -73,6 +73,7 @@ import MonitorSummarySnapshot from "../../../Types/Monitor/MonitorSummarySnapsho
 import MonitorSummarySnapshotUtil from "../../../Utils/Monitor/MonitorSummarySnapshotUtil";
 import { PerSeriesCriteriaMatch } from "../../../Types/Probe/ProbeApiIngestResponse";
 import MonitorCreateAdditionsUtil from "./MonitorCreateAdditions";
+import HandedOverOwners from "../RecordCreatedFollowUp/HandedOverOwners";
 import CreateBy from "../../Types/Database/CreateBy";
 import MonitorOpenRecords from "./MonitorOpenRecords";
 import { EventLoopBudget } from "../EventLoop";
@@ -1323,7 +1324,7 @@ export default class MonitorAlert {
           const createBy: CreateBy<Alert> = {
             data: alert,
             miscDataProps: {
-              ...MonitorCreateAdditionsUtil.ownersToMiscDataProps({
+              ...HandedOverOwners.toMiscDataProps({
                 userIds: ownerUserIds,
                 teamIds: ownerTeamIds,
               }),

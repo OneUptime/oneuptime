@@ -92,6 +92,16 @@ const CALENDAR_CHECK = [
   "Expansion.expand(text, { now }).then((result) => { console.log(JSON.stringify(result)); process.exit(result.ok ? 0 : 1); }, (error) => { console.error(error); process.exit(2); });",
 ].join("\n");
 
+/*
+ * Prints the ETag of the OpenAPI spec the image built (#12497), read as the
+ * App reads it with the server URL given as its argument, or fails where
+ * the image has none.
+ */
+const PREBUILT_OPENAPI_SPEC_ETAG = [
+  'const prebuilt = require("/usr/src/Common/Server/Utils/OpenAPISpecPrebuilt");',
+  "prebuilt.readPrebuiltOpenAPISpec({ filePath: prebuilt.PREBUILT_OPENAPI_SPEC_PATH, serverUrl: process.argv[1] }).then((response) => { if (!response) { console.error('The image has no prebuilt OpenAPI spec at ' + prebuilt.PREBUILT_OPENAPI_SPEC_PATH); process.exit(1); } console.log(response.etag); }, (error) => { console.error(error); process.exit(2); });",
+].join("\n");
+
 describe("the Build workflow runs these checks", () => {
   test("its App job tags the Community image it built, then runs the suite with RUN_APP_IMAGE_RUNTIME_TESTS=1", () => {
     const job = yaml.load(
@@ -473,12 +483,14 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
   });
 
   /*
-   * The App builds the spec in a worker thread of its own (#12168,
-   * OpenAPISpecWorker.cjs), on the JavaScript the build compiled and with the
-   * App's own flags: the whole spec a few seconds after boot, and a scoped
-   * one when it is asked for.
+   * The whole spec is the one the image built (#12497,
+   * Common/Server/Utils/OpenAPISpecPrebuilt.ts), which the App reads with
+   * this deployment's server URL put in, so the App doesn't build it. A
+   * scoped spec is built when it is asked for, in the spec's worker thread
+   * (#12168, OpenAPISpecWorker.cjs), from the JavaScript the build compiled
+   * and with the App's own flags.
    */
-  test("the API's OpenAPI spec, built in the spec's worker thread", () => {
+  test("the API's OpenAPI spec: the whole one the image built, a scoped one built in the spec's worker thread", () => {
     const whole = request("GET", "/api/openapi/spec");
     expect({
       status: whole.status,
@@ -488,6 +500,29 @@ describeRuntime("the App image, as Docker Compose starts it", () => {
     expect(String(spec.openapi)).toMatch(/^3\./);
     expect(Object.keys(spec.paths || {}).length).toBeGreaterThan(2000);
     expect(whole.headers).toMatch(/^etag: W\/"[0-9a-f]+-[A-Za-z0-9+/]{27}"/im);
+
+    const settings = env();
+    const serverUrl = `${settings.HTTP_PROTOCOL === "https" ? "https" : "http"}://${settings.HOST}/api`;
+    expect(spec.servers).toEqual([
+      { url: serverUrl, description: "API Server" },
+    ]);
+    // What the image's spec gives with that URL is what the App served.
+    const prebuilt = compose([
+      "exec",
+      "-T",
+      "app",
+      "node",
+      "-e",
+      PREBUILT_OPENAPI_SPEC_ETAG,
+      serverUrl,
+    ]);
+    expect({
+      status: prebuilt.status,
+      output: prebuilt.status === 0 ? "" : prebuilt.output.slice(-3000),
+    }).toEqual({ status: 0, output: "" });
+    expect(prebuilt.stdout.trim()).toBe(
+      /^etag: (W\/"[^"]+")/im.exec(whole.headers)[1],
+    );
 
     const scoped = request("GET", "/api/openapi/spec?group=monitors");
     expect({

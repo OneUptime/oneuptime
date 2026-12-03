@@ -5,6 +5,10 @@ import {
   Service as NetworkDeviceServiceType,
   hasPollDetails,
 } from "../../../Server/Services/NetworkDeviceService";
+import NetworkSiteService, {
+  SiteOfProject,
+} from "../../../Server/Services/NetworkSiteService";
+import logger from "../../../Server/Utils/Logger";
 import { SnmpTableSnapshot } from "../../../Types/Monitor/SnmpMonitor/SnmpTable";
 import { NetworkDeviceTransceiver } from "../../../Types/Monitor/SnmpMonitor/SnmpTransceiver";
 import { JSONObject } from "../../../Types/JSON";
@@ -17,7 +21,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import type { Mock } from "jest-mock";
+import type { Mock, SpyInstance } from "jest-mock";
 
 /*
  * NetworkDeviceService.writePollVerdict: what one poll found about a device's
@@ -163,8 +167,10 @@ describe("NetworkDeviceService.writePollVerdict (issue #7389)", () => {
        * [rows, rowCount], an array whether or not it wrote anything.
        */
       expect(sql).toMatch(/WITH "written" AS \(\s*UPDATE "NetworkDevice"/);
-      expect(sql).toContain('RETURNING "_id"');
-      expect(sql).toMatch(/SELECT "_id" FROM "written"\s*$/);
+      expect(sql).toContain('RETURNING "_id", "siteId", "isReachable"');
+      expect(sql).toMatch(
+        /FROM "written"\s+LEFT JOIN "before" ON "before"\."_id" = "written"\."_id"\s*$/,
+      );
       expect(sql.match(/\bUPDATE\b/g)).toHaveLength(1);
     });
 
@@ -626,6 +632,169 @@ describe("NetworkDeviceService.writePollVerdict (issue #7389)", () => {
       ).toBe(false);
       expect(hasPollDetails({ snmpTableSnapshot: [] })).toBe(true);
       expect(hasPollDetails({ lastWalkLog: BASELINE })).toBe(true);
+    });
+  });
+
+  /*
+   * A VERDICT THAT CHANGES THE DEVICE'S REACHABILITY MARKS ITS SITE DUE
+   * (#12374). For a probe-polled device no monitor status says so; the
+   * stale-rollup sweep used to catch it within ten minutes, by rolling
+   * every site up again. Now the statement reads the device's reachability
+   * as it was, and a change marks the device's site, and the sites above
+   * it, due for the project's rollup job.
+   */
+  describe("the device's site, when the verdict changes its reachability", () => {
+    const SITE_ID: ObjectID = new ObjectID(
+      "55555555-5555-4555-8555-555555555555",
+    );
+    let requestRollups: SpyInstance<
+      typeof NetworkSiteService.requestRollupsForSitesAndAncestors
+    >;
+
+    // Postgres's answer: the row written, with its reachability before and after.
+    const writtenRow: (row: {
+      siteId?: string | null;
+      wasReachable: boolean | null;
+      isReachable: boolean | null;
+    }) => void = (row: {
+      siteId?: string | null;
+      wasReachable: boolean | null;
+      isReachable: boolean | null;
+    }): void => {
+      query.mockResolvedValue([
+        {
+          _id: DEVICE_ID.toString(),
+          siteId: row.siteId === undefined ? SITE_ID.toString() : row.siteId,
+          wasReachable: row.wasReachable,
+          isReachable: row.isReachable,
+        },
+      ]);
+    };
+
+    const markedSites: () => Array<string> = (): Array<string> => {
+      return requestRollups.mock.calls.flatMap(
+        (call: [Array<SiteOfProject>]): Array<string> => {
+          return call[0].map((site: SiteOfProject): string => {
+            return `${site.projectId.toString()}/${site.siteId.toString()}`;
+          });
+        },
+      );
+    };
+
+    beforeEach(() => {
+      requestRollups = jest
+        .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
+        .mockResolvedValue(undefined);
+    });
+
+    test("the statement reads the device as it was, from the snapshot the UPDATE reads", async () => {
+      await write(REACHABLE_WALKED);
+
+      const sql: string = sentSql();
+      expect(sql).toMatch(
+        /"before" AS \(\s*SELECT "_id", "isReachable"\s+FROM "NetworkDevice"\s+WHERE "_id" = \$1\s*\)/,
+      );
+      expect(sql).toContain('"before"."isReachable" AS "wasReachable"');
+      // Read, never locked or written: the UPDATE alone writes the row.
+      expect(sql).not.toMatch(/FOR (NO KEY )?UPDATE|FOR SHARE/);
+    });
+
+    test.each([
+      ["down, from up", true, false],
+      ["up, from down", false, true],
+      ["up, its first verdict", null, true],
+      ["down, its first verdict", null, false],
+    ])(
+      "a verdict that turns it %s marks its site due, once",
+      async (
+        _label: string,
+        wasReachable: boolean | null,
+        isReachable: boolean | null,
+      ) => {
+        writtenRow({ wasReachable, isReachable });
+
+        expect(
+          await write({
+            isReachable: Boolean(isReachable),
+            isSnmpReachable: null,
+          }),
+        ).toBe(true);
+        expect(markedSites()).toEqual([
+          `${PROJECT_ID.toString()}/${SITE_ID.toString()}`,
+        ]);
+      },
+    );
+
+    test.each([
+      ["up again", true, true],
+      ["down again", false, false],
+    ])(
+      "a verdict that leaves it %s marks nothing: its site reads the same",
+      async (
+        _label: string,
+        wasReachable: boolean | null,
+        isReachable: boolean | null,
+      ) => {
+        writtenRow({ wasReachable, isReachable });
+
+        expect(
+          await write({
+            isReachable: Boolean(isReachable),
+            isSnmpReachable: null,
+          }),
+        ).toBe(true);
+        expect(requestRollups).not.toHaveBeenCalled();
+      },
+    );
+
+    test("a device at no site marks nothing", async () => {
+      writtenRow({ siteId: null, wasReachable: true, isReachable: false });
+
+      expect(await write({ isReachable: false, isSnmpReachable: null })).toBe(
+        true,
+      );
+      expect(requestRollups).not.toHaveBeenCalled();
+    });
+
+    test("a poll the guard refused marks nothing", async () => {
+      query.mockResolvedValue([]);
+
+      expect(await write({ isReachable: false, isSnmpReachable: null })).toBe(
+        false,
+      );
+      expect(requestRollups).not.toHaveBeenCalled();
+    });
+
+    // A monitor-backed device: its bound monitor's status change marks its site.
+    test("a poll with no verdict marks nothing", async () => {
+      writtenRow({ wasReachable: true, isReachable: false });
+
+      expect(
+        await service.writePollVerdict({
+          projectId: PROJECT_ID,
+          deviceId: DEVICE_ID,
+          receivedAt: RECEIVED_AT,
+          processedAt: PROCESSED_AT,
+          verdict: null,
+        }),
+      ).toBe(true);
+      expect(requestRollups).not.toHaveBeenCalled();
+    });
+
+    test("a site that cannot be marked never fails the write: the verdict is in", async () => {
+      const error: SpyInstance<typeof logger.error> = jest
+        .spyOn(logger, "error")
+        .mockImplementation(() => {
+          return undefined as never;
+        });
+      requestRollups.mockRejectedValue(new Error("Valkey is gone"));
+      writtenRow({ wasReachable: true, isReachable: false });
+
+      expect(await write({ isReachable: false, isSnmpReachable: null })).toBe(
+        true,
+      );
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0]![0])).toContain("Valkey is gone");
     });
   });
 });

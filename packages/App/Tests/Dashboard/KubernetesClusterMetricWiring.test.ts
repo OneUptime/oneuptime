@@ -42,7 +42,7 @@ const WHITESPACE: RegExp = /\s+/g;
 const TITLE_ATTRIBUTE: RegExp = /title="([^"]+)"/;
 const TITLE_PROPERTY: RegExp = /title: "([^"]+)"/;
 const TILE_WINDOW: RegExp = /const TILE_WINDOW_MINUTES: number = (\d+);/;
-const TOP_POD_SLICE: RegExp = /\.slice\(0, (\d+)\)/g;
+const TOP_PODS_COUNT: RegExp = /const TOP_PODS_COUNT: number = (\d+);/;
 const IDLE_THRESHOLDS: RegExp =
   /thresholds=\{\{ warn: (\d+), danger: (\d+) \}\}/;
 const EFFICIENCY_GREEN: RegExp = /percent >= (\d+) \? "bg-green-50/;
@@ -53,8 +53,9 @@ const EFFICIENCY_YELLOW: RegExp = /: percent >= (\d+) \? "bg-yellow-50/;
  */
 const DISCONNECT_MINUTES: RegExp =
   /ReceivingCoverage\.getSilenceCutoff\(\{ silenceInMinutes: (\d+), \}\);/;
-const TOP_PODS_HOURS: RegExp =
-  /const hoursBack: number = options\.hoursBack \|\| (\d+);/;
+// How fresh a pod's snapshot reading must be to count (the Pods list's rule).
+const METRIC_STALE_MINUTES: RegExp =
+  /public static readonly METRIC_STALE_MS: number = (\d+) \* 60 \* 1000;/;
 
 /*
  * Prettier decides where a JSX expression breaks (`text={X}` or
@@ -168,6 +169,10 @@ const RIGHT_SIZING_RECORD: string =
   "KUBERNETES_RIGHT_SIZING_METRIC_DESCRIPTIONS";
 
 const OVERVIEW: string = readCode("Pages/Kubernetes/View/Index.tsx");
+// Where the overview's Top pods are read (fetchTopPods).
+const RESOURCE_UTILS: string = readCode(
+  "Pages/Kubernetes/Utils/KubernetesResourceUtils.ts",
+);
 const POD_STATUS: string = readCode(
   "Pages/Kubernetes/Utils/KubernetesPodStatus.ts",
 );
@@ -579,46 +584,115 @@ describe("accuracy anchors: the numbers the overview texts quote", () => {
     expectCode(OVERVIEW, "y: e.sum / e.count");
   });
 
-  test("the top-consumer lists are top 5, over the default 1-hour window", () => {
-    const slices: Array<string> = Array.from(
-      OVERVIEW.matchAll(TOP_POD_SLICE),
-    ).map((match: RegExpMatchArray): string => {
-      return match[1]!;
-    });
+  /*
+   * Top pods come off the pods' snapshot rows, as the Pods list reads them
+   * (#12428): ordered and cut on the server, and only a reading newer than
+   * the Pods list's staleness rule counts. Before, the page read an hour of
+   * per-minute metrics and took each pod's newest minute.
+   */
+  test("the top-consumer lists are top 5, from each pod's latest reading in the last 15 minutes", () => {
+    const count: RegExpMatchArray | null = OVERVIEW.match(TOP_PODS_COUNT);
 
-    expect(slices).toEqual(["5", "5"]);
+    expect(count).not.toBeNull();
+    expect(count![1]).toBe("5");
 
     const loadTopPods: string = between(
       OVERVIEW,
       "const loadTopPods:",
-      "const loadWarnings:",
+      "const loadAttention:",
     );
 
-    // No hoursBack, so the util's default applies.
-    expect(loadTopPods).not.toContain("hoursBack");
+    expectCode(loadTopPods, "count: TOP_PODS_COUNT,");
+    // The cards' subtitles name the same count.
+    expect(OVERVIEW).toContain(`"Top ${count![1]} pods by CPU"`);
+    expect(OVERVIEW).toContain(`"Top ${count![1]} pods by memory"`);
 
-    const utils: string = readCode(
-      "Pages/Kubernetes/Utils/KubernetesResourceUtils.ts",
+    const fetchTopPods: string = between(
+      RESOURCE_UTILS,
+      "public static async fetchTopPods(",
+      "private static toNumberOrNull(",
     );
-    const hours: RegExpMatchArray | null = utils.match(TOP_PODS_HOURS);
 
-    expect(hours).not.toBeNull();
-    expect(hours![1]).toBe("1");
-    expect(KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.topCpuPods).toContain(
-      "past hour",
+    // Ordered and cut on the server, highest first.
+    expectCode(fetchTopPods, "limit: options.count,");
+    expectCode(fetchTopPods, "[column]: SortOrder.Descending,");
+    // Only a reading newer than the staleness rule counts.
+    expectCode(
+      fetchTopPods,
+      "-KubernetesResourceUtils.METRIC_STALE_MS / 1000,",
     );
+    expectCode(
+      fetchTopPods,
+      "metricsUpdatedAt: new GreaterThanOrEqual<Date>(freshSince),",
+    );
+
+    const stale: RegExpMatchArray | null =
+      RESOURCE_UTILS.match(METRIC_STALE_MINUTES);
+
+    expect(stale).not.toBeNull();
+    expect(stale![1]).toBe("15");
+
+    for (const text of [
+      KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.topCpuPods,
+      KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.topMemoryPods,
+    ]) {
+      expect(text).toContain(`The ${count![1]} pods`);
+      expect(text).toContain(
+        `latest reading from the last ${stale![1]} minutes`,
+      );
+      expect(text).not.toContain("hour");
+    }
   });
 
-  test("the top CPU list keeps raw cores when allocatable is unknown", () => {
-    const loadTopPods: string = between(
-      OVERVIEW,
-      "const loadTopPods:",
-      "const loadWarnings:",
+  /*
+   * The ingest stores a pod's CPU only as a share of its node's allocatable
+   * CPU: with none known it writes nothing (cpuCoresToPercent returns null,
+   * and the row keeps what it had). The list reads only rows with a share,
+   * so such a pod is left out, where the page once showed it in cores.
+   */
+  test("the top CPU list leaves out a pod whose share is unknown, and never shows cores", () => {
+    const fetchTopPods: string = between(
+      RESOURCE_UTILS,
+      "public static async fetchTopPods(",
+      "private static toNumberOrNull(",
     );
 
-    expectCode(loadTopPods, "if (denominator > 0) {");
+    expectCode(fetchTopPods, "[column]: new NotNull(),");
+    expectCode(fetchTopPods, 'readTop("latestCpuPercent"),');
+
+    const ingest: string = squash(
+      stripComments(
+        readSource(
+          path.join(
+            DASHBOARD_SRC,
+            "..",
+            "..",
+            "Telemetry",
+            "Services",
+            "OtelMetricsIngestService.ts",
+          ),
+        ),
+      ),
+    );
+    const toPercent: string = between(
+      ingest,
+      "private static cpuCoresToPercent(",
+      "private static nodeAllocatableMemoryByCluster:",
+    );
+
+    expectCode(toPercent, "if (allocatableCores <= 0) { return null; }");
+    expectCode(toPercent, "return (rawValue / allocatableCores) * 100;");
+
+    // The page divides nothing itself.
+    expect(
+      between(OVERVIEW, "const loadTopPods:", "const loadAttention:"),
+    ).not.toContain("denominator");
+
     expect(KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.topCpuPods).toContain(
-      "in cores",
+      "leaving out pods whose share is unknown",
+    );
+    expect(KUBERNETES_CLUSTER_METRIC_DESCRIPTIONS.topCpuPods).not.toContain(
+      "cores",
     );
   });
 

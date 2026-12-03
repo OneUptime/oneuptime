@@ -166,15 +166,25 @@ describe("payment gate: the count fetch no longer blanks the app", () => {
 });
 
 describe("command palette: mounted with the always-on chrome", () => {
-  test("App.tsx imports the Dashboard palette wrapper", () => {
+  /*
+   * What stands in for the palette until it is fetched (#12412): the palette
+   * itself is a file of its own, which App.tsx does not import.
+   */
+  test("App.tsx imports what stands in for the Dashboard palette, not the palette", () => {
     expect(APP_SOURCE).toMatch(
-      /import\s+DashboardCommandPalette\s+from\s+["'][^"']*CommandPalette\/DashboardCommandPalette["']/,
+      /import\s+LazyDashboardCommandPalette\s+from\s+["'][^"']*CommandPalette\/LazyDashboardCommandPalette["']/,
     );
+    expect(APP_SOURCE).not.toMatch(
+      /from\s+["'][^"']*CommandPalette\/DashboardCommandPalette["']/,
+    );
+    expect(APP_SOURCE).not.toMatch(/from\s+["'][^"']*AIChat\/AskAiPanel["']/);
   });
 
   test("the palette renders beside Ask AI, ahead of the routed pages", () => {
-    const aiChatIndex: number = APP_SOURCE.indexOf("<AskAiPanel");
-    const paletteIndex: number = APP_SOURCE.indexOf("<DashboardCommandPalette");
+    const aiChatIndex: number = APP_SOURCE.indexOf("<LazyAskAiPanel");
+    const paletteIndex: number = APP_SOURCE.indexOf(
+      "<LazyDashboardCommandPalette",
+    );
     const routedTreeIndex: number = APP_SOURCE.indexOf("<ErrorBoundary");
 
     expect(aiChatIndex).toBeGreaterThan(-1);

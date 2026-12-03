@@ -1148,7 +1148,12 @@
       "description": "Scrape Prometheus metrics from CSI (storage) driver pods. Off by default.",
       "properties": {
         "enabled": { "type": "boolean" },
-        "scrapeInterval": { "type": "string" }
+        "scrapeInterval": { "type": "string" },
+        "metricsAllowlist": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "The metrics the csi-drivers scrape keeps, each a regular expression for a whole metric name. Default: the ones whose names say csi_. [] keeps every metric."
+        }
       },
       "additionalProperties": false
     },
@@ -1180,6 +1185,11 @@
           "properties": {
             "scrapeInterval": {
               "type": "string"
+            },
+            "metricsAllowlist": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "The metrics the envoy-stats scrape keeps from each istio-proxy sidecar, each a regular expression for a whole metric name. Default: what the Service Mesh page charts, and the request latency's buckets. [] keeps every metric."
             }
           },
           "additionalProperties": false
@@ -1189,6 +1199,11 @@
           "properties": {
             "scrapeInterval": {
               "type": "string"
+            },
+            "metricsAllowlist": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "The metrics the linkerd-proxy scrape keeps from each proxy, each a regular expression for a whole metric name. Default: what the Service Mesh page charts, and the response latency's buckets. [] keeps every metric."
             }
           },
           "additionalProperties": false

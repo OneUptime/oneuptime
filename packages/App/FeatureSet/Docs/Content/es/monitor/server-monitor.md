@@ -205,7 +205,7 @@ Cada informe lleva el nombre de host del servidor y:
 | Carga | Promedios de carga de 1, 5 y 15 minutos |
 | Red | Para cada interfaz: bytes y paquetes enviados y recibidos, errores y descartes de entrada y salida; además de las conexiones establecidas y en escucha |
 | Host | Sistema operativo, plataforma y versión, versión y arquitectura del kernel, tiempo de actividad, hora de arranque, virtualización y número de procesos |
-| Procesos | Cada proceso en ejecución: nombre, PID, comando, CPU en %, memoria, estado, hilos, usuario y hora de inicio; un proceso cuya línea de comandos no se puede leer, como un proceso protegido de Windows, sin su comando |
+| Procesos | Hasta 100 procesos, los que más CPU usan y después más memoria: nombre, PID, comando, CPU en %, memoria, estado, hilos, usuario y hora de inicio; un proceso cuya línea de comandos no se puede leer, como un proceso protegido de Windows, sin su comando |
 
 Los valores que el sistema operativo no proporciona se omiten, y un criterio sobre un valor que el informe no tiene no se cumple: un valor ausente no es 0. La pestaña **Métricas** del monitor muestra gráficos de disponibilidad, CPU, memoria, uso y E/S de disco, promedios de carga, swap, tráfico y errores de red, conexiones, tiempo de actividad y número de procesos.
 

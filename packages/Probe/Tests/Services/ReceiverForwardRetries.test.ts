@@ -21,6 +21,12 @@ import SnmpTrapReceiver from "../../Services/SnmpTrapReceiver";
 import SyslogReceiver from "../../Services/SyslogReceiver";
 import FlowAddressNamer from "../../Utils/NetFlow/FlowAddressNamer";
 import FlowAggregator from "../../Utils/NetFlow/FlowAggregator";
+import ProbeUploadBody, {
+  PROBE_UPLOAD_GZIP_MIN_BYTES,
+} from "../../Utils/ProbeUploadBody";
+import SnmpTrapForwarder, {
+  SnmpTrapBatchAnswer,
+} from "../../Utils/Snmp/SnmpTrapForwarder";
 import SimulatedIngest from "../TestingUtils/SimulatedIngest";
 import { JSONObject } from "Common/Types/JSON";
 import SyslogMessage from "Common/Types/Syslog/SyslogMessage";
@@ -63,9 +69,17 @@ type FlowInternals = {
   namer: FlowAddressNamer;
 };
 
-// The forward the trap listener hands every trap it takes (settings.forward).
+/*
+ * How the trap receiver sends what it takes: in batches, through the
+ * forwarder it hands the listener (createForwarder, #12315), and one trap at
+ * a time to a OneUptime older than the probe.
+ */
 type TrapForward = {
   forwardToOneUptime: (trap: SnmpTrap) => Promise<void>;
+  forwardBatchToOneUptime: (
+    traps: Array<SnmpTrap>,
+  ) => Promise<SnmpTrapBatchAnswer>;
+  createForwarder: () => SnmpTrapForwarder;
 };
 
 const SOURCE_IP: string = "10.0.0.99";
@@ -124,6 +138,39 @@ function linkDownTrap(): SnmpTrap {
     receivedAt: new Date(),
     varbinds: [{ oid: "1.3.6.1.6.3.1.1.4.1.0", value: LINK_DOWN_OID }],
   };
+}
+
+// A trap whose OID ends in its sequence number.
+function numberedTrap(sequence: number, varbindValue: string = "up"): SnmpTrap {
+  return {
+    sourceIpAddress: SOURCE_IP,
+    trapOid: `${LINK_DOWN_OID}.${sequence}`,
+    snmpVersion: "v2c",
+    community: "public",
+    receivedAt: new Date(),
+    varbinds: [{ oid: "1.3.6.1.2.1.2.2.1.8.1", value: varbindValue }],
+  };
+}
+
+// The OIDs of the traps an attempt carried, in the order it carried them.
+function sentTrapOids(attemptIndex: number): Array<string> {
+  const body: JSONObject = simulation.attempts[attemptIndex]!
+    .body as JSONObject;
+  const carried: Array<JSONObject> = body["snmpTraps"]
+    ? (body["snmpTraps"] as Array<JSONObject>)
+    : [body["snmpTrap"] as JSONObject];
+
+  return carried.map((trap: JSONObject): string => {
+    return String(trap["trapOid"]);
+  });
+}
+
+// The route an attempt went to, under the ingest URL: "/probe/snmp-trap/batch".
+function routeOf(attemptIndex: number): string {
+  return simulation.attempts[attemptIndex]!.url.replace(
+    /^.*?\/probe\//,
+    "/probe/",
+  );
 }
 
 function sentSyslogMessages(attemptIndex: number): number {
@@ -460,5 +507,194 @@ describe("the trap receiver's forward", () => {
     );
 
     expect(simulation.attempts).toHaveLength(1);
+  });
+});
+
+describe("the trap receiver's batch forward", () => {
+  beforeEach(() => {
+    // A gzip refusal is remembered process-wide; every test starts afresh.
+    ProbeUploadBody.resetForTests();
+  });
+
+  test("a batch goes to /probe/snmp-trap/batch: every trap, in the order taken, as the probe it came through", async () => {
+    await expect(
+      traps.forwardBatchToOneUptime([
+        numberedTrap(1),
+        numberedTrap(2),
+        numberedTrap(3),
+      ]),
+    ).resolves.toBe(SnmpTrapBatchAnswer.Taken);
+
+    expect(simulation.attempts).toHaveLength(1);
+    expect(routeOf(0)).toBe("/probe/snmp-trap/batch");
+    expect(simulation.attempts[0]!.timeoutInMs).toBe(30000);
+    expect(sentTrapOids(0)).toEqual([
+      `${LINK_DOWN_OID}.1`,
+      `${LINK_DOWN_OID}.2`,
+      `${LINK_DOWN_OID}.3`,
+    ]);
+
+    const body: JSONObject = simulation.attempts[0]!.body as JSONObject;
+    expect(body["probeId"]).toBe(process.env["PROBE_ID"]);
+    expect(body["probeKey"]).toBe(process.env["PROBE_KEY"]);
+  });
+
+  test("a batch OneUptime answers 503 to is sent twice more, then fails with what OneUptime said", async () => {
+    simulation.answer({
+      kind: "error",
+      statusCode: 503,
+      message: "The trap queue is not available",
+    });
+
+    await expect(
+      traps.forwardBatchToOneUptime([numberedTrap(1), numberedTrap(2)]),
+    ).rejects.toThrow(
+      "OneUptime did not record a batch of 2 trap(s): it answered HTTP 503 (The trap queue is not available).",
+    );
+
+    expect(simulation.attempts).toHaveLength(3);
+    expect(simulation.waitsInMs).toEqual([1500, 3000]);
+    expect(sentTrapOids(2)).toEqual(sentTrapOids(0));
+  });
+
+  test("a batch stored on a later try is taken, not reported lost", async () => {
+    simulation.answer({ kind: "error", statusCode: 503 }, { kind: "stored" });
+
+    await expect(
+      traps.forwardBatchToOneUptime([numberedTrap(1)]),
+    ).resolves.toBe(SnmpTrapBatchAnswer.Taken);
+
+    expect(simulation.attempts).toHaveLength(2);
+  });
+
+  test("an attempt that timed out is never sent again: OneUptime may have queued every trap in it", async () => {
+    simulation.answer({ kind: "timeout" }, { kind: "stored" });
+
+    await expect(
+      traps.forwardBatchToOneUptime([numberedTrap(1), numberedTrap(2)]),
+    ).rejects.toThrow("timeout of 30000ms exceeded");
+
+    expect(simulation.attempts).toHaveLength(1);
+  });
+
+  test.each([404, 405])(
+    "a OneUptime that answers %i has no batch route: told apart after one attempt, not thrown",
+    async (statusCode: number) => {
+      simulation.answer({ kind: "error", statusCode: statusCode });
+
+      await expect(
+        traps.forwardBatchToOneUptime([numberedTrap(1)]),
+      ).resolves.toBe(SnmpTrapBatchAnswer.NoBatchRoute);
+
+      expect(simulation.attempts).toHaveLength(1);
+    },
+  );
+
+  test("a batch OneUptime refuses as unreadable is not sent again - resending cannot change it - and fails", async () => {
+    simulation.answer({
+      kind: "error",
+      statusCode: 400,
+      message:
+        "This probe sent a batch of SNMP traps this OneUptime server cannot read.",
+    });
+
+    await expect(
+      traps.forwardBatchToOneUptime([numberedTrap(1)]),
+    ).rejects.toThrow("it answered HTTP 400");
+
+    expect(simulation.attempts).toHaveLength(1);
+  });
+
+  test(`a batch from ${PROBE_UPLOAD_GZIP_MIN_BYTES / 1024} KB goes gzip-compressed, every trap in it`, async () => {
+    const batch: Array<SnmpTrap> = Array.from(
+      { length: 50 },
+      (_value: unknown, index: number): SnmpTrap => {
+        return numberedTrap(index + 1, "x".repeat(300));
+      },
+    );
+
+    await expect(traps.forwardBatchToOneUptime(batch)).resolves.toBe(
+      SnmpTrapBatchAnswer.Taken,
+    );
+
+    expect(Buffer.isBuffer(simulation.attempts[0]!.data)).toBe(true);
+    expect(sentTrapOids(0)).toEqual(
+      batch.map((trap: SnmpTrap): string => {
+        return trap.trapOid;
+      }),
+    );
+    // Sent as JSON: a trap's receivedAt is the moment, as a string.
+    const firstTrap: JSONObject = (
+      (simulation.attempts[0]!.body as JSONObject)[
+        "snmpTraps"
+      ] as Array<JSONObject>
+    )[0]!;
+    expect(firstTrap["receivedAt"]).toBe(batch[0]!.receivedAt.toISOString());
+  });
+});
+
+describe("the trap receiver's forwarder, through the real request path", () => {
+  beforeEach(() => {
+    ProbeUploadBody.resetForTests();
+  });
+
+  test("the traps the listener hands it go together, in order, to the batch route", async () => {
+    const forwarder: SnmpTrapForwarder = traps.createForwarder();
+
+    forwarder.add(numberedTrap(1));
+    forwarder.add(numberedTrap(2));
+    forwarder.add(numberedTrap(3));
+    await forwarder.flush();
+
+    expect(simulation.attempts).toHaveLength(1);
+    expect(routeOf(0)).toBe("/probe/snmp-trap/batch");
+    expect(sentTrapOids(0)).toEqual([
+      `${LINK_DOWN_OID}.1`,
+      `${LINK_DOWN_OID}.2`,
+      `${LINK_DOWN_OID}.3`,
+    ]);
+    expect(loggedErrors()).toEqual([]);
+  });
+
+  test("a OneUptime with no batch route gets them one at a time, in order, at the route it has", async () => {
+    simulation.answer({ kind: "error", statusCode: 404 }, { kind: "stored" });
+    const forwarder: SnmpTrapForwarder = traps.createForwarder();
+
+    forwarder.add(numberedTrap(1));
+    forwarder.add(numberedTrap(2));
+    forwarder.add(numberedTrap(3));
+    await forwarder.flush();
+
+    expect(
+      simulation.attempts.map((_attempt: unknown, index: number): string => {
+        return routeOf(index);
+      }),
+    ).toEqual([
+      "/probe/snmp-trap/batch",
+      "/probe/snmp-trap",
+      "/probe/snmp-trap",
+      "/probe/snmp-trap",
+    ]);
+    expect([1, 2, 3].map(sentTrapOids)).toEqual([
+      [`${LINK_DOWN_OID}.1`],
+      [`${LINK_DOWN_OID}.2`],
+      [`${LINK_DOWN_OID}.3`],
+    ]);
+    expect(loggedErrors()).toEqual([]);
+  });
+
+  test("a batch that still fails is logged as the trap forwards always were, and let go", async () => {
+    simulation.answer({ kind: "error", statusCode: 503 });
+    const forwarder: SnmpTrapForwarder = traps.createForwarder();
+
+    forwarder.add(numberedTrap(1));
+    forwarder.add(numberedTrap(2));
+    await forwarder.flush();
+
+    expect(simulation.attempts).toHaveLength(3);
+    expect(loggedErrors()).toEqual([
+      "SNMP trap forward failed: Error: OneUptime did not record a batch of 2 trap(s): it answered HTTP 503.",
+    ]);
+    expect(forwarder.getWaitingCount()).toBe(0);
   });
 });

@@ -205,7 +205,7 @@ Hver rapport indeholder serverens værtsnavn og:
 | Belastning | Belastningsgennemsnit over 1, 5 og 15 minutter |
 | Netværk | For hver grænseflade: sendte og modtagne bytes og pakker, fejl og tabte pakker ind og ud; plus etablerede og lyttende forbindelser |
 | Vært | Styresystem, platform og version, kerneversion og arkitektur, oppetid, opstartstidspunkt, virtualisering og antal processer |
-| Processer | Hver kørende proces: navn, PID, kommando, CPU i %, hukommelse, status, tråde, bruger og starttidspunkt; en proces, hvis kommandolinje ikke kan læses, f.eks. en beskyttet Windows-proces, uden sin kommando |
+| Processer | Op til 100 processer, dem der bruger mest CPU og derefter hukommelse: navn, PID, kommando, CPU i %, hukommelse, status, tråde, bruger og starttidspunkt; en proces, hvis kommandolinje ikke kan læses, f.eks. en beskyttet Windows-proces, uden sin kommando |
 
 Værdier, som styresystemet ikke leverer, udelades, og et kriterium for en værdi, rapporten ikke har, er ikke opfyldt: en manglende værdi er ikke 0. Monitorens fane **Metrikker** viser diagrammer over tilgængelighed, CPU, hukommelse, diskforbrug og disk-I/O, belastningsgennemsnit, swap, netværkstrafik og -fejl, forbindelser, oppetid og antal processer.
 

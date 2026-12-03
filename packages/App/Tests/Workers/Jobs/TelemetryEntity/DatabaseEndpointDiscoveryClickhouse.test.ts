@@ -71,9 +71,11 @@ import {
  *     npx jest Tests/Workers/Jobs/TelemetryEntity/DatabaseEndpointDiscoveryClickhouse.test.ts
  *
  * The suite creates (and drops) its own database, named from
- * TEST_CLICKHOUSE_DATABASE_PREFIX when that is set. The App Test workflow
- * provides the server; the guard at the bottom fails the run there if it
- * ever goes missing.
+ * TEST_CLICKHOUSE_DATABASE_PREFIX when that is set, and its connection opens
+ * it, as a server's opens CLICKHOUSE_DATABASE: the query names its table
+ * without a database, so it runs here as the job sends it (#12647). The App
+ * Test workflow provides the server; the guard at the bottom fails the run
+ * there if it ever goes missing.
  * ------------------------------------------------------------------
  */
 
@@ -620,13 +622,15 @@ integration("Client-span database discovery SQL against ClickHouse", () => {
       endSql: `toDateTime64('${OneUptimeDate.toClickhouseDateTime64(WINDOW_END)}', 9)`,
       maxRows: maxRows,
     });
-    expect(sql).toContain(`FROM oneuptime.${tableName}`);
+    /*
+     * As the job sends it: the table is named without a database, so it is
+     * the connection's, this suite's own (#12647).
+     */
+    expect(sql).toContain(`FROM ${tableName}`);
+    expect(sql).not.toContain(`.${tableName}`);
 
     const result: { json: () => Promise<unknown> } = await client.query({
-      query: sql.replace(
-        `FROM oneuptime.${tableName}`,
-        `FROM ${database}.${tableName}`,
-      ),
+      query: sql,
       format: "JSON",
     });
     const parsed: { data: Array<DatabaseEndpointRow> } =

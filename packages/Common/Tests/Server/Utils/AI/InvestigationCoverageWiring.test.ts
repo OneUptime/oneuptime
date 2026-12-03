@@ -141,6 +141,24 @@ describe("the signal an alert is", () => {
     });
   });
 
+  test("an alert grouping put in an episode carries its episode (#12573)", async () => {
+    const alertEpisodeId: ObjectID = ObjectID.generate();
+    const read: jest.SpyInstance = mockAlert({
+      monitorId,
+      createdCriteriaId: "criteria-offline",
+      seriesFingerprint: "series-host-a",
+      alertEpisodeId,
+      isPrivate: false,
+    });
+
+    const decision: AlertGateDecision = await gate();
+
+    expect(decision.signal).toEqual({ ...signal, alertEpisodeId });
+    expect(read.mock.calls[0]![0]).toMatchObject({
+      select: { alertEpisodeId: true },
+    });
+  });
+
   test("an alert with no criteria or series is its monitor's signal alone", async () => {
     mockAlert({ monitorId });
 
@@ -198,6 +216,7 @@ describe("a new alert of a signal OneUptime AI is investigating", () => {
           runId: coveringRunId,
           alertId: ObjectID.generate(),
           alertNumber: "ALT-7",
+          coverage: "signal",
         },
       });
     const enqueue: jest.SpyInstance = jest.spyOn(
@@ -225,7 +244,11 @@ describe("a new alert of a signal OneUptime AI is investigating", () => {
     mockGate({});
     jest.spyOn(InvestigationCoverage, "coverOrEnqueue").mockResolvedValue({
       covered: true,
-      coveringRun: { runId: ObjectID.generate(), alertId: ObjectID.generate() },
+      coveringRun: {
+        runId: ObjectID.generate(),
+        alertId: ObjectID.generate(),
+        coverage: "signal",
+      },
     });
 
     await AIAlertInvestigationRunner.investigateNewAlert({
@@ -333,6 +356,11 @@ describe("a new alert of a signal OneUptime AI is investigating", () => {
 
 describe("the engine run of an alert investigation", () => {
   const runId: ObjectID = ObjectID.generate();
+  // What the attempt told its model of the other series the run covers.
+  const briefedAlertIds: ReadonlySet<string> = new Set<string>([
+    ObjectID.generate().toString(),
+  ]);
+  const readNote: jest.Mock = jest.fn();
 
   // The engine's request, as the runner hands it over.
   async function requestOf(
@@ -370,10 +398,27 @@ describe("the engine run of an alert investigation", () => {
       codeRepositoryAllowance: {},
       aiContextRules: [],
       readAudience: {},
+      briefing: {
+        readNote,
+        getBriefedAlertIds: (): ReadonlySet<string> => {
+          return briefedAlertIds;
+        },
+      },
     });
 
     return request!;
   }
+
+  test("before each step, the run asks what joined it while it worked (#12573)", async () => {
+    readNote.mockResolvedValue("More alerts joined this investigation.");
+
+    const request: InvestigationRequest = await requestOf(false);
+
+    await expect(request.getNewContext!()).resolves.toBe(
+      "More alerts joined this investigation.",
+    );
+    expect(readNote).toHaveBeenCalledTimes(1);
+  });
 
   test("a completed run's report goes to its own alert, then to the alerts it covers", async () => {
     const order: Array<string> = [];
@@ -396,10 +441,12 @@ describe("the engine run of an alert investigation", () => {
       });
 
     const request: InvestigationRequest = await requestOf(false);
+    const buildReportWithLead: jest.Mock = jest.fn();
     await request.postAnalysis!({
       analysisMarkdown: "## Root cause\n\nDisk full.",
       confidence: {} as never,
       result: {} as never,
+      buildReportWithLead,
     });
 
     expect(order).toEqual(["own alert", "covered alerts"]);
@@ -409,10 +456,13 @@ describe("the engine run of an alert investigation", () => {
         alertFeedEventType: AlertFeedEventType.RootCause,
       }),
     );
+    // Each covered alert's report opens with a line that names its series.
     expect(postToCovered).toHaveBeenCalledWith({
       projectId,
       runId,
       analysisMarkdown: "## Root cause\n\nDisk full.",
+      buildReportWithLead,
+      briefedAlertIds,
     });
   });
 

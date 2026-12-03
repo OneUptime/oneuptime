@@ -139,7 +139,9 @@ import {
   EVERY_THREE_HOURS,
   EVERY_WEEK,
 } from "Common/Utils/CronTime";
+import logger from "Common/Server/Utils/Logger";
 import RunCron, {
+  CronDispatcher,
   STARTUP_RUN_MAX_WINDOW_MS,
   STARTUP_RUN_MIN_WINDOW_MS,
   buildCronJobFunction,
@@ -608,6 +610,138 @@ describe("RunCron", () => {
       {},
       { scheduleAt: EVERY_DAY },
     );
+  });
+});
+
+/*
+ * #12153: a job with a dispatcher - each owner notification job - has no
+ * schedule of its own. Its dispatcher queues it under its name when it has
+ * work (OwnerNotificationDispatch), and each such run is a scheduled run:
+ * the job's lock, its time limit.
+ */
+describe("a job with a dispatcher", () => {
+  type DispatchedJob = { jobName: string; queueName: string; schedule: string };
+
+  function dispatcherTaking(added: Array<DispatchedJob>): CronDispatcher {
+    return {
+      jobName: "Test:Dispatcher",
+      add: (job: DispatchedJob): void => {
+        added.push(job);
+      },
+    };
+  }
+
+  test("has no schedule of its own and no run at startup: its dispatcher takes it on, with the queue its schedule used", async () => {
+    const added: Array<DispatchedJob> = [];
+    const runFunction: jest.Mock = jest.fn(async () => {});
+
+    RunCron(
+      "Dispatched:Job",
+      {
+        schedule: EVERY_MINUTE,
+        runOnStartup: true,
+        timeoutInMS: 90 * 1000,
+        dispatchedBy: dispatcherTaking(added),
+      },
+      runFunction,
+    );
+
+    expect(Queue.addJob).not.toHaveBeenCalled();
+    expect(added).toEqual([
+      {
+        jobName: "Dispatched:Job",
+        queueName: "Worker",
+        schedule: EVERY_MINUTE,
+      },
+    ]);
+    expect(JobDictionary.isDispatched("Dispatched:Job")).toBe(true);
+    expect(JobDictionary.getTimeoutInMs("Dispatched:Job")).toBe(90 * 1000);
+
+    // What a run its dispatcher queues runs: the locked run.
+    const registered: WorkerJobFunction =
+      JobDictionary.getJobFunction("Dispatched:Job");
+    expect(registered).not.toBe(runFunction);
+
+    await runAsQueueJob(registered);
+    expect(runFunction).toHaveBeenCalledTimes(1);
+    expect(Semaphore.lock).toHaveBeenCalledWith(
+      expect.objectContaining({ key: "Dispatched:Job" }),
+    );
+    expect(mockLeases.size).toBe(0);
+  });
+
+  test("a run queued while one of the job is still going is skipped, as a scheduled run is", async () => {
+    const firstRun: Gate = gate();
+    const runFunction: jest.Mock = jest.fn(async (): Promise<void> => {
+      if (runFunction.mock.calls.length === 1) {
+        await firstRun.promise;
+      }
+    });
+
+    RunCron(
+      "Dispatched:Slow",
+      {
+        schedule: EVERY_MINUTE,
+        runOnStartup: false,
+        dispatchedBy: dispatcherTaking([]),
+      },
+      runFunction,
+    );
+
+    const job: WorkerJobFunction =
+      JobDictionary.getJobFunction("Dispatched:Slow");
+
+    const minuteOne: Promise<void> = runAsQueueJob(job);
+    await settle();
+    await runAsQueueJob(job);
+    expect(runFunction).toHaveBeenCalledTimes(1);
+
+    firstRun.open();
+    await minuteOne;
+
+    await runAsQueueJob(job);
+    expect(runFunction).toHaveBeenCalledTimes(2);
+  });
+
+  test("is scheduled as any other job when its dispatcher cannot take it on: a job nothing runs would tell nobody", () => {
+    (logger.error as unknown as AnyMock).mockClear();
+
+    RunCron(
+      "Dispatched:Refused",
+      {
+        schedule: EVERY_MINUTE,
+        runOnStartup: false,
+        dispatchedBy: {
+          jobName: "Test:Dispatcher",
+          add: (): void => {
+            throw new Error("refused");
+          },
+        },
+      },
+      async (): Promise<void> => {},
+    );
+
+    expect(Queue.addJob).toHaveBeenCalledTimes(1);
+    expect(Queue.addJob).toHaveBeenCalledWith(
+      "Worker",
+      "Dispatched:Refused",
+      "Dispatched:Refused",
+      {},
+      { scheduleAt: EVERY_MINUTE },
+    );
+    expect(JobDictionary.isDispatched("Dispatched:Refused")).toBe(false);
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test("a job without one is not taken for a dispatched job", () => {
+    RunCron(
+      "Scheduled:Itself",
+      { schedule: EVERY_MINUTE, runOnStartup: false },
+      async (): Promise<void> => {},
+    );
+
+    expect(JobDictionary.isDispatched("Scheduled:Itself")).toBe(false);
+    expect(Queue.addJob).toHaveBeenCalledTimes(1);
   });
 });
 

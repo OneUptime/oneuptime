@@ -778,7 +778,7 @@ Bruk en når:
 
 To ting å vite før du kjører en:
 
-- Sonden trenger et kjøremiljø som tillater ICMP. Skanningen kjører operativsystemets `ping`, så sondens container trenger kapabiliteten `NET_RAW` og programmet. OneUptimes egne utrullinger har begge: `docker-compose.base.yml` og Helm-diagrammets `probeContainerSecurityContext` legger til `NET_RAW`, og sondens image installerer `iputils-ping`. En feil her betyr som regel at en herdet Kubernetes-`securityContext` har fjernet `NET_RAW`, eller at et egendefinert sonde-image har utelatt `ping`. En ICMP-skanning har da ingenting annet å prøve, så den feiler med en melding som sier det, i stedet for å rapportere et tomt område. Hvis ping slutter å virke underveis, beholder skanningen vertene den allerede har bekreftet, og sier at området ikke ble ferdig sjekket.
+- Sonden trenger et kjøremiljø som tillater ICMP. Skanningen pinger med `fping`, én prosess for tusenvis av adresser, og gir hver adresse de to ekkoene med et sekunds mellomrom som `ping` ville gitt den. Når `fping` mangler eller feiler, kjører den i stedet operativsystemets `ping` én gang per adresse, noe som koster sonden mer CPU. Uansett trenger sondens container kapabiliteten `NET_RAW`. OneUptimes egne utrullinger har den: `docker-compose.base.yml` og Helm-diagrammets `probeContainerSecurityContext` legger til `NET_RAW`, og sondens image installerer `fping` og `iputils-ping`. En feil her betyr som regel at en herdet Kubernetes-`securityContext` har fjernet `NET_RAW`, eller at et egendefinert sonde-image har utelatt både `fping` og `ping`. En ICMP-skanning har da ingenting annet å prøve, så den feiler med en melding som sier det, i stedet for å rapportere et tomt område. Hvis ping slutter å virke underveis, beholder skanningen vertene den allerede har bekreftet, og sier at området ikke ble ferdig sjekket.
 - Alt den finner, importeres som en sondepollet enhet uten påloggingsinformasjon, som skanningens sonde pinger fra første polling. Legg til påloggingsinformasjon, på enheten eller som en profil på den eller lokasjonen, når du har den, så begynner sonden også å walke enheten.
 
 En ICMP-skanning finner bare verter som svarer på ICMP-ekko. Verter som forkaster ping (Windows-verter som standard, og ofte administrasjons-VLAN-er), forblir usynlige for den selv når de svarer på SNMP. En SNMP-skanning dekker det tilfellet: når pingrunden ikke finner noen som svarer på SNMP i det hele tatt, går den tilbake og spør også de tause adressene via SNMP. Så hvis du forventer administrerte enheter i et område og en ICMP-skanning kommer tilbake tom, bytter du **Skannemetode** til **SNMP**.
@@ -1046,7 +1046,7 @@ I trap-historikken sier en SNMPv3-trap hva som kom, ved siden av OID-en og varbi
 
 Traps matches gjennom enhetsinventaret:
 
-1. En trap kommer inn til en sondes mottaker og videresendes til OneUptime.
+1. En trap kommer inn til en sondes mottaker, som venter opptil ett sekund på flere og videresender dem samlet til OneUptime, i den rekkefølgen den mottok dem.
 2. OneUptime ser etter nettverksenhetene som er tildelt den sonden, der vertsnavnet, eller en av **Andre adresser**, er trapens kilde-IP-adresse, eller der DNS-navnet slås opp til den.
 3. Trapen logges i enhetens traphistorikk, og hver nettverksenhetsmonitor på en enhet som passer, vurderer den mot kriteriene sine, som regel et filter **SNMP-trap mottatt (trap-OID)**. På en selvhostet server med telemetriinntak slått av (`DISABLE_TELEMETRY_INGESTION=true`) logges ikke traps, men monitorene vurderer dem fortsatt og oppretter hendelser og varsler.
 

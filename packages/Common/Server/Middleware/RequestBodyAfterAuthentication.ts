@@ -10,7 +10,10 @@ import {
 import RequestBodyJson, { isNdjsonContentType } from "../Utils/RequestBodyJson";
 import { RequestBodyLimit } from "../Utils/RequestBodyLimit";
 import { withAppRequestBodyLimit } from "../Utils/RequestBodyRefusal";
-import AppBodyParsers, { keepRawBody } from "./AppBodyParsers";
+import AppBodyParsers, {
+  keepRawBody,
+  noteBytesReadVerify,
+} from "./AppBodyParsers";
 import GzipRequestBodyMiddleware, {
   isJsonContentType,
 } from "./GzipRequestBody";
@@ -70,6 +73,7 @@ const rawReaderFor: (bytes: number) => RequestHandler = (
         return true;
       },
       limit: bytes,
+      verify: noteBytesReadVerify,
     });
     rawReaders.set(bytes, reader);
   }

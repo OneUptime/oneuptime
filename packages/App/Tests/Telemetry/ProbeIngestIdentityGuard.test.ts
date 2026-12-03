@@ -549,13 +549,14 @@ describe("probe ingest: the request is the authenticated probe's", () => {
         "addProbeIngestJob",
         "addProbeIngestBatchJob",
         "addSnmpTrapIngestJob",
+        "addSnmpTrapIngestJobs",
         "addNetworkDeviceWalkJob",
         "addNetworkDeviceWalkJobBatch",
       ].includes(call.method);
     });
 
-    // Two results (check and monitor test), a trap, a device poll.
-    expect(calls.length).toBeGreaterThanOrEqual(4);
+    // Two results (check and monitor test), a trap, a batch of traps, a device poll.
+    expect(calls.length).toBeGreaterThanOrEqual(5);
 
     for (const call of calls) {
       const properties: Map<string, ts.Expression> = objectProperties(

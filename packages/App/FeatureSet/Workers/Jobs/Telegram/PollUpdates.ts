@@ -15,8 +15,9 @@ import { EVERY_TEN_SECONDS } from "Common/Utils/CronTime";
  *
  * Every ten seconds. A run waits up to 20 seconds for a message (Telegram's
  * long poll) and answers it the moment it arrives; a run that starts while
- * one is still waiting skips (the polling lock). With polling off, a run is
- * one read of the settings.
+ * one is still waiting skips (the polling lock). With polling off, a run
+ * reads nothing: the server keeps the settings it read for a minute, and
+ * reads them again once they are saved (#12338).
  */
 RunCron(
   TELEGRAM_POLL_JOB_NAME,

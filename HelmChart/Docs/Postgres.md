@@ -394,8 +394,15 @@ from. What probes report back - results, collections, captures - is never
 held to the bound. A pending count the server cannot make in time is
 the last count made for that probe in the last 15 minutes, never 0, so KEDA
 does not scale probes down for a busy server. A queue job past its bound waits
-without a connection, and fails after `DATABASE_CONNECTION_TIMEOUT_MS` as a
-checkout from a full pool does, to be retried.
+without a connection, in arrival order, and fails after
+`DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS` (30 seconds by default; set it
+through `extraEnv`) as a checkout from a full pool does. That is longer than
+a request waits for a connection (`DATABASE_CONNECTION_TIMEOUT_MS`, 5
+seconds): a pod runs far more jobs at once than it has connections for them,
+365 job slots for 28 connections by default, and a slow database makes them
+wait their turn rather than fail. Held to 5 seconds, 17% of a burst of 1,000
+jobs failed while queries took half a second, and 59% while they took a
+second.
 
 How full the probe scheduling lanes are, on every `app` pod together - the
 requests waiting for a slot, how long they waited, how many were answered
@@ -405,7 +412,8 @@ many monitors" in
 [the production checklist](../Public/oneuptime/docs/production-checklist.md#running-many-monitors).
 
 Worker pods (`worker.enabled: true`) set `RECEIVES_INGRESS_TRAFFIC=false`:
-they serve no requests and no probes, so their jobs keep the whole pool. That
+they serve no requests and no probes, so their jobs keep the whole pool, and
+wait as long for it. That
 split is the answer for a large install; the shares are what keep a single
 `app` deployment usable when its database is slow.
 

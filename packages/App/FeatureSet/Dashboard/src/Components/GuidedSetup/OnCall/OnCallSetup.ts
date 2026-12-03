@@ -71,7 +71,7 @@ import { joinList } from "Common/UI/Utils/ListSeparator";
  * OnCallSetupApi.ts reads and writes the records.
  */
 
-export const ON_CALL_SETUP: string = "on_call";
+export { ON_CALL_SETUP } from "../GuidedSetupIds";
 
 // The docs' start-to-finish guide to this job (#6821), linked from the page.
 export const ON_CALL_SETUP_GUIDE_DOCS_PATH: string = "/docs/guides/paging";

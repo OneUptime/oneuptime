@@ -382,6 +382,8 @@ describe("the frontend build config's production output settings", () => {
         "treeShaking",
         "splitting",
         "publicPath",
+        // Where a production build writes an imported image (#12421).
+        "assetNames",
         "define",
         "external",
         "alias",
@@ -409,7 +411,7 @@ describe("the frontend build config's production output settings", () => {
           config.splitting,
           config.treeShaking,
           config.bundle,
-        ]).toEqual([nodeEnv, "esm", "browser", "es2017", true, true, true]);
+        ]).toEqual([nodeEnv, "esm", "browser", "es2020", true, true, true]);
       }
     });
 

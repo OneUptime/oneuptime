@@ -20,6 +20,7 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -38,10 +39,6 @@ const port = Number(process.env.SIDE_BY_SIDE_PAGES_FIXTURE_PORT || 4471);
 const tailwind = path.join(
   common,
   "Server/Static/Vendor/tailwind/tailwind-3.4.5.js",
-);
-const inter = path.join(
-  common,
-  "Server/Static/Vendor/fonts/InterVariable.woff2",
 );
 
 /*
@@ -200,6 +197,11 @@ const distFile = (pathname, prefix) => {
 };
 
 const serveAppFile = (pathname, response) => {
+  // Inter, split by script, where both templates' partials name it (#12399).
+  if (serveInterSubset(pathname, response)) {
+    return true;
+  }
+
   for (const prefix of Object.keys(APPS)) {
     if (pathname === `/${prefix}/env.js`) {
       response.setHeader("Content-Type", "application/javascript");
@@ -209,11 +211,6 @@ const serveAppFile = (pathname, response) => {
 
     if (pathname === `/${prefix}/assets/js/tailwind-3.4.5.js`) {
       send(response, tailwind, "application/javascript");
-      return true;
-    }
-
-    if (pathname === `/${prefix}/assets/fonts/InterVariable.woff2`) {
-      send(response, inter, "font/woff2");
       return true;
     }
 

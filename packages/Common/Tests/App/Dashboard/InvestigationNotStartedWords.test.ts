@@ -318,12 +318,12 @@ const INCIDENT_ENGLISH: Record<
   covered_by_investigation: {
     recorded: [
       "Covered by the investigation of another incident",
-      "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+      "OneUptime AI was already investigating another incident of the same monitor and criteria, or of the same episode, so this incident joined that investigation. Its report is posted here too.",
       "To look into this incident on its own, ask OneUptime AI below.",
     ],
     current_configuration: [
       "Covered by the investigation of another incident",
-      "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+      "OneUptime AI was already investigating another incident of the same monitor and criteria, or of the same episode, so this incident joined that investigation. Its report is posted here too.",
       "To look into this incident on its own, ask OneUptime AI below.",
     ],
   },
@@ -881,8 +881,9 @@ describe("the facts a reason carries", () => {
 
 /*
  * An alert that joined the investigation of another alert of its signal
- * (#12350): the card names that alert by its number when the reason has
- * it, and says another alert's otherwise.
+ * (#12350), of another series of its criteria or of its episode (#12573):
+ * the card names that alert by its number when the reason has it, and says
+ * another alert's otherwise.
  */
 describe("an alert covered by another alert's investigation", () => {
   test("names the covering alert by its number", () => {
@@ -892,7 +893,7 @@ describe("an alert covered by another alert's investigation", () => {
       }),
     ).toEqual([
       "Covered by the investigation of another alert",
-      "OneUptime AI was already investigating alert ALT-42 of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+      "OneUptime AI was already investigating alert ALT-42 of the same monitor and criteria, or of the same episode, so this alert joined that investigation. Its report is posted here too.",
       "To look into this alert on its own, ask OneUptime AI below.",
     ]);
   });
@@ -910,7 +911,7 @@ describe("an alert covered by another alert's investigation", () => {
           facts: facts as InvestigationNotStartedReason["facts"],
         })[1],
       ).toBe(
-        "OneUptime AI was already investigating another alert of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+        "OneUptime AI was already investigating another alert of the same monitor and criteria, or of the same episode, so this alert joined that investigation. Its report is posted here too.",
       );
     },
   );

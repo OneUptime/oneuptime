@@ -1,7 +1,11 @@
 import ClickhouseReadResult, {
   ClickhouseErrorDetails,
+  ClickhouseReadLimits,
 } from "../../../../Server/Utils/AnalyticsDatabase/ClickhouseReadResult";
 import QueryTimeoutException from "../../../../Types/Exception/QueryTimeoutException";
+import QueryTooLargeException, {
+  QueryReadLimit,
+} from "../../../../Types/Exception/QueryTooLargeException";
 import TimeoutException from "../../../../Types/Exception/TimeoutException";
 import ServerException from "../../../../Types/Exception/ServerException";
 import ExceptionCode from "../../../../Types/Exception/ExceptionCode";
@@ -10,6 +14,7 @@ import ErrorClass, {
 } from "../../../../Types/Telemetry/ErrorClass";
 import { ClickHouseError } from "@clickhouse/client";
 import { describe, expect, test } from "@jest/globals";
+import { NO_BREAK_SPACE } from "../../../../Types/NoBreakSpaces";
 import { FastestRun, fastestRun } from "../../../Helpers/FastestRun";
 
 /*
@@ -44,6 +49,26 @@ const TIMEOUT_TEXT_24: string =
 
 const MEMORY_TEXT_26: string =
   "Code: 241. DB::Exception: (total) memory limit exceeded: would use 3.00 GiB (attempt to allocate chunk of 4.00 MiB), maximum: 3.00 GiB. (MEMORY_LIMIT_EXCEEDED) (version 26.7.13.12 (official build))";
+
+/*
+ * ClickHouse 26.7.38's answers to a read refused for its size (issue
+ * #12263), as its HTTP interface sent them (status 500, with the code in
+ * X-ClickHouse-Exception-Code): a newest-first page of a 7-day window under
+ * the interactive tier's 500 million rows, a filtered count under its 10 GiB,
+ * and a page of 101 rows under max_result_rows = 100.
+ */
+const TOO_MANY_ROWS_TEXT_26: string =
+  "Code: 158. DB::Exception: Limit for rows or bytes to read exceeded, max rows: 500.00 million, current rows: 519.37 million: While executing MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InReverseOrder). (TOO_MANY_ROWS) (version 26.7.38.18 (official build))";
+const TOO_MANY_BYTES_TEXT_26: string =
+  "Code: 307. DB::Exception: Limit for rows or bytes to read exceeded, max bytes: 10.00 GiB, current bytes: 10.04 GiB: While executing MergeTreeSelect(pool: ReadPool, algorithm: Thread). (TOO_MANY_BYTES) (version 26.7.38.18 (official build))";
+const TOO_MANY_RESULT_ROWS_TEXT_26: string =
+  "Code: 396. DB::Exception: Limit for result exceeded, max rows: 100.00, current rows: 101.00. (TOO_MANY_ROWS_OR_BYTES) (version 26.7.38.18 (official build))";
+
+const ROWS_MESSAGE_500M: string =
+  "This query would read more than 500 million rows, more than one query may read. Try a shorter time range or more specific filters.";
+const BYTES_MESSAGE_10G: string = `This query would read more than 10${NO_BREAK_SPACE}GiB of data, more than one query may read. Try a shorter time range or more specific filters.`;
+const RESULT_MESSAGE: string =
+  "This query's answer is larger than one query may return. Ask for fewer rows, or try a shorter time range or more specific filters.";
 
 const TAG: string = "daphbodqqsmhrswr";
 
@@ -303,9 +328,286 @@ describe("ClickhouseReadResult.toReadError", () => {
       type: "SYNTAX_ERROR",
     });
     const network: Error = new Error("socket hang up");
+    const memory: ClickHouseError = new ClickHouseError({
+      message: MEMORY_TEXT_26,
+      code: "241",
+      type: "MEMORY_LIMIT_EXCEEDED",
+    });
 
     expect(ClickhouseReadResult.toReadError(syntax)).toBe(syntax);
     expect(ClickhouseReadResult.toReadError(network)).toBe(network);
+    expect(ClickhouseReadResult.toReadError(memory)).toBe(memory);
+  });
+});
+
+/*
+ * A read ClickHouse refused for its size (issue #12263): over the rows or
+ * bytes it may read, or an answer over the rows it may return. Such a
+ * refusal reached the API as the raw ClickHouseError, which the error
+ * handler answers with a 500 that explains nothing. It is now a
+ * QueryTooLargeException: 400, a refusal of what was asked, and a message
+ * that says what was too big and what to change.
+ */
+describe("ClickhouseReadResult.toReadError, a read refused for its size", () => {
+  const ROWS_REFUSAL: ClickHouseError = new ClickHouseError({
+    message: TOO_MANY_ROWS_TEXT_26,
+    code: "158",
+    type: "TOO_MANY_ROWS",
+  });
+  const BYTES_REFUSAL: ClickHouseError = new ClickHouseError({
+    message: TOO_MANY_BYTES_TEXT_26,
+    code: "307",
+    type: "TOO_MANY_BYTES",
+  });
+  const RESULT_REFUSAL: ClickHouseError = new ClickHouseError({
+    message: TOO_MANY_RESULT_ROWS_TEXT_26,
+    code: "396",
+    type: "TOO_MANY_ROWS_OR_BYTES",
+  });
+  const INTERACTIVE_LIMITS: ClickhouseReadLimits = {
+    maxRowsToRead: 500_000_000,
+    maxBytesToRead: 10 * 1024 * 1024 * 1024,
+  };
+
+  function expectRefused(
+    error: unknown,
+    limit: QueryReadLimit,
+    message: string,
+  ): void {
+    expect(error).toBeInstanceOf(QueryTooLargeException);
+    expect((error as QueryTooLargeException).code).toBe(400);
+    expect((error as QueryTooLargeException).limit).toBe(limit);
+    expect((error as QueryTooLargeException).message).toBe(message);
+  }
+
+  test("over its rows: a 400 that names the read's row cap and what to try", () => {
+    expectRefused(
+      ClickhouseReadResult.toReadError(ROWS_REFUSAL, {
+        timeLimitInSeconds: 45,
+        readLimits: INTERACTIVE_LIMITS,
+      }),
+      QueryReadLimit.Rows,
+      ROWS_MESSAGE_500M,
+    );
+  });
+
+  test("over its bytes: a 400 that names the read's byte cap", () => {
+    expectRefused(
+      ClickhouseReadResult.toReadError(BYTES_REFUSAL, {
+        readLimits: INTERACTIVE_LIMITS,
+      }),
+      QueryReadLimit.Bytes,
+      BYTES_MESSAGE_10G,
+    );
+  });
+
+  test("an answer over its rows: a 400 that says to ask for fewer", () => {
+    expectRefused(
+      ClickhouseReadResult.toReadError(RESULT_REFUSAL, {
+        readLimits: INTERACTIVE_LIMITS,
+      }),
+      QueryReadLimit.Result,
+      RESULT_MESSAGE,
+    );
+  });
+
+  test("without the read's caps it still says what was too big", () => {
+    expectRefused(
+      ClickhouseReadResult.toReadError(ROWS_REFUSAL),
+      QueryReadLimit.Rows,
+      "This query would read more rows than one query may read. Try a shorter time range or more specific filters.",
+    );
+    expectRefused(
+      ClickhouseReadResult.toReadError(BYTES_REFUSAL, { readLimits: {} }),
+      QueryReadLimit.Bytes,
+      "This query would read more data than one query may read. Try a shorter time range or more specific filters.",
+    );
+  });
+
+  test("is told by its code alone, or its type alone", () => {
+    expectRefused(
+      ClickhouseReadResult.toReadError({ code: "158" }, {}),
+      QueryReadLimit.Rows,
+      "This query would read more rows than one query may read. Try a shorter time range or more specific filters.",
+    );
+    expectRefused(
+      ClickhouseReadResult.toReadError(
+        { type: "TOO_MANY_BYTES" },
+        { readLimits: { maxBytesToRead: 2 * 1024 * 1024 * 1024 } },
+      ),
+      QueryReadLimit.Bytes,
+      `This query would read more than 2${NO_BREAK_SPACE}GiB of data, more than one query may read. Try a shorter time range or more specific filters.`,
+    );
+  });
+
+  test("is the caller's to change, never a code fault or an outage", () => {
+    expect(
+      declaredErrorClass(ClickhouseReadResult.toReadError(ROWS_REFUSAL))
+        ?.errorClass,
+    ).toBe(ErrorClass.UserError);
+  });
+
+  test("a QueryTooLargeException passes through as it is", () => {
+    const already: QueryTooLargeException = new QueryTooLargeException(
+      ROWS_MESSAGE_500M,
+      QueryReadLimit.Rows,
+    );
+
+    expect(ClickhouseReadResult.toReadError(already)).toBe(already);
+  });
+
+  test("getReadLimit tells which bound a refusal ran into, and nothing else is one", () => {
+    expect(ClickhouseReadResult.getReadLimit(ROWS_REFUSAL)).toBe(
+      QueryReadLimit.Rows,
+    );
+    expect(ClickhouseReadResult.getReadLimit(BYTES_REFUSAL)).toBe(
+      QueryReadLimit.Bytes,
+    );
+    expect(ClickhouseReadResult.getReadLimit(RESULT_REFUSAL)).toBe(
+      QueryReadLimit.Result,
+    );
+    expect(
+      ClickhouseReadResult.getReadLimit(
+        new QueryTooLargeException(RESULT_MESSAGE, QueryReadLimit.Result),
+      ),
+    ).toBe(QueryReadLimit.Result);
+
+    for (const other of [
+      new ClickHouseError({
+        message: TIMEOUT_TEXT_26,
+        code: "159",
+        type: "TIMEOUT_EXCEEDED",
+      }),
+      new ClickHouseError({
+        message: MEMORY_TEXT_26,
+        code: "241",
+        type: "MEMORY_LIMIT_EXCEEDED",
+      }),
+      new QueryTimeoutException(LIMIT_MESSAGE_45),
+      new Error("socket hang up"),
+      { code: 158 },
+      null,
+      undefined,
+      "TOO_MANY_ROWS",
+    ]) {
+      expect(ClickhouseReadResult.getReadLimit(other)).toBeNull();
+    }
+  });
+});
+
+describe("ClickhouseReadResult.getReadLimits", () => {
+  test("reads the caps getQuerySettings appends", () => {
+    expect(
+      ClickhouseReadResult.getReadLimits(
+        "SELECT 1 SETTINGS max_execution_time = 45, max_memory_usage = 3221225472, max_bytes_to_read = 10737418240, max_rows_to_read = 500000000, max_result_rows = 100000",
+      ),
+    ).toEqual({ maxRowsToRead: 500000000, maxBytesToRead: 10737418240 });
+  });
+
+  test("falls back to the per-call settings: the operator's floor", () => {
+    expect(
+      ClickhouseReadResult.getReadLimits("SELECT 1", {
+        max_rows_to_read: "888888",
+        max_bytes_to_read: "999999",
+      }),
+    ).toEqual({ maxRowsToRead: 888888, maxBytesToRead: 999999 });
+  });
+
+  test("the statement's own clause wins over the per-call settings", () => {
+    expect(
+      ClickhouseReadResult.getReadLimits(
+        "SELECT 1 SETTINGS max_rows_to_read = 1000",
+        { max_rows_to_read: "888888", max_bytes_to_read: "999999" },
+      ),
+    ).toEqual({ maxRowsToRead: 1000, maxBytesToRead: 999999 });
+  });
+
+  test("a read without caps has none", () => {
+    expect(
+      ClickhouseReadResult.getReadLimits(
+        "SELECT 1 SETTINGS max_execution_time = 45",
+      ),
+    ).toEqual({});
+    expect(
+      ClickhouseReadResult.getReadLimits("SELECT 1", {
+        max_rows_to_read: "0",
+        max_bytes_to_read: "not a number",
+      }),
+    ).toEqual({});
+  });
+
+  test("leaves the time limit to getTimeLimitInSeconds, which reads it as before", () => {
+    const query: string =
+      "SELECT 1 SETTINGS max_execution_time = 45, max_rows_to_read = 500000000";
+
+    expect(ClickhouseReadResult.getTimeLimitInSeconds(query)).toBe(45);
+    expect(
+      ClickhouseReadResult.getTimeLimitInSeconds("SELECT 1", {
+        max_execution_time: 30,
+      }),
+    ).toBe(30);
+  });
+});
+
+describe("ClickhouseReadResult.getReadLimitMessage", () => {
+  test.each([
+    [500_000_000, "500 million rows"],
+    [2_000_000_000, "2 billion rows"],
+    [1_500_000, "1.5 million rows"],
+    [1_000_000, "1 million rows"],
+    [100_000, "100,000 rows"],
+    [999, "999 rows"],
+    [1, "1 row"],
+  ])("names %d rows as %s", (rows: number, words: string) => {
+    expect(
+      ClickhouseReadResult.getReadLimitMessage(QueryReadLimit.Rows, {
+        maxRowsToRead: rows,
+      }),
+    ).toBe(
+      `This query would read more than ${words}, more than one query may read. Try a shorter time range or more specific filters.`,
+    );
+  });
+
+  test.each([
+    [10 * 1024 * 1024 * 1024, `10${NO_BREAK_SPACE}GiB`],
+    [50 * 1024 * 1024 * 1024, `50${NO_BREAK_SPACE}GiB`],
+    [1610612736, `1.5${NO_BREAK_SPACE}GiB`],
+    [64 * 1024 * 1024, `64${NO_BREAK_SPACE}MiB`],
+    [2 * 1024 * 1024 * 1024 * 1024, `2${NO_BREAK_SPACE}TiB`],
+    [1024, `1${NO_BREAK_SPACE}KiB`],
+    [1000, "1,000 bytes"],
+    [1, "1 byte"],
+  ])("names %d bytes as %s", (bytes: number, words: string) => {
+    expect(
+      ClickhouseReadResult.getReadLimitMessage(QueryReadLimit.Bytes, {
+        maxBytesToRead: bytes,
+      }),
+    ).toBe(
+      `This query would read more than ${words} of data, more than one query may read. Try a shorter time range or more specific filters.`,
+    );
+  });
+
+  test("every message is a sentence that says what to change", () => {
+    for (const limit of [
+      QueryReadLimit.Rows,
+      QueryReadLimit.Bytes,
+      QueryReadLimit.Result,
+    ]) {
+      for (const readLimits of [
+        undefined,
+        { maxRowsToRead: 1, maxBytesToRead: 1 },
+      ]) {
+        const message: string = ClickhouseReadResult.getReadLimitMessage(
+          limit,
+          readLimits,
+        );
+
+        expect(message).toMatch(/^This query/);
+        expect(message).toMatch(
+          /shorter time range or more specific filters\.$/,
+        );
+      }
+    }
   });
 });
 
@@ -456,6 +758,27 @@ describe("ClickhouseReadResult.readJson", () => {
         message: MEMORY_TEXT_26,
       }),
     );
+  });
+
+  /*
+   * A cap on the bytes read is checked as the read goes (#12263), so a
+   * refusal can come after rows were sent: it is the refusal, never them.
+   */
+  test("a refusal for its size in the block is that refusal, with the read's cap", () => {
+    const error: unknown = capture(() => {
+      return ClickhouseReadResult.readJson(
+        STREAMED_ROWS + exceptionBlock(TOO_MANY_BYTES_TEXT_26),
+        {
+          timeLimitInSeconds: 45,
+          exceptionTag: TAG,
+          readLimits: { maxBytesToRead: 10 * 1024 * 1024 * 1024 },
+        },
+      );
+    });
+
+    expect(error).toBeInstanceOf(QueryTooLargeException);
+    expect((error as QueryTooLargeException).limit).toBe(QueryReadLimit.Bytes);
+    expect((error as QueryTooLargeException).message).toBe(BYTES_MESSAGE_10G);
   });
 
   /*

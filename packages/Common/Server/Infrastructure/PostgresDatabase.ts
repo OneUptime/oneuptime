@@ -3,13 +3,14 @@ import {
   DatabaseConnectionShares,
   DatabaseMaxQueueJobConnections,
   DatabaseName,
+  DatabaseQueueJobConnectionTimeoutMs,
   DatabaseUsername,
   DisableQueueWorkers,
   MaxPostgresConnections,
-  PostgresConnectionAcquireTimeoutMs,
   PostgresDisableJit,
   ProbeSchedulingMaxConcurrentMonitorTestRequests,
   ProbeSchedulingMaxConcurrentRequests,
+  ReceivesIngressTraffic,
 } from "../EnvironmentConfig";
 import QueueJobConnections, {
   QueueJobConnectionLimits,
@@ -502,17 +503,19 @@ export default class Database {
 
       /*
        * Queue jobs hold at most their share of this pool, so requests always
-       * have the rest however busy the jobs are (QueueJobConnections). Only
-       * where this process runs the queue workers and the share is less
-       * than the whole pool: the Helm chart's worker pods, which serve no
-       * requests, keep the whole pool for their jobs.
+       * have the rest however busy the jobs are (QueueJobConnections), and
+       * one waits up to DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS for a
+       * connection, not the few seconds a request waits (#12158). Wherever
+       * this process runs the queue workers: the Helm chart's worker pods,
+       * which serve no requests, keep the whole pool for their jobs, and
+       * their jobs wait as long.
        */
       const queueJobConnectionLimits: QueueJobConnectionLimits | null =
         QueueJobConnections.limitsFor({
           runsQueueWorkers: !DisableQueueWorkers,
           poolSize: MaxPostgresConnections,
           maxQueueJobConnections: DatabaseMaxQueueJobConnections,
-          acquireTimeoutMs: PostgresConnectionAcquireTimeoutMs,
+          maxWaitMs: DatabaseQueueJobConnectionTimeoutMs,
         });
 
       if (queueJobConnectionLimits) {
@@ -528,8 +531,12 @@ export default class Database {
           });
         }
 
+        const jobWait: string = `a job waits up to ${queueJobConnectionLimits.maxWaitMs}\u00A0ms for one (DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS)`;
+
         logger.info(
-          `Postgres pool: ${MaxPostgresConnections} connections. Queue jobs hold at most ${DatabaseMaxQueueJobConnections} (DATABASE_MAX_QUEUE_JOB_CONNECTIONS) and probe scheduling runs at most ${ProbeSchedulingMaxConcurrentRequests} requests at once (PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS) and ${ProbeSchedulingMaxConcurrentMonitorTestRequests} Test Monitor fetches (PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS), so requests always have ${DatabaseConnectionShares.connectionsKeptForRequests}.`,
+          ReceivesIngressTraffic
+            ? `Postgres pool: ${MaxPostgresConnections} connections. Queue jobs hold at most ${queueJobConnectionLimits.maxConnections} (DATABASE_MAX_QUEUE_JOB_CONNECTIONS), and ${jobWait}. Probe scheduling runs at most ${ProbeSchedulingMaxConcurrentRequests} requests at once (PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS) and ${ProbeSchedulingMaxConcurrentMonitorTestRequests} Test Monitor fetches (PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS), so requests always have ${DatabaseConnectionShares.connectionsKeptForRequests}.`
+            : `Postgres pool: ${MaxPostgresConnections} connections. This process serves no requests (RECEIVES_INGRESS_TRAFFIC=false), so queue jobs hold up to ${queueJobConnectionLimits.maxConnections} (DATABASE_MAX_QUEUE_JOB_CONNECTIONS), and ${jobWait}.`,
         );
       }
 

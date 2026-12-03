@@ -157,6 +157,25 @@ describe("the follow's cursor and wait", () => {
     expect(parseRetryAfterSeconds("soon", now)).toBeUndefined();
   });
 
+  test("reads a value that is not a Retry-After as none, so the follow waits its own backoff instead of polling at once", () => {
+    const now: Date = new Date("2026-12-03T12:00:00.000Z");
+
+    /*
+     * "-5" and "1.5" once read as dates in 2001, so as no wait at all, and a
+     * throttled follow polled again at once (#8928).
+     */
+    for (const value of ["-5", "1.5", "5 seconds", "", "  "]) {
+      expect({ value, seconds: parseRetryAfterSeconds(value, now) }).toEqual({
+        value,
+        seconds: undefined,
+      });
+    }
+
+    // Whole seconds around the value, as a server writes them.
+    expect(parseRetryAfterSeconds(" 12 ", now)).toBe(12);
+    expect(parseRetryAfterSeconds("0", now)).toBe(0);
+  });
+
   test("reads the server's time from an answer's Date header", () => {
     expect(parseServerDate("Thu, 03 Dec 2026 12:00:00 GMT")).toEqual(
       new Date("2026-12-03T12:00:00.000Z"),

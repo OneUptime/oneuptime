@@ -1,12 +1,23 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import { getTelemetryIngestionBudgetSignalForSurface } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
+import TelemetryIngestRefusalRecorder from "Common/Server/Utils/Telemetry/TelemetryIngestRefusalRecorder";
+import TelemetryIngestShedding, {
+  TelemetryIngestShedError,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import logger, {
   getLogAttributesFromRequest,
   type RequestLike,
 } from "Common/Server/Utils/Logger";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
-import { TelemetryIngestionBudgetSignal } from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import {
+  TelemetryIngestionBudgetRefusal,
+  TelemetryIngestionBudgetSignal,
+} from "Common/Types/Telemetry/TelemetryIngestionBudget";
+import {
+  QUEUE_REFUSAL_SURFACE_FOR_SIGNAL,
+  getTelemetryIngestRefusalReasonForBudget,
+} from "Common/Types/Telemetry/TelemetryIngestRefusal";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import { CompatibleQueueUnavailableError } from "../Utils/Compatible/CompatibleIngestFailure";
 import CompatibleOtlpBatches, {
@@ -60,6 +71,21 @@ import TelemetryQueueService from "./Queue/TelemetryQueueService";
  * budget counts the same bytes, and a request is counted once in all. A
  * job the endpoint gave no size for is counted at its OTLP JSON - carried
  * the same way, since the body it is stored with is that JSON compressed.
+ *
+ * WHILE ONEUPTIME CATCHES UP
+ *
+ * A project far ahead of the workers, or a queue nearly full for everyone
+ * (TelemetryIngestShedding): the ingest guard refuses a request before its
+ * body is read when every signal its route may carry is refused. One read
+ * because it might carry something taken is asked about here, every
+ * signal it became before the first is queued, and refused whole -
+ * TelemetryIngestShedError, which each endpoint answers with a Retry-After
+ * - when any is refused (#12291). So a sender told to send it again sends
+ * all of it, and nothing of it is queued twice: its jobs are marked as
+ * asked about (telemetryIngestShedDecided), and the queue does not ask
+ * again. Counted against the key under that signal, as the guard counts
+ * what it refuses, and logged as no error: the flood is logged once, where
+ * it is decided.
  */
 
 export type {
@@ -76,6 +102,17 @@ export interface CompatibleEnqueueResult {
 }
 
 const PRODUCT_TYPE_BY_SIGNAL: Record<CompatibleSignal, ProductType> = {
+  logs: ProductType.Logs,
+  metrics: ProductType.Metrics,
+  traces: ProductType.Traces,
+  profiles: ProductType.Profiles,
+};
+
+// The signal TelemetryIngestShedding counts each job's batches under.
+const SHEDDING_SIGNAL_BY_SIGNAL: Record<
+  CompatibleSignal,
+  TelemetryIngestionBudgetSignal
+> = {
   logs: ProductType.Logs,
   metrics: ProductType.Metrics,
   traces: ProductType.Traces,
@@ -206,7 +243,9 @@ export default class CompatibleIngestService {
   /*
    * Queues each staged signal (CompatibleTranslation.stageBatch: the
    * non-empty ones, logs, metrics, traces, profiles). Throws
-   * CompatibleQueueUnavailableError when the queue cannot take one.
+   * CompatibleQueueUnavailableError when the queue cannot take one, and
+   * TelemetryIngestShedError, before queuing any, while one is refused
+   * (WHILE ONEUPTIME CATCHES UP, above).
    */
   public static async enqueueStaged(data: {
     req: TelemetryRequest;
@@ -230,7 +269,6 @@ export default class CompatibleIngestService {
 
     const doorCharge: TelemetryRequest["telemetryIngestionBudgetCharge"] =
       req.telemetryIngestionBudgetCharge;
-    let isDoorChargeTaken: boolean = false;
 
     // Records are counted only when a size is to be shared between jobs.
     const isShared: boolean =
@@ -253,10 +291,90 @@ export default class CompatibleIngestService {
         data.ingestBytes,
       );
 
+    CompatibleIngestService.refuseWhileShed(req, jobs);
+
     // The body is queued as OTLP JSON.
     req.headers["content-type"] = "application/json";
 
-    for (const [index, job] of jobs.entries()) {
+    // Asked about above: the queue does not ask again (telemetryIngestShedDecided).
+    req.telemetryIngestShedDecided = true;
+
+    try {
+      await CompatibleIngestService.enqueueJobs({
+        req: req,
+        surface: data.surface,
+        jobs: jobs,
+        shares: shares,
+        doorSignal: doorSignal,
+        doorCharge: doorCharge,
+        result: result,
+      });
+    } finally {
+      delete req.telemetryIngestShedDecided;
+    }
+
+    req.body = null;
+    delete req.telemetryIngestBytes;
+    delete req.headers["content-encoding"];
+
+    return result;
+  }
+
+  /*
+   * Refuses the request, before any of it is queued, while any signal it
+   * became is refused (WHILE ONEUPTIME CATCHES UP, above): the first such
+   * signal's refusal, counted against the key under that signal.
+   */
+  private static refuseWhileShed(
+    req: TelemetryRequest,
+    jobs: ReadonlyArray<CompatibleStagedSignal>,
+  ): void {
+    for (const job of jobs) {
+      const signal: TelemetryIngestionBudgetSignal =
+        SHEDDING_SIGNAL_BY_SIGNAL[job.signal];
+      const refusal: TelemetryIngestionBudgetRefusal | null =
+        TelemetryIngestShedding.getRefusal({
+          projectId: req.projectId,
+          signal: signal,
+        });
+
+      if (!refusal) {
+        continue;
+      }
+
+      const policy: TelemetryRequest["ingestionKeyPolicy"] | undefined =
+        req.ingestionKeyPolicy;
+
+      if (policy) {
+        TelemetryIngestRefusalRecorder.record({
+          projectId: policy.projectId,
+          ingestionKeyId: policy.ingestionKeyId,
+          reason: getTelemetryIngestRefusalReasonForBudget(refusal),
+          surface: QUEUE_REFUSAL_SURFACE_FOR_SIGNAL[signal],
+        });
+      }
+
+      throw new TelemetryIngestShedError(refusal);
+    }
+  }
+
+  private static async enqueueJobs(data: {
+    req: TelemetryRequest;
+    surface: TelemetryIngestSurface;
+    jobs: ReadonlyArray<CompatibleStagedSignal>;
+    shares: Array<number | undefined>;
+    doorSignal: TelemetryIngestionBudgetSignal | null;
+    doorCharge: TelemetryRequest["telemetryIngestionBudgetCharge"];
+    result: CompatibleEnqueueResult;
+  }): Promise<void> {
+    const req: TelemetryRequest = data.req;
+    const doorSignal: TelemetryIngestionBudgetSignal | null = data.doorSignal;
+    const doorCharge: TelemetryRequest["telemetryIngestionBudgetCharge"] =
+      data.doorCharge;
+    const result: CompatibleEnqueueResult = data.result;
+    let isDoorChargeTaken: boolean = false;
+
+    for (const [index, job] of data.jobs.entries()) {
       const productType: ProductType = PRODUCT_TYPE_BY_SIGNAL[job.signal];
       const takesDoorCharge: boolean =
         !isDoorChargeTaken &&
@@ -278,7 +396,7 @@ export default class CompatibleIngestService {
        * Its share of the request, or its OTLP JSON: the size its body
        * decodes to, which the queue cannot read off the compressed body.
        */
-      const share: number | undefined = shares[index];
+      const share: number | undefined = data.shares[index];
       req.telemetryIngestBytes = share !== undefined ? share : job.jsonBytes;
 
       if (takesDoorCharge) {
@@ -298,6 +416,11 @@ export default class CompatibleIngestService {
       try {
         await CompatibleIngestService.enqueueSignal(job.signal, req);
       } catch (error) {
+        // Refused while OneUptime catches up: the endpoint answers it, unlogged.
+        if (error instanceof TelemetryIngestShedError) {
+          throw error;
+        }
+
         logger.error(
           `Compatible ingest (${data.surface}): could not queue ${productType}`,
           getLogAttributesFromRequest(req as RequestLike),
@@ -316,12 +439,6 @@ export default class CompatibleIngestService {
         result.queuedTraces = true;
       }
     }
-
-    req.body = null;
-    delete req.telemetryIngestBytes;
-    delete req.headers["content-encoding"];
-
-    return result;
   }
 
   private static async enqueueSignal(

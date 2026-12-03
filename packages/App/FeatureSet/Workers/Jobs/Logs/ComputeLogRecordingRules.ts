@@ -60,8 +60,8 @@ function getRuleConcurrency(): number {
  * written as Metric rows under the rule's output metric name, so charts,
  * dashboards and Metrics monitors read it like any other metric.
  *
- * Unlike those two it does not compute "the previous minute" blindly: a
- * rule remembers the end of the last minute it wrote
+ * Like those two (#12159), it does not compute "the previous minute"
+ * blindly: a rule remembers the end of the last minute it wrote
  * (LogRecordingRule.computedUntil) and each run computes the minutes since
  * then (Common/Utils/Telemetry/LogRecordingRuleWindow), so downtime of up to
  * an hour leaves no gap and no minute is written twice. A run claims its

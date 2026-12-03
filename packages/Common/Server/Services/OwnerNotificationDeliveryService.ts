@@ -329,6 +329,23 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * The kinds of notification some of whose owners still to be told, or
+   * whose feed item still to write, were left alone since the time
+   * `attemptedBefore` names - a superset of what findLeftPartWay and
+   * findFeedItemsLeftUnwritten find, for any kind - as a SELECT of one
+   * column, "kind", each kind once. For a statement of the caller's, which
+   * binds the time: the owner notification jobs' dispatcher runs a job only
+   * when this or its own rows say it has work (OwnerNotificationDispatch,
+   * #12153). Each half reads only the rows a partial index holds, those
+   * still pending.
+   */
+  public getKindsLeftPartWaySql(attemptedBefore: string): string {
+    return `SELECT "kind" FROM ${TABLE} WHERE "status" = '${OwnerNotificationDeliveryStatus.Pending}' AND "attemptedAt" <= ${attemptedBefore}
+       UNION
+       SELECT "kind" FROM ${TABLE} WHERE "feedStatus" = '${OwnerNotificationFeedStatus.Pending}' AND "attemptedAt" <= ${attemptedBefore}`;
+  }
+
+  /*
    * Takes up, for one run alone, a notification whose feed item a stopped
    * run left unwritten (findFeedItemsLeftUnwritten): counts this run's
    * attempt on every row of it and hands them back. Nothing for every other

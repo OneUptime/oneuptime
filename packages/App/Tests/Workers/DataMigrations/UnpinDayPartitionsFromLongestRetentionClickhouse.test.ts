@@ -662,17 +662,7 @@ integration("UnpinDayPartitionsFromLongestRetention against ClickHouse", () => {
       );
     }
 
-    // The span table's trace projection: one row per span left.
-    const traceProjection: Array<{ rows: number }> = await rows<{
-      rows: number;
-    }>(
-      `SELECT toUInt32(sum(rows)) AS rows FROM system.projection_parts
-      WHERE database = '${database}' AND table = '${tableOf(TABLES[0]!)}' AND active AND name = 'proj_trace_by_id'`,
-    );
-
-    expect(traceProjection).toEqual([{ rows: LONG_LIVED_ROWS }]);
-
-    // And a read through it sees what a read of the table sees.
+    // A read through the span table's service projection counts the spans left.
     const throughProjection: Array<{ service: string; spans: number }> =
       await rows<{ service: string; spans: number }>(
         `SELECT toString(primaryEntityId) AS service, toUInt32(count()) AS spans

@@ -10,7 +10,8 @@
  * device's NEWEST poll (NetworkDevicePollLatestStore) - BullMQ's
  * deduplication alone would keep the oldest. Traps are events, so none is
  * skipped: a backlog holds one job per sender, which processes all of the
- * sender's traps, in order (SnmpTrapPendingStore).
+ * sender's traps, in order (SnmpTrapPendingStore) - whether a probe sent
+ * them one at a time or in a batch (#12315).
  *
  * The processing itself (ProcessProbeIngest) is mocked to record what it
  * was handed; the queueing, the deduplication and the stores are real. The
@@ -76,7 +77,9 @@ import TelemetryQueueService, {
   TelemetryIngestJobData,
 } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 import NetworkDevicePollLatestStore from "../../FeatureSet/Telemetry/Utils/NetworkDevicePollLatestStore";
-import SnmpTrapPendingStore from "../../FeatureSet/Telemetry/Utils/SnmpTrapPendingStore";
+import SnmpTrapPendingStore, {
+  MAX_PENDING_TRAPS_PER_SENDER,
+} from "../../FeatureSet/Telemetry/Utils/SnmpTrapPendingStore";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import {
@@ -168,6 +171,37 @@ async function trap(input: {
     },
     receivedAt: new Date(),
   });
+}
+
+// Traps as a probe's batch queues them: in one push a sender, one job each.
+async function trapBatch(input: {
+  probeId: ObjectID;
+  traps: Array<{ source: string; sequence: number }>;
+}): Promise<void> {
+  for (const sent of input.traps) {
+    keysToRemove.push(
+      SnmpTrapPendingStore.getKey(input.probeId.toString(), sent.source),
+    );
+  }
+
+  await TelemetryQueueService.addSnmpTrapIngestJobs({
+    probeId: input.probeId,
+    snmpTraps: input.traps.map((sent: { source: string; sequence: number }) => {
+      return {
+        sourceIpAddress: sent.source,
+        trapOid: `1.3.6.1.6.3.1.1.5.${sent.sequence}`,
+      };
+    }),
+    receivedAt: new Date(),
+  });
+}
+
+function sequencesProcessed(of: (sequence: number) => boolean): Array<number> {
+  return processedTraps
+    .map((oid: string): number => {
+      return Number(oid.split(".").pop());
+    })
+    .filter(of);
 }
 
 function hold(deviceId: string, sequence: number): () => void {
@@ -463,5 +497,120 @@ describe("SNMP traps on Redis and BullMQ", () => {
         return `1.3.6.1.6.3.1.1.5.${index + 1}`;
       }),
     );
+  });
+});
+
+describe("a probe's batch of SNMP traps on Redis and BullMQ (#12315)", () => {
+  const SENDERS: Array<string> = ["10.9.1.1", "10.9.1.2", "10.9.1.3"];
+
+  test("30 traps from three senders in one batch: three jobs wait, and each sender's traps are processed in order", async () => {
+    const probeId: ObjectID = ObjectID.generate();
+
+    await trapBatch({
+      probeId,
+      traps: Array.from({ length: 30 }, (_value: unknown, index: number) => {
+        return { source: SENDERS[index % 3]!, sequence: index + 1 };
+      }),
+    });
+
+    expect(await waitingJobsOf(probeId.toString())).toBe(3);
+
+    startWorker();
+    await waitFor("every trap", () => {
+      return processedTraps.length >= 30;
+    });
+    await sleep(300);
+
+    expect(processedTraps).toHaveLength(30);
+
+    for (let sender: number = 0; sender < 3; sender++) {
+      expect(
+        sequencesProcessed((sequence: number): boolean => {
+          return (sequence - 1) % 3 === sender;
+        }),
+      ).toEqual(
+        Array.from({ length: 10 }, (_value: unknown, index: number): number => {
+          return index * 3 + sender + 1;
+        }),
+      );
+    }
+
+    // Processed and cleared.
+    for (const source of SENDERS) {
+      expect(
+        await SnmpTrapPendingStore.hasPending(probeId.toString(), source),
+      ).toBe(false);
+    }
+  });
+
+  test("a batch's traps wait behind the ones a probe sent one at a time before it, and ahead of those after it", async () => {
+    const probeId: ObjectID = ObjectID.generate();
+    const source: string = "10.9.1.4";
+
+    for (let sequence: number = 1; sequence <= 3; sequence++) {
+      await trap({ probeId, source, sequence });
+    }
+
+    await trapBatch({
+      probeId,
+      traps: [4, 5, 6].map((sequence: number) => {
+        return { source, sequence };
+      }),
+    });
+    await trap({ probeId, source, sequence: 7 });
+
+    // Still one job for the sender, however its traps came.
+    expect(await waitingJobsOf(probeId.toString())).toBe(1);
+
+    startWorker();
+    await waitFor("every trap", () => {
+      return processedTraps.length >= 7;
+    });
+    await sleep(300);
+
+    expect(processedTraps).toEqual(
+      Array.from({ length: 7 }, (_value: unknown, index: number) => {
+        return `1.3.6.1.6.3.1.1.5.${index + 1}`;
+      }),
+    );
+  });
+
+  test("a sender past its limit loses its oldest, in a push of any size", async () => {
+    const probeId: string = ObjectID.generate().toString();
+    const source: string = "10.9.1.5";
+    const key: string = SnmpTrapPendingStore.getKey(probeId, source);
+    keysToRemove.push(key);
+
+    // More than Lua could unpack into one RPUSH: the script pushes one at a time.
+    await SnmpTrapPendingStore.pushMany([
+      {
+        probeId: probeId,
+        sourceIpAddress: source,
+        payloads: Array.from(
+          { length: MAX_PENDING_TRAPS_PER_SENDER + 5 },
+          (_value: unknown, index: number): ProbeIngestJobData => {
+            return {
+              jobType: "snmp-trap",
+              snmpTrap: {
+                probeId: probeId,
+                snmpTrap: { trapOid: `1.3.6.1.6.3.1.1.5.${index + 1}` },
+              },
+              ingestionTimestamp: new Date(),
+            };
+          },
+        ),
+      },
+    ]);
+
+    const client: ClientType = Redis.getClient()!;
+
+    expect(await client.llen(key)).toBe(MAX_PENDING_TRAPS_PER_SENDER);
+    expect(await client.ttl(key)).toBeGreaterThan(0);
+
+    const oldest: { payload: ProbeIngestJobData } | null =
+      await SnmpTrapPendingStore.peekOldest(probeId, source);
+    expect(
+      (oldest!.payload.snmpTrap!["snmpTrap"] as JSONObject)["trapOid"],
+    ).toBe("1.3.6.1.6.3.1.1.5.6");
   });
 });

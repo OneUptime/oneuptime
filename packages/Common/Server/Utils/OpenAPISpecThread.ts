@@ -16,6 +16,11 @@ import { Worker } from "worker_threads";
  * runs in a worker thread, at the lowest priority, and the event loop
  * receives only the gzipped JSON (about 1 MB) and its ETag.
  *
+ * In an image, the whole spec is not built here any more: the image builds
+ * it when it is built, and the App reads it (OpenAPISpecPrebuilt, #12497).
+ * The thread builds the ?group= specs, and the whole spec where there is no
+ * prebuilt one (the App run from its TypeScript sources).
+ *
  * One build at a time, in the order asked: the thread takes one core at
  * most, however many builds are asked for. At most
  * MAX_WAITING_OPENAPI_SPEC_BUILDS wait behind it, and one more is refused

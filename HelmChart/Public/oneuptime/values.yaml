@@ -408,13 +408,12 @@ nginx:
   # for the source-port / TIME_WAIT exhaustion above: with a connection pool the
   # ingress stops churning sockets, so it never runs out of ephemeral ports.
   #
-  # Needs NO privilege and is safe to default on in Kubernetes because the app
-  # Service ClusterIP is stable (open-source nginx resolves the upstream once at
-  # load). Trade-off of resolving at load: on a cold install the ingress can
-  # restart until the app Service object exists, and a Service delete+recreate
-  # (new ClusterIP) needs an nginx reload. The docker-compose deployment leaves
-  # this off — its app container IP can change under nginx, which the resolver +
-  # per-request path tolerates.
+  # Needs NO privilege. Each pooled server is marked `resolve` (nginx 1.27.3+),
+  # so nginx starts before the app Service exists and looks its name up again
+  # every 30 seconds: a Service deleted and recreated with a new ClusterIP needs
+  # no nginx reload. Docker Compose turns this on too, with 16 connections
+  # (NGINX_UPSTREAM_KEEPALIVE in config.env), and follows the app container to
+  # a new IP the same way.
   upstreamKeepalive:
     enabled: true
     # Idle connections kept warm per worker process, per upstream pool.

@@ -26,7 +26,7 @@ import AIRunType from "../../../../Types/AI/AIRunType";
 import ObjectID from "../../../../Types/ObjectID";
 import { JSONObject } from "../../../../Types/JSON";
 import PositiveNumber from "../../../../Types/PositiveNumber";
-import { mdText } from "../../../../Utils/Markdown/FeedMarkdown";
+import { MarkdownText, mdText } from "../../../../Utils/Markdown/FeedMarkdown";
 import { describe, expect, test, afterEach, beforeEach } from "@jest/globals";
 
 /*
@@ -471,6 +471,38 @@ describe("what the engine records", () => {
         "## 🧠 AI — Automated Root Cause Analysis\n\n**Summary** — shop-api saturated the CPU of web-1.",
       ),
     ).toBe(true);
+  });
+
+  test("the runner can open the same report with another lead: what an alert the run covers gets (#12573)", async () => {
+    let buildReportWithLead: ((lead: MarkdownText) => string) | undefined =
+      undefined;
+
+    await AIInvestigationEngine.executeRun({
+      aiRunId,
+      projectId: PROJECT_ID,
+      attemptCount: 1,
+      request: request({
+        reportLead: mdText`**Checked again** after alert #12 opened on host web-1.`,
+        postAnalysis: async (data: {
+          analysisMarkdown: string;
+          buildReportWithLead?: ((lead: MarkdownText) => string) | undefined;
+        }): Promise<void> => {
+          posted.push(data.analysisMarkdown);
+          buildReportWithLead = data.buildReportWithLead;
+        },
+      }),
+    });
+
+    expect(
+      buildReportWithLead!(
+        mdText`**Covered** by the investigation of alert #1, which is about this alert's series too.`,
+      ),
+    ).toBe(
+      posted[0]!.replace(
+        "**Checked again** after alert #12 opened on host web-1.",
+        "**Covered** by the investigation of alert #1, which is about this alert's series too.",
+      ),
+    );
   });
 
   test("every tool reads as the run's own project: the run's props carry it as the tenant", async () => {

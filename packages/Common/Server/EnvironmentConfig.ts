@@ -659,6 +659,26 @@ export const PostgresConnectionAcquireTimeoutMs: number = parseIntEnvVar(
 );
 
 /*
+ * How long (ms) a queue job waits for a Postgres connection while the queue
+ * jobs of its process hold every one they may (Postgres/QueueJobConnections),
+ * before it fails (#12158). Longer than a request waits for one: nobody is
+ * waiting on a job, and its process runs far more jobs at once than it has
+ * connections for them (365 job slots and 28 connections, by default, where
+ * it serves requests too). Held to a request's 5 seconds, a slow database
+ * failed jobs that were only waiting their turn: in a burst of 1,000 jobs
+ * on those defaults, 17% failed while queries took half a second and 59%
+ * while they took a second. With this wait none did, and the database had
+ * no more to do - the jobs' share of the pool still bounds that. A job
+ * that passes its own time limit while it waits stops at its next check
+ * once it has its connection.
+ */
+export const DatabaseQueueJobConnectionTimeoutMs: number = parseIntEnvVar(
+  "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
+  30000,
+  { min: 1 },
+);
+
+/*
  * pg-pool idle connection timeout (ms). Closes connections that have
  * been sitting unused for this long, freeing server-side slots.
  */
@@ -2126,9 +2146,10 @@ export const DisableMcpOAuthClientIdMetadataDocuments: boolean =
  *     rejected with a 400 that names the limit. It is no longer the
  *     resolver's read limit, so raising it can never turn stored maps into
  *     maps that store fine and then silently never resolve.
- *   - SourceMapMaxBytesPerResolve is what bounds the READ path. Resolution
- *     loads whole maps into memory, so a byte budget -- not a row count -- is
- *     the invariant that actually protects the process.
+ *   - SourceMapMaxBytesPerResolve is what bounds the READ path: the maps one
+ *     resolve may read, by their bytes, not by a row count. The memory
+ *     resolution holds is bounded apart from it: maps are read one at a
+ *     time, and kept parsed up to a bound of their own (SourceMapCache).
  */
 
 /*
@@ -2190,14 +2211,17 @@ export const SourceMapMaxFilesPerRequest: number = parseClampedIntegerFromEnv(
 );
 
 /*
- * Total map bytes one resolve request may pull into memory.
+ * Total map bytes one resolve request may read.
  *
  * This is the bound that used to be implied by the per-release count, and it
- * is a much tighter one: resolution materialises whole maps, each up to
- * SourceMapMaxFileSizeInBytes, and the set it loads is chosen by a
+ * is a much tighter one: resolution reads whole maps, each up to
+ * SourceMapMaxFileSizeInBytes, and the set it reads is chosen by a
  * caller-supplied frames array. Maps that do not fit the budget are skipped
  * in match-quality order and REPORTED on the response, so a skip is visible
- * rather than looking like "no map was uploaded".
+ * rather than looking like "no map was uploaded". The maps are read one at
+ * a time, and kept parsed for the resolves after within a bound of their
+ * own (SourceMapCache, #12288), so this bounds the reading a resolve may
+ * do, not the memory it holds.
  *
  * 512 MiB is roughly ten maps at the per-file ceiling, or every map of a
  * realistically sized release many times over.

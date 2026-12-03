@@ -7,7 +7,9 @@ import {
 } from "Common/Server/Utils/Express";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 import TelemetryIngestionKeyLastUsed from "Common/Server/Utils/Telemetry/TelemetryIngestionKeyLastUsed";
+import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
+import { TelemetryIngestionBudgetRefusal } from "Common/Types/Telemetry/TelemetryIngestionBudget";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import { drainCloudStreamBody } from "../Utils/CloudStreamBody";
 import CompatibleIngestBody, {
@@ -46,13 +48,18 @@ import CompatibleIngestService from "./CompatibleIngestService";
  *     PROMETHEUS_REMOTE_WRITE_MAX_ELEMENTS series, labels and samples;
  *   - 415 for a proto or a content coding this endpoint does not read, with
  *     Accept and Accept-Encoding saying what it does (2.0);
- *   - 503 when the queue cannot take it (a sender retries).
+ *   - 503 when the queue cannot take it (a sender retries), and with a
+ *     Retry-After when it was refused while OneUptime catches up
+ *     (TelemetryIngestShedding, answerShed) - not a 429, which Prometheus
+ *     drops unless queue_config's retry_on_http_429 is set.
  *
  * The key's own refusals come from the TelemetryIngest guard before the
  * body is read: 401 for a missing or unknown key, 403 for a used-up daily
  * budget (retrying cannot help until it resets), 429 with Retry-After for
- * a rate. A 2.0 request is told how many samples, histograms and exemplars
- * were written, in the X-Prometheus-Remote-Write-*-Written headers.
+ * a rate - and, while OneUptime catches up, the 503 with a Retry-After
+ * above (#12659). A 2.0 request is told how many samples, histograms and
+ * exemplars were written, in the X-Prometheus-Remote-Write-*-Written
+ * headers.
  *
  * The key travels as remote write's own `authorization` (Bearer) or
  * `basic_auth` settings, or as an x-oneuptime-token header.
@@ -81,6 +88,34 @@ export default class PrometheusRemoteWriteIngestService {
   ): void {
     (req as TelemetryRequest).productType = ProductType.Metrics;
     next();
+  }
+
+  /*
+   * A request refused while OneUptime catches up (TelemetryIngestShedding):
+   * 503 with a Retry-After and the refusal's words, as text like every
+   * answer here. The ingest guard answers so before the body is read (the
+   * route's answerShed, #12659), and the enqueue before any of it is
+   * queued (TelemetryIngestShedError, #12291). Not a 429: Prometheus
+   * retries a 5xx, and drops a batch answered 429 unless queue_config's
+   * retry_on_http_429 is set.
+   */
+  public static answerShed(data: {
+    res: ExpressResponse;
+    refusal: TelemetryIngestionBudgetRefusal;
+  }): void {
+    if (data.res.headersSent) {
+      return;
+    }
+
+    if (data.refusal.retryAfterSeconds) {
+      data.res.setHeader("Retry-After", String(data.refusal.retryAfterSeconds));
+    }
+
+    PrometheusRemoteWriteIngestService.answer(
+      data.res,
+      503,
+      data.refusal.message,
+    );
   }
 
   @CaptureSpan()
@@ -159,6 +194,14 @@ export default class PrometheusRemoteWriteIngestService {
 
       res.status(204).end();
     } catch (error) {
+      if (error instanceof TelemetryIngestShedError) {
+        PrometheusRemoteWriteIngestService.answerShed({
+          res: res,
+          refusal: error.refusal,
+        });
+        return;
+      }
+
       const failure: CompatibleIngestFailure | null =
         CompatibleIngestFailureMapper.fromError(error, [
           PrometheusRemoteWriteError,

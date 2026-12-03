@@ -5,6 +5,7 @@ import TraceAggregationService, {
 } from "../../../Server/Services/TraceAggregationService";
 import { Statement } from "../../../Server/Utils/AnalyticsDatabase/Statement";
 import ObjectID from "../../../Types/ObjectID";
+import ServiceType from "../../../Types/Telemetry/ServiceType";
 import { describe, expect, test } from "@jest/globals";
 
 describe("TraceAggregationService", () => {
@@ -506,9 +507,30 @@ describe("TraceAggregationService", () => {
       });
 
       const query: string = normalizedQuery(statement);
+      // Written so idx_service_type can skip (#12641).
       expect(query).toContain(
-        " AND (primaryEntityType = '' OR primaryEntityType = ",
+        " AND (assumeNotNull(primaryEntityType) IN ('', {p",
       );
+      expect(query).toContain(" AND isNotNull(primaryEntityType))");
+      expect(paramValues(statement)).toContain(ServiceType.OpenTelemetry);
+    });
+
+    test("a resource dimension is restricted to that resource type's spans", () => {
+      const statement: Statement = (
+        TraceAggregationService as any
+      ).buildAnalyticsTableStatement({
+        ...analyticsRequest,
+        chartType: "table",
+        groupBy: ["hostId"],
+      });
+
+      const query: string = normalizedQuery(statement);
+      // Written so idx_service_type can skip (#12641).
+      expect(query).toMatch(
+        / AND assumeNotNull\(primaryEntityType\) = \{p\d+:String\}/,
+      );
+      expect(query).not.toMatch(/(?<!\()primaryEntityType = /);
+      expect(paramValues(statement)).toContain(ServiceType.Host);
     });
 
     test("metric validation", () => {

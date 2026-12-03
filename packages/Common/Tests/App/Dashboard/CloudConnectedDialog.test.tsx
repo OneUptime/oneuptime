@@ -223,8 +223,10 @@ describe("the dialog that opens once an account is connected", () => {
     expect(
       within(row("logs")).getByTestId(`${CLOUD_CONNECTED_TEST_ID}-logs-value`),
     ).toHaveTextContent("Not collected");
-    // What the step makes in the cloud, and that the cloud bills it -
-    // before anyone runs it.
+    /*
+     * What the step makes in the cloud, and that the cloud bills it -
+     * before anyone runs it.
+     */
     expect(row("logs")).toHaveTextContent(
       "Logs take one more step in AWS: a CloudFormation stack in each Region that sends CloudWatch Logs to OneUptime through Amazon Data Firehose. AWS bills what Firehose delivers.",
     );

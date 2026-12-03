@@ -2,7 +2,9 @@ import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusTimeline";
 import MonitorLabelRuleEngineService from "../../../Server/Services/MonitorLabelRuleEngineService";
 import MonitorOwnerRuleEngineService from "../../../Server/Services/MonitorOwnerRuleEngineService";
-import MonitorService from "../../../Server/Services/MonitorService";
+import MonitorService, {
+  MONITOR_STATUS_CHANGES_AT_ONCE,
+} from "../../../Server/Services/MonitorService";
 import MonitorStatusTimelineService from "../../../Server/Services/MonitorStatusTimelineService";
 import ServiceLevelObjectiveMonitorRuleEngineService from "../../../Server/Services/ServiceLevelObjectiveMonitorRuleEngineService";
 import StatusPageMonitorRuleEngineService from "../../../Server/Services/StatusPageMonitorRuleEngineService";
@@ -208,14 +210,21 @@ describe("a change to several monitors writes each row as the person making it",
   beforeEach(() => {
     createdFor = [];
 
-    getJestSpyOn(MonitorStatusTimelineService, "findOneBy").mockResolvedValue(
-      null as never,
-    );
+    // The monitors' current statuses, as changeMonitorStatus reads them first: none.
+    getJestSpyOn(
+      MonitorStatusTimelineService,
+      "getCurrentStatusIdsOfMonitors",
+    ).mockResolvedValue(new Map<string, string>() as never);
   });
 
-  const refuseFor: (monitorId: ObjectID, refusal: Error) => void = (
+  const refuseFor: (
     monitorId: ObjectID,
     refusal: Error,
+    options?: { othersTakeMs?: number },
+  ) => void = (
+    monitorId: ObjectID,
+    refusal: Error,
+    options?: { othersTakeMs?: number },
   ): void => {
     getJestSpyOn(MonitorStatusTimelineService, "create").mockImplementation(
       (async (
@@ -225,6 +234,12 @@ describe("a change to several monitors writes each row as the person making it",
 
         if (createBy.data.monitorId?.toString() === monitorId.toString()) {
           throw refusal;
+        }
+
+        if (options?.othersTakeMs) {
+          await new Promise<void>((resolve: () => void) => {
+            setTimeout(resolve, options.othersTakeMs);
+          });
         }
 
         createdFor.push(createBy.data.monitorId!.toString());
@@ -291,7 +306,56 @@ describe("a change to several monitors writes each row as the person making it",
         ),
       ).rejects.toThrow(refusal.message);
 
-      expect(createdFor).toEqual([MONITOR_ID.toString()]);
+      /*
+       * The three were started together (MONITOR_STATUS_CHANGES_AT_ONCE,
+       * #12189): the third, started with the refused one, is changed too.
+       */
+      expect(createdFor).toEqual([
+        MONITOR_ID.toString(),
+        THIRD_MONITOR_ID.toString(),
+      ]);
     },
   );
+
+  test("a refusal stops the monitors not yet started: only those started with it are changed (#12189)", async () => {
+    const more: Array<ObjectID> = Array.from(
+      { length: MONITOR_STATUS_CHANGES_AT_ONCE + 4 },
+      (_value: unknown, index: number): ObjectID => {
+        return new ObjectID(
+          `0193c0de-dddd-4aaa-8bbb-00000000d${(index + 1).toString().padStart(3, "0")}`,
+        );
+      },
+    );
+
+    refuseFor(
+      more[0]!,
+      new NotAuthorizedException(
+        "You do not have permissions to create Monitor Status Timeline.",
+      ),
+      { othersTakeMs: 20 },
+    );
+
+    await expect(
+      MonitorService.changeMonitorStatus(
+        PROJECT_ID,
+        more,
+        STATUS_ID,
+        true,
+        undefined,
+        undefined,
+        member,
+      ),
+    ).rejects.toThrow(
+      "You do not have permissions to create Monitor Status Timeline.",
+    );
+
+    expect([...createdFor].sort()).toEqual(
+      more
+        .slice(1, MONITOR_STATUS_CHANGES_AT_ONCE)
+        .map((id: ObjectID): string => {
+          return id.toString();
+        })
+        .sort(),
+    );
+  });
 });

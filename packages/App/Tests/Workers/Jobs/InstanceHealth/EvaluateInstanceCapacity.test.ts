@@ -48,14 +48,14 @@ import {
   INSTANCE_CAPACITY_JOB_NAME,
   runEvaluateInstanceCapacityWithLock,
 } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/EvaluateInstanceCapacity";
+import { toInstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
 import {
   getInstanceCapacityAnswer,
   getNearLimitBefore,
   INSTANCE_CAPACITY_EVENT_TYPES,
   InstanceCapacityLatestLogs,
   isCapacityNotificationOpen,
-  toInstanceHealthCheckResult,
-} from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
+} from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
 import * as InstanceHealthLock from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
 import { ENTERPRISE_OWNED_JOB_NAMES } from "../../../../Utils/EnterpriseLoader";

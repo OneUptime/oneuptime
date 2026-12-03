@@ -6,21 +6,14 @@
     so the partial follows the device and other tabs itself.
 -%>
 <%- include('../../../../../Common/Server/Views/Partials/Theme', { followChanges: true }) -%>
-<link rel="preload" href="/oneuptime-assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
+<%- include('../../../../../Common/Server/Views/Partials/InterFontPreload') -%>
 <style>
     /*
      * Inter, as the sign-in pages this is reached from and the server's
      * other pages on the way in (Common/Server/Views/Partials/Head.ejs) draw
      * their words: served from this install, never a font CDN.
      */
-    @font-face {
-        font-family: 'Inter';
-        font-style: normal;
-        font-weight: 100 900;
-        font-display: swap;
-        src: url('/oneuptime-assets/fonts/InterVariable.woff2') format('woff2') tech('variations'),
-             url('/oneuptime-assets/fonts/InterVariable.woff2') format('woff2-variations');
-    }
+    <%- include('../../../../../Common/Server/Views/Partials/InterFontFaces') -%>
     /*
      * Arabic and Persian letters, which Inter does not have, in Vazirmatn
      * (SIL Open Font License 1.1). The same family name, so every font

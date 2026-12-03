@@ -72,6 +72,14 @@ import { AggregationTemporality } from "../AnalyticsModels/Metric";
   read: false,
 })
 @CrudApiEndpoint(new Route("/metric-type"))
+/*
+ * One row per metric name in a project, held by the database (#12213):
+ * @UniqueColumnBy on `name` checks before a create, which two ingest
+ * workers creating a new metric at once both pass. Every read names the
+ * project, and most a name too: this finds the one row, finds a project's
+ * whole catalog, and serves the project's delete.
+ */
+@Index(["projectId", "name"], { unique: true })
 @TableMetadata({
   tableName: "MetricType",
   singularName: "Metric Type",
@@ -195,7 +203,6 @@ export default class MetricType extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -245,7 +252,6 @@ export default class MetricType extends BaseModel {
     length: ColumnLength.ShortText,
   })
   @UniqueColumnBy("projectId")
-  @Index()
   public name?: string = undefined;
 
   @ColumnAccessControl({

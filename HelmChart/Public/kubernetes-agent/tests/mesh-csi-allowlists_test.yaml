@@ -1,0 +1,103 @@
+# The optional Istio, Linkerd and CSI scrapes keep only their metric
+# allowlists (#12468). Every meshed pod's sidecar is scraped, and a sidecar
+# serves hundreds of series: every Envoy statistic, and a series per latency
+# bound for each pair of workloads it talks between. Each job's keep rule is
+# matched inside the job itself: its lines are indented past the job's own
+# "- job_name:" line, so a pattern that only crosses such lines cannot find
+# another job's rule.
+suite: metric allowlists of the service mesh and CSI scrapes
+templates:
+  - templates/configmap-deployment.yaml
+release:
+  name: oneuptime-agent
+  namespace: oneuptime
+set:
+  clusterName: prod-us
+  oneuptime.url: https://oneuptime.example.com
+  oneuptime.ingestionKey: ing-key-123
+tests:
+  - it: keeps only what the Service Mesh page charts of each Istio sidecar, every 30 seconds
+    set:
+      serviceMesh.enabled: true
+      serviceMesh.provider: istio
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: envoy-stats\n {10}metrics_path: /stats/prometheus\n {10}scrape_interval: 30s\n(?: {10}.*\n)*? {10}metric_relabel_configs:\n {12}- source_labels: \[__name__\]\n {14}regex: "\^\(istio_requests_total\|istio_request_duration_milliseconds_\(bucket\|sum\|count\)\|istio_request_bytes_\(sum\|count\)\|istio_response_bytes_\(sum\|count\)\|istio_tcp_sent_bytes_total\|istio_tcp_received_bytes_total\|istio_tcp_connections_opened_total\|istio_tcp_connections_closed_total\|envoy_cluster_upstream_cx_total\|envoy_cluster_upstream_cx_active\|envoy_cluster_upstream_cx_connect_fail\|envoy_cluster_upstream_rq_timeout\|envoy_cluster_upstream_rq_retry\)\$"\n {14}action: keep\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'job_name: linkerd-proxy'
+
+  - it: keeps only what the Service Mesh page charts of each Linkerd proxy, every 30 seconds
+    set:
+      serviceMesh.enabled: true
+      serviceMesh.provider: linkerd
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: linkerd-proxy\n {10}metrics_path: /metrics\n {10}scrape_interval: 30s\n(?: {10}.*\n)*? {10}metric_relabel_configs:\n {12}- source_labels: \[__name__\]\n {14}regex: "\^\(request_total\|response_total\|response_latency_ms_\(bucket\|sum\|count\)\|tcp_open_total\|tcp_close_total\|tcp_open_connections\|tcp_read_bytes_total\|tcp_write_bytes_total\)\$"\n {14}action: keep\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: 'job_name: envoy-stats'
+
+  - it: keeps the metrics whose names say csi_ of each CSI driver pod
+    set:
+      csi.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: csi-drivers\n {10}scrape_interval: 30s\n(?: {10}.*\n)*? {10}metric_relabel_configs:\n {12}- source_labels: \[__name__\]\n {14}regex: "\^\(\(\.\*_\)\?csi_\.\*\)\$"\n {14}action: keep\n'
+
+  - it: keeps what a widened allowlist adds
+    set:
+      serviceMesh.enabled: true
+      serviceMesh.provider: istio
+      serviceMesh.istio.metricsAllowlist:
+        - istio_requests_total
+        - envoy_server_live
+      csi.enabled: true
+      csi.metricsAllowlist:
+        - csi_sidecar_operations_seconds_.*
+        - go_goroutines
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: envoy-stats\n(?: {10}.*\n)*? {10}metric_relabel_configs:\n {12}- source_labels: \[__name__\]\n {14}regex: "\^\(istio_requests_total\|envoy_server_live\)\$"\n {14}action: keep\n'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: csi-drivers\n(?: {10}.*\n)*? {10}metric_relabel_configs:\n {12}- source_labels: \[__name__\]\n {14}regex: "\^\(csi_sidecar_operations_seconds_\.\*\|go_goroutines\)\$"\n {14}action: keep\n'
+
+  # The job after each one has a keep rule of its own, which the patterns
+  # must not reach.
+  - it: keeps every metric of a job whose allowlist is empty
+    set:
+      serviceMesh.enabled: true
+      serviceMesh.provider: linkerd
+      serviceMesh.linkerd.metricsAllowlist: []
+      csi.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: linkerd-proxy\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: linkerd-proxy\n(?: {10}.*\n)*? {10}metric_relabel_configs:'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: csi-drivers\n(?: {10}.*\n)*? {10}metric_relabel_configs:'
+
+  - it: keeps every metric of the CSI drivers when their allowlist is empty
+    set:
+      csi.enabled: true
+      csi.metricsAllowlist: []
+      kubeStateMetrics.enabled: true
+    asserts:
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: csi-drivers\n'
+      - notMatchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: csi-drivers\n(?: {10}.*\n)*? {10}metric_relabel_configs:'
+      - matchRegex:
+          path: data["otel-collector-config.yaml"]
+          pattern: '\n {8}- job_name: kube-state-metrics\n(?: {10}.*\n)*? {10}metric_relabel_configs:'

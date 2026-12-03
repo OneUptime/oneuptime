@@ -314,7 +314,8 @@ describe("assigning a probe to a device is tenant-checked", () => {
 
     await internals.onBeforeUpdate({
       query: { _id: DEVICE_ID.toString() },
-      data: { pollingIntervalInMinutes: 10 },
+      // Nothing a site's rollup reads either: a polling interval is (#12374).
+      data: { description: "Rack 4, top" },
       props: { isRoot: true },
     } as unknown as UpdateBy<NetworkDevice>);
 
@@ -489,7 +490,8 @@ describe("assigning an SNMP credential profile to a device is tenant-checked", (
 
     await internals.onBeforeUpdate({
       query: { _id: DEVICE_ID.toString() },
-      data: { pollingIntervalInMinutes: 10 },
+      // Nothing a site's rollup reads either: a polling interval is (#12374).
+      data: { description: "Rack 4, top" },
       props: { isRoot: true },
     } as unknown as UpdateBy<NetworkDevice>);
 

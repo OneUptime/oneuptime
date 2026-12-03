@@ -638,13 +638,19 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
     InstanceReceivingHeartbeat.start();
 
     /*
-     * Pre-warm the gzipped OpenAPI spec GET /api/openapi/spec serves AFTER
-     * StartupGate.open(), so ingress pod boots and emergency HPA scale-outs
-     * become ready immediately. Building it takes seconds of CPU, in a
-     * thread of its own (OpenAPISpecThread, #12168): the event loop goes on
-     * serving while it runs. Only on ingress-serving pods that mount the
-     * base API; if /api/openapi/spec is hit before the timer fires, it waits
-     * for the same build.
+     * Pre-warm the gzipped OpenAPI spec GET /api/openapi/spec serves, AFTER
+     * StartupGate.open(), so pods that boot for ingress, and emergency HPA
+     * scale-outs, become ready at once.
+     *
+     * In an image, this reads the spec the image built and puts in this
+     * deployment's server URL: about 0.2 s, nearly all of it in Node's
+     * thread pool (OpenAPISpecPrebuilt, #12497). From the sources, the
+     * spec is built instead, in a thread of its own (OpenAPISpecThread,
+     * #12168): seconds of CPU, while the event loop goes on serving.
+     *
+     * Only on ingress-serving pods that mount the base API. If
+     * /api/openapi/spec is hit before the timer fires, it waits for the same
+     * read or build.
      */
     if (ReceivesIngressTraffic && isFeatureSetEnabled("base-api")) {
       const openApiPrewarmTimer: ReturnType<typeof setTimeout> = setTimeout(

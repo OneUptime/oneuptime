@@ -215,7 +215,7 @@ describe("images below the fold elsewhere", () => {
      */
     const avatars: Array<Element> = imagesIn(
       template,
-      "/img/OneUptimePNG/1.png",
+      "/img/OneUptimePNG/1-80.png",
     ).filter((image: Element): boolean => {
       return (image.getAttribute("class") || "").includes("w-10 h-10");
     });
@@ -225,13 +225,13 @@ describe("images below the fold elsewhere", () => {
     expect(avatars[0]!.getAttribute("height")).toBe("40");
     expect(avatars[0]!.getAttribute("loading")).toBe("lazy");
     expect(avatars[0]!.getAttribute("decoding")).toBe("async");
-    expect(pngRatio(path.join("OneUptimePNG", "1.png"))).toBe(1);
+    expect(pngRatio(path.join("OneUptimePNG", "1-80.png"))).toBe(1);
   });
 
   test("the comparison page's pricing panel logo", () => {
     const [logo] = imagesIn(
       "product-compare.ejs",
-      "/img/OneUptimePNG/2.png",
+      "/img/OneUptimePNG/2-56.png",
     ).filter((image: Element): boolean => {
       return image.getAttribute("loading") === "lazy";
     });
@@ -240,7 +240,7 @@ describe("images below the fold elsewhere", () => {
     expect(logo!.getAttribute("decoding")).toBe("async");
     // The one at the top of the page is not lazy.
     expect(
-      imagesIn("product-compare.ejs", "/img/OneUptimePNG/2.png").filter(
+      imagesIn("product-compare.ejs", "/img/OneUptimePNG/2-56.png").filter(
         (image: Element): boolean => {
           return !image.hasAttribute("loading");
         },
@@ -264,5 +264,120 @@ describe("images below the fold elsewhere", () => {
       ]).toEqual([view, true]);
     }
     expect(source("Partials/integrations/mark.ejs")).not.toContain("<img");
+  });
+});
+
+describe("the OneUptime marks drawn at icon size (#12403)", () => {
+  /*
+   * The marks are 1500 px squares (Static/img/OneUptimePNG/1.png and 2.png),
+   * kept for what links to them from outside: the RSS feed, the blog's
+   * structured data, emails. A page that draws one at 20-40 px takes a copy
+   * twice that size instead, a few KB rather than 44 KB, and a bitmap of
+   * 25 KB to decode rather than 9 MB.
+   */
+  const MARKS: string = "/img/OneUptimePNG/";
+  const ORIGINAL: RegExp = /^\/img\/OneUptimePNG\/\d\.png$/;
+
+  interface DrawnMark {
+    view: string;
+    src: string;
+    // CSS pixels: the width attribute, or else the Tailwind w-N class.
+    size: number;
+  }
+
+  const viewFiles: (directory: string) => Array<string> = (
+    directory: string,
+  ): Array<string> => {
+    return fs
+      .readdirSync(directory, { withFileTypes: true })
+      .flatMap((entry: fs.Dirent): Array<string> => {
+        const full: string = path.join(directory, entry.name);
+
+        if (entry.isDirectory()) {
+          return viewFiles(full);
+        }
+
+        return entry.name.endsWith(".ejs") ? [full] : [];
+      });
+  };
+
+  // Every <img> of a mark in every view, its scripts' template strings included.
+  const drawnMarks: () => Array<DrawnMark> = (): Array<DrawnMark> => {
+    return viewFiles(VIEWS_ROOT).flatMap((file: string): Array<DrawnMark> => {
+      const tags: Array<string> =
+        fs.readFileSync(file, "utf8").match(/<img\b[^>]*>/g) || [];
+
+      return tags
+        .filter((tag: string): boolean => {
+          return tag.includes(`src="${MARKS}`);
+        })
+        .map((tag: string): DrawnMark => {
+          const src: string = tag.match(/src="([^"]+)"/)![1]!;
+          const width: RegExpMatchArray | null = tag.match(/\bwidth="(\d+)"/);
+          const widthClass: RegExpMatchArray | null = tag.match(
+            /class="[^"]*\bw-(\d+)\b/,
+          );
+
+          return {
+            view: path.relative(VIEWS_ROOT, file),
+            src,
+            size: width
+              ? Number(width[1])
+              : widthClass
+                ? Number(widthClass[1]) * 4
+                : NaN,
+          };
+        });
+    });
+  };
+
+  test("no view draws a 1500 px original", () => {
+    const marks: Array<DrawnMark> = drawnMarks();
+
+    // The chat demos on eight product pages, and the comparison pages' logo.
+    expect(marks.length).toBeGreaterThanOrEqual(26);
+    expect(
+      marks.filter((mark: DrawnMark): boolean => {
+        return ORIGINAL.test(mark.src);
+      }),
+    ).toEqual([]);
+  });
+
+  test("each copy is twice the largest size a view draws it at, and a few KB", () => {
+    const largest: Map<string, number> = new Map<string, number>();
+
+    for (const mark of drawnMarks()) {
+      expect([mark.view, mark.src, Number.isFinite(mark.size)]).toEqual([
+        mark.view,
+        mark.src,
+        true,
+      ]);
+      largest.set(mark.src, Math.max(largest.get(mark.src) || 0, mark.size));
+    }
+
+    expect([...largest.keys()].sort()).toEqual([
+      "/img/OneUptimePNG/1-80.png",
+      "/img/OneUptimePNG/2-56.png",
+    ]);
+
+    for (const [src, size] of largest) {
+      const file: string = path.join(STATIC_IMG, src.replace("/img/", ""));
+      const png: Buffer = fs.readFileSync(file);
+
+      expect(png.toString("ascii", 12, 16)).toBe("IHDR");
+      // Sharp on a screen of twice the density, and no larger.
+      expect([src, png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([
+        src,
+        2 * size,
+        2 * size,
+      ]);
+      expect(png.length).toBeLessThan(4 * 1024);
+    }
+  });
+
+  test("the originals stay, for what links to them from outside", () => {
+    for (const original of ["1.png", "2.png"]) {
+      expect(pngRatio(path.join("OneUptimePNG", original))).toBe(1);
+    }
   });
 });

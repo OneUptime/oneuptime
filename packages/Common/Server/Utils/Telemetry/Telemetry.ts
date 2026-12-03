@@ -213,11 +213,13 @@ export default class TelemetryUtil {
       });
     } catch (err) {
       /*
-       * Uniqueness on (projectId, name) is enforced in application code by a
-       * countBy, not by a database constraint, so two workers can both decide
-       * to create the same metric. Re-find to disambiguate: a row now means a
-       * concurrent worker won (harmless — reconcile against it); no row means
-       * the insert itself was invalid and must surface.
+       * Two workers can both find no row and both create the metric (two
+       * services' batches naming a new metric at once). The create that
+       * loses fails: at @UniqueColumnBy's count if the winner's row is in by
+       * then, else at the unique index on ("projectId", "name") with
+       * unique_violation (#12213). Re-find to disambiguate: a row now means
+       * a concurrent worker won (harmless - reconcile against it); no row
+       * means the insert itself was invalid and must surface.
        */
       const winner: MetricType | null = await MetricTypeService.findOneBy({
         query: { projectId: projectId, name: metricName },

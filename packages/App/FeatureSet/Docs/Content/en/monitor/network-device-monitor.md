@@ -778,7 +778,7 @@ Reach for one when:
 
 Two things to know before running one:
 
-- The probe needs a runtime that permits ICMP. The sweep runs the operating system's `ping`, so the probe container needs the `NET_RAW` capability and the binary. OneUptime's own deployments have both: `docker-compose.base.yml` and the Helm chart's `probeContainerSecurityContext` add `NET_RAW`, and the probe image installs `iputils-ping`. A failure here usually means a hardened Kubernetes `securityContext` dropped `NET_RAW`, or a custom probe image left `ping` out. An ICMP scan then has nothing left to try, so it fails with a message that says so, rather than reporting an empty range. If ping stops working partway through, the scan keeps the hosts it already confirmed and says the range was not fully checked.
+- The probe needs a runtime that permits ICMP. The sweep pings with `fping`, one process for thousands of addresses, and gives each address the two echoes a second apart that `ping` would. When `fping` is missing or fails, it runs the operating system's `ping` once per address instead, which costs the probe more CPU. Either way the probe container needs the `NET_RAW` capability. OneUptime's own deployments have it: `docker-compose.base.yml` and the Helm chart's `probeContainerSecurityContext` add `NET_RAW`, and the probe image installs `fping` and `iputils-ping`. A failure here usually means a hardened Kubernetes `securityContext` dropped `NET_RAW`, or a custom probe image left out both `fping` and `ping`. An ICMP scan then has nothing left to try, so it fails with a message that says so, rather than reporting an empty range. If ping stops working partway through, the scan keeps the hosts it already confirmed and says the range was not fully checked.
 - Everything it finds imports as a probe-polled device with no credentials, pinged by the scan's probe from its first poll. Add credentials, on the device or as a profile on it or its site, whenever you have them, and the probe starts walking the device too.
 
 An ICMP scan finds only hosts that answer ICMP echo. Hosts that drop ping (Windows hosts by default, and often management VLANs) stay invisible to it even when they answer SNMP. An SNMP scan covers that case: when its ping pass finds no SNMP responder at all, it goes back and asks the silent addresses over SNMP as well. So if you expect managed devices in a range and an ICMP scan comes back empty, change its **Scan method** to **SNMP**.
@@ -1046,7 +1046,7 @@ In the trap history an SNMPv3 trap says what arrived, beside its OID and varbind
 
 Traps are matched through the device inventory:
 
-1. A trap arrives at a probe's receiver and is forwarded to OneUptime.
+1. A trap arrives at a probe's receiver, which waits up to a second for others and forwards them to OneUptime together, in the order it received them.
 2. OneUptime looks for the network devices assigned to that probe whose hostname, or one of whose **Other Addresses**, is the trap's source IP address, or whose DNS name resolves to it.
 3. The trap is logged in the device's trap history, and every Network Device monitor on a matching device evaluates it against its criteria, typically an **SNMP Trap Received (Trap OID)** filter. On a self-hosted server with telemetry ingestion switched off (`DISABLE_TELEMETRY_INGESTION=true`), traps are not logged, but the monitors still evaluate them and raise incidents and alerts.
 

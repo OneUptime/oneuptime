@@ -239,46 +239,96 @@ function createCSSPlugin(options = {}) {
   };
 }
 
-// File loader plugin for assets
-function createFileLoaderPlugin() {
+/*
+ * The files a module imports for their address: images and fonts. The
+ * import is a URL to put in an <img>, a srcset or a stylesheet.
+ */
+const ASSET_MIME_TYPES = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".eot": "application/vnd.ms-fontobject",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+};
+
+// Their extensions, without the dot.
+const ASSET_EXTENSIONS = Object.keys(ASSET_MIME_TYPES).map((extension) => {
+  return extension.slice(1);
+});
+
+/*
+ * The paths of those files, as the plugin asks esbuild for them. Written
+ * out, as a pattern is: EsbuildAssetFiles.test.ts holds it to exactly the
+ * extensions above.
+ */
+const ASSET_FILTER = /\.(png|jpe?g|gif|svg|woff2?|eot|ttf|otf)$/;
+
+/*
+ * Where a production build writes an imported file that is not inlined:
+ * dist/assets/, named for its content as the chunks are. The App
+ * (FrontendStaticFiles.ts), the ingress (the nginx template's hashed-file
+ * locations) and the Dashboard's service worker keep it for a year. A
+ * deploy that leaves the file unchanged leaves its address unchanged too,
+ * so a browser keeps its copy.
+ */
+const CONTENT_HASHED_ASSET_NAMES = "assets/[name]-[hash]";
+
+/*
+ * An imported file smaller than this (1 KiB) stays in the bundle as a
+ * data: URL, where a request of its own would cost about what it saves:
+ * blank-profile.svg is 622 bytes. Above it, base64 adds a third to the
+ * file and is hard for brotli to compress, and the bytes are downloaded
+ * again with every deploy, inside a chunk named for its content.
+ * OneUptime's wordmark (20,773 bytes) was 7,317 bytes of brotli in every
+ * sign-in page's and header's bundle. As a file it is 4,893, and a repeat
+ * visit loads it from the browser's cache (#12421).
+ */
+const INLINE_ASSET_LIMIT = 1024;
+
+/*
+ * Each imported image or font, as its address. A data: URL in the bundle
+ * when the file is smaller than options.inlineLimit (INLINE_ASSET_LIMIT)
+ * or when options.emitFiles is off. Otherwise a file of its own, written
+ * where the build's assetNames says (CONTENT_HASHED_ASSET_NAMES), and the
+ * import is publicPath plus that name.
+ *
+ * createConfig turns emitFiles on for production builds only. A
+ * development build keeps data: URLs: the E2E fixtures build in
+ * development mode, and their servers answer every file under /dist/ as a
+ * script.
+ */
+function createFileLoaderPlugin(options = {}) {
+  const emitFiles = options.emitFiles === true;
+  const inlineLimit =
+    typeof options.inlineLimit === "number"
+      ? options.inlineLimit
+      : INLINE_ASSET_LIMIT;
+
   return {
     name: "file-loader",
     setup(build) {
-      build.onLoad(
-        { filter: /\.(png|jpe?g|gif|svg|woff|woff2|eot|ttf|otf)$/ },
-        async (args) => {
-          const fs = require("fs");
-          const path = require("path");
+      build.onLoad({ filter: ASSET_FILTER }, async (args) => {
+        const contents = await fs.promises.readFile(args.path);
 
-          const contents = fs.readFileSync(args.path);
-          const filename = path.basename(args.path);
-          const ext = path.extname(filename);
+        if (emitFiles && contents.length >= inlineLimit) {
+          return { contents: contents, loader: "file" };
+        }
 
-          // For development, we'll use data URLs for simplicity
-          // In production, you might want to copy files to the output directory
-          const mimeTypes = {
-            ".png": "image/png",
-            ".jpg": "image/jpeg",
-            ".jpeg": "image/jpeg",
-            ".gif": "image/gif",
-            ".svg": "image/svg+xml",
-            ".woff": "font/woff",
-            ".woff2": "font/woff2",
-            ".eot": "application/vnd.ms-fontobject",
-            ".ttf": "font/ttf",
-            ".otf": "font/otf",
-          };
+        const mimeType =
+          ASSET_MIME_TYPES[path.extname(args.path).toLowerCase()] ||
+          "application/octet-stream";
+        const dataUrl = `data:${mimeType};base64,${contents.toString("base64")}`;
 
-          const mimeType =
-            mimeTypes[ext.toLowerCase()] || "application/octet-stream";
-          const dataUrl = `data:${mimeType};base64,${contents.toString("base64")}`;
-
-          return {
-            contents: `export default ${JSON.stringify(dataUrl)};`,
-            loader: "js",
-          };
-        },
-      );
+        return {
+          contents: `export default ${JSON.stringify(dataUrl)};`,
+          loader: "js",
+        };
+      });
     },
   };
 }
@@ -595,7 +645,19 @@ function createConfig(options) {
     outdir,
     format: "esm",
     platform: "browser",
-    target: "es2017",
+    /*
+     * ES2020, as the source writes it (#12418): optional chaining, ??,
+     * object spread and rest, async generators and a catch without a
+     * binding stay as written. For ES2017 esbuild rewrote each into
+     * temporaries, conditionals and calls of its helpers, in every chunk.
+     * ES2020 runs in Chrome and Edge from 80, Firefox from 74 and Safari
+     * from 13.1, all from early 2020, and every first load already needed
+     * Firefox 78 and Safari 16.4: it builds a regular expression with a
+     * lookbehind as it starts (Common/Types/ReadingDirection.ts). A class
+     * field is ES2022's, so one is set as before, by assignment, as
+     * Common's and each frontend's tsconfig says. EsbuildTarget.test.ts.
+     */
+    target: "es2020",
     sourcemap: isDev ? "inline" : false,
     /*
      * Production bundles ship minified; development builds do not. The five
@@ -631,6 +693,8 @@ function createConfig(options) {
     treeShaking: true,
     splitting: true,
     publicPath,
+    // An imported image or font a production build writes as a file of its own.
+    assetNames: CONTENT_HASHED_ASSET_NAMES,
     define: {
       "process.env.NODE_ENV": JSON.stringify(
         isDev ? "development" : "production",
@@ -694,7 +758,11 @@ function createConfig(options) {
        * development build keeps them, as it keeps the code readable.
        */
       createCSSPlugin({ removeComments: !isDev }),
-      createFileLoaderPlugin(),
+      /*
+       * An image or font: a production build writes one of 1 KiB or more as
+       * a file named for its content, a development build inlines it.
+       */
+      createFileLoaderPlugin({ emitFiles: !isDev }),
       ...additionalPlugins,
     ],
     loader: {
@@ -893,6 +961,11 @@ module.exports = {
   // Exported so Common/Tests can run it on stylesheets of their own.
   removeCSSComments,
   createFileLoaderPlugin,
+  // Exported so the App's tests can hold the caching rules to every one of them.
+  ASSET_EXTENSIONS,
+  ASSET_FILTER,
+  CONTENT_HASHED_ASSET_NAMES,
+  INLINE_ASSET_LIMIT,
   readEnvFile,
   // Exported so Common/Tests can run it, rather than assert on its source.
   copyTailwindAsset,

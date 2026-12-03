@@ -1184,6 +1184,58 @@ export default class NetworkSite extends BaseModel {
   public lastRollupAt?: Date = undefined;
 
   @ColumnAccessControl({
+    create: [],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.SettingsAdmin,
+      Permission.SettingsMember,
+      Permission.SettingsViewer,
+      Permission.ReadNetworkSite,
+    ],
+    // Moved by each rollup and by nothing else.
+    update: [],
+  })
+  @TableColumn({
+    volatile: true,
+    // Filled in by the database (now) and by each rollup; no caller supplies it.
+    isDefaultValueColumn: true,
+    required: true,
+    type: TableColumnType.Date,
+    // The sweep's schedule, read from the site itself: no page shows it through a relation.
+    title: "Next Rollup Due At",
+    description:
+      "When the health rollup for this site is next worked out if nothing changes before then: when a device that has never reported a poll outcome goes stale, or at the latest twelve hours after its last rollup",
+    serverOwned: ServerOwned.Always,
+  })
+  /*
+   * When the stale-rollup sweep next rolls the site up (#12374). Each rollup
+   * sets it to the earliest moment the site's answer can change with no
+   * event to say so: a device on the freshness fallback - no poll outcome
+   * recorded, seen at some time - turns from up to down once its window has
+   * passed (nextRollupDueAt in NetworkSiteRollupDue). With none, it is the
+   * site's safety net, at most NETWORK_SITE_ROLLUP_SAFETY_NET_IN_HOURS on
+   * and at a moment of the site's own, a backstop for a change nothing
+   * reported. Everything else that changes a rollup marks the site due
+   * when it happens (requestRollupsForSitesAndAncestors).
+   *
+   * NOT NULL, defaulting to now, as NetworkDevice.nextPollAt is: a new site,
+   * and every site when the column was added, is due at once, in a value
+   * the index can order.
+   */
+  @Index()
+  @Column({
+    nullable: false,
+    type: ColumnType.Date,
+    default: () => {
+      return "now()";
+    },
+  })
+  public nextRollupDueAt?: Date = undefined;
+
+  @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,

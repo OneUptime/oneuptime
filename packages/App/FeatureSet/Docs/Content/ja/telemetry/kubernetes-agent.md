@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-Istio では各 `istio-proxy` サイドカー (ポート `15090`) の Envoy の統計を、Linkerd では各 `linkerd-proxy` の管理ポートを読み取ります。どちらのメッシュのコントロールプレーンもスクレイプされません。istiod (**Pilot** カード) と Linkerd の identity、destination、proxy-injector の各コンポーネント (**コントロールプレーン** カード) は独自の管理ポートでメトリクスを提供するため、これらのカードはグラフの代わりにそのことを表示します。
+Istio では各 `istio-proxy` サイドカー (ポート `15090`) の Envoy の統計を、Linkerd では各 `linkerd-proxy` の管理ポートを読み取ります。どちらのメッシュのコントロールプレーンもスクレイプされません。istiod (**Pilot** カード) と Linkerd の identity、destination、proxy-injector の各コンポーネント (**コントロールプレーン** カード) は独自の管理ポートでメトリクスを提供するため、これらのカードはグラフの代わりにそのことを表示します。各サイドカーからは、そのページがグラフにするメトリクスと、パーセンタイル用のリクエストレイテンシーのバケットだけを 30 秒ごとに保持します。サイドカーは数百のシリーズを提供し、メッシュ内のすべての Pod にサイドカーがあるためです。さらに保持するには、その名前を `serviceMesh.istio.metricsAllowlist` または `serviceMesh.linkerd.metricsAllowlist` に追加し、すべてを保持するにはリストを `[]` に設定します。
 
 ### エージェントが収集しないメトリクス
 

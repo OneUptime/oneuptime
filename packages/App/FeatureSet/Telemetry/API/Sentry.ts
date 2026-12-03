@@ -1,5 +1,8 @@
-import TelemetryIngest from "Common/Server/Middleware/TelemetryIngest";
+import TelemetryIngest, {
+  TelemetryIngestRouteOptions,
+} from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
+import ProductType from "Common/Types/MeteredPlan/ProductType";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 import Express, {
   ExpressRequest,
@@ -38,6 +41,21 @@ const ingestMetrics: RequestHandler = ingestMetricsMiddleware(
   TelemetryIngestSurface.Sentry,
 );
 
+/*
+ * While OneUptime catches up (TelemetryIngestShedding, #12291): a request is
+ * refused before its body is read when every signal it may carry is, and
+ * answered 429 with a Retry-After, for which Sentry's SDKs pause. An
+ * envelope's errors, transactions and spans are traces, its messages,
+ * logs, check-ins and feedback logs, and its profiles profiles; a store
+ * event is an error or a transaction, traces, or a message, a log.
+ */
+const ENVELOPE: TelemetryIngestRouteOptions = {
+  sheddingSignals: [ProductType.Traces, ProductType.Logs, ProductType.Profiles],
+};
+const STORE_EVENT: TelemetryIngestRouteOptions = {
+  sheddingSignals: [ProductType.Traces, ProductType.Logs],
+};
+
 // Envelopes: every current SDK, errors, transactions and logs together.
 router.post(
   "/sentry/api/:sentryProjectId/envelope",
@@ -45,7 +63,11 @@ router.post(
   ingestMetrics,
   credentials,
   SentryIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Sentry),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Sentry,
+    undefined,
+    ENVELOPE,
+  ),
   async (
     req: ExpressRequest,
     res: ExpressResponse,
@@ -62,7 +84,11 @@ router.post(
   ingestMetrics,
   credentials,
   SentryIngestService.setProductType,
-  TelemetryIngest.forSurface(TelemetryIngestSurface.Sentry),
+  TelemetryIngest.forSurface(
+    TelemetryIngestSurface.Sentry,
+    undefined,
+    STORE_EVENT,
+  ),
   async (
     req: ExpressRequest,
     res: ExpressResponse,

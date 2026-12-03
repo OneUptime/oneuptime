@@ -60,6 +60,7 @@ import { parseSiteHealthRollupPolicy } from "../../Types/NetworkSite/SiteHealthR
 import NetworkSiteMaintenanceSuppression from "../Utils/NetworkSite/NetworkSiteMaintenanceSuppression";
 import NetworkSiteHierarchyLock from "../Utils/NetworkSite/NetworkSiteHierarchyLock";
 import NetworkSiteRollupQueue from "../Utils/NetworkSite/NetworkSiteRollupQueue";
+import { nextRollupDueAt } from "../Utils/NetworkSite/NetworkSiteRollupDue";
 import JobDeadline from "../Utils/JobDeadline";
 import NetworkSiteLeafPurge, {
   LeafPurgeShape,
@@ -72,9 +73,7 @@ import {
 } from "../Utils/NetworkDevice/DeviceHealthAggregation";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
 import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Utils/Notification/CreatedNotificationHold";
+import HandedOverOwners from "../Utils/RecordCreatedFollowUp/HandedOverOwners";
 
 /**
  * How many sites are stamped with each MonitorStatus. `monitorStatusId` is
@@ -88,11 +87,13 @@ export interface SiteStatusCount {
 /*
  * What one pass over a set of sites' rollups did
  * (recomputeRollupsForSitesAndAncestors): how many sites it rolled up, and
- * the sites it had not reached when its deadline passed, lowest first.
+ * the sites it had not reached when its deadline passed, lowest first -
+ * those it was to roll up by themselves apart, when it was given any.
  */
 export interface SiteRollupRun {
   rolledUp: number;
   notReached: Array<ObjectID>;
+  notReachedAlone?: Array<ObjectID> | undefined;
 }
 
 // A site whose rollup is asked for, with its project (requestRollupsForSitesAndAncestors).
@@ -2746,11 +2747,27 @@ export class Service extends ProjectReferencesService<Model> {
       await NetworkDeviceService.getHealthGroupsForSites({
         projectId: site.projectId,
         siteIds: contributingSiteIds,
+        // When the answer can next change with no event (#12374).
+        withFreshUntil: true,
         now: now,
         props: {
           isRoot: true,
         },
       });
+
+    /*
+     * When the stale-rollup sweep next rolls this site up, if nothing marks
+     * it due first: when one of the voting devices on the freshness
+     * fallback goes stale, or the site's safety net (NetworkSiteRollupDue).
+     * A maintained descendant's devices are left out: their staleness moves
+     * them between up and down, both of which only pad the share, and the
+     * window's end marks the site due anyway.
+     */
+    const dueAt: Date = nextRollupDueAt({
+      siteId: site.id,
+      groups: deviceGroups,
+      now: now,
+    });
 
     /*
      * One extra aggregate, and only while a window is actually running: the
@@ -2955,6 +2972,7 @@ export class Service extends ProjectReferencesService<Model> {
       await this.clearStatusNothingReports({
         site: site,
         now: now,
+        nextRollupDueAt: dueAt,
       });
       return;
     }
@@ -2965,6 +2983,7 @@ export class Service extends ProjectReferencesService<Model> {
         id: site.id,
         data: {
           lastRollupAt: now,
+          nextRollupDueAt: dueAt,
         },
       });
       return;
@@ -2975,6 +2994,7 @@ export class Service extends ProjectReferencesService<Model> {
       data: {
         currentMonitorStatusId: new ObjectID(rolledUpStatusId),
         lastRollupAt: now,
+        nextRollupDueAt: dueAt,
       },
     });
 
@@ -3037,6 +3057,7 @@ export class Service extends ProjectReferencesService<Model> {
   private async clearStatusNothingReports(data: {
     site: Model;
     now: Date;
+    nextRollupDueAt: Date;
   }): Promise<void> {
     const site: Model = data.site;
 
@@ -3049,6 +3070,7 @@ export class Service extends ProjectReferencesService<Model> {
       data: {
         currentMonitorStatusId: null,
         lastRollupAt: data.now,
+        nextRollupDueAt: data.nextRollupDueAt,
       },
     });
 
@@ -3192,34 +3214,29 @@ export class Service extends ProjectReferencesService<Model> {
     alert.rootCause =
       mdText`Network site **${site.name || site.id.toString()}** rolled up to **${statusName}**.`.toString();
 
-    const createBy: CreateBy<Alert> = {
+    /*
+     * The site's owners own its alert (#10188), so they hear of it. They go
+     * with the create (#12642): the alert's own first steps add them,
+     * notified, before its owners' "Alert Created" notification goes out
+     * (CreatedNotificationHold), and its follow-up job adds them should this
+     * server stop right after the create (RecordCreatedFollowUp). Added once
+     * the create had returned, a stop in between lost them.
+     */
+    const owners: NetworkSiteOwners | null =
+      await this.readSiteOwnersForAlert(site);
+
+    const createdAlert: Alert = await AlertService.create({
       data: alert,
+      miscDataProps: owners
+        ? HandedOverOwners.toMiscDataProps({
+            userIds: owners.ownerUserIds,
+            teamIds: owners.ownerTeamIds,
+          })
+        : {},
       props: {
         isRoot: true,
       },
-    };
-
-    /*
-     * The site's owners own its alert (#10188), so they hear of it: added
-     * once it exists, and its owners' "Alert Created" notification waits for
-     * them (CreatedNotificationHold).
-     */
-    CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-    let createdAlert: Alert;
-
-    try {
-      createdAlert = await AlertService.create(createBy);
-
-      if (createdAlert.id) {
-        await this.addSiteOwnersToAlert({
-          site: site,
-          alertId: createdAlert.id,
-        });
-      }
-    } finally {
-      await CreatedNotificationHold.ownersAreIn(createBy, OwnersAddedBy.Caller);
-    }
+    });
 
     if (createdAlert.id) {
       await this.updateColumnsByIdWithoutHooks({
@@ -3232,48 +3249,28 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
-   * The people and teams who own a site become owners of the alert it
-   * raises (#10188). Best effort: an alert without them is still the
-   * site's, and its "Alert Created" notification then goes to the
-   * project's owners, as any alert's with no owner does.
+   * Who owns a site, for the alert it raises. A failed read never costs the
+   * site its alert: logged, and the alert is raised without them, to the
+   * project's owners as an alert nobody owns is.
    */
-  private async addSiteOwnersToAlert(data: {
-    site: Model;
-    alertId: ObjectID;
-  }): Promise<void> {
-    if (!data.site.id || !data.site.projectId) {
-      return;
+  private async readSiteOwnersForAlert(
+    site: Model,
+  ): Promise<NetworkSiteOwners | null> {
+    if (!site.id || !site.projectId) {
+      return null;
     }
 
     try {
-      const owners: NetworkSiteOwners =
-        await NetworkSiteOwnerUserService.getSiteOwners({
-          projectId: data.site.projectId,
-          networkSiteId: data.site.id,
-        });
-
-      if (
-        owners.ownerUserIds.length === 0 &&
-        owners.ownerTeamIds.length === 0
-      ) {
-        return;
-      }
-
-      await AlertService.addOwners(
-        data.site.projectId,
-        data.alertId,
-        owners.ownerUserIds,
-        owners.ownerTeamIds,
-        true, // notify owners
-        {
-          isRoot: true,
-        },
-      );
+      return await NetworkSiteOwnerUserService.getSiteOwners({
+        projectId: site.projectId,
+        networkSiteId: site.id,
+      });
     } catch (err) {
       logger.error(
-        `Network site alerting: could not make the owners of site ${data.site.id.toString()} owners of alert ${data.alertId.toString()}.`,
+        `Network site alerting: could not read the owners of site ${site.id.toString()}; its alert is raised without them.`,
       );
       logger.error(err);
+      return null;
     }
   }
 
@@ -3324,13 +3321,84 @@ export class Service extends ProjectReferencesService<Model> {
   }
 
   /*
+   * The sites the stale-rollup sweep has rolled up
+   * (NetworkSite:RecomputeStaleRollups), at most `limit`, in that order,
+   * each with its project (#12374):
+   *
+   *   - every site never rolled up, the oldest first. A new site is due at
+   *     once anyway, but it goes first: right after an upgrade every site is
+   *     due, and a site that has never had a verdict must not wait behind
+   *     the ones that only have an old one;
+   *   - then the sites whose rollup is due (nextRollupDueAt): one of their
+   *     devices went stale with no event to say so, or the safety net came
+   *     round. The longest due first, so a sweep that cannot take them all
+   *     leaves the newest for the next one.
+   *
+   * Every other change marks its sites due when it happens
+   * (requestRollupsForSitesAndAncestors), so a site whose answer nothing
+   * can change on its own is not read again until the safety net.
+   */
+  @CaptureSpan()
+  public async findSitesDueForRollup(data: {
+    limit: number;
+    now: Date;
+  }): Promise<Array<Model>> {
+    const neverRolledUp: Array<Model> = await this.findBy({
+      query: {
+        lastRollupAt: QueryHelper.isNull(),
+      },
+      select: {
+        _id: true,
+        projectId: true,
+      },
+      sort: {
+        createdAt: SortOrder.Ascending,
+      },
+      limit: data.limit,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const remaining: number = data.limit - neverRolledUp.length;
+
+    if (remaining <= 0) {
+      return neverRolledUp;
+    }
+
+    const due: Array<Model> = await this.findBy({
+      query: {
+        nextRollupDueAt: QueryHelper.lessThanEqualTo(data.now),
+        // Not the sites never rolled up: due from the moment they were made, they were taken above.
+        lastRollupAt: QueryHelper.notNull(),
+      },
+      select: {
+        _id: true,
+        projectId: true,
+      },
+      sort: {
+        nextRollupDueAt: SortOrder.Ascending,
+      },
+      limit: remaining,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    return [...neverRolledUp, ...due];
+  }
+
+  /*
    * Has these sites, and every site above them, rolled up by their
    * project's rollup job (NetworkSiteRollupQueue): marks them due, and the
    * job rolls up each due site and each site above them once, a few
    * seconds later, however many changes marked them.
    *
    * Every change to what a site rolls up asks here: a monitor's status
-   * change, a device added, moved or stamped again from its monitor, a site
+   * change, a probe's poll verdict that changes, a device added, archived,
+   * restored, removed, moved or stamped again from its monitor, a site
    * moved or deleted, a rollup policy edited, a maintenance window starting
    * or ending. The stale-rollup sweep marks its sites due the same way. So
    * only the project's job rolls a site up, one job at a time per project,
@@ -3390,8 +3458,13 @@ export class Service extends ProjectReferencesService<Model> {
    * subtree, never the rollups below it, so the order is only the one a
    * single chain is walked in.
    *
-   * Errors are logged per site and the rest go on. The five-minute
-   * stale-rollup sweep is the backstop, as for a maintenance change.
+   * Then each of `siteIdsAlone` by itself, without the sites above it: the
+   * stale-rollup sweep's (#12374), each due on its own, as each site above
+   * it is. One the walk above reached already is not rolled up again.
+   *
+   * Errors are logged per site and the rest go on. A site whose rollup
+   * failed is due at once for the five-minute stale-rollup sweep
+   * (markRollupDueNow), its backstop, as for a maintenance change.
    *
    * Once the deadline has passed, the sites not reached yet are returned
    * for the next run (recomputeDueRollups).
@@ -3399,6 +3472,7 @@ export class Service extends ProjectReferencesService<Model> {
   @CaptureSpan()
   public async recomputeRollupsForSitesAndAncestors(data: {
     siteIds: Array<ObjectID>;
+    siteIdsAlone?: Array<ObjectID> | undefined;
     deadline?: JobDeadline | undefined;
   }): Promise<SiteRollupRun> {
     // Each site to roll up, by id, and how deep it sits: how many sites are above it.
@@ -3448,19 +3522,44 @@ export class Service extends ProjectReferencesService<Model> {
         return entry[0];
       });
 
+    // Then the sites to roll up by themselves, each once, that the walk does not reach.
+    const alone: Array<string> = Array.from(
+      new Set(
+        (data.siteIdsAlone || []).map((siteId: ObjectID): string => {
+          return siteId.toString();
+        }),
+      ),
+    ).filter((siteId: string): boolean => {
+      return !depthBySiteId.has(siteId);
+    });
+
+    const toIds: (siteIds: Array<string>) => Array<ObjectID> = (
+      siteIds: Array<string>,
+    ): Array<ObjectID> => {
+      return siteIds.map((siteId: string): ObjectID => {
+        return new ObjectID(siteId);
+      });
+    };
+
+    const sites: Array<string> = [...ordered, ...alone];
     let rolledUp: number = 0;
 
-    for (let index: number = 0; index < ordered.length; index++) {
+    for (let index: number = 0; index < sites.length; index++) {
       if (data.deadline?.hasPassed()) {
         return {
           rolledUp: rolledUp,
-          notReached: ordered.slice(index).map((siteId: string): ObjectID => {
-            return new ObjectID(siteId);
-          }),
+          notReached: toIds(ordered.slice(index)),
+          ...(data.siteIdsAlone
+            ? {
+                notReachedAlone: toIds(
+                  alone.slice(Math.max(index - ordered.length, 0)),
+                ),
+              }
+            : {}),
         };
       }
 
-      const siteId: string = ordered[index]!;
+      const siteId: string = sites[index]!;
 
       try {
         await this.recomputeRollupForSite(new ObjectID(siteId));
@@ -3472,18 +3571,49 @@ export class Service extends ProjectReferencesService<Model> {
             siteId: siteId,
           } as LogAttributes,
         );
+
+        await this.markRollupDueNow(new ObjectID(siteId));
       }
     }
 
-    return { rolledUp: rolledUp, notReached: [] };
+    return {
+      rolledUp: rolledUp,
+      notReached: [],
+      ...(data.siteIdsAlone ? { notReachedAlone: [] } : {}),
+    };
+  }
+
+  /*
+   * A rollup that failed wrote nothing, so the site is not due again until
+   * whatever its last rollup set - up to the safety net away (#12374). This
+   * makes it due at once, for the stale-rollup sweep to try again on its
+   * next run, as the sweep that rolled every site up used to. Never throws.
+   */
+  private async markRollupDueNow(siteId: ObjectID): Promise<void> {
+    try {
+      await this.updateColumnsByIdWithoutHooks({
+        id: siteId,
+        data: {
+          nextRollupDueAt: OneUptimeDate.getCurrentDate(),
+        },
+      });
+    } catch (error) {
+      logger.error(
+        `NetworkSiteService: could not mark site ${siteId.toString()} due for the stale-rollup sweep after its rollup failed: ${error}`,
+        {
+          siteId: siteId.toString(),
+        } as LogAttributes,
+      );
+    }
   }
 
   /*
    * The project's rollup job (NetworkSiteRollupQueue, #12355). It takes
    * every site whose rollup was marked due (requestRollupsForSitesAndAncestors),
-   * and rolls up each of them and each site above them once. Sites not
-   * reached before the deadline are due again, and the project's next job
-   * is queued for them.
+   * and rolls up each of them and each site above them once - and each site
+   * the stale-rollup sweep marked due by itself (#12374). Sites not reached
+   * before the deadline are due again, and the project's next job is queued
+   * for them.
    *
    * Throws when Valkey cannot be read or written, so BullMQ runs the job
    * again. The sites it took stay taken until then.
@@ -3496,8 +3626,10 @@ export class Service extends ProjectReferencesService<Model> {
     const siteIds: Array<ObjectID> = await NetworkSiteRollupQueue.takeDueSites(
       data.projectId,
     );
+    const siteIdsAlone: Array<ObjectID> =
+      await NetworkSiteRollupQueue.takeDueSitesAlone(data.projectId);
 
-    if (siteIds.length === 0) {
+    if (siteIds.length === 0 && siteIdsAlone.length === 0) {
       return { rolledUp: 0, notReached: [] };
     }
 
@@ -3514,15 +3646,17 @@ export class Service extends ProjectReferencesService<Model> {
 
     const run: SiteRollupRun = await this.recomputeRollupsForSitesAndAncestors({
       siteIds: siteIds,
+      siteIdsAlone: siteIdsAlone,
       deadline: data.deadline,
     });
 
     await NetworkSiteRollupQueue.finish({
       projectId: data.projectId,
       notReached: run.notReached,
+      notReachedAlone: run.notReachedAlone || [],
     });
 
-    if (run.notReached.length > 0) {
+    if (run.notReached.length > 0 || (run.notReachedAlone || []).length > 0) {
       // Out of time: the rest go on right after this job, not a burst later.
       await NetworkSiteRollupQueue.queueJob({
         projectId: data.projectId,
