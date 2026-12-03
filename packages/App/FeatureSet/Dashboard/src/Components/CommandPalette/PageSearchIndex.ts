@@ -810,10 +810,12 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
             ],
             /*
              * How members are paged by default (#7449), whether on-call calls
-             * tell voicemail from a person (#6594), and the project's own mail
-             * servers and Twilio accounts, folded under the page's More
-             * settings (ProjectPagingDefaultsWords, VoicemailDetectionWords,
-             * OwnSendersFold): each result opens the fold at its card.
+             * tell voicemail from a person (#6594), what they say after the
+             * keys (#12547), and the project's own mail servers and Twilio
+             * accounts, folded under the page's More settings
+             * (ProjectPagingDefaultsWords, VoicemailDetectionWords,
+             * CallMessageWords, OwnSendersFold): each result opens the fold at
+             * its card.
              */
             actions: [
               {
@@ -854,6 +856,21 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
                   "missed call",
                 ],
                 anchor: "voicemail-on-on-call-calls",
+              },
+              // What on-call calls say after the keys (#12547, CallMessageWords).
+              {
+                id: "call-message",
+                title: "Call Message",
+                icon: IconProp.Call,
+                keywords: [
+                  "call script",
+                  "what calls say",
+                  "phone call message",
+                  "voice message",
+                  "spoken message",
+                  "call template",
+                ],
+                anchor: "call-message",
               },
               {
                 id: "custom-smtp-configs",

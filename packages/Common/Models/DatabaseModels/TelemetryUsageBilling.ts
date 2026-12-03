@@ -61,6 +61,23 @@ const COST_READ_PERMISSIONS: ReadonlyArray<Permission> =
  * the UTC day the usage is for.
  */
 @Index(["createdAt"])
+/*
+ * Whether a project has usage staged for a day of the staging window: the
+ * daily usage report asks it of each page of projects before it visits any
+ * (ee MeteredReportVisits, #12340), and reads only the project's rows of
+ * those days, not every row it ever had.
+ */
+@Index(["projectId", "createdAt"])
+/*
+ * The usage never reported that costs something: the daily usage report
+ * visits each project that holds any (ee MeteredReportVisits, #12340). It
+ * holds few rows, as usage is reported the day it is staged, and none where
+ * billing is off.
+ */
+@Index(["projectId"], {
+  where:
+    '"isReportedToBillingProvider" = false AND "totalCostInUSD" > 0 AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "TelemetryUsageBilling",
 })

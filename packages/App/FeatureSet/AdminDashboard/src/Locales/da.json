@@ -5003,5 +5003,7 @@
   "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "Hændelser, advarsler og statusændringer for monitorer gemmer det tjek, der udløste dem: i sin helhed i perioden nedenfor og derefter som et resumé.",
   "Edit Check Retention": "Rediger opbevaring af tjek",
   "Full Checks": "Fulde tjek",
-  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hvor længe et tjek gemmes i sin helhed. Derefter beholder det statuskode, svartid og opfyldte kriterier, men ikke svarets indhold."
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "Hvor længe et tjek gemmes i sin helhed. Derefter beholder det statuskode, svartid og opfyldte kriterier, men ikke svarets indhold.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigere model fra denne udbyder til OneUptime AI's korte kald, som at klassificere en undersøgelse eller give en samtale en titel. Lad feltet stå tomt for at bruge modelnavnet.",
+  "Fast Model Name": "Navn på hurtig model"
 }

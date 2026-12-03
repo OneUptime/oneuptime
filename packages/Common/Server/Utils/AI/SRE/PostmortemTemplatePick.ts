@@ -235,6 +235,11 @@ export default class PostmortemTemplatePick {
         llmProviderId: data.llmProviderId,
         messages: this.buildMessages({ incident, templates }),
         maxTokens: POSTMORTEM_TEMPLATE_PICK_MAX_TOKENS,
+        /*
+         * One name out of a list: the provider's fast model, when it has
+         * one (#12383). The draft that follows keeps its Model Name.
+         */
+        useFastModel: true,
         temperature: 0,
         /*
          * The prompt holds the incident's text, whose readers are narrower

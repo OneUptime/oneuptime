@@ -675,9 +675,19 @@ describe("every way a page starts is timed from its start (guard)", () => {
     (fileName: string, call: string) => {
       const contexts: Array<string> = contextsOf(sourceOf(fileName), call);
 
-      expect(contexts).toHaveLength(1);
-      expect(contexts[0]!).toContain("OnCallPageTiming.runAsRecordIsCreated(");
-      expect(contexts[0]!).toContain("recordCreatedAt: createdItem.createdAt");
+      /*
+       * Where the record is made - and, for an incident or an alert, where
+       * its follow-up job takes its steps over from a server that stopped
+       * (RecordCreatedFollowUp, #12323): its pages are still timed from its
+       * creation.
+       */
+      expect(contexts.length).toBeGreaterThan(0);
+      expect(contexts.length).toBeLessThanOrEqual(2);
+
+      for (const context of contexts) {
+        expect(context).toContain("OnCallPageTiming.runAsRecordIsCreated(");
+        expect(context).toContain("recordCreatedAt: createdItem.createdAt");
+      }
     },
   );
 

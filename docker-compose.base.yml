@@ -120,6 +120,7 @@ x-common-runtime-variables: &common-runtime-variables
   GLOBAL_LLM_PROVIDER_TYPE: ${GLOBAL_LLM_PROVIDER_TYPE}
   GLOBAL_LLM_PROVIDER_BASE_URL: ${GLOBAL_LLM_PROVIDER_BASE_URL}
   GLOBAL_LLM_PROVIDER_MODEL_NAME: ${GLOBAL_LLM_PROVIDER_MODEL_NAME}
+  GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME: ${GLOBAL_LLM_PROVIDER_FAST_MODEL_NAME:-}
   GLOBAL_LLM_PROVIDER_API_KEY: ${GLOBAL_LLM_PROVIDER_API_KEY}
 
   VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY}
@@ -707,6 +708,14 @@ services:
       # AI investigations this container runs at once — see config.example.env.
       # Empty falls back to the code default (10).
       AI_INVESTIGATION_CONCURRENCY: ${AI_INVESTIGATION_CONCURRENCY:-}
+      # New incidents' and alerts' follow-up jobs this container runs at
+      # once, and whether they are used at all — see config.example.env.
+      # Empty falls back to the code defaults (20, used).
+      RECORD_CREATED_FOLLOW_UP_CONCURRENCY: ${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-}
+      RECORD_CREATED_FOLLOW_UP_IN_QUEUE: ${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-}
+      # Percent of AI investigations that keep a recording for a replay — see
+      # config.example.env. Empty falls back to the code default (0: none).
+      AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT: ${AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
       # What a grouped Incoming Request monitor keeps waiting to be
@@ -1072,6 +1081,10 @@ services:
       # The Node.js sidecar's heap, in MB, as NODE_MAX_HEAP_MB is for the app.
       # nginx itself runs beside it, outside this heap.
       NODE_MAX_HEAP_MB: ${INGRESS_NODE_MAX_HEAP_MB:-}
+      # nginx's worker processes, a number or auto. Empty: one for each CPU
+      # core the ingress may use, about 7 MiB each (run.sh).
+      # docker-compose.low-ram.yml holds it to 2.
+      NGINX_WORKER_PROCESSES: ${NGINX_WORKER_PROCESSES:-}
       NGINX_LISTEN_ADDRESS: ${NGINX_LISTEN_ADDRESS}
       NGINX_LISTEN_OPTIONS: ${NGINX_LISTEN_OPTIONS}
       # HTTP/2 for HOST on the HTTPS port, which the ingress serves itself only

@@ -31,12 +31,15 @@ import MeteredReportPass, {
   readMeteredReportProjectPage,
   reportMeteredPlansOfProject,
 } from "../MeteredReportPass";
+import MeteredReportVisits from "../MeteredReportVisits";
 import PaymentProviderWritePacer from "../PaymentProviderWritePacer";
 
 /*
  * Reports every project's metered usage to the payment provider: a pass over
  * every project, which this job's hourly runs carry on until it is done, and
  * a new pass each day once the last one is (MeteredReportPass says how).
+ * Only the projects with something to report are visited; the others are
+ * passed over (MeteredReportVisits says which).
  */
 
 const DEFAULT_PROJECT_CONCURRENCY: number = 5;
@@ -174,6 +177,11 @@ RunCron(
             },
           });
         },
+        selectProjectsToVisit: (
+          page: Array<ObjectID>,
+        ): Promise<ReadonlySet<string>> => {
+          return MeteredReportVisits.readProjectsToVisit(page);
+        },
         // Its time limit ran out, or a lock was lost.
         mustStop: (): boolean => {
           return deadline.hasPassed() || !mutex.isAcquired;
@@ -183,7 +191,7 @@ RunCron(
       });
 
       logger.debug(
-        `${METERED_REPORT_JOB_NAME}: ${summary.outcome}, ${summary.projectsReported} project(s) reported.`,
+        `${METERED_REPORT_JOB_NAME}: ${summary.outcome}, ${summary.projectsReported} project(s) reported, ${summary.projectsPassedOver} passed over with nothing to report.`,
       );
     } catch (err) {
       logger.error(`${METERED_REPORT_JOB_NAME}: the run failed.`);

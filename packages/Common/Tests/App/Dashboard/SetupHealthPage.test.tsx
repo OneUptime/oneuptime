@@ -1762,3 +1762,202 @@ describe("Home's words for it", () => {
     ).not.toBe("3 things in your setup need a look.");
   });
 });
+
+/*
+ * WHAT NO MONITOR ALERTS ON, ON THE PAGE (#12553): a host, a Kubernetes
+ * cluster or a Docker host that reports to OneUptime while no monitor
+ * watches it reads in every Dashboard language with its name as written,
+ * and its Add Monitors opens its own Recommendations page - where its
+ * recommended monitors are made for it, or for every one of its kind.
+ */
+describe("what no monitor alerts on, on the page (#12553)", () => {
+  const HOST: string = "12553555-0000-4000-8000-000000000001";
+  const CLUSTER: string = "12553555-0000-4000-8000-000000000002";
+  const DOCKER_HOST: string = "12553555-0000-4000-8000-000000000003";
+
+  const NOT_WATCHED: Array<{
+    finding: SetupHealthFinding;
+    page: PageMap;
+    english: string;
+  }> = [
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.HostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: { kind: SetupHealthRecordKind.Host, id: HOST, name: "web-01" },
+        fix: SetupHealthFix.HostRecommendations,
+        fixRecordId: HOST,
+        words: SETUP_HEALTH_WORDS.hostNotWatched,
+        values: { host: "web-01" },
+      }),
+      page: PageMap.HOST_VIEW_RECOMMENDATIONS,
+      english: "Host web-01 reports to OneUptime, but no monitor alerts on it.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.KubernetesClusterNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: {
+          kind: SetupHealthRecordKind.KubernetesCluster,
+          id: CLUSTER,
+          name: "Production",
+        },
+        fix: SetupHealthFix.KubernetesClusterRecommendations,
+        fixRecordId: CLUSTER,
+        words: SETUP_HEALTH_WORDS.kubernetesClusterNotWatched,
+        values: { cluster: "Production" },
+      }),
+      page: PageMap.KUBERNETES_CLUSTER_VIEW_RECOMMENDATIONS,
+      english:
+        "Kubernetes cluster Production reports to OneUptime, but no monitor alerts on it.",
+    },
+    {
+      finding: makeSetupHealthFinding({
+        check: SetupHealthCheck.DockerHostNotWatched,
+        level: SetupHealthLevel.Suggestion,
+        record: {
+          kind: SetupHealthRecordKind.DockerHost,
+          id: DOCKER_HOST,
+          name: "docker-01",
+        },
+        fix: SetupHealthFix.DockerHostRecommendations,
+        fixRecordId: DOCKER_HOST,
+        words: SETUP_HEALTH_WORDS.dockerHostNotWatched,
+        values: { host: "docker-01" },
+      }),
+      page: PageMap.DOCKER_HOST_VIEW_RECOMMENDATIONS,
+      english:
+        "Docker host docker-01 reports to OneUptime, but no monitor alerts on it.",
+    },
+  ];
+
+  test("in every Dashboard language, the name as written; Add Monitors opens its Recommendations page", () => {
+    for (const item of NOT_WATCHED) {
+      expect(getSetupHealthSentence(item.finding, translator)).toBe(
+        item.english,
+      );
+
+      for (const language of DASHBOARD_LANGUAGES_BUT_ENGLISH) {
+        const sentence: string = getSetupHealthSentence(
+          item.finding,
+          dashboardTranslator(language),
+        );
+
+        expect({ language, translated: sentence !== item.english }).toEqual({
+          language,
+          translated: true,
+        });
+
+        for (const name of Object.values(item.finding.values)) {
+          expect(sentence).toContain(name);
+        }
+      }
+
+      const fix: { route: Route; text: string } | null = getSetupHealthFixLink({
+        finding: item.finding,
+        translator: translator,
+      });
+
+      expect(fix!.text).toBe("Add Monitors");
+      expect(fix!.route.toString()).toBe(
+        RouteUtil.populateRouteParams(RouteMap[item.page] as Route, {
+          modelId: new ObjectID(item.finding.fixRecordId),
+        }).toString(),
+      );
+      expect(fix!.route.toString()).toContain(
+        `/${item.finding.fixRecordId}/recommendations`,
+      );
+      // The same words in German as Add Monitors says everywhere else.
+      expect(
+        getSetupHealthFixLink({
+          finding: item.finding,
+          translator: dashboardTranslator("de"),
+        })!.text,
+      ).toBe("Monitore hinzufügen");
+
+      // Its own resource's icon, as when it stops reporting.
+      expect(getSetupHealthFindingIcon(item.finding)).toBe(
+        RECORD_ICONS[item.finding.record.kind],
+      );
+      // The project's name for it, in bold.
+      expect(getSetupHealthSentenceValues(item.finding).names).toEqual(
+        item.finding.values,
+      );
+    }
+  });
+
+  test("listed under Suggestions, the name in bold, its fix right under it; nothing to fix above", async () => {
+    jest.spyOn(SetupHealthApi, "getAnswer").mockResolvedValue(
+      answer(
+        NOT_WATCHED.map(
+          (item: { finding: SetupHealthFinding }): SetupHealthFinding => {
+            return item.finding;
+          },
+        ),
+      ),
+    );
+    jest.spyOn(ProductEvents, "send").mockImplementation(() => {
+      return undefined;
+    });
+    jest.spyOn(PermissionGate, "check").mockReturnValue({ isAllowed: true });
+    jest.spyOn(User, "isMasterAdmin").mockReturnValue(false);
+
+    render(
+      <MemoryRouter>
+        <SetupHealthView />
+      </MemoryRouter>,
+    );
+
+    const suggestions: HTMLElement = await screen.findByTestId(
+      `setup-health-level-${SetupHealthLevel.Suggestion}`,
+    );
+
+    // A suggestion leaves the verdict at nothing to fix.
+    expect(screen.getByTestId("setup-health-summary")).toHaveAttribute(
+      "data-verdict",
+      "nothing_to_fix",
+    );
+
+    const rows: Array<HTMLElement> = within(suggestions).getAllByTestId(
+      "setup-health-finding",
+    );
+
+    expect(
+      rows.map((row: HTMLElement): string | null => {
+        return row.getAttribute("data-check");
+      }),
+    ).toEqual([
+      SetupHealthCheck.HostNotWatched,
+      SetupHealthCheck.KubernetesClusterNotWatched,
+      SetupHealthCheck.DockerHostNotWatched,
+    ]);
+
+    rows.forEach((row: HTMLElement, index: number): void => {
+      const item: {
+        finding: SetupHealthFinding;
+        page: PageMap;
+        english: string;
+      } = NOT_WATCHED[index]!;
+
+      expect(
+        within(row).getByTestId("setup-health-sentence"),
+      ).toHaveTextContent(item.english);
+      const name: HTMLElement = within(row).getByTestId("setup-health-name");
+
+      expect(name).toHaveTextContent(item.finding.record.name);
+      expect(name).toHaveClass("font-semibold");
+
+      const fix: HTMLElement = within(row).getByTestId("setup-health-fix");
+
+      expect(fix).toHaveTextContent("Add Monitors");
+      expect(fix.getAttribute("href")).toBe(
+        RouteUtil.populateRouteParams(RouteMap[item.page] as Route, {
+          modelId: new ObjectID(item.finding.fixRecordId),
+        }).toString(),
+      );
+    });
+
+    cleanup();
+    jest.restoreAllMocks();
+  });
+});

@@ -53,8 +53,9 @@ const INCIDENT_PRIVACY_FILTER: string = readSource(
 const CODE_TASKS: string = readSource(
   "Common/Server/Utils/Incident/PostmortemActionItemCodeTasks.ts",
 );
-const PULL_REQUEST_SYNC: string = readSource(
-  "App/FeatureSet/Workers/Jobs/AIAgent/SyncPullRequestStates.ts",
+// What the pull request sync and GitHub's webhook read is written here (#12368).
+const PULL_REQUEST_READ: string = readSource(
+  "Common/Server/Utils/AI/CodeFix/FixPullRequestRead.ts",
 );
 const VERIFIED_FIX_RUNBOOK: string = readSource(
   "Common/Utils/AiRemediation/VerifiedFixRunbook.ts",
@@ -213,7 +214,7 @@ describe("the postmortem page's action items", () => {
     );
 
     // A merged pull request closes the item, and the feed says so.
-    expect(PULL_REQUEST_SYNC).toContain(
+    expect(PULL_REQUEST_READ).toContain(
       "PostmortemActionItemCodeTasks.onPullRequestMerged(",
     );
     expect(CODE_TASKS).toContain("actionItemDoneByPullRequestMarkdown(");

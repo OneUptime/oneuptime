@@ -154,6 +154,7 @@ router.post(
           scanExclusions: true,
           tableHealthCollectedAt: true,
           tableHealthSkippedTables: true,
+          watchedTables: true,
         },
         limit: claimed.length,
         skip: 0,

@@ -280,6 +280,7 @@
   "internal-probe",
   "kube-proxy",
   "macOS",
+  "msdyn_workorder\nmsdyn_customerasset",
   "name@example.com",
   "nginx",
   "npm",

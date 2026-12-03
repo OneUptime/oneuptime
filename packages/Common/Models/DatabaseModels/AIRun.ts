@@ -84,6 +84,19 @@ import LlmType from "../../Types/LLM/LlmType";
 @Index(["projectId", "completedAt"], {
   where: '"ruleWaitMinutes" IS NOT NULL AND "deletedAt" IS NULL',
 })
+/*
+ * The GitHub runs still owed their answer, by when they finished:
+ * AIAgent:ReportGitHubRunOutcomes reads them every minute, the longest
+ * waiting first (#12369, GitHubRunReply.findRunsAwaitingReport, whose
+ * conditions hold this one word for word). Partial: a run leaves it when its
+ * thread is answered, so it holds the runs in flight and the few not yet
+ * answered. A new GitHub task type needs the index built again, by a new
+ * migration: AddGitHubRunsAwaitingReportIndexMigration.test.ts fails until
+ * then.
+ */
+@Index(["completedAt"], {
+  where: `"codeFixTaskType" IN ('GitHubIssueFix', 'GitHubPullRequestRevision', 'GitHubPullRequestReview') AND ("taskContext" -> 'github') IS NOT NULL AND ("taskContext" #>> '{github,reportedToGitHubAt}') IS NULL AND "deletedAt" IS NULL`,
+})
 export default class AIRun extends BaseModel {
   @ColumnAccessControl({
     create: [],

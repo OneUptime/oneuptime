@@ -150,6 +150,26 @@ import EnableWorkflow from "../../Types/Database/EnableWorkflow";
 @Index(["acknowledgedByTeamId"], {
   where: '"acknowledgedByTeamId" IS NOT NULL',
 })
+/*
+ * A row names the record that paged, and holds NULL in each other key.
+ * Every read by one of these keys asks for a value - the database's own
+ * when the record a key names is deleted, the logs of one record - never
+ * NULL. So each index holds only the rows that set its key (WHERE ... IS
+ * NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ */
+@Index(["triggeredByIncidentId"], {
+  where: '"triggeredByIncidentId" IS NOT NULL',
+})
+@Index(["triggeredByAlertId"], {
+  where: '"triggeredByAlertId" IS NOT NULL',
+})
+@Index(["triggeredByAlertEpisodeId"], {
+  where: '"triggeredByAlertEpisodeId" IS NOT NULL',
+})
+@Index(["triggeredByIncidentEpisodeId"], {
+  where: '"triggeredByIncidentEpisodeId" IS NOT NULL',
+})
 export default class OnCallDutyPolicyExecutionLog extends BaseModel {
   @ColumnAccessControl({
     create: [
@@ -383,11 +403,11 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Incident ID",
@@ -468,11 +488,11 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     update: [],
   })
   /*
-   * Indexed: deleting the record it points at finds these rows by it
-   * (the foreign key's ON DELETE), as the purge of resolved incidents
-   * and alerts does in batches (#6903), without reading the whole table.
+   * Indexed where set (see the class): deleting the record it points at
+   * finds these rows by it (the foreign key's ON DELETE), as the purge of
+   * resolved incidents and alerts does in batches (#6903), without reading
+   * the whole table.
    */
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     title: "Triggered By Alert ID",
@@ -552,7 +572,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -633,7 +652,6 @@ export default class OnCallDutyPolicyExecutionLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

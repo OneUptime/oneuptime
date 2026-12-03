@@ -830,10 +830,21 @@ describe("no check is weakened", () => {
       projectSignIn({ projectId: project(0), providerId: SAML_PROVIDER }),
     );
 
-    const errors: SpyInstance = getJestSpyOn(
-      logger,
-      "error",
-    ).mockImplementation((): void => {});
+    /*
+     * Every line logged, at any level. A refused sign-in is the client's,
+     * so its lines are debug ones, never an error (#12175).
+     */
+    const lines: Array<SpyInstance> = (
+      ["error", "warn", "info", "debug"] as const
+    ).map((level: "error" | "warn" | "info" | "debug"): SpyInstance => {
+      return getJestSpyOn(logger, level).mockImplementation((): void => {});
+    });
+    const errors: SpyInstance = lines[0]!;
+    const linesLogged: () => number = (): number => {
+      return lines.reduce((count: number, spy: SpyInstance): number => {
+        return count + spy.mock.calls.length;
+      }, 0);
+    };
 
     await UserMiddleware.isSsoSatisfiedForProject({
       req: cookieRequest({ own: [forged] }),
@@ -841,16 +852,20 @@ describe("no check is weakened", () => {
       userId: USER_ID,
     });
 
-    const linesForOneCheck: number = errors.mock.calls.length;
+    const linesForOneCheck: number = linesLogged();
 
     expect(linesForOneCheck).toBeGreaterThan(0);
+    expect(errors).not.toHaveBeenCalled();
 
-    errors.mockClear();
+    for (const spy of lines) {
+      spy.mockClear();
+    }
 
     await acrossProjects(cookieRequest({ own: [forged] }));
 
     // Before #12171: as many lines again for every project.
-    expect(errors).toHaveBeenCalledTimes(linesForOneCheck);
+    expect(linesLogged()).toBe(linesForOneCheck);
+    expect(errors).not.toHaveBeenCalled();
   });
 });
 

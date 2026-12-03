@@ -8,6 +8,7 @@ import MattermostUtil from "../Utils/Workspace/Mattermost/Mattermost";
 import WorkspaceNotificationText from "../Utils/Workspace/WorkspaceNotificationText";
 import { WorkspaceDirectMessageLocation } from "../Utils/Workspace/WorkspaceBase";
 import logger from "../Utils/Logger";
+import SharedReads from "../Utils/SharedReads";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
 import { recordSendResult } from "../Utils/OnCall/OnCallNotificationStatus";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -166,11 +167,21 @@ export class WorkspaceUserNotificationService extends BaseService {
         );
       }
 
+      /*
+       * The project's connection to the workspace: read once for a pass
+       * that shares its reads - a level's people, a notification's owners
+       * (#12334) - and for each message elsewhere.
+       */
       const projectAuth: WorkspaceProjectAuthToken | null =
-        await WorkspaceProjectAuthTokenService.getProjectAuth({
-          projectId: options.projectId,
-          workspaceType: options.workspaceType,
-        });
+        await SharedReads.once(
+          `WorkspaceUserNotificationService:projectAuth:${options.projectId.toString()}:${options.workspaceType}`,
+          (): Promise<WorkspaceProjectAuthToken | null> => {
+            return WorkspaceProjectAuthTokenService.getProjectAuth({
+              projectId: options.projectId,
+              workspaceType: options.workspaceType,
+            });
+          },
+        );
 
       if (!projectAuth || !projectAuth.authToken) {
         throw new BadDataException(

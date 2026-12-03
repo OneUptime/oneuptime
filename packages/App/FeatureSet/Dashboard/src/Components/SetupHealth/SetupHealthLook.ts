@@ -139,6 +139,10 @@ export const CHECK_ICONS: Readonly<Record<SetupHealthCheck, IconProp>> = {
   [SetupHealthCheck.SecurityEventConnectionFailed]: IconProp.ShieldCheck,
   [SetupHealthCheck.DataConnectionFailed]: IconProp.Database,
   [SetupHealthCheck.AgentOutdated]: IconProp.ArrowPath,
+  // What no monitor alerts on (#12553): the resource's own icon, as when it is disconnected.
+  [SetupHealthCheck.HostNotWatched]: IconProp.CPUChip,
+  [SetupHealthCheck.KubernetesClusterNotWatched]: IconProp.Cube,
+  [SetupHealthCheck.DockerHostNotWatched]: IconProp.SquareStack,
 };
 
 // What the server cannot send: an email, an SMS, a call.

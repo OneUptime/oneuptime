@@ -67,6 +67,54 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Index(["projectId", "status"]) // Notification logs table: status filter per project
 // BRIN("createdAt") for cross-project retention purges (1809188131748-AddShortRetentionLogBrinIndexes).
 @Index("IDX_CALLLOG_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
+/*
+ * A row names the records it was sent about, and holds NULL in each other
+ * key. Every read by one of these keys asks for a value - the database's
+ * own when the record a key names is deleted, the logs of one record -
+ * never NULL. So each index holds only the rows that set its key (WHERE ...
+ * IS NOT NULL), and a row costs an entry in the indexes of the keys it sets
+ * alone, where it cost one in each (#12207).
+ *
+ * No index of their own, either, for:
+ *   - "projectId": ("projectId", "createdAt") leads with it;
+ *   - "fromNumber": nothing reads the log by its sender.
+ */
+@Index(["incidentId"], {
+  where: '"incidentId" IS NOT NULL',
+})
+@Index(["alertId"], {
+  where: '"alertId" IS NOT NULL',
+})
+@Index(["monitorId"], {
+  where: '"monitorId" IS NOT NULL',
+})
+@Index(["scheduledMaintenanceId"], {
+  where: '"scheduledMaintenanceId" IS NOT NULL',
+})
+@Index(["statusPageId"], {
+  where: '"statusPageId" IS NOT NULL',
+})
+@Index(["statusPageAnnouncementId"], {
+  where: '"statusPageAnnouncementId" IS NOT NULL',
+})
+@Index(["userId"], {
+  where: '"userId" IS NOT NULL',
+})
+@Index(["teamId"], {
+  where: '"teamId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyId"], {
+  where: '"onCallDutyPolicyId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyEscalationRuleId"], {
+  where: '"onCallDutyPolicyEscalationRuleId" IS NOT NULL',
+})
+@Index(["onCallDutyPolicyScheduleId"], {
+  where: '"onCallDutyPolicyScheduleId" IS NOT NULL',
+})
+@Index(["userOnCallLogTimelineId"], {
+  where: '"userOnCallLogTimelineId" IS NOT NULL',
+})
 export default class CallLog extends BaseModel {
   @ColumnAccessControl({
     create: [],
@@ -112,7 +160,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -167,7 +214,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     required: true,
     type: TableColumnType.Phone,
@@ -336,7 +382,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -396,7 +441,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -456,7 +500,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -516,7 +559,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -576,7 +618,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -637,7 +678,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -697,7 +737,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -758,7 +797,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -824,7 +862,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -889,7 +926,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -953,7 +989,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -1036,7 +1071,6 @@ export default class CallLog extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

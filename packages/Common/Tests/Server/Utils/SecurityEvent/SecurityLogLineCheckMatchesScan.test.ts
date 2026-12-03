@@ -176,7 +176,7 @@ async function scan(body: string): Promise<JSONObject> {
         arrivedAt.getTime() > data.arrivedAfter.getTime() &&
         arrivedAt.getTime() <= data.arrivedUntil.getTime();
 
-      return data.offset > 0 || !isInWindow
+      return Boolean(data.offset) || Boolean(data.after) || !isInWindow
         ? []
         : [
             {

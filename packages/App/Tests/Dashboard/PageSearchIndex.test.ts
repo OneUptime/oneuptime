@@ -43,6 +43,10 @@ import {
   VOICEMAIL_DETECTION_PLACE,
   VOICEMAIL_DETECTION_TITLE,
 } from "../../FeatureSet/Dashboard/src/Components/NotificationMethods/VoicemailDetectionWords";
+import {
+  CALL_MESSAGE_PLACE,
+  CALL_MESSAGE_TITLE,
+} from "../../FeatureSet/Dashboard/src/Components/NotificationMethods/CallMessageWords";
 import IconProp from "Common/Types/Icon/IconProp";
 import Permission from "Common/Types/Permission";
 import HeldPermissionsUtil from "Common/Types/HeldPermissions";
@@ -766,6 +770,10 @@ describe("what the maintainer asked for, through the real search", () => {
     ["mttr", "Measurements"],
     ["custom smtp", "Custom SMTP Configs"],
     ["mail server", "Custom SMTP Configs"],
+    // What on-call calls say after the keys (#12547).
+    ["call message", "Call Message"],
+    ["call script", "Call Message"],
+    ["what calls say", "Call Message"],
     ["twilio config", "Twilio Config"],
   ])('"%s" opens %s first', (query: string, title: string) => {
     expect(first(query)).toBe(title);
@@ -779,9 +787,10 @@ describe("what the maintainer asked for, through the real search", () => {
 
 /*
  * How members are paged by default - the project's default ladder and its
- * ask for a phone (#7449, ProjectPagingDefaultsWords) - and the project's
- * own mail servers and Twilio accounts (OwnSendersFold) wait folded under
- * Notification Channels' More settings, in that order. Search finds each
+ * ask for a phone (#7449, ProjectPagingDefaultsWords) - what on-call calls
+ * do (voicemail, #6594, and what they say after the keys, #12547) and the
+ * project's own mail servers and Twilio accounts (OwnSendersFold) wait
+ * folded under Notification Channels' More settings, in that order. Search finds each
  * by name - a thing on the page, as Delete Project is - and opens the page
  * at its card, where the fold opens by itself: a result never lands on a
  * page with what it was for hidden.
@@ -802,6 +811,11 @@ describe("results for what is folded under More settings", () => {
       id: "voicemail-on-on-call-calls",
       title: VOICEMAIL_DETECTION_TITLE,
       place: VOICEMAIL_DETECTION_PLACE,
+    },
+    {
+      id: "call-message",
+      title: CALL_MESSAGE_TITLE,
+      place: CALL_MESSAGE_PLACE,
     },
     {
       id: "custom-smtp-configs",

@@ -277,6 +277,12 @@ import OTelIngestService from "./OpenTelemetryIngestService";
 import { HARDCODED_DEFAULT_TELEMETRY_RETENTION_IN_DAYS } from "../../Types/Telemetry/TelemetryRetentionConfig";
 import { TELEMETRY_INGESTION_BUDGET_PROJECT_SHARE_COLUMN_NAMES } from "../../Types/Telemetry/TelemetryIngestionBudget";
 import {
+  CallMessageTemplateProblem,
+  describeCallMessageTemplateProblem,
+  getCallMessageTemplateProblem,
+  toStoredCallMessageTemplate,
+} from "../../Utils/Call/OnCallPageCallMessage";
+import {
   getNewProjectWelcomeChecklistState,
   toWelcomeChecklistStateJSON,
 } from "../../Types/WelcomeChecklist/WelcomeChecklistState";
@@ -1092,6 +1098,33 @@ export class ProjectService extends ProjectReferencesService<Model> {
     data.securityAccessLogFormat = format;
   }
 
+  /*
+   * The project's own call message (#12547, Utils/Call/OnCallPageCallMessage):
+   * text of at most CALL_MESSAGE_TEMPLATE_MAX_LENGTH characters whose every
+   * placeholder is one a call can say, stored trimmed - or none, null or
+   * blank text, stored as null, which says the title. Anything else is
+   * refused with what is wrong, never stored for a call to skip later. A
+   * write that leaves it out is not judged on it.
+   */
+  public applyCallMessageTemplateRules(data: {
+    callMessageTemplate?: unknown;
+  }): void {
+    if (data.callMessageTemplate === undefined) {
+      return;
+    }
+
+    const problem: CallMessageTemplateProblem | null =
+      getCallMessageTemplateProblem(data.callMessageTemplate);
+
+    if (problem) {
+      throw new BadDataException(describeCallMessageTemplateProblem(problem));
+    }
+
+    data.callMessageTemplate = toStoredCallMessageTemplate(
+      data.callMessageTemplate,
+    );
+  }
+
   public applyAiContextRules(data: { aiContext?: unknown }): void {
     if (data.aiContext === undefined) {
       return;
@@ -1353,6 +1386,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
       );
     }
     this.applyAiContextRules(data.data as { aiContext?: unknown });
+    this.applyCallMessageTemplateRules(
+      data.data as { callMessageTemplate?: unknown },
+    );
     this.applySecurityRiskRules(
       data.data as { securityRiskCaseThreshold?: unknown },
     );
@@ -2315,6 +2351,9 @@ export class ProjectService extends ProjectReferencesService<Model> {
     await this.applyCallVoiceRules(
       updateBy.data as { callVoice?: unknown },
       updateBy.props,
+    );
+    this.applyCallMessageTemplateRules(
+      updateBy.data as { callMessageTemplate?: unknown },
     );
 
     await this.assertAuditLogSettingsChangeIsLicensed({

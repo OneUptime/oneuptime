@@ -1,8 +1,11 @@
 import MailService from "../../Services/MailService";
 import UserNotificationEmailRollupItemService from "../../Services/UserNotificationEmailRollupItemService";
 import UserNotificationEmailRollupSettingService from "../../Services/UserNotificationEmailRollupSettingService";
+import { AggregateRow } from "../../Types/Database/AggregateBy";
+import AggregateResultUtil from "../../Types/Database/AggregateResultUtil";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import logger from "../Logger";
+import SharedReads from "../SharedReads";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import {
   BURST_THRESHOLD,
@@ -65,6 +68,20 @@ import EmailColorUtil from "../../../Utils/Email/EmailColorUtil";
  * seam keeps compiling instead of quietly dropping the new field.
  */
 export type RollupMailOptions = Parameters<typeof MailService.sendMail>[1];
+
+/*
+ * One person's rollup-eligible emails of one category inside the burst
+ * window, by the address they went to, as sendOrRollup counts them.
+ */
+interface RecentRollupItems {
+  countOfAddress: Map<string, number>;
+  /*
+   * Read once for everybody a pass names (#12334): the rows the pass writes
+   * after the read are counted here as it writes them, for the rest of the
+   * pass. A person's own read counts them in the database.
+   */
+  isReadForThePass: boolean;
+}
 
 export interface SendOrRollupData {
   projectId: ObjectID;
@@ -232,6 +249,115 @@ export default class EmailRollupWriter {
   }
 
   /*
+   * One person's rollup-eligible emails of a category since `windowStart`,
+   * by address. Inside a pass that names them, counted once for everybody
+   * it names (SharedReads.forPerson): one grouped count, each person handed
+   * theirs - every person named has a part, so the pass counts what it
+   * writes in each person's own. Elsewhere, counted on its own for the one
+   * address, as before.
+   */
+  private static async readRecentItems(data: {
+    projectId: ObjectID;
+    userId: ObjectID;
+    toEmail: Email;
+    category: RollupCategory;
+    windowStart: Date;
+  }): Promise<RecentRollupItems> {
+    return await SharedReads.forPerson<RecentRollupItems>({
+      key: `EmailRollupWriter:recentItems:${data.projectId.toString()}:${data.category}`,
+      userId: data.userId,
+      readForPeople: async (
+        userIds: Array<string>,
+      ): Promise<Map<string, RecentRollupItems>> => {
+        const rows: Array<AggregateRow> =
+          await UserNotificationEmailRollupItemService.aggregateBy({
+            query: {
+              projectId: data.projectId,
+              userId: QueryHelper.any(userIds),
+              rollupCategory: data.category,
+              createdAt: QueryHelper.greaterThan(data.windowStart),
+            },
+            groupBy: [
+              {
+                expression: `"UserNotificationEmailRollupItem"."userId"`,
+                alias: "userId",
+              },
+              {
+                expression: `"UserNotificationEmailRollupItem"."toEmail"`,
+                alias: "toEmail",
+              },
+            ],
+            select: [{ expression: "COUNT(*)", alias: "itemCount" }],
+            props: {
+              isRoot: true,
+            },
+          });
+
+        const itemsOfPeople: Map<string, RecentRollupItems> = new Map<
+          string,
+          RecentRollupItems
+        >();
+
+        for (const userId of userIds) {
+          itemsOfPeople.set(userId.toLowerCase(), {
+            countOfAddress: new Map<string, number>(),
+            isReadForThePass: true,
+          });
+        }
+
+        for (const row of rows) {
+          const items: RecentRollupItems | undefined = itemsOfPeople.get(
+            (
+              AggregateResultUtil.toStringOrNull(row, "userId") || ""
+            ).toLowerCase(),
+          );
+          const address: string | null = AggregateResultUtil.toStringOrNull(
+            row,
+            "toEmail",
+          );
+
+          if (items && address) {
+            items.countOfAddress.set(
+              address,
+              (items.countOfAddress.get(address) || 0) +
+                AggregateResultUtil.toNumber(row, "itemCount"),
+            );
+          }
+        }
+
+        return itemsOfPeople;
+      },
+      readForOne: async (): Promise<RecentRollupItems> => {
+        const recentCount: PositiveNumber =
+          await UserNotificationEmailRollupItemService.countBy({
+            query: {
+              projectId: data.projectId,
+              userId: data.userId,
+              toEmail: data.toEmail,
+              rollupCategory: data.category,
+              createdAt: QueryHelper.greaterThan(data.windowStart),
+            },
+            props: {
+              isRoot: true,
+            },
+          });
+
+        return {
+          countOfAddress: new Map<string, number>([
+            [data.toEmail.toString(), recentCount.toNumber()],
+          ]),
+          isReadForThePass: false,
+        };
+      },
+      // Never handed out: every person named has a part.
+      nobody: {
+        countOfAddress: new Map<string, number>(),
+        isReadForThePass: false,
+      },
+    });
+  }
+
+  /*
    * The seam. Either sends the email exactly as the product always has, or
    * records it as pending for the flush sweep to collapse into one rollup.
    *
@@ -296,22 +422,24 @@ export default class EmailRollupWriter {
        * incident email needs. The query's columns are the leading four of the
        * item table's composite index plus createdAt, so this is one index
        * range scan on a path that already awaits a dozen other queries.
+       *
+       * Counted once for everybody a pass names - the owners a notification
+       * is told to (#12334) - with the rows the pass writes after it, and on
+       * its own elsewhere (readRecentItems).
        */
-      const recentCount: PositiveNumber =
-        await UserNotificationEmailRollupItemService.countBy({
-          query: {
-            projectId: data.projectId,
-            userId: data.userId,
-            toEmail: data.toEmail,
-            rollupCategory: category,
-            createdAt: QueryHelper.greaterThan(windowStart),
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+      const recent: RecentRollupItems = await EmailRollupWriter.readRecentItems(
+        {
+          projectId: data.projectId,
+          userId: data.userId,
+          toEmail: data.toEmail,
+          category: category,
+          windowStart: windowStart,
+        },
+      );
+      const address: string = data.toEmail.toString();
+      const recentCount: number = recent.countOfAddress.get(address) || 0;
 
-      deferred = recentCount.toNumber() >= BURST_THRESHOLD;
+      deferred = recentCount >= BURST_THRESHOLD;
 
       /*
        * THE PERSONAL ESCAPE HATCH, READ ONLY WHEN IT COULD CHANGE THE ANSWER.
@@ -335,13 +463,30 @@ export default class EmailRollupWriter {
        * of the escape hatch is the escape hatch.
        */
       if (deferred) {
-        const mayRollUp: boolean =
-          await UserNotificationEmailRollupSettingService.isRollupEnabledForUser(
-            {
-              userId: data.userId,
-              projectId: data.projectId,
-            },
-          );
+        const mayRollUp: boolean = await SharedReads.forPerson<boolean>({
+          key: `EmailRollupWriter:isRollupEnabled:${data.projectId.toString()}`,
+          userId: data.userId,
+          readForPeople: (
+            userIds: Array<string>,
+          ): Promise<Map<string, boolean> | undefined> => {
+            return UserNotificationEmailRollupSettingService.isRollupEnabledForUsers(
+              {
+                userIds: userIds,
+                projectId: data.projectId,
+              },
+            );
+          },
+          readForOne: (): Promise<boolean> => {
+            return UserNotificationEmailRollupSettingService.isRollupEnabledForUser(
+              {
+                userId: data.userId,
+                projectId: data.projectId,
+              },
+            );
+          },
+          // No row: rollup is on, as for one person's read.
+          nobody: true,
+        });
 
         deferred = mayRollUp;
       }
@@ -432,6 +577,14 @@ export default class EmailRollupWriter {
           isRoot: true,
         },
       });
+
+      // Written after the pass counted: counted for the rest of it.
+      if (recent.isReadForThePass) {
+        recent.countOfAddress.set(
+          address,
+          (recent.countOfAddress.get(address) || 0) + 1,
+        );
+      }
     } catch (err) {
       /*
        * FAIL OPEN. Read the file header before changing anything here: the

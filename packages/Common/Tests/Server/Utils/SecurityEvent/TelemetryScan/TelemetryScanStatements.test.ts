@@ -35,9 +35,11 @@ import {
   clickHousePlanLogLines,
   echoStatement,
   echoStatementAsPlanned,
+  echoStatementAsWritten,
   readStatementValues,
   statementUrlQuery,
 } from "../../../../Helpers/StatementEcho";
+import { ArrivalPlace } from "../../../../../Server/Utils/SecurityEvent/ArrivalPaging";
 
 /*
  * The reads of "Your OneUptime data": each one project's, bounded twice in
@@ -94,11 +96,16 @@ function asBound(date: Date): string {
   return OneUptimeDate.toClickhouseDateTime(date);
 }
 
+// Where a page of spans ended: the second the last arrived in, and its ids.
+const SPAN_PAGE_END: ArrivalPlace = {
+  createdAt: new Date("2026-10-27T10:02:17.000Z"),
+  keys: ["4bf92f3577b34da6a3ce929d0e0e4736", "00f067aa0ba902b7"],
+};
+
 describe("the trace read", () => {
   const statement: Statement = buildTraceCandidatesStatement({
     ...WINDOW,
     limit: 1000,
-    offset: 2000,
   });
 
   test("reads one project's spans that arrived in the window, pruned by when they started", () => {
@@ -192,12 +199,64 @@ describe("the trace read", () => {
     }
   });
 
-  test("pages in a fixed order", () => {
+  test("pages in a fixed order, a window's first page from its start", () => {
     expect(statement.query).toContain(
       "ORDER BY createdAt ASC, traceId ASC, spanId ASC LIMIT {",
     );
     expect(bound(statement)).toContain(1000);
-    expect(bound(statement)).toContain(2000);
+    expect(statement.query).not.toContain("OFFSET");
+    expect(statement.query).not.toContain("createdAt >=");
+  });
+
+  test("reads when each span arrived, which says where a page ended", () => {
+    expect(statement.query).toContain("startTime, createdAt, primaryEntityId,");
+  });
+
+  /*
+   * #12358: the next page goes on from the span the page before ended at,
+   * never from an offset into the window, which made ClickHouse read and
+   * sort the window up to it again; the bound from below is what the
+   * table's index of arrival seconds reads.
+   */
+  test("a page after the first goes on from the span after the page before's last: a later second, or later ids in its second", () => {
+    const next: Statement = buildTraceCandidatesStatement({
+      ...WINDOW,
+      limit: 1000,
+      after: SPAN_PAGE_END,
+    });
+
+    expect(echoStatementAsWritten(next)).toContain(
+      "AND createdAt <= _CAST('2026-10-27 10:05:00', 'DateTime') AND createdAt >= _CAST('2026-10-27 10:02:17', 'DateTime') AND (createdAt > _CAST('2026-10-27 10:02:17', 'DateTime') OR (traceId > '4bf92f3577b34da6a3ce929d0e0e4736') OR (traceId = '4bf92f3577b34da6a3ce929d0e0e4736' AND spanId > '00f067aa0ba902b7')) AND retentionDate >= now() AND ",
+    );
+    expect(next.query).toContain(
+      "ORDER BY createdAt ASC, traceId ASC, spanId ASC LIMIT {",
+    );
+    expect(next.query).not.toContain("OFFSET");
+    // Balanced, so the candidate condition after it still ANDs as one.
+    expect(next.query.split("(").length).toBe(next.query.split(")").length);
+  });
+
+  test("a window a scan from before #12358 stopped in, by a count of spans, passes over them once", () => {
+    const resumed: Statement = buildTraceCandidatesStatement({
+      ...WINDOW,
+      limit: 1000,
+      offset: 2000,
+    });
+
+    expect(resumed.query).toMatch(
+      /ORDER BY createdAt ASC, traceId ASC, spanId ASC LIMIT \{p\d+:Int32\} OFFSET \{p\d+:Int32\}/,
+    );
+    expect(bound(resumed)).toContain(2000);
+  });
+
+  test("a place with other than a span's two ids is refused, never read as some other page", () => {
+    expect(() => {
+      buildTraceCandidatesStatement({
+        ...WINDOW,
+        limit: 1000,
+        after: { createdAt: SPAN_PAGE_END.createdAt, keys: ["only-one"] },
+      });
+    }).toThrow("has 1 keys, and the read is ordered by 2 columns");
   });
 
   test("returns only the attributes it reads, not a span's dozens", () => {
@@ -554,7 +613,29 @@ describe("the audit log reads", () => {
       ...AUDIT_SECURITY_RESOURCE_TYPES,
     ]);
     expect(statement.query).toContain("ORDER BY createdAt ASC, _id ASC");
+    expect(statement.query).not.toContain("OFFSET");
     expect(statement.query).not.toContain("API Key");
+  });
+
+  test("a page of records after the first goes on from the record after the page before's last (#12358)", () => {
+    const statement: Statement = buildAuditRecordsStatement({
+      projectId: PROJECT_ID,
+      arrivedAfter: WINDOW.arrivedAfter,
+      arrivedUntil: WINDOW.arrivedUntil,
+      limit: 1000,
+      after: {
+        createdAt: new Date("2026-10-27T10:03:09.000Z"),
+        keys: ["0192f1a0-0000-7000-8000-000000000777"],
+      },
+    });
+
+    expect(echoStatementAsWritten(statement)).toContain(
+      "AND createdAt <= _CAST('2026-10-27 10:05:00', 'DateTime') AND createdAt >= _CAST('2026-10-27 10:03:09', 'DateTime') AND (createdAt > _CAST('2026-10-27 10:03:09', 'DateTime') OR (_id > '0192f1a0-0000-7000-8000-000000000777')) AND resourceType IN (",
+    );
+    expect(statement.query).toContain(
+      "ORDER BY createdAt ASC, _id ASC LIMIT {",
+    );
+    expect(statement.query).not.toContain("OFFSET");
   });
 
   test("a mass delete sums one actor's deletes, with aliases that never shadow a column", () => {

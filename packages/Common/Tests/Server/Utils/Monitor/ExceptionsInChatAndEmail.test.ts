@@ -76,6 +76,7 @@ import { ExceptionTemplateItem } from "../../../../Types/Monitor/ExceptionMonito
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
 import WorkspaceType from "../../../../Types/Workspace/WorkspaceType";
+import { htmlAsText } from "../../../Helpers/HtmlText";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "12517000-1111-4111-8111-111111111111",
@@ -309,16 +310,18 @@ function markdownLinksOf(text: string): Array<{ href: string; words: string }> {
   });
 }
 
-// Every anchor in HTML: its address and its words, tags dropped.
+/*
+ * Every anchor in HTML: its address and its words as a reader sees them,
+ * the markup taken out and the references decoded (htmlAsText), so they
+ * compare with the address, whose "&amp;" is decoded too.
+ */
 function anchorsOf(html: string): Array<{ href: string; words: string }> {
   return Array.from(
     html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gs),
   ).map((match: RegExpMatchArray): { href: string; words: string } => {
     return {
       href: match[1]!.replace(/&amp;/g, "&"),
-      words: FeedMarkdown.withoutInvisibleBreaks(
-        match[2]!.replace(/<[^>]*>/g, ""),
-      ),
+      words: FeedMarkdown.withoutInvisibleBreaks(htmlAsText(match[2]!)),
     };
   });
 }

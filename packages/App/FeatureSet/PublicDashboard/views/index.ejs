@@ -190,7 +190,8 @@
     <div id="root"></div>
     <%# The card a page draws when its app cannot start (Partials/EntryLoadFailure.ejs) -%>
     <%- include('../../../../Common/Server/Views/Partials/EntryLoadFailure') -%>
-    <script type="module" src="/public-dashboard/dist/Index.js"></script>
+    <%# The entry its build named (entryScriptSrc, Common/Server/Utils/FrontendEntryScript.ts): a production build's Index-<HASH>.js, kept a year, or Index.js. -%>
+    <script type="module" src="<%= typeof entryScriptSrc === 'string' && entryScriptSrc ? entryScriptSrc : '/public-dashboard/dist/Index.js' %>"></script>
     <%#
       Tailwind's runtime is missing when the connection dropped before it
       arrived: there is nothing to configure, and the card the page draws then

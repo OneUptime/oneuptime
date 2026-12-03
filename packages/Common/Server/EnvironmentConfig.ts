@@ -2794,3 +2794,17 @@ export const ClamAvPort: number = ((): number => {
 
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : 3310;
 })();
+
+/*
+ * The percent of completed incident and alert investigations that keep a
+ * recording of what they saw - the context they started from and every
+ * tool result - so contributors can replay them after a prompt or model
+ * change (#12381, InvestigationRecordingSample; Docs/ai/evals.md). A whole
+ * number from 0 to 100. Unset, empty or anything else, 0: none. A recording
+ * is up to a megabyte of telemetry text that no page or API reads.
+ */
+export const AiInvestigationRecordingSamplePercent: number = parseIntEnvVar(
+  "AI_INVESTIGATION_RECORDING_SAMPLE_PERCENT",
+  0,
+  { min: 0, max: 100 },
+);

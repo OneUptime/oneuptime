@@ -237,6 +237,7 @@ export default class FlowSecurityScan {
         pairs.length + sweeps.length + examined.rows + threatIntel.rows,
       pageRows: 0,
       hasMore: false,
+      last: null,
     };
   }
 

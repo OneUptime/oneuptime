@@ -19,8 +19,11 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
  * (Types/AI/InvestigationRecording), so the run can be replayed on the same
  * data after a prompt or model change (Server/Utils/AI/Eval/
  * ReplayInvestigation). One row per completed investigation run that kept
- * one; deleted with its run, and after
- * INVESTIGATION_RECORDING_RETENTION_IN_DAYS (AIRunRecordingService).
+ * one - a run the operator's sample takes (InvestigationRecordingSample,
+ * none by default) - deleted with its run, and after
+ * INVESTIGATION_RECORDING_RETENTION_IN_DAYS (AIRunRecordingService). Kept
+ * compressed (compressedRecording) since #12381; rows written before keep
+ * it as jsonb (recording).
  *
  * The text holds telemetry the tools read as the system - more than a
  * project member may read through the run's activity - so the table is
@@ -146,15 +149,39 @@ export default class AIRunRecording extends BaseModel {
     update: [],
   })
   @TableColumn({
-    required: true,
+    required: false,
     type: TableColumnType.JSON,
     title: "Recording",
     description:
-      "The context the investigation started from, and every tool call it made with what it was handed back.",
+      "The context the investigation started from, and every tool call it made with what it was handed back, as recordings written before they were kept compressed hold it. Empty on the ones written since, which hold Compressed Recording instead.",
   })
   @Column({
-    nullable: false,
+    nullable: true,
     type: ColumnType.JSON,
   })
   public recording?: InvestigationRecording = undefined;
+
+  /*
+   * The recording's JSON as Brotli (InvestigationRecordingCompression):
+   * about half of what the same recording took as jsonb, which Postgres
+   * compresses on its own (#12381). Every recording written since keeps it
+   * here, and "recording" stays empty.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.File,
+    title: "Compressed Recording",
+    description:
+      "The context the investigation started from, and every tool call it made with what it was handed back, as JSON compressed with Brotli.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.File,
+  })
+  public compressedRecording?: Buffer = undefined;
 }

@@ -175,6 +175,7 @@ import ObjectID from "Common/Types/ObjectID";
 import TelemetryIngestionKeyPolicy from "Common/Types/Telemetry/TelemetryIngestionKeyPolicy";
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { startMqttServer } from "../../FeatureSet/Telemetry/MqttServer";
+import { BODY_STORE_COMPRESS_MIN_BYTES } from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 import MqttMetricsBatcher from "../../FeatureSet/Telemetry/Utils/MqttMetricsBatcher";
 import {
   MqttPublishParseResult,
@@ -182,6 +183,7 @@ import {
   parseMqttPublish,
 } from "../../FeatureSet/Telemetry/Utils/MqttTelemetryMapper";
 import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
+import zlib from "zlib";
 
 type BullQueue = ReturnType<typeof Queue.getQueue>;
 type BullJob = Awaited<ReturnType<BullQueue["getJob"]>>;
@@ -450,17 +452,25 @@ describe("ten thousand publishes a second, from a thousand devices of one projec
 
       expect(data.type).toBe("metrics");
       expect(data.bodyFormat).toBe("json");
-      expect(data.bodyEncoding).toBe("none");
       expect(job.id!.startsWith(`metrics-${PROJECT_ID.toString()}-`)).toBe(
         true,
       );
 
-      const body: Buffer | null = await TelemetryBodyStore.readBody(
+      const stored: Buffer | null = await TelemetryBodyStore.readBody(
         data.bodyKey,
+      );
+      const body: Buffer =
+        data.bodyEncoding === "zstd"
+          ? zlib.zstdDecompressSync(stored! as unknown as Uint8Array)
+          : stored!;
+
+      // zstd-coded for the store once the batch's JSON is 64 KiB (#12285).
+      expect(data.bodyEncoding).toBe(
+        body.length >= BODY_STORE_COMPRESS_MIN_BYTES ? "zstd" : "none",
       );
 
       for (const entry of (
-        JSON.parse(body!.toString("utf8")) as {
+        JSON.parse(body.toString("utf8")) as {
           resourceMetrics: Array<JSONObject>;
         }
       ).resourceMetrics) {

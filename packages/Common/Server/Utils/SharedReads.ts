@@ -1,3 +1,4 @@
+import logger from "./Logger";
 import { AsyncLocalStorage } from "async_hooks";
 
 /*
@@ -21,37 +22,106 @@ import { AsyncLocalStorage } from "async_hooks";
  * delivery is a pass of its own when no level's holds it. Outside share(),
  * once() reads every time it is called, as before.
  *
+ * A pass may also know everybody its messages go to. A notification is told
+ * to the owners of its record one after another (OwnerNotificationDelivery),
+ * and each owner's messages read what is theirs - their setting for the
+ * event, their verified emails and numbers, their chat accounts - with a
+ * read per owner and channel: 30 owners with every channel on read 30 times
+ * as much as one (#12334). Their pass names them all (newPass), and such a
+ * read is made through forPerson(): read once for everybody the pass names,
+ * and each handed their part.
+ *
  * What the pass shares:
  *
  *   - Only what every message that asks for it would read alike, under a
  *     key naming what was read and for whom: the record and its project,
- *     the run - or the person, for what their own messages read of them.
+ *     the run - or, through forPerson(), what each person's messages read
+ *     of them, each handed exactly what a read of their own answers.
  *   - One answer, handed to every reader as it is: a reader copies it before
  *     changing it.
  *   - Not a failure. A read that fails is forgotten, so the next message
  *     reads again: one failed read costs the messages waiting on it at that
- *     moment, as it always did, not the rest of the pass.
+ *     moment, as it always did, not the rest of the pass. A read for
+ *     everybody that fails leaves each to read their own, as before.
  *   - For as long as the pass runs - the seconds a level takes to page its
- *     people - so what changes while it pages reaches the messages of the
- *     next pass, never later. Open it around a short pass only.
+ *     people, or a notification to reach its owners - so what changes while
+ *     it runs reaches the messages of the next pass, never later. Open it
+ *     around a short pass only.
  *
- * share() inside share() is the same pass: the inner one's reads are the
- * outer one's.
+ * A pass inside a pass is the same pass: the inner one's reads are the outer
+ * one's, and the people it names the outer one's.
  */
 
-type ReadsOfAPass = Map<string, Promise<unknown>>;
+interface Pass {
+  reads: Map<string, Promise<unknown>>;
+  /*
+   * Everybody the pass's messages go to, as lower-cased ids, each once, in
+   * the order they were named: empty for a pass that names nobody.
+   */
+  people: ReadonlyArray<string>;
+  peopleNamed: ReadonlySet<string>;
+}
 
-const readsOfThePass: AsyncLocalStorage<ReadsOfAPass> =
-  new AsyncLocalStorage<ReadsOfAPass>();
+const passes: AsyncLocalStorage<Pass> = new AsyncLocalStorage<Pass>();
+
+/*
+ * How many people one read for everybody is made for at most: a pass that
+ * names more reads them in parts of this many, one read each.
+ */
+export const PEOPLE_PER_READ: number = 500;
+
+/*
+ * A pass to enter as often as it is needed: every run() of it is the same
+ * pass, its reads every other run's. For work handed out piece by piece - a
+ * notification told to its owners one after another - where no one call
+ * holds it all.
+ */
+export class SharedReadsPass {
+  private readonly pass: Pass;
+
+  public constructor(people: ReadonlyArray<{ toString: () => string }> = []) {
+    const named: Set<string> = new Set<string>();
+
+    for (const person of people) {
+      const id: string = person.toString().toLowerCase();
+
+      if (id) {
+        named.add(id);
+      }
+    }
+
+    this.pass = {
+      reads: new Map<string, Promise<unknown>>(),
+      people: Array.from(named),
+      peopleNamed: named,
+    };
+  }
+
+  // Runs `work` in this pass: inside another pass, in that one.
+  public run<T>(work: () => Promise<T>): Promise<T> {
+    if (passes.getStore()) {
+      return work();
+    }
+
+    return passes.run(this.pass, work);
+  }
+}
 
 export default class SharedReads {
   // Runs `pass`, its reads made through once() shared by all of it.
   public static share<T>(pass: () => Promise<T>): Promise<T> {
-    if (readsOfThePass.getStore()) {
-      return pass();
-    }
+    return new SharedReadsPass().run(pass);
+  }
 
-    return readsOfThePass.run(new Map<string, Promise<unknown>>(), pass);
+  /*
+   * A pass that names everybody its messages go to (`people`), to enter
+   * with run(): what forPerson() reads in it is read for all of them at
+   * once.
+   */
+  public static newPass(data: {
+    people: ReadonlyArray<{ toString: () => string }>;
+  }): SharedReadsPass {
+    return new SharedReadsPass(data.people);
   }
 
   /*
@@ -59,12 +129,13 @@ export default class SharedReads {
    * `key`, or read now and kept for the rest of the pass; outside, read now.
    */
   public static once<T>(key: string, read: () => Promise<T>): Promise<T> {
-    const reads: ReadsOfAPass | undefined = readsOfThePass.getStore();
+    const pass: Pass | undefined = passes.getStore();
 
-    if (!reads) {
+    if (!pass) {
       return read();
     }
 
+    const reads: Map<string, Promise<unknown>> = pass.reads;
     const kept: Promise<unknown> | undefined = reads.get(key);
 
     if (kept) {
@@ -91,8 +162,116 @@ export default class SharedReads {
     return reading;
   }
 
-  // Whether the caller is inside share().
+  /*
+   * One person's part of a read made for everybody the pass names. Inside a
+   * pass that names `userId`, `readForPeople` is read once for all of them -
+   * PEOPLE_PER_READ at a time - and kept under `key`, and each is handed
+   * their part: `nobody` when it holds nothing of theirs. `readForPeople`
+   * answers with a part for each person, keyed by their id, holding what
+   * `readForOne` would answer for them.
+   *
+   * Everywhere else - outside a pass, in a pass that names nobody, for a
+   * person the pass does not name - each reads their own (`readForOne`), as
+   * before. So does everybody in the pass when `readForPeople` cannot read
+   * all of them - it answers undefined (its rows ran up to its limit) or
+   * fails - and it is not tried again in that pass.
+   */
+  public static async forPerson<T>(data: {
+    key: string;
+    userId: { toString: () => string };
+    readForPeople: (
+      userIds: Array<string>,
+    ) => Promise<Map<string, T> | undefined>;
+    readForOne: () => Promise<T>;
+    nobody: T;
+  }): Promise<T> {
+    const pass: Pass | undefined = passes.getStore();
+    const userId: string = data.userId.toString().toLowerCase();
+
+    if (!pass || !pass.peopleNamed.has(userId)) {
+      return await data.readForOne();
+    }
+
+    const people: ReadonlyArray<string> = pass.people;
+
+    const everybodys: Map<string, T> | undefined = await SharedReads.once(
+      data.key,
+      async (): Promise<Map<string, T> | undefined> => {
+        try {
+          const all: Map<string, T> = new Map<string, T>();
+
+          for (
+            let start: number = 0;
+            start < people.length;
+            start += PEOPLE_PER_READ
+          ) {
+            const part: Map<string, T> | undefined = await data.readForPeople(
+              people.slice(start, start + PEOPLE_PER_READ),
+            );
+
+            if (!part) {
+              return undefined;
+            }
+
+            for (const [person, value] of part) {
+              all.set(person.toLowerCase(), value);
+            }
+          }
+
+          return all;
+        } catch (error) {
+          logger.warn(
+            `Could not read ${data.key} for ${people.length} people at once, so each reads their own: ${error}`,
+          );
+
+          return undefined;
+        }
+      },
+    );
+
+    if (!everybodys) {
+      return await data.readForOne();
+    }
+
+    return everybodys.has(userId) ? (everybodys.get(userId) as T) : data.nobody;
+  }
+
+  /*
+   * Rows read for everybody, as each person's part for forPerson(): the
+   * rows naming them (`personOf`), in the order read, by lower-cased id. A
+   * row naming nobody is nobody's.
+   */
+  public static byPerson<TRow>(
+    rows: Array<TRow>,
+    personOf: (row: TRow) => unknown,
+  ): Map<string, Array<TRow>> {
+    const rowsOfPeople: Map<string, Array<TRow>> = new Map<
+      string,
+      Array<TRow>
+    >();
+
+    for (const row of rows) {
+      const person: unknown = personOf(row);
+      const id: string = person ? String(person).toLowerCase() : "";
+
+      if (!id) {
+        continue;
+      }
+
+      const theirs: Array<TRow> | undefined = rowsOfPeople.get(id);
+
+      if (theirs) {
+        theirs.push(row);
+      } else {
+        rowsOfPeople.set(id, [row]);
+      }
+    }
+
+    return rowsOfPeople;
+  }
+
+  // Whether the caller is inside a pass.
   public static isSharing(): boolean {
-    return Boolean(readsOfThePass.getStore());
+    return Boolean(passes.getStore());
   }
 }

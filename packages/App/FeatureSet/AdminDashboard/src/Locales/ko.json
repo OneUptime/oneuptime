@@ -5003,5 +5003,7 @@
   "Incidents, alerts and monitor status changes keep the check behind them: in full for the length below, then as a summary.": "인시던트, 경고, 모니터 상태 변경에는 그 원인이 된 검사가 보관됩니다. 아래 기간 동안은 전체가, 그 후에는 요약이 남습니다.",
   "Edit Check Retention": "검사 보관 편집",
   "Full Checks": "전체 검사",
-  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "검사 전체를 보관하는 기간입니다. 이후에는 상태 코드, 응답 시간, 일치한 조건만 남고 응답 본문은 남지 않습니다."
+  "How long a check is kept whole. Then it keeps its status code, response time and matched criteria, not its response body.": "검사 전체를 보관하는 기간입니다. 이후에는 상태 코드, 응답 시간, 일치한 조건만 남고 응답 본문은 남지 않습니다.",
+  "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "조사 분류나 대화 제목 짓기처럼 OneUptime AI의 짧은 호출에 쓰는, 이 공급자의 더 작고 저렴한 모델입니다. 비워 두면 모델 이름을 사용합니다.",
+  "Fast Model Name": "빠른 모델 이름"
 }

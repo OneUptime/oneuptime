@@ -11,6 +11,7 @@ import {
 } from "../../../Types/Monitor/ExceptionMonitor/ExceptionTemplateVariables";
 import { CheckOn, FilterType } from "../../../Types/Monitor/CriteriaFilter";
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
+import { FastestRun, fastestRun } from "../../Helpers/FastestRun";
 
 /*
  * What an Exceptions monitor's incident and alert templates can say of its
@@ -130,10 +131,23 @@ describe("whether a template names {{exceptions}}", () => {
   });
 
   test("a long template full of opening braces is read in time", () => {
-    const started: number = Date.now();
+    /*
+     * 200,000 "{{" with no "}}" after them: a read whose time grows with the
+     * square of the template - /{{(.*?)}}/g, before TemplatePlaceholders -
+     * takes about 50 s on a development machine, on every attempt. The
+     * fastest of up to three attempts counts: one timing on a busy runner is
+     * noisy.
+     */
+    const template: string = "{{".repeat(200_000);
+    const read: FastestRun<boolean> = fastestRun({
+      run: (): boolean => {
+        return placesExceptions([template]);
+      },
+      limitInMs: 2000,
+    });
 
-    expect(placesExceptions(["{{".repeat(200_000)])).toBe(false);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(read.result).toBe(false);
+    expect(read.inMs).toBeLessThan(2000);
   });
 });
 

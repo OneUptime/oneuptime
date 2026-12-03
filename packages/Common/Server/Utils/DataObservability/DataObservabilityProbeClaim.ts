@@ -19,6 +19,7 @@ import {
   MAX_TABLES_PER_COLLECTION,
 } from "./TableHealthCollector";
 import { PlannedDataCheck } from "./DataCheckResults";
+import { readWatchedDataverseTables } from "../../../Types/DataObservability/DataverseWatchedTables";
 import {
   readSkippedTables,
   SkippedTables,
@@ -274,7 +275,23 @@ export function buildProbeCollectWork(
       now,
     ),
     ...readSkippedTablesOf(store, now),
+    ...readWatchedTablesOf(store),
   };
+}
+
+/*
+ * A Dataverse environment's tables named on its Settings page, for the
+ * probe to watch with those its connection names (#12552). An older probe
+ * reads none, and watches what its connection names.
+ */
+function readWatchedTablesOf(
+  store: DataStore,
+): Pick<DataObservabilityProbeStoreWork, "watchedTables"> {
+  const watchedTables: Array<string> = readWatchedDataverseTables(
+    store.watchedTables,
+  );
+
+  return watchedTables.length > 0 ? { watchedTables } : {};
 }
 
 // What the database refused at earlier collections, for the probe to skip until each one's next try (#9541).

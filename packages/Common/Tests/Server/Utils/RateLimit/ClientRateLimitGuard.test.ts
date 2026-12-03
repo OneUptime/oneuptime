@@ -99,6 +99,8 @@ const COUNTERS_NOT_KEYED_ON_A_CLIENT: Record<string, string> = {
     "on-call test pages sent per project and hour",
   "packages/Common/Server/Utils/Workspace/WorkspaceCreatedMessageLine.ts":
     "the tickets of a new record's line, where its workspace messages wait for its Created message, per record (#11198): a place in a queue, never who sent anything",
+  "packages/Common/Server/Utils/RecordCreatedFollowUp/RecordCreatedFollowUp.ts":
+    "the follow-up jobs a project queued for its new incidents and alerts, kept ten minutes after its last, so each job waits in its project's place (#12323): what a project created, never who sent anything",
   "packages/App/FeatureSet/Workflow/Services/QueueWorkflow.ts":
     "rolling 30-day workflow run count per project for plan quota caching",
   "packages/Common/Server/Services/RunnerJobService.ts":

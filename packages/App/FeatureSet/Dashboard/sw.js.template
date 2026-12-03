@@ -127,11 +127,13 @@ async function handleRequest(request) {
       return await networkFirstWithFallback(request, DYNAMIC_CACHE);
     }
     
-    // Strategy 1b: Network First for the bundle's own entry, /dist/Index.js.
-    // Its name is the same in every build, so served cache first a browser
-    // kept running the build this worker cached it in: a reload after a
-    // deploy still ran the old Dashboard, asking for chunks the server no
-    // longer has. The copy stays for offline use.
+    // Strategy 1b: Network First for a file of the bundle whose name is the
+    // same in every build: a development build's entry, /dist/Index.js.
+    // Served cache first, a browser kept running the build this worker
+    // cached it in: a reload after a deploy still ran the old Dashboard,
+    // asking for chunks the server no longer has. The copy stays for offline
+    // use. A production build names its entry for its content,
+    // /dist/Index-<HASH>.js (#12411), which Strategy 2 keeps like a chunk.
     if (isMutableBundleFile(pathname)) {
       return await networkFirstWithFallback(request, STATIC_CACHE);
     }

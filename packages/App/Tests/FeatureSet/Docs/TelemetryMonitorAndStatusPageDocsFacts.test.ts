@@ -2474,8 +2474,15 @@ describe("the Exceptions monitor", () => {
     expect(reader).toContain(
       "MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config) ? ExceptionMonitorMeasureReader.readOccurrenceFingerprints({ countQuery: data.countQuery, window, })",
     );
+    /*
+     * The window is the check's own (getWindow), which an incident's or
+     * alert's {{exceptions}} reads too (#12583).
+     */
     expect(reader).toContain(
-      "const window: InBetween<Date> = TelemetryCheckWindow.ofSeconds( windowSeconds, data.evaluateUntil, );",
+      "const window: InBetween<Date> = ExceptionMonitorMeasureReader.getWindow({ config: data.config, evaluateUntil: data.evaluateUntil, });",
+    );
+    expect(reader).toContain(
+      "return TelemetryCheckWindow.ofSeconds( ExceptionMonitorMeasureReader.getWindowSeconds(data.config), data.evaluateUntil, );",
     );
     expect(reader).toContain("groupBy: { fingerprint: true },");
     expect(reader).toContain(

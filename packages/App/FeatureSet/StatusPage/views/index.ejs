@@ -227,7 +227,8 @@
       languageChoiceKey: 'statusPageLangUserChoice',
       usesPageLanguage: true
     }) -%>
-    <script type="module" src="/status-page/dist/Index.js"></script>
+    <%# The entry its build named (entryScriptSrc, Common/Server/Utils/FrontendEntryScript.ts): a production build's Index-<HASH>.js, kept a year, or Index.js. -%>
+    <script type="module" src="<%= typeof entryScriptSrc === 'string' && entryScriptSrc ? entryScriptSrc : '/status-page/dist/Index.js' %>"></script>
     <%#
       Tailwind's runtime is missing when the connection dropped before it
       arrived: there is nothing to configure, and the card the page draws then

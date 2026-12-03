@@ -84,7 +84,7 @@ describe("Nginx certificate sync jobs skip redundant disk writes when PEM bytes 
       .spyOn(DashboardDomainService, "findAllBy")
       .mockResolvedValue([] as never);
     jest.spyOn(FormDomainService, "findAllBy").mockResolvedValue([] as never);
-    jest.spyOn(AcmeCertificateService, "findAllBy").mockResolvedValue([
+    jest.spyOn(AcmeCertificateService, "findBy").mockResolvedValue([
       {
         domain: "a.example.com",
         certificate: "CERT-A",

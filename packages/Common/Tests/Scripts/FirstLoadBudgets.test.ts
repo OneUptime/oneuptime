@@ -1,5 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
+import childProcess from "child_process";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import zlib from "zlib";
 
@@ -11,11 +13,24 @@ import zlib from "zlib";
  * links the stylesheet its frontend's build compiled in its place, and the
  * budget counts it, naming the runtime it stands in for. A frontend whose
  * build wrote none is counted with the runtime, as its pages load it then.
+ *
+ * Each file is counted as a browser is sent it (#12520): the brotli the
+ * build wrote beside it, which every browser takes over https and the
+ * ceilings hold, and the gzip one takes over plain http, where the budget
+ * counted every file at the ingress's gzip level 5, which since #12392 no
+ * browser is sent for a file the build compressed.
  */
 
 interface HeadAsset {
   name: string;
   bytes: number;
+  gzipBytes: number;
+}
+
+// What a browser is sent for a file: over https, and over plain http.
+interface Sent {
+  brotli: number;
+  gzip: number;
 }
 
 interface Head {
@@ -36,6 +51,7 @@ interface Measured extends Page {
   scriptBytes: number;
   headBytes: number;
   bytes: number;
+  gzipBytes: number;
   over: boolean;
   headroom: number;
 }
@@ -48,22 +64,34 @@ interface LanguageCores {
 }
 
 interface MeasuredLanguageCores extends LanguageCores {
-  languages: Array<{ language: string; file: string; bytes: number }>;
+  languages: Array<{
+    language: string;
+    file: string;
+    bytes: number;
+    gzipBytes: number;
+  }>;
   over: boolean;
   headroom: number;
   nearCeiling: boolean;
 }
 
 interface FirstLoadBudgetsModule {
-  GZIP_LEVEL: number;
+  INGRESS_GZIP_LEVEL: number;
+  INGRESS_GZIP_MIN_BYTES: number;
   LANGUAGE_CORES: Array<LanguageCores>;
   WARNING_HEADROOM_SHARE: number;
   PAGES: Array<Page>;
-  TAILWIND_RUNTIME_FILES: Array<string>;
+  TAILWIND_RUNTIME_FOLDER: string;
+  TAILWIND_RUNTIME_NAMES: Array<string>;
+  sentBytes: (
+    contents: Buffer,
+    encodedBytes?: (encoding: string) => number | null,
+  ) => Sent;
+  readSent: (filePath: string) => Sent;
   measureLanguageCores: (
     metafile: unknown,
     cores: LanguageCores,
-    readOutput: (file: string) => Buffer,
+    sentOf: (file: string) => Sent,
   ) => MeasuredLanguageCores;
   describeLanguageCores: (result: MeasuredLanguageCores) => string;
   report: (
@@ -73,13 +101,13 @@ interface FirstLoadBudgetsModule {
   ) => { lines: Array<string>; failed: boolean };
   headAssets: (
     builtFiles: Array<string>,
-    readBuilt: (name: string) => Buffer,
-    readRuntime?: (file: string) => Buffer,
+    sentOfBuilt: (name: string) => Sent,
+    sentOfRuntime: (name: string) => Sent,
   ) => Head;
   measurePage: (
     metafile: unknown,
     page: Page,
-    readOutput: (file: string) => Buffer,
+    sentOf: (file: string) => Sent,
     head?: Head,
   ) => Measured;
   describe: (result: Measured) => string;
@@ -90,8 +118,35 @@ const Budgets: FirstLoadBudgetsModule = require(
   path.resolve(__dirname, "..", "..", "Scripts", "first-load-budgets.js"),
 ) as FirstLoadBudgetsModule;
 
-const gzipped: (contents: Buffer) => number = (contents: Buffer): number => {
-  return zlib.gzipSync(contents, { level: Budgets.GZIP_LEVEL }).length;
+interface PrecompressModule {
+  MINIMUM_BYTES: number;
+  precompressFile: (
+    filePath: string,
+  ) => Promise<{ bytes: number; br?: number; gzip?: number }>;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+const Precompress: PrecompressModule = require(
+  path.resolve(__dirname, "..", "..", "UI", "esbuild-precompress.js"),
+) as PrecompressModule;
+
+/*
+ * A file as the build ships it (Common/UI/esbuild-precompress.js, #12392):
+ * its brotli, which a browser is sent over https, and its gzip at level 9,
+ * sent over plain http.
+ */
+const shipped: (contents: Buffer) => Sent = (contents: Buffer): Sent => {
+  return {
+    brotli: zlib.brotliCompressSync(contents).length,
+    gzip: zlib.gzipSync(contents, { level: 9 }).length,
+  };
+};
+
+// As the ingress sends a file the build compressed neither way: gzip level 5.
+const throughTheIngress: (contents: Buffer) => number = (
+  contents: Buffer,
+): number => {
+  return zlib.gzipSync(contents, { level: Budgets.INGRESS_GZIP_LEVEL }).length;
 };
 
 const STYLESHEET: Buffer = Buffer.from(
@@ -100,17 +155,129 @@ const STYLESHEET: Buffer = Buffer.from(
 const RUNTIME: Buffer = Buffer.from("var tailwind={};".repeat(5000));
 const READING_DIRECTION: Buffer = Buffer.from("ltr();rtl();".repeat(300));
 
-const readRuntime: (file: string) => Buffer = (file: string): Buffer => {
-  return file.endsWith("tailwind-3.4.5.js") ? RUNTIME : READING_DIRECTION;
+const sentOfRuntime: (name: string) => Sent = (name: string): Sent => {
+  if (name === "tailwind-3.4.5.js") {
+    return shipped(RUNTIME);
+  }
+
+  if (name === "tailwind-reading-direction.js") {
+    return shipped(READING_DIRECTION);
+  }
+
+  throw new Error(`Not a name the pages ask Tailwind's runtime by: ${name}`);
 };
 
-const readBuilt: (name: string) => Buffer = (name: string): Buffer => {
+const sentOfBuilt: (name: string) => Sent = (name: string): Sent => {
   if (name.endsWith(".css")) {
-    return STYLESHEET;
+    return shipped(STYLESHEET);
   }
 
   throw new Error(`Only the stylesheet is read: ${name}`);
 };
+
+const RUNTIME_SENT: Sent = {
+  brotli: shipped(RUNTIME).brotli + shipped(READING_DIRECTION).brotli,
+  gzip: shipped(RUNTIME).gzip + shipped(READING_DIRECTION).gzip,
+};
+
+describe("what a browser is sent for a file (#12520)", () => {
+  const SCRIPT: Buffer = Buffer.from("render(page);".repeat(400));
+
+  test("over https, the brotli the build wrote beside it; over plain http, its gzip", () => {
+    expect(
+      Budgets.sentBytes(SCRIPT, (encoding: string): number | null => {
+        return encoding === "br" ? 210 : encoding === "gzip" ? 260 : null;
+      }),
+    ).toEqual({ brotli: 210, gzip: 260 });
+  });
+
+  test("a gzip the build wrote alone is sent over https too, as the App sends what the browser takes", () => {
+    expect(
+      Budgets.sentBytes(SCRIPT, (encoding: string): number | null => {
+        return encoding === "gzip" ? 260 : null;
+      }),
+    ).toEqual({ brotli: 260, gzip: 260 });
+  });
+
+  test("a file the build wrote neither for goes through the ingress: gzip level 5 from 1,000 bytes on, as it is under that", () => {
+    expect(Budgets.INGRESS_GZIP_LEVEL).toBe(5);
+    expect(Budgets.INGRESS_GZIP_MIN_BYTES).toBe(1000);
+
+    const atTheLeast: Buffer = SCRIPT.subarray(0, 1000);
+
+    expect(Budgets.sentBytes(atTheLeast)).toEqual({
+      brotli: throughTheIngress(atTheLeast),
+      gzip: throughTheIngress(atTheLeast),
+    });
+    expect(Budgets.sentBytes(SCRIPT.subarray(0, 999))).toEqual({
+      brotli: 999,
+      gzip: 999,
+    });
+  });
+
+  test("is read from what the build wrote beside the file, and not from an encoding older than it", async () => {
+    const folder: string = fs.mkdtempSync(
+      path.join(os.tmpdir(), "oneuptime-first-load-sent-"),
+    );
+
+    try {
+      const file: string = path.join(folder, "chunk-ABCDEF12.js");
+      fs.writeFileSync(file, SCRIPT);
+
+      // As the production build compresses it.
+      const written: { br?: number; gzip?: number } =
+        await Precompress.precompressFile(file);
+
+      expect(written.br).toBeLessThan(written.gzip!);
+      expect(Budgets.readSent(file)).toEqual({
+        brotli: written.br,
+        gzip: written.gzip,
+      });
+
+      // A brotli older than its file is not sent: the gzip is, over https too.
+      const older: Date = new Date(fs.statSync(file).mtimeMs - 60 * 1000);
+      fs.utimesSync(`${file}.br`, older, older);
+
+      expect(Budgets.readSent(file)).toEqual({
+        brotli: written.gzip,
+        gzip: written.gzip,
+      });
+
+      // Neither: the file as the ingress sends it.
+      fs.rmSync(`${file}.br`);
+      fs.rmSync(`${file}.gz`);
+
+      expect(Budgets.readSent(file)).toEqual({
+        brotli: throughTheIngress(SCRIPT),
+        gzip: throughTheIngress(SCRIPT),
+      });
+
+      /*
+       * One under the build's least length gets no encoding: the ingress
+       * gzips it, from its own least length on.
+       */
+      const smallContents: Buffer = SCRIPT.subarray(
+        0,
+        Precompress.MINIMUM_BYTES - 1,
+      );
+      const small: string = path.join(folder, "chunk-SMALL123.js");
+      fs.writeFileSync(small, smallContents);
+      await Precompress.precompressFile(small);
+
+      expect(fs.existsSync(`${small}.br`)).toBe(false);
+      expect(fs.existsSync(`${small}.gz`)).toBe(false);
+      expect(smallContents.length).toBeGreaterThanOrEqual(
+        Budgets.INGRESS_GZIP_MIN_BYTES,
+      );
+      expect(Budgets.readSent(small)).toEqual({
+        brotli: throughTheIngress(smallContents),
+        gzip: throughTheIngress(smallContents),
+      });
+    } finally {
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("a page's <head>", () => {
   test("is the stylesheet its frontend's build wrote, in place of Tailwind's runtime", () => {
@@ -122,16 +289,21 @@ describe("a page's <head>", () => {
           "tailwind-0123456789AB.css",
           "build.json",
         ],
-        readBuilt,
-        readRuntime,
+        sentOfBuilt,
+        sentOfRuntime,
       ),
     ).toEqual({
       assets: [
-        { name: "tailwind-0123456789AB.css", bytes: gzipped(STYLESHEET) },
+        {
+          name: "tailwind-0123456789AB.css",
+          bytes: shipped(STYLESHEET).brotli,
+          gzipBytes: shipped(STYLESHEET).gzip,
+        },
       ],
       inPlaceOf: {
         name: "Tailwind's runtime",
-        bytes: gzipped(RUNTIME) + gzipped(READING_DIRECTION),
+        bytes: RUNTIME_SENT.brotli,
+        gzipBytes: RUNTIME_SENT.gzip,
       },
     });
   });
@@ -146,12 +318,19 @@ describe("a page's <head>", () => {
   ])(
     "is Tailwind's runtime where the build wrote %s, as the page then loads it",
     (_name: string, builtFiles: Array<string>) => {
-      expect(Budgets.headAssets(builtFiles, readBuilt, readRuntime)).toEqual({
+      expect(
+        Budgets.headAssets(builtFiles, sentOfBuilt, sentOfRuntime),
+      ).toEqual({
         assets: [
-          { name: "tailwind-3.4.5.js", bytes: gzipped(RUNTIME) },
+          {
+            name: "tailwind-3.4.5.js",
+            bytes: shipped(RUNTIME).brotli,
+            gzipBytes: shipped(RUNTIME).gzip,
+          },
           {
             name: "tailwind-reading-direction.js",
-            bytes: gzipped(READING_DIRECTION),
+            bytes: shipped(READING_DIRECTION).brotli,
+            gzipBytes: shipped(READING_DIRECTION).gzip,
           },
         ],
         inPlaceOf: null,
@@ -159,24 +338,40 @@ describe("a page's <head>", () => {
     },
   );
 
-  test("the runtime is measured from the files the build copies beside every frontend", () => {
-    expect(
-      Budgets.TAILWIND_RUNTIME_FILES.map((file: string): string => {
-        return path.relative(path.resolve(__dirname, "..", ".."), file);
+  test("the runtime is measured from the copies the build writes into every frontend, by the names its pages ask for", () => {
+    /*
+     * Where the build copies them (tailwindAssetPaths), asked of
+     * esbuild-config.js in a process of its own: it loads esbuild, which
+     * this suite's environment cannot.
+     */
+    const frontend: string = path.resolve(os.tmpdir(), "SomeFrontend");
+    const config: string = path.resolve(
+      __dirname,
+      "..",
+      "..",
+      "UI",
+      "esbuild-config.js",
+    );
+    const copies: Array<string> = JSON.parse(
+      childProcess.execFileSync(
+        process.execPath,
+        [
+          "-e",
+          `const c = require(${JSON.stringify(config)}); process.stdout.write(JSON.stringify(c.tailwindAssetPaths(${JSON.stringify(path.join(frontend, "public", "dist"))})));`,
+        ],
+        { encoding: "utf8" },
+      ),
+    ) as Array<string>;
+
+    expect(copies).toEqual(
+      Budgets.TAILWIND_RUNTIME_NAMES.map((name: string): string => {
+        return path.join(frontend, Budgets.TAILWIND_RUNTIME_FOLDER, name);
       }),
-    ).toEqual([
-      path.join("Server", "Static", "Vendor", "tailwind", "tailwind-3.4.5.js"),
-      path.join("UI", "Styles", "TailwindReadingDirection.js"),
+    );
+    expect(Budgets.TAILWIND_RUNTIME_NAMES).toEqual([
+      "tailwind-3.4.5.js",
+      "tailwind-reading-direction.js",
     ]);
-
-    for (const file of Budgets.TAILWIND_RUNTIME_FILES) {
-      expect(fs.existsSync(file)).toBe(true);
-    }
-
-    // The real one: what every page's <head> loaded until #12407.
-    const runtime: Head = Budgets.headAssets([], readBuilt);
-
-    expect(runtime.assets[0]!.bytes).toBeGreaterThan(120 * 1024);
   });
 });
 
@@ -212,14 +407,28 @@ describe("a page's first load", () => {
     "public/dist/Login.js": Buffer.from("login();".repeat(200)),
   };
 
-  const readOutput: (file: string) => Buffer = (file: string): Buffer => {
-    return SCRIPTS[file]!;
+  const sentOf: (file: string) => Sent = (file: string): Sent => {
+    return shipped(SCRIPTS[file]!);
   };
 
-  const scriptBytes: number =
-    gzipped(SCRIPTS["public/dist/Index.js"]!) +
-    gzipped(SCRIPTS["public/dist/chunk-SHARED12.js"]!) +
-    gzipped(SCRIPTS["public/dist/Login.js"]!);
+  const FIRST_LOAD: Array<string> = [
+    "public/dist/Index.js",
+    "public/dist/chunk-SHARED12.js",
+    "public/dist/Login.js",
+  ];
+  const scriptBytes: number = FIRST_LOAD.reduce(
+    (sum: number, file: string): number => {
+      return sum + shipped(SCRIPTS[file]!).brotli;
+    },
+    0,
+  );
+  const scriptGzipBytes: number = FIRST_LOAD.reduce(
+    (sum: number, file: string): number => {
+      return sum + shipped(SCRIPTS[file]!).gzip;
+    },
+    0,
+  );
+  const stylesheetBytes: number = shipped(STYLESHEET).brotli;
 
   const pageWithCeiling: (ceiling: number) => Page = (
     ceiling: number,
@@ -234,15 +443,15 @@ describe("a page's first load", () => {
 
   const stylesheetHead: Head = Budgets.headAssets(
     ["tailwind-0123456789AB.css"],
-    readBuilt,
-    readRuntime,
+    sentOfBuilt,
+    sentOfRuntime,
   );
 
-  test("is its scripts and its <head>, gzipped, held to its ceiling together", () => {
+  test("is its scripts and its <head> as a browser is sent them over https, held to its ceiling together", () => {
     const measured: Measured = Budgets.measurePage(
       METAFILE,
       pageWithCeiling(1024 * 1024),
-      readOutput,
+      sentOf,
       stylesheetHead,
     );
 
@@ -252,14 +461,17 @@ describe("a page's first load", () => {
       "public/dist/chunk-SHARED12.js",
     ]);
     expect(measured.scriptBytes).toBe(scriptBytes);
-    expect(measured.headBytes).toBe(gzipped(STYLESHEET));
-    expect(measured.bytes).toBe(scriptBytes + gzipped(STYLESHEET));
+    expect(measured.headBytes).toBe(stylesheetBytes);
+    expect(measured.bytes).toBe(scriptBytes + stylesheetBytes);
+    // And over plain http, as gzip: told, and held to nothing.
+    expect(measured.gzipBytes).toBe(scriptGzipBytes + shipped(STYLESHEET).gzip);
+    expect(measured.gzipBytes).toBeGreaterThan(measured.bytes);
 
     // Its <head> alone can take it over.
     const tight: Measured = Budgets.measurePage(
       METAFILE,
-      pageWithCeiling(scriptBytes + gzipped(STYLESHEET) - 1),
-      readOutput,
+      pageWithCeiling(scriptBytes + stylesheetBytes - 1),
+      sentOf,
       stylesheetHead,
     );
 
@@ -271,10 +483,11 @@ describe("a page's first load", () => {
     const measured: Measured = Budgets.measurePage(
       METAFILE,
       pageWithCeiling(1024 * 1024),
-      readOutput,
+      sentOf,
     );
 
     expect(measured.bytes).toBe(scriptBytes);
+    expect(measured.gzipBytes).toBe(scriptGzipBytes);
     expect(measured.headBytes).toBe(0);
     expect(Budgets.describe(measured)).not.toContain("<head>");
   });
@@ -283,15 +496,28 @@ describe("a page's first load", () => {
     const measured: Measured = Budgets.measurePage(
       METAFILE,
       pageWithCeiling(1024 * 1024),
-      readOutput,
+      sentOf,
       {
-        assets: [{ name: "tailwind-0123456789AB.css", bytes: 19006 }],
-        inPlaceOf: { name: "Tailwind's runtime", bytes: 135919 },
+        assets: [
+          {
+            name: "tailwind-0123456789AB.css",
+            bytes: 14504,
+            gzipBytes: 18733,
+          },
+        ],
+        inPlaceOf: {
+          name: "Tailwind's runtime",
+          bytes: 107008,
+          gzipBytes: 131806,
+        },
       },
     );
+    const kib: (bytes: number) => string = (bytes: number): string => {
+      return `${(bytes / 1024).toFixed(1)} KiB`;
+    };
 
-    expect(Budgets.describe(measured)).toContain(
-      ` gzipped in 3 files and its <head>'s tailwind-0123456789AB.css (18.6 KiB, in place of Tailwind's runtime's 132.7 KiB), ceiling 1024.0 KiB, `,
+    expect(Budgets.describe(measured)).toBe(
+      `Accounts sign-in (/accounts/login): ${kib(scriptBytes + 14504)} as brotli over https (${kib(scriptGzipBytes + 18733)} as gzip over plain http) in 3 files and its <head>'s tailwind-0123456789AB.css (14.2 KiB, in place of Tailwind's runtime's 104.5 KiB), ceiling 1024.0 KiB, ${kib(1024 * 1024 - scriptBytes - 14504)} under it`,
     );
   });
 
@@ -299,8 +525,8 @@ describe("a page's first load", () => {
     const measured: Measured = Budgets.measurePage(
       METAFILE,
       pageWithCeiling(1024 * 1024),
-      readOutput,
-      Budgets.headAssets([], readBuilt, readRuntime),
+      sentOf,
+      Budgets.headAssets([], sentOfBuilt, sentOfRuntime),
     );
 
     expect(Budgets.describe(measured)).toContain(
@@ -367,14 +593,26 @@ describe("a frontend's languages", () => {
     "public/dist/zh-CN-DDDDDDDD.js": Buffer.from("短句。".repeat(50)),
   };
 
-  const readOutput: (file: string) => Buffer = (file: string): Buffer => {
+  /*
+   * As a browser is sent each: what the build wrote beside it, and nothing
+   * beside one under the build's least length, which goes as it is.
+   */
+  const sentOf: (file: string) => Sent = (file: string): Sent => {
     const script: Buffer | undefined = SCRIPTS[file];
 
     if (!script) {
       throw new Error(`Only a language's core is read: ${file}`);
     }
 
-    return script;
+    if (script.length < Precompress.MINIMUM_BYTES) {
+      return Budgets.sentBytes(script);
+    }
+
+    const encoded: Sent = shipped(script);
+
+    return Budgets.sentBytes(script, (encoding: string): number | null => {
+      return encoding === "br" ? encoded.brotli : encoded.gzip;
+    });
   };
 
   const cores: (ceiling: number) => LanguageCores = (
@@ -388,30 +626,41 @@ describe("a frontend's languages", () => {
     };
   };
 
-  const faBytes: number = gzipped(SCRIPTS["public/dist/fa-CCCCCCCC.js"]!);
+  const faBytes: number = shipped(
+    SCRIPTS["public/dist/fa-CCCCCCCC.js"]!,
+  ).brotli;
+  const faGzipBytes: number = shipped(
+    SCRIPTS["public/dist/fa-CCCCCCCC.js"]!,
+  ).gzip;
+  // Under 1 KiB: the build writes no encoding, and it goes as it is.
+  const zhBytes: number = SCRIPTS["public/dist/zh-CN-DDDDDDDD.js"]!.length;
 
-  test("are each language's chunk but the fallback's, gzipped, heaviest first", () => {
+  test("are each language's chunk but the fallback's, as a browser is sent it, heaviest first over https", () => {
     const measured: MeasuredLanguageCores = Budgets.measureLanguageCores(
       METAFILE,
       cores(1024 * 1024),
-      readOutput,
+      sentOf,
     );
 
+    expect(zhBytes).toBeLessThan(Budgets.INGRESS_GZIP_MIN_BYTES);
     expect(measured.languages).toEqual([
       {
         language: "fa",
         file: "public/dist/fa-CCCCCCCC.js",
         bytes: faBytes,
+        gzipBytes: faGzipBytes,
       },
       {
         language: "de",
         file: "public/dist/de-BBBBBBBB.js",
-        bytes: gzipped(SCRIPTS["public/dist/de-BBBBBBBB.js"]!),
+        bytes: shipped(SCRIPTS["public/dist/de-BBBBBBBB.js"]!).brotli,
+        gzipBytes: shipped(SCRIPTS["public/dist/de-BBBBBBBB.js"]!).gzip,
       },
       {
         language: "zh-CN",
         file: "public/dist/zh-CN-DDDDDDDD.js",
-        bytes: gzipped(SCRIPTS["public/dist/zh-CN-DDDDDDDD.js"]!),
+        bytes: zhBytes,
+        gzipBytes: zhBytes,
       },
     ]);
     expect(measured.over).toBe(false);
@@ -422,7 +671,7 @@ describe("a frontend's languages", () => {
     const at: MeasuredLanguageCores = Budgets.measureLanguageCores(
       METAFILE,
       cores(faBytes),
-      readOutput,
+      sentOf,
     );
 
     expect(at.over).toBe(false);
@@ -432,7 +681,7 @@ describe("a frontend's languages", () => {
     const over: MeasuredLanguageCores = Budgets.measureLanguageCores(
       METAFILE,
       cores(faBytes - 1),
-      readOutput,
+      sentOf,
     );
 
     expect(over.over).toBe(true);
@@ -451,15 +700,14 @@ describe("a frontend's languages", () => {
     const roomy: MeasuredLanguageCores = Budgets.measureLanguageCores(
       METAFILE,
       cores(2 * faBytes),
-      readOutput,
+      sentOf,
     );
-    const lightest: number = gzipped(SCRIPTS["public/dist/zh-CN-DDDDDDDD.js"]!);
     const kib: (bytes: number) => string = (bytes: number): string => {
       return `${(bytes / 1024).toFixed(1)} KiB`;
     };
 
     expect(Budgets.describeLanguageCores(roomy)).toBe(
-      `Dashboard's 3 languages but en load ${kib(lightest)} (zh-CN) to ${kib(faBytes)} (fa) of their words gzipped before the first render, ceiling ${kib(2 * faBytes)}, ${kib(faBytes)} under it`,
+      `Dashboard's 3 languages but en load ${kib(zhBytes)} (zh-CN) to ${kib(faBytes)} (fa) of their words before the first render, as brotli over https (up to ${kib(faGzipBytes)}, fa's, as gzip over plain http), ceiling ${kib(2 * faBytes)}, ${kib(faBytes)} under it`,
     );
     expect(Budgets.report([], [], [roomy])).toEqual({
       lines: [Budgets.describeLanguageCores(roomy)],
@@ -469,7 +717,7 @@ describe("a frontend's languages", () => {
     const close: MeasuredLanguageCores = Budgets.measureLanguageCores(
       METAFILE,
       cores(faBytes + 1),
-      readOutput,
+      sentOf,
     );
     const { lines, failed } = Budgets.report([], [], [close]);
 
@@ -486,7 +734,7 @@ describe("a frontend's languages", () => {
       Budgets.measureLanguageCores(
         METAFILE,
         { ...cores(1024 * 1024), locales: "src/Languages" },
-        readOutput,
+        sentOf,
       );
     }).toThrow(
       "Dashboard built no language from src/Languages: have its locales moved? Update LANGUAGE_CORES in first-load-budgets.js.",
@@ -499,7 +747,7 @@ describe("a frontend's languages", () => {
         frontend: "Dashboard",
         locales: "src/Locales",
         fallbackLanguage: "en",
-        ceiling: 1110 * 1024,
+        ceiling: 806 * 1024,
       },
     ]);
 
@@ -510,6 +758,9 @@ describe("a frontend's languages", () => {
 
     expect(source).toMatch(
       /\/\/ 2026-12-03: 827,760 \(Norwegian\) to 1,113,777 bytes \(Persian\)/,
+    );
+    expect(source).toMatch(
+      /\/\/ 2026-12-03: counted as a browser is sent it \(#12520\): 588,174 \(Simplified Chinese\) to 808,436 bytes \(Persian\)/,
     );
   });
 });
@@ -524,6 +775,20 @@ describe("the pages' ceilings", () => {
     expect(Budgets.PAGES).toHaveLength(4);
     expect(
       source.match(/\/\/ 2026-12-03: its <head> counted too \(headAssets\)/g),
+    ).toHaveLength(Budgets.PAGES.length);
+  });
+
+  test("each says beside it when it was first held to what a browser is sent over https (#12520)", () => {
+    const source: string = fs.readFileSync(
+      path.resolve(__dirname, "..", "..", "Scripts", "first-load-budgets.js"),
+      "utf8",
+    );
+
+    // Each page's; the Dashboard languages' says so too (above).
+    expect(
+      source.match(
+        /\/\/ 2026-12-03: counted as a browser is sent it \(#12520\): [\d,]+ bytes \(/g,
+      ),
     ).toHaveLength(Budgets.PAGES.length);
   });
 });

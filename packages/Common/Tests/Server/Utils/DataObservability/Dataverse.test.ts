@@ -1301,7 +1301,7 @@ describe("collecting a Dataverse environment", () => {
 
     expect(names(snapshot)).toContain("systemuser");
     expect(snapshot.warnings).toEqual([
-      "The connection names tables this environment does not have, or that cannot be watched: cr123_gone.",
+      "Tables named to watch that this environment does not have, or that cannot be watched: cr123_gone.",
     ]);
   });
 

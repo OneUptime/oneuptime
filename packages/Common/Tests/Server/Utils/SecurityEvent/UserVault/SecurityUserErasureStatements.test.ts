@@ -152,3 +152,85 @@ describe("the events' statements", () => {
     }
   });
 });
+
+/*
+ * #12590: a check reads the project's events a stretch at a time, by when
+ * they happened, so no read of it goes through more than a stretch - each
+ * bound a parameter, nanoseconds since the epoch as an event's time is
+ * kept - and plans its stretches by how many events happened in each hour,
+ * a read of when they happened and nothing else of them.
+ */
+describe("a check's statements, a stretch at a time (#12590)", () => {
+  const FROM_MS: number = Date.parse("2026-11-02T07:00:00.000Z");
+  const TO_MS: number = Date.parse("2026-11-03T13:00:00.000Z");
+
+  test("the count of named events keeps to its stretch: from its start, up to its end and not including it", () => {
+    const statement: Statement =
+      SecurityUserErasureEvents.toCountEventsStatement({
+        projectId: PROJECT_ID,
+        tokens: TOKENS,
+        stretch: { fromMs: FROM_MS, toMs: TO_MS },
+      });
+
+    expect(statement.query).toMatch(
+      /WHERE projectId = \{p\d+:String\} AND time >= fromUnixTimestamp64Nano\(\{p\d+:Int64\}\) AND time < fromUnixTimestamp64Nano\(\{p\d+:Int64\}\) AND \(multiSearchAny\(/,
+    );
+    expect(parameterValues(statement)).toEqual(
+      expect.arrayContaining([
+        `${FROM_MS}000000`,
+        `${TO_MS}000000`,
+        PROJECT_ID.toString(),
+        TOKENS,
+      ]),
+    );
+  });
+
+  test("a stretch with no start, or no end, is bound on its other side alone; a tell's count, on neither", () => {
+    const first: string = SecurityUserErasureEvents.toCountEventsStatement({
+      projectId: PROJECT_ID,
+      tokens: TOKENS,
+      stretch: { fromMs: null, toMs: TO_MS },
+    }).query;
+    const last: string = SecurityUserErasureEvents.toCountEventsStatement({
+      projectId: PROJECT_ID,
+      tokens: TOKENS,
+      stretch: { fromMs: FROM_MS, toMs: null },
+    }).query;
+    const told: string = SecurityUserErasureEvents.toCountEventsStatement({
+      projectId: PROJECT_ID,
+      tokens: TOKENS,
+    }).query;
+
+    expect(first).toContain(" AND time < fromUnixTimestamp64Nano(");
+    expect(first).not.toContain("time >=");
+    expect(last).toContain(" AND time >= fromUnixTimestamp64Nano(");
+    expect(last).not.toContain("time <");
+    expect(told).not.toMatch(/\btime\b/);
+  });
+
+  test("how many events happened in each hour: through the Distributed table, when they happened and nothing else, from the stretch's start on", () => {
+    const statement: Statement =
+      SecurityUserErasureEvents.toEventsByHourStatement({
+        projectId: PROJECT_ID,
+        fromMs: FROM_MS,
+        limit: 10000,
+      });
+
+    expect(statement.query).toMatch(
+      new RegExp(
+        `^SELECT intDiv\\(toUnixTimestamp64Milli\\(time\\), 3600000\\) AS eventsHour, count\\(\\) AS hourEvents FROM \\S+\\.${EVENTS} WHERE projectId = \\{p\\d+:String\\} AND time >= fromUnixTimestamp64Nano\\(\\{p\\d+:Int64\\}\\) GROUP BY eventsHour ORDER BY eventsHour LIMIT \\{p\\d+:Int32\\}$`,
+      ),
+    );
+    expect(statement.query).not.toContain("attributes");
+    expect(parameterValues(statement)).toEqual(
+      expect.arrayContaining([`${FROM_MS}000000`, 10000]),
+    );
+    expect(
+      SecurityUserErasureEvents.toEventsByHourStatement({
+        projectId: PROJECT_ID,
+        fromMs: null,
+        limit: 10000,
+      }).query,
+    ).not.toContain("time >=");
+  });
+});
