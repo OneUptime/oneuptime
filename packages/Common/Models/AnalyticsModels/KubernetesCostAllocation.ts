@@ -9,6 +9,7 @@ import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import {
@@ -332,6 +333,7 @@ export default class KubernetesCostAllocation extends AnalyticsBaseModel {
       description: "Label keys extracted from labels",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("labels"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_label_keys",

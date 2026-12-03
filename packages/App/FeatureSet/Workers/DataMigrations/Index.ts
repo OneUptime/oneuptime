@@ -245,6 +245,7 @@ import UnpinMonthPartitionsFromLongestRetention from "./UnpinMonthPartitionsFrom
 import DropReplacedHistogramProjections from "./DropReplacedHistogramProjections";
 import RoundTtlToDayOnNetworkTrafficTables from "./RoundTtlToDayOnNetworkTrafficTables";
 import MaterializeSecurityScanArrivalIndexes from "./MaterializeSecurityScanArrivalIndexes";
+import DefaultAttributeKeysToMapKeys from "./DefaultAttributeKeysToMapKeys";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1937,6 +1938,16 @@ const DataMigrations: Array<DataMigrationBase> = [
    * before the two slots kept last.
    */
   new MaterializeSecurityScanArrivalIndexes(),
+  /*
+   * Lets ClickHouse fill attributeKeys (labelKeys on the Kubernetes cost
+   * allocations) from the map it keeps the keys of, when a row leaves it
+   * out (#12226): DEFAULT mapKeys(<map>) on the local table and its
+   * Distributed wrapper, for every table with such a column, so writers can
+   * stop sending every key twice. Metadata only: no part rewritten, the
+   * codec, skip index and stored values kept. ClickHouse only,
+   * cluster-aware, idempotent; before the two slots kept last.
+   */
+  new DefaultAttributeKeysToMapKeys(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams
