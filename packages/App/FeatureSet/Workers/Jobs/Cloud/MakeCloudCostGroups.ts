@@ -12,7 +12,9 @@ import CloudCostViewSync from "Common/Server/Utils/CloudCost/CloudCostViewSync";
  * the costs, or for each team that has come to own cloud resources
  * (CloudCostViewSync). A view is given its groups when it is saved too;
  * this tick is for what changes without a save - costs read with a new
- * tag value, owners set by hand or by owner rules.
+ * tag value, owners set by hand or by owner rules. A view per tag value
+ * reads its tag again only after its project's costs were read, or after
+ * a person changed it; each tag once per project (#12256).
  * ------------------------------------------------------------------
  */
 
