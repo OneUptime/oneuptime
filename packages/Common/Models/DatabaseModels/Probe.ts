@@ -467,6 +467,7 @@ export default class Probe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.Date,
@@ -729,6 +730,7 @@ export default class Probe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     title: "Connection Status",
@@ -779,6 +781,7 @@ export default class Probe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.Date,
@@ -805,6 +808,7 @@ export default class Probe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.Date,
@@ -852,6 +856,7 @@ export default class Probe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.Date,
@@ -873,6 +878,7 @@ export default class Probe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.Date,

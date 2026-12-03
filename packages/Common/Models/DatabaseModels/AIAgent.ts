@@ -291,6 +291,7 @@ export default class AIAgent extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.Date,
@@ -519,6 +520,7 @@ export default class AIAgent extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     title: "Connection Status",

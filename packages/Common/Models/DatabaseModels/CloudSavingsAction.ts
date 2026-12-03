@@ -781,6 +781,7 @@ export default class CloudSavingsAction extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Next Step At",

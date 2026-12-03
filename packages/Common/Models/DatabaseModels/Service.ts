@@ -977,6 +977,7 @@ export default class Service extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,

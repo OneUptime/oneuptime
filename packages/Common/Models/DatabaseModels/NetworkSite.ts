@@ -1169,6 +1169,7 @@ export default class NetworkSite extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,

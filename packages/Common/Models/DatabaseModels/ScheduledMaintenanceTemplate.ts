@@ -1928,6 +1928,7 @@ export default class ScheduledMaintenanceTemplate extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     type: TableColumnType.Date,
     computed: true,

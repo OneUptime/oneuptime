@@ -419,6 +419,7 @@ export default class InventoryItem extends DatabaseBaseModel {
     update: UPDATE_PERMS,
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Seen At",

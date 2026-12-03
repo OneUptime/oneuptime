@@ -416,6 +416,7 @@ export default class KubernetesCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -487,6 +488,7 @@ export default class KubernetesCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -519,6 +521,7 @@ export default class KubernetesCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Node Count",
     description: "Cached count of nodes in this cluster",
@@ -550,6 +553,7 @@ export default class KubernetesCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Pod Count",
     description: "Cached count of pods in this cluster",
@@ -581,6 +585,7 @@ export default class KubernetesCluster extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Namespace Count",
     description: "Cached count of namespaces in this cluster",
@@ -1188,6 +1193,7 @@ export default class KubernetesCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1215,6 +1221,7 @@ export default class KubernetesCluster extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",

@@ -487,6 +487,7 @@ export default class SecurityDetection extends BaseModel {
 
   @ColumnAccessControl(columnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Seen At",

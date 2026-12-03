@@ -263,6 +263,7 @@ export default class DataAssetLineage extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: true,
     title: "Last Seen At",

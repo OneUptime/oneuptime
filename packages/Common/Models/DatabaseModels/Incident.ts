@@ -3905,6 +3905,7 @@ export default class Incident extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3933,6 +3934,7 @@ export default class Incident extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     isDefaultValueColumn: false,

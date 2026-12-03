@@ -345,6 +345,7 @@ export default class SecurityWatchlist extends BaseModel {
 
   @ColumnAccessControl(importColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Next Read At",
@@ -359,6 +360,7 @@ export default class SecurityWatchlist extends BaseModel {
 
   @ColumnAccessControl(importColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Read At",
@@ -373,6 +375,7 @@ export default class SecurityWatchlist extends BaseModel {
 
   @ColumnAccessControl(importColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Read Without Error At",
@@ -387,6 +390,7 @@ export default class SecurityWatchlist extends BaseModel {
 
   @ColumnAccessControl(importColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.VeryLongText,
     title: "Last Read Error",
     description:
@@ -400,6 +404,7 @@ export default class SecurityWatchlist extends BaseModel {
 
   @ColumnAccessControl(importColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.VeryLongText,
     title: "Last Read Error Detail",
     description:
@@ -413,6 +418,7 @@ export default class SecurityWatchlist extends BaseModel {
 
   @ColumnAccessControl(importColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
     title: "Last Read Lines Left Out",
@@ -431,6 +437,7 @@ export default class SecurityWatchlist extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: true,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,

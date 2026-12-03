@@ -495,6 +495,7 @@ export default class DataAsset extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     computed: true,
@@ -510,6 +511,7 @@ export default class DataAsset extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
@@ -527,6 +529,7 @@ export default class DataAsset extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
@@ -573,6 +576,7 @@ export default class DataAsset extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -589,6 +593,7 @@ export default class DataAsset extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -659,6 +664,7 @@ export default class DataAsset extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,

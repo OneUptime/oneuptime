@@ -289,10 +289,16 @@ export default class DatabaseBaseModel extends BaseEntity {
   })
   public createdAt?: Date = undefined;
 
+  /*
+   * Every write moves it, OneUptime's own included - a monitor's check, a
+   * host's report - so it is volatile: the Terraform provider leaves it out
+   * of its resources, which read lastModifiedAt below instead (#12470).
+   */
   @TableColumn({
     title: "Updated At",
     type: TableColumnType.Date,
     computed: true,
+    volatile: true,
     description: "Date and Time when the object was updated.",
   })
   @UpdateDateColumn({

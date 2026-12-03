@@ -581,6 +581,7 @@ export default class TelemetryIngestionKey extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Used At",

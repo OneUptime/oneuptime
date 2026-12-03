@@ -772,6 +772,7 @@ export default class IncidentVideoCall extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     computed: true,
@@ -793,6 +794,7 @@ export default class IncidentVideoCall extends BaseModel {
   // The Workers job finds the calls it is due to ask about by it.
   @Index()
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     computed: true,

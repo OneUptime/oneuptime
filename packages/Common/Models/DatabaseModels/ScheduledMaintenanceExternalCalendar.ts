@@ -318,6 +318,7 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Last Read At",
@@ -336,6 +337,7 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Last Read Attempt At",
@@ -353,6 +355,7 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     title: "Last Read Error",
@@ -373,6 +376,7 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     computed: true,
     title: "Last Read HTTP Status",
@@ -392,6 +396,7 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: true,
     type: TableColumnType.Number,
     computed: true,
@@ -441,6 +446,7 @@ export default class ScheduledMaintenanceExternalCalendar extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Next Read At",

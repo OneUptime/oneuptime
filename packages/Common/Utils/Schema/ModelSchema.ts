@@ -508,6 +508,7 @@ export class ModelSchema extends BaseSchema {
       schema = this.annotateColumn({
         zodType: this.getZodTypeForColumn(data.column, "read"),
         description: data.column.description || data.column.title || "",
+        volatile: data.column.volatile,
       }).openapi(name);
 
       BASE_COLUMN_SCHEMAS.set(name, schema);
@@ -889,6 +890,7 @@ export class ModelSchema extends BaseSchema {
         relation: relations[key],
         changesOnlyWith: column.changesOnlyWith,
         serverOwned: column.serverOwned,
+        volatile: column.volatile,
       });
 
       // Mark computed fields as readOnly in OpenAPI spec
@@ -930,6 +932,11 @@ export class ModelSchema extends BaseSchema {
    * .serverOwned) says so, and how (`x-oneuptime-server-owned`: "always" or
    * "after-create"), so the Terraform and Crossplane providers leave it to
    * OneUptime (#9985).
+   *
+   * A column OneUptime rewrites as the record runs (TableColumnMetadata
+   * .volatile) says so (`x-oneuptime-volatile`), so the Terraform provider
+   * keeps it out of its resources' state and never plans its moving as a
+   * change (#12470).
    */
   private static annotateColumn(data: {
     zodType: ZodTypes.ZodTypeAny;
@@ -937,6 +944,7 @@ export class ModelSchema extends BaseSchema {
     relation?: ModelRelationReference | undefined;
     changesOnlyWith?: string | undefined;
     serverOwned?: ServerOwned | undefined;
+    volatile?: boolean | undefined;
     disableOpenApiSchema?: boolean | undefined;
   }): ZodTypes.ZodTypeAny {
     let zodType: ZodTypes.ZodTypeAny = data.zodType;
@@ -968,6 +976,12 @@ export class ModelSchema extends BaseSchema {
     if (data.serverOwned) {
       zodType = zodType.openapi({
         "x-oneuptime-server-owned": data.serverOwned,
+      } as any);
+    }
+
+    if (data.volatile) {
+      zodType = zodType.openapi({
+        "x-oneuptime-volatile": true,
       } as any);
     }
 
@@ -2024,6 +2038,7 @@ export class ModelSchema extends BaseSchema {
         relation: relations[key],
         changesOnlyWith: column.changesOnlyWith,
         serverOwned: column.serverOwned,
+        volatile: column.volatile,
         disableOpenApiSchema: data.disableOpenApiSchema || false,
       });
 

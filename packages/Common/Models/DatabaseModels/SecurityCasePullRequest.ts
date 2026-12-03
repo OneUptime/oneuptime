@@ -321,6 +321,7 @@ export default class SecurityCasePullRequest extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(PullRequestState),
@@ -416,6 +417,7 @@ export default class SecurityCasePullRequest extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Followed At",

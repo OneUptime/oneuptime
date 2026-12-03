@@ -962,6 +962,7 @@ export default class DataStoreFinding extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,

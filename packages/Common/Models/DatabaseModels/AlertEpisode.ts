@@ -589,6 +589,7 @@ export default class AlertEpisode extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Alert Added At",
     description: "When the last alert was added to this episode",
@@ -1082,6 +1083,7 @@ export default class AlertEpisode extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     isDefaultValueColumn: true,

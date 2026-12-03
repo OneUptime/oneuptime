@@ -644,6 +644,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(FixPullRequestCiStatus),
@@ -671,6 +672,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "CI Status At",
@@ -694,6 +696,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(FixVerificationStatus),
@@ -721,6 +724,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "Runner Verification Summary",
@@ -794,6 +798,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(FixProductionStatus),
@@ -820,6 +825,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Production Status At",
@@ -918,6 +924,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "Production Summary",
@@ -943,6 +950,7 @@ export default class AIAgentTaskPullRequest extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(FixProductionCheck),

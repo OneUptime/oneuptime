@@ -2649,6 +2649,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2686,6 +2687,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2723,6 +2725,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -2813,6 +2816,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: true,
     isDefaultValueColumn: true,
@@ -2849,6 +2853,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: true,
     isDefaultValueColumn: true,
@@ -2951,6 +2956,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3159,6 +3165,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Incoming Monitor Request",
@@ -3233,6 +3240,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Request With Secret At",
@@ -3261,6 +3269,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Request Without Secret At",
@@ -3289,6 +3298,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     required: false,
     title: "Last Request Without Secret Reason",
@@ -3452,6 +3462,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3480,6 +3491,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Incoming Email Monitor Request",
@@ -3507,6 +3519,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     isDefaultValueColumn: false,
@@ -3543,6 +3556,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Server Monitor Response",
@@ -3570,6 +3584,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: false,
     title: "All Probes Disconnected From This Monitor",
@@ -3599,6 +3614,7 @@ export default class Monitor extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Boolean,
     required: false,
     title: "No Probe Enabled On This Monitor",

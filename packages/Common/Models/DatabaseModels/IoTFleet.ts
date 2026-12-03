@@ -324,6 +324,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -395,6 +396,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -427,6 +429,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Device Count",
     description: "Cached count of devices in this fleet",
@@ -458,6 +461,7 @@ export default class IoTFleet extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Online Device Count",
     description:

@@ -857,6 +857,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
@@ -875,6 +876,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigNumber,
     required: false,
     computed: true,
@@ -911,6 +913,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -1234,6 +1237,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     required: false,
     computed: true,
@@ -1252,6 +1256,7 @@ export default class DataStore extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,
@@ -1341,6 +1346,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     required: false,
     computed: true,
@@ -1374,6 +1380,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: false,
     computed: true,
@@ -1558,6 +1565,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     computed: true,
@@ -1577,6 +1585,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     computed: true,
@@ -1670,6 +1679,7 @@ export default class DataStore extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     computed: true,

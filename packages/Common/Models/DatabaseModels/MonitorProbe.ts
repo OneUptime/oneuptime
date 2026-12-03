@@ -352,6 +352,7 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     example: "2024-01-15T10:30:00.000Z",
     description: "When the probe last checked the monitor. Set by OneUptime.",
@@ -386,6 +387,7 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     example: "2024-01-15T10:35:00.000Z",
     description:
@@ -528,6 +530,7 @@ export default class MonitorProbe extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     isDefaultValueColumn: false,
     required: false,
     type: TableColumnType.JSON,

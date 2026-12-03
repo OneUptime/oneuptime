@@ -625,6 +625,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ObjectID,
     title: "Next User ID On Roster",
     description: "Next ID who is currently on roster",
@@ -680,6 +681,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Roster Next Handoff At",
     description:
@@ -707,6 +709,7 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Roster Next Event Start At",
     description:

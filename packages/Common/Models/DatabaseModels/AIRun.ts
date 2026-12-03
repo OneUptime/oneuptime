@@ -878,6 +878,7 @@ export default class AIRun extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Heartbeat At",
@@ -957,6 +958,7 @@ export default class AIRun extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Attempt At",

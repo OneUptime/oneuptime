@@ -588,6 +588,7 @@ export default class IncidentEpisode extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Incident Added At",
     description: "When the last incident was added to this episode",
@@ -988,6 +989,7 @@ export default class IncidentEpisode extends BaseModel {
   })
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     required: true,
     isDefaultValueColumn: true,

@@ -310,6 +310,7 @@ export default class IncomingRequestSecret extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Used At",

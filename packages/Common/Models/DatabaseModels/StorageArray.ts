@@ -496,6 +496,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -567,6 +568,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -599,6 +601,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.BigPositiveNumber,
     canReadOnRelationQuery: true,
@@ -647,6 +650,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.BigPositiveNumber,
     canReadOnRelationQuery: true,
@@ -695,6 +699,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Capacity Used Percent",
     description:
@@ -793,6 +798,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Open Alert Count",
     description:
@@ -825,6 +831,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Critical Alert Count",
     description: "Cached count of open array alerts with critical severity.",
@@ -856,6 +863,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Warning Alert Count",
     description: "Cached count of open array alerts with warning severity.",
@@ -887,6 +895,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Volume Count",
     description: "Cached count of volumes on the array (FlashArray).",
@@ -918,6 +927,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Host Count",
     description: "Cached count of hosts defined on the array (FlashArray).",
@@ -949,6 +959,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Pod Count",
     description:
@@ -981,6 +992,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "File System Count",
     description: "Cached count of file systems on the array (FlashBlade).",
@@ -1012,6 +1024,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Bucket Count",
     description:
@@ -1044,6 +1057,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Hardware Component Count",
     description:
@@ -1076,6 +1090,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Unhealthy Hardware Count",
     description:
@@ -1149,6 +1164,7 @@ export default class StorageArray extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Health Status",
     description:

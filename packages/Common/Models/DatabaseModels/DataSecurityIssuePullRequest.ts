@@ -327,6 +327,7 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(PullRequestState),
@@ -377,6 +378,7 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Followed At",
@@ -396,6 +398,7 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
    */
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(FixProductionCheck),
@@ -413,6 +416,7 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
   @ColumnAccessControl(serverWrittenColumnAccess)
   @Index()
   @TableColumn({
+    volatile: true,
     type: TableColumnType.ShortText,
     computed: true,
     allowedValues: Object.values(FixProductionStatus),
@@ -429,6 +433,7 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     computed: true,
     title: "Production Status At",
@@ -443,6 +448,7 @@ export default class DataSecurityIssuePullRequest extends BaseModel {
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.LongText,
     computed: true,
     title: "Production Summary",

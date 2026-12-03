@@ -525,6 +525,7 @@ export default class ExternalMcpServer extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Checked At",
@@ -539,6 +540,7 @@ export default class ExternalMcpServer extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Connected At",
@@ -553,6 +555,7 @@ export default class ExternalMcpServer extends BaseModel {
 
   @ColumnAccessControl({ create: [], read: READERS, update: [] })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.VeryLongText,
     title: "Last Error",

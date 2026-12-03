@@ -434,6 +434,7 @@ export default class CloudOffHoursSchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Run At",
@@ -451,6 +452,7 @@ export default class CloudOffHoursSchedule extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.JSON,
     required: false,
     title: "Last Run Summary",

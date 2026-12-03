@@ -1326,6 +1326,7 @@ export default class Workflow extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Webhook Request At",
@@ -1353,6 +1354,7 @@ export default class Workflow extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.VeryLongText,
     title: "Last Webhook Error",
@@ -1380,6 +1382,7 @@ export default class Workflow extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Webhook Error At",

@@ -462,6 +462,7 @@ export default class SecurityHunt extends BaseModel {
 
   @ColumnAccessControl(runColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Next Run At",
@@ -476,6 +477,7 @@ export default class SecurityHunt extends BaseModel {
 
   @ColumnAccessControl(runColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Run At",
@@ -490,6 +492,7 @@ export default class SecurityHunt extends BaseModel {
 
   @ColumnAccessControl(runColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
     title: "Last Run Event Count",
@@ -503,6 +506,7 @@ export default class SecurityHunt extends BaseModel {
 
   @ColumnAccessControl(runColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.VeryLongText,
     title: "Last Run Error",
     description:
@@ -516,6 +520,7 @@ export default class SecurityHunt extends BaseModel {
 
   @ColumnAccessControl(runColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
     title: "Last Found At",
@@ -530,6 +535,7 @@ export default class SecurityHunt extends BaseModel {
 
   @ColumnAccessControl(runColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     title: "Last Found Since",
     description:
@@ -543,6 +549,7 @@ export default class SecurityHunt extends BaseModel {
 
   @ColumnAccessControl(runColumnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     canReadOnRelationQuery: true,
     title: "Last Found Event Count",

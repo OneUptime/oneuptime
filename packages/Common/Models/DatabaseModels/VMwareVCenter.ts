@@ -409,6 +409,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     canReadOnRelationQuery: true,
@@ -480,6 +481,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
@@ -512,6 +514,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Datacenter Count",
     description:
@@ -544,6 +547,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Cluster Count",
     description:
@@ -576,6 +580,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Host Count",
     description:
@@ -608,6 +613,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "VM Count",
     description:
@@ -640,6 +646,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Powered On VM Count",
     description:
@@ -672,6 +679,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Datastore Count",
     description:
@@ -704,6 +712,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Number,
     title: "Resource Pool Count",
     description:
@@ -736,6 +745,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigPositiveNumber,
     title: "Datastore Capacity Bytes",
     description:
@@ -782,6 +792,7 @@ export default class VMwareVCenter extends BaseModel {
     ],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.BigPositiveNumber,
     title: "Datastore Used Bytes",
     description:
@@ -1308,6 +1319,7 @@ export default class VMwareVCenter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "AI Access Last Verified At",
@@ -1335,6 +1347,7 @@ export default class VMwareVCenter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.LongText,
     title: "AI Access Last Error",
@@ -1652,6 +1665,7 @@ export default class VMwareVCenter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.ShortText,
     allowedValues: Object.values(VMwareCollectionStatus),
@@ -1749,6 +1763,7 @@ export default class VMwareVCenter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Next Collection At",
@@ -1767,6 +1782,7 @@ export default class VMwareVCenter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Collection At",
@@ -1785,6 +1801,7 @@ export default class VMwareVCenter extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "Last Successful Collection At",

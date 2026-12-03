@@ -850,6 +850,7 @@ export default class WorkflowVariable extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "OAuth Last Refreshed At",
@@ -877,6 +878,7 @@ export default class WorkflowVariable extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.VeryLongText,
     title: "OAuth Last Refresh Error",
@@ -904,6 +906,7 @@ export default class WorkflowVariable extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     title: "OAuth Last Refresh Error At",

@@ -350,6 +350,7 @@ export default class DataAssetUsage extends BaseModel {
 
   @ColumnAccessControl(columnAccess)
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: true,
     title: "Last Seen At",

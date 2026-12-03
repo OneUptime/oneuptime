@@ -319,6 +319,7 @@ export default class IoTDeviceCredential extends BaseModel {
     update: [],
   })
   @TableColumn({
+    volatile: true,
     type: TableColumnType.Date,
     required: false,
     title: "Last Connected At",

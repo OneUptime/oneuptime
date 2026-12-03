@@ -542,6 +542,7 @@ export default class CloudCommitment extends BaseModel {
 
   @ColumnAccessControl(READ_ONLY)
   @TableColumn({
+    volatile: true,
     required: false,
     type: TableColumnType.Date,
     canReadOnRelationQuery: true,
