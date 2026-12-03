@@ -71308,5 +71308,16 @@
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
   "Bold (text formatting)": "Fed",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Kun resuméet af dette tjek er gemt, da tjek kun gemmes i deres helhed i en begrænset periode."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Kun resuméet af dette tjek er gemt, da tjek kun gemmes i deres helhed i en begrænset periode.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Grupperet i en episode af {{rule}}, som tilkalder dem, der har vagt, via en vagtpolitik, du ikke kan se.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Grupperet i en episode af {{rule}}, som tilkalder {{count}} personer via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Grupperet i en episode af {{rule}}, som tilkalder {{count}} person via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Grupperet i en episode af {{rule}}, som tilkalder {{people}} via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Grupperet i en episode af {{rule}}, hvis vagtpolitikker lige nu ikke når nogen, der kan tilkaldes.",
+  "None of its own: its episode pages": "Ingen egne: episoden tilkalder",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "Episoden åbnes først, når {{count}} matchende advarsler er igangværende.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "Episoden åbnes først, når {{count}} matchende advarsel er igangværende.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "Episoden åbnes først, når {{count}} matchende hændelser er igangværende.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "Episoden åbnes først, når {{count}} matchende hændelse er igangværende.",
+  "a grouping rule you can't see": "en grupperingsregel, du ikke kan se"
 }

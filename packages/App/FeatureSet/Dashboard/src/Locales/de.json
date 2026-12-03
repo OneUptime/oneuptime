@@ -71308,5 +71308,16 @@
   "Hide comments": "Kommentare ausblenden",
   "Show comments": "Kommentare anzeigen",
   "Bold (text formatting)": "Fett",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Von dieser Prüfung ist nur die Zusammenfassung gespeichert, da Prüfungen nur für begrenzte Zeit vollständig gespeichert werden."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Von dieser Prüfung ist nur die Zusammenfassung gespeichert, da Prüfungen nur für begrenzte Zeit vollständig gespeichert werden.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Durch {{rule}} zu einer Episode gruppiert, die die Bereitschaft über eine Bereitschaftsrichtlinie alarmiert, die Sie nicht sehen können.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Durch {{rule}} zu einer Episode gruppiert, die {{count}} Personen über {{policies}} alarmiert.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Durch {{rule}} zu einer Episode gruppiert, die {{count}} Person über {{policies}} alarmiert.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Durch {{rule}} zu einer Episode gruppiert, die {{people}} über {{policies}} alarmiert.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Durch {{rule}} zu einer Episode gruppiert, deren Bereitschaftsrichtlinien gerade niemanden erreichen, der alarmiert werden kann.",
+  "None of its own: its episode pages": "Keine eigene: Die Episode alarmiert",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "Die Episode wird erst eröffnet, sobald {{count}} passende Warnungen offen sind.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "Die Episode wird erst eröffnet, sobald {{count}} passende Warnung offen ist.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "Die Episode wird erst eröffnet, sobald {{count}} passende Vorfälle offen sind.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "Die Episode wird erst eröffnet, sobald {{count}} passender Vorfall offen ist.",
+  "a grouping rule you can't see": "eine Gruppierungsregel, die Sie nicht sehen können"
 }

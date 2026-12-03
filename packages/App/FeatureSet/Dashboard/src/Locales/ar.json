@@ -71308,5 +71308,16 @@
   "Hide comments": "إخفاء التعليقات",
   "Show comments": "إظهار التعليقات",
   "Bold (text formatting)": "غامق",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "لم يُحفظ من هذا الفحص إلا ملخصه، لأن الفحوص تُحفظ كاملةً لمدة محدودة فقط."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "لم يُحفظ من هذا الفحص إلا ملخصه، لأن الفحوص تُحفظ كاملةً لمدة محدودة فقط.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "مجمّع في حلقة بواسطة {{rule}}، تستدعي المناوبين عبر سياسة مناوبة لا يمكنك رؤيتها.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "مجمّع في حلقة بواسطة {{rule}}، تستدعي {{count}} من الأشخاص عبر {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "مجمّع في حلقة بواسطة {{rule}}، تستدعي {{count}} شخص عبر {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "مجمّع في حلقة بواسطة {{rule}}، تستدعي {{people}} عبر {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "مجمّع في حلقة بواسطة {{rule}}، لا تصل سياسات المناوبة الخاصة بها إلى أي شخص يمكن استدعاؤه الآن.",
+  "None of its own: its episode pages": "لا شيء خاص به: تستدعي حلقته",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "لا تُفتح الحلقة إلا بعد أن يصبح عدد التنبيهات المطابقة الجارية {{count}}.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "لا تُفتح الحلقة إلا بعد أن يصبح عدد التنبيهات المطابقة الجارية {{count}}.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "لا تُفتح الحلقة إلا بعد أن يصبح عدد الحوادث المطابقة الجارية {{count}}.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "لا تُفتح الحلقة إلا بعد أن يصبح عدد الحوادث المطابقة الجارية {{count}}.",
+  "a grouping rule you can't see": "قاعدة تجميع لا يمكنك رؤيتها"
 }

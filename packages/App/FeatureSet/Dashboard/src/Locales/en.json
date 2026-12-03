@@ -71308,5 +71308,16 @@
   "Hide comments": "Hide comments",
   "Show comments": "Show comments",
   "Bold (text formatting)": "Bold (text formatting)",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "It's grouped into an episode by {{rule}}, which pages {{count}} person through {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.",
+  "None of its own: its episode pages": "None of its own: its episode pages",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "The episode opens only once {{count}} matching alerts are ongoing.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "The episode opens only once {{count}} matching alert is ongoing.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "The episode opens only once {{count}} matching incidents are ongoing.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "The episode opens only once {{count}} matching incident is ongoing.",
+  "a grouping rule you can't see": "a grouping rule you can't see"
 }

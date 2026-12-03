@@ -71308,5 +71308,16 @@
   "Hide comments": "Dölj kommentarer",
   "Show comments": "Visa kommentarer",
   "Bold (text formatting)": "Fet",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bara sammanfattningen av den här kontrollen sparas, eftersom kontroller bara sparas i sin helhet under en begränsad tid."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bara sammanfattningen av den här kontrollen sparas, eftersom kontroller bara sparas i sin helhet under en begränsad tid.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Grupperad i en episod av {{rule}}, som larmar de som har jour via en jourpolicy som du inte kan se.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Grupperad i en episod av {{rule}}, som larmar {{count}} personer via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Grupperad i en episod av {{rule}}, som larmar {{count}} person via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Grupperad i en episod av {{rule}}, som larmar {{people}} via {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Grupperad i en episod av {{rule}}, vars jourpolicyer just nu inte når någon som kan larmas.",
+  "None of its own: its episode pages": "Inga egna: episoden larmar",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "Episoden öppnas först när {{count}} matchande larm pågår.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "Episoden öppnas först när {{count}} matchande larm pågår.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "Episoden öppnas först när {{count}} matchande incidenter pågår.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "Episoden öppnas först när {{count}} matchande incident pågår.",
+  "a grouping rule you can't see": "en grupperingsregel som du inte kan se"
 }

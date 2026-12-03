@@ -2574,8 +2574,7 @@ describe("what the record's own rules make of it", () => {
       expect(
         within(chain)
           .getByTestId("who-is-told-grouping-rule")
-          .compareDocumentPosition(shown) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
+          .compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING,
       ).toBeTruthy();
     });
 

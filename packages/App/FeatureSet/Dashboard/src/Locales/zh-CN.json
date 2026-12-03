@@ -71308,5 +71308,16 @@
   "Hide comments": "隐藏评论",
   "Show comments": "显示评论",
   "Bold (text formatting)": "粗体",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "检查只在有限时间内完整保存，因此此检查仅保存了摘要。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "检查只在有限时间内完整保存，因此此检查仅保存了摘要。",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "由 {{rule}} 分组为一个事件集，该事件集通过一个您无法查看的值班策略呼叫值班人员。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "由 {{rule}} 分组为一个事件集，该事件集通过 {{policies}} 呼叫 {{count}} 人。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "由 {{rule}} 分组为一个事件集，该事件集通过 {{policies}} 呼叫 {{count}} 人。",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "由 {{rule}} 分组为一个事件集，该事件集通过 {{policies}} 呼叫 {{people}}。",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "由 {{rule}} 分组为一个事件集，但该事件集的值班策略目前无法联系到任何可呼叫的人。",
+  "None of its own: its episode pages": "无自身策略：由其事件集呼叫",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "只有当 {{count}} 个匹配的警报正在进行时，事件集才会开启。",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "只有当 {{count}} 个匹配的警报正在进行时，事件集才会开启。",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "只有当 {{count}} 个匹配的事件正在进行时，事件集才会开启。",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "只有当 {{count}} 个匹配的事件正在进行时，事件集才会开启。",
+  "a grouping rule you can't see": "您无法查看的分组规则"
 }

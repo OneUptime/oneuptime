@@ -71308,5 +71308,16 @@
   "Hide comments": "隱藏評論",
   "Show comments": "顯示評論",
   "Bold (text formatting)": "粗體",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "檢查只在有限時間內完整保存，因此此檢查僅保存了摘要。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "檢查只在有限時間內完整保存，因此此檢查僅保存了摘要。",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "由 {{rule}} 分組為一個事件集，該事件集透過一個您無法檢視的待命策略呼叫待命人員。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "由 {{rule}} 分組為一個事件集，該事件集透過 {{policies}} 呼叫 {{count}} 人。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "由 {{rule}} 分組為一個事件集，該事件集透過 {{policies}} 呼叫 {{count}} 人。",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "由 {{rule}} 分組為一個事件集，該事件集透過 {{policies}} 呼叫 {{people}}。",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "由 {{rule}} 分組為一個事件集，但該事件集的待命策略目前無法聯絡到任何可呼叫的人。",
+  "None of its own: its episode pages": "無自身策略：由其事件集呼叫",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "只有當 {{count}} 個相符的警示正在進行時，事件集才會開啟。",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "只有當 {{count}} 個相符的警示正在進行時，事件集才會開啟。",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "只有當 {{count}} 個相符的事件正在進行時，事件集才會開啟。",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "只有當 {{count}} 個相符的事件正在進行時，事件集才會開啟。",
+  "a grouping rule you can't see": "您無法檢視的分組規則"
 }

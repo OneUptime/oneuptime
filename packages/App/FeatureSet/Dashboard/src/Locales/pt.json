@@ -71308,5 +71308,16 @@
   "Hide comments": "Ocultar comentários",
   "Show comments": "Mostrar comentários",
   "Bold (text formatting)": "Negrito",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Apenas o resumo desta verificação é guardado, pois as verificações só são guardadas na íntegra por um tempo limitado."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Apenas o resumo desta verificação é guardado, pois as verificações só são guardadas na íntegra por um tempo limitado.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Agrupado em um episódio por {{rule}}, que aciona as pessoas de plantão por meio de uma política de plantão que você não pode ver.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Agrupado em um episódio por {{rule}}, que aciona {{count}} pessoas por meio de {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Agrupado em um episódio por {{rule}}, que aciona {{count}} pessoa por meio de {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Agrupado em um episódio por {{rule}}, que aciona {{people}} por meio de {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Agrupado em um episódio por {{rule}}, cujas políticas de plantão não alcançam agora ninguém que possa ser acionado.",
+  "None of its own: its episode pages": "Nenhuma própria: o episódio aciona",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "O episódio só é aberto quando houver {{count}} alertas correspondentes em andamento.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "O episódio só é aberto quando houver {{count}} alerta correspondente em andamento.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "O episódio só é aberto quando houver {{count}} incidentes correspondentes em andamento.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "O episódio só é aberto quando houver {{count}} incidente correspondente em andamento.",
+  "a grouping rule you can't see": "uma regra de agrupamento que você não pode ver"
 }

@@ -71308,5 +71308,16 @@
   "Hide comments": "Nascondi commenti",
   "Show comments": "Mostra commenti",
   "Bold (text formatting)": "Grassetto",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Di questo controllo è conservato solo il riepilogo, perché i controlli vengono conservati per intero solo per un periodo limitato."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Di questo controllo è conservato solo il riepilogo, perché i controlli vengono conservati per intero solo per un periodo limitato.",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "Raggruppato in un episodio da {{rule}}, che avvisa le persone reperibili tramite una policy di reperibilità che non puoi vedere.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "Raggruppato in un episodio da {{rule}}, che avvisa {{count}} persone tramite {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "Raggruppato in un episodio da {{rule}}, che avvisa {{count}} persona tramite {{policies}}.",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "Raggruppato in un episodio da {{rule}}, che avvisa {{people}} tramite {{policies}}.",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "Raggruppato in un episodio da {{rule}}, le cui policy di reperibilità al momento non raggiungono nessuno che possa essere avvisato.",
+  "None of its own: its episode pages": "Nessuna propria: avvisa il suo episodio",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "L'episodio si apre solo quando sono in corso {{count}} avvisi corrispondenti.",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "L'episodio si apre solo quando è in corso {{count}} avviso corrispondente.",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "L'episodio si apre solo quando sono in corso {{count}} incidenti corrispondenti.",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "L'episodio si apre solo quando è in corso {{count}} incidente corrispondente.",
+  "a grouping rule you can't see": "una regola di raggruppamento che non puoi vedere"
 }

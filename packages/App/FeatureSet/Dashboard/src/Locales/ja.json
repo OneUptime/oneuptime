@@ -71308,5 +71308,16 @@
   "Hide comments": "コメントを非表示",
   "Show comments": "コメントを表示",
   "Bold (text formatting)": "太字",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。",
+  "It's grouped into an episode by {{rule}}, which pages the people on call through an on-call policy you can't see.": "{{rule}} によってエピソードにグループ化され、エピソードは閲覧できないオンコールポリシーを通じてオンコール担当者を呼び出します。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}.": "{{rule}} によってエピソードにグループ化され、エピソードは {{policies}} を通じて {{count}} 人を呼び出します。",
+  "It's grouped into an episode by {{rule}}, which pages {{count}} people through {{policies}}._one": "{{rule}} によってエピソードにグループ化され、エピソードは {{policies}} を通じて {{count}} 人を呼び出します。",
+  "It's grouped into an episode by {{rule}}, which pages {{people}} through {{policies}}.": "{{rule}} によってエピソードにグループ化され、エピソードは {{policies}} を通じて {{people}} を呼び出します。",
+  "It's grouped into an episode by {{rule}}, whose on-call policies reach nobody who can be paged right now.": "{{rule}} によってエピソードにグループ化されますが、エピソードのオンコールポリシーは現在、呼び出し可能な人に届きません。",
+  "None of its own: its episode pages": "独自のポリシーなし（エピソードが呼び出します）",
+  "The episode opens only once {{count}} matching alerts are ongoing.": "エピソードは、一致するアラートが {{count}} 件進行中になって初めて開かれます。",
+  "The episode opens only once {{count}} matching alerts are ongoing._one": "エピソードは、一致するアラートが {{count}} 件進行中になって初めて開かれます。",
+  "The episode opens only once {{count}} matching incidents are ongoing.": "エピソードは、一致するインシデントが {{count}} 件進行中になって初めて開かれます。",
+  "The episode opens only once {{count}} matching incidents are ongoing._one": "エピソードは、一致するインシデントが {{count}} 件進行中になって初めて開かれます。",
+  "a grouping rule you can't see": "閲覧できないグループ化ルール"
 }
