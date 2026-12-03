@@ -271,6 +271,11 @@ const FIX_WORDS: Readonly<Record<SetupHealthFix, string>> = {
   ),
   [SetupHealthFix.DataBiConnections]: translationKey("Open Data Connections"),
   [SetupHealthFix.Fleet]: translationKey("Open Fleet"),
+  // What no monitor alerts on (#12553): its recommended monitors, a click each.
+  [SetupHealthFix.HostRecommendations]: translationKey("Add Monitors"),
+  [SetupHealthFix.KubernetesClusterRecommendations]:
+    translationKey("Add Monitors"),
+  [SetupHealthFix.DockerHostRecommendations]: translationKey("Add Monitors"),
 };
 
 /*
@@ -314,6 +319,11 @@ const FIX_PAGES: Readonly<Partial<Record<SetupHealthFix, PageMap>>> = {
     PageMap.SECURITY_EVENTS_CONNECTIONS,
   [SetupHealthFix.DataBiConnections]: PageMap.DATA_OBSERVABILITY_BI_DASHBOARDS,
   [SetupHealthFix.Fleet]: PageMap.INVENTORY_FLEET,
+  [SetupHealthFix.HostRecommendations]: PageMap.HOST_VIEW_RECOMMENDATIONS,
+  [SetupHealthFix.KubernetesClusterRecommendations]:
+    PageMap.KUBERNETES_CLUSTER_VIEW_RECOMMENDATIONS,
+  [SetupHealthFix.DockerHostRecommendations]:
+    PageMap.DOCKER_HOST_VIEW_RECOMMENDATIONS,
 };
 
 const WORKSPACE_RULE_PAGES: Readonly<Record<WorkspaceType, PageMap>> = {

@@ -1911,6 +1911,9 @@ jobs:
           MONITOR_PROBE_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_PROBE_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_PROBE_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MONITOR_PROBE_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MONITOR_PROBE_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          MONITOR_PROBE_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MONITOR_RESULT_PATH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_RESULT_PATH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_RESULT_PATH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1941,6 +1944,7 @@ jobs:
           RUN_POSTGRES_MCP_OAUTH_TESTS: "true"
           RUN_POSTGRES_MONITOR_PROBE_CLAIM_ORDER_TESTS: "true"
           RUN_POSTGRES_MONITOR_PROBE_CLAIM_TESTS: "true"
+          RUN_POSTGRES_MONITOR_PROBE_INDEX_TESTS: "true"
           RUN_POSTGRES_MONITOR_RESULT_PATH_TESTS: "true"
           RUN_POSTGRES_NETWORK_SITE_PURGE_TESTS: "true"
           RUN_POSTGRES_PROBE_CLAIM_NEXT_DUE_TESTS: "true"
@@ -1976,6 +1980,7 @@ jobs:
           Tests/Server/Services/ProbeDispatchQueryPlansPostgres.test.ts
           Tests/Server/Services/ProbeDispatchTwoProbesAtScalePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ProbeTablesHotUpdatesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/DropMonitorProbeMonitorProjectIndexPostgres.test.ts
           Tests/Server/Utils/Monitor/MonitorProbeLastResultsPostgres.test.ts
           Tests/Server/Utils/Monitor/MonitorResultStatementsPostgres.test.ts
           Tests/Server/Services/McpOAuthPostgres.test.ts
