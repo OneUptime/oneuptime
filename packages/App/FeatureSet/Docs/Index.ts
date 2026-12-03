@@ -16,8 +16,10 @@ import DocsSitemap from "./Utils/Sitemap";
 import DocsSearch, { DocsSearchAnswer } from "./Utils/DocsSearch";
 import DocsFeedback, {
   DocsFeedbackAnswer,
+  DocsFeedbackMode,
   DocsPageFeedback,
 } from "./Utils/DocsFeedback";
+import DocsPageCache, { KeptDocsPage } from "./Utils/DocsPageCache";
 import DocsSearchReport, {
   DocsSearchFoundNothing,
 } from "./Utils/DocsSearchReport";
@@ -70,6 +72,30 @@ import {
 } from "../../Utils/DocsTailwind";
 import { mountTailwindStylesheet } from "../../Utils/TailwindStylesheet";
 import { docsStaticUrl, setDocsStaticHeaders } from "./Utils/DocsStaticAssets";
+
+// A view rendered to its HTML, with the response's locals, and not sent.
+const renderView: (
+  res: ExpressResponse,
+  view: string,
+  data: Record<string, unknown>,
+) => Promise<string> = (
+  res: ExpressResponse,
+  view: string,
+  data: Record<string, unknown>,
+): Promise<string> => {
+  return new Promise<string>(
+    (resolve: (html: string) => void, reject: (error: Error) => void) => {
+      res.render(view, data, (error: Error | null, html?: string): void => {
+        if (error) {
+          reject(error);
+          return;
+        }
+
+        resolve(html || "");
+      });
+    },
+  );
+};
 
 interface DocsContent {
   markdown: string;
@@ -920,12 +946,45 @@ const DocsFeatureSet: FeatureSet = {
           }
 
           const lang: string = langParam;
-          const t: TranslateFn = makeT(lang);
-          const localizedNav: ReturnType<typeof getLocalizedNav> =
-            getLocalizedNav(lang);
 
           const fullPath: string =
             `${req.params["categorypath"]}/${req.params["pagepath"]}`.toLowerCase();
+
+          /*
+           * Where this server sends its people for help (Admin Dashboard >
+           * Settings > Help and Support, #10940): the header's GitHub,
+           * "Edit on GitHub" and a no's "Tell us on GitHub" go with
+           * OneUptime's GitHub links. Where the answer to "Was this page
+           * helpful?" would go nowhere - nothing posted, and no GitHub to
+           * tell - the page does not ask.
+           */
+          const helpLinks: DocsSiteLinks | null =
+            await DocsSiteLinksStore.getLinks(req);
+          const feedbackMode: DocsFeedbackMode = await DocsFeedback.getMode();
+          // A search that finds nothing is reported where analytics is set up (#7207).
+          const isSearchReported: boolean = DocsSearchReport.isReported();
+
+          /*
+           * The page as this process rendered it for the same links, the
+           * same feedback and the same search, sent as it was: no file read,
+           * nothing rendered (Utils/DocsPageCache.ts, #12397).
+           */
+          const pageKey: string = DocsPageCache.keyOf({
+            lang: lang,
+            page: fullPath,
+            helpLinks: helpLinks,
+            feedbackMode: feedbackMode,
+            isSearchReported: isSearchReported,
+          });
+          const keptPage: KeptDocsPage | undefined = DocsPageCache.get(pageKey);
+
+          if (keptPage) {
+            return DocsPageCache.send(req, res, keptPage);
+          }
+
+          const t: TranslateFn = makeT(lang);
+          const localizedNav: ReturnType<typeof getLocalizedNav> =
+            getLocalizedNav(lang);
 
           const content: DocsContent | null = await readContent(fullPath, lang);
 
@@ -1052,26 +1111,16 @@ const DocsFeatureSet: FeatureSet = {
             translatedLanguages: await DocsTranslations.getLanguages(fullPath),
           });
 
-          /*
-           * Where this server sends its people for help (Admin Dashboard >
-           * Settings > Help and Support, #10940): the header's GitHub,
-           * "Edit on GitHub" and a no's "Tell us on GitHub" go with
-           * OneUptime's GitHub links. Where the answer to "Was this page
-           * helpful?" would go nowhere - nothing posted, and no GitHub to
-           * tell - the page does not ask.
-           */
-          const helpLinks: DocsSiteLinks | null =
-            await DocsSiteLinksStore.getLinks(req);
           const feedback: DocsPageFeedback | null =
             DocsFeedback.getPageFeedback({
               page: fullPath,
               title: currentNavLink.title,
               lang: lang,
-              mode: await DocsFeedback.getMode(),
+              mode: feedbackMode,
               isGitHubShown: !helpLinks || helpLinks.isGitHubShown,
             });
 
-          return res.render(`${ViewsPath}/Index`, {
+          const html: string = await renderView(res, `${ViewsPath}/Index`, {
             nav: localizedNav,
             t: t,
             lang: lang,
@@ -1094,16 +1143,29 @@ const DocsFeatureSet: FeatureSet = {
             feedback: feedback,
             helpLinks: helpLinks,
             enableGoogleTagManager: GoogleTagManagerEnabled,
-            // A search that finds nothing is reported where analytics is set up (#7207).
-            searchReport: DocsSearchReport.isReported(),
+            searchReport: isSearchReported,
             prevLink: prevRaw ? translateFlatLink(prevRaw) : null,
             nextLink: nextRaw ? translateFlatLink(nextRaw) : null,
-            currentPath: req.originalUrl,
+            /*
+             * The page's own address, whatever case or query this request
+             * named it with: the page is kept for every one of them.
+             */
+            currentPath: `/docs/${lang}/${fullPath}`,
             canonicalUrl: seo.canonicalUrl,
             alternateLinks: seo.alternateLinks,
             // Its own files, by their content (Utils/DocsStaticAssets.ts, #12398).
             docsStaticUrl: docsStaticUrl,
           });
+
+          return DocsPageCache.send(
+            req,
+            res,
+            DocsPageCache.keep({
+              key: pageKey,
+              html: html,
+              helpLinks: helpLinks,
+            }),
+          );
         } catch (err) {
           logger.error(err);
           return next(err);
