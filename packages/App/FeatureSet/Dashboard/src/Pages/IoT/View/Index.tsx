@@ -272,10 +272,22 @@ const IoTFleetOverview: FunctionComponent<
    * selected time range, grouped by device.id. iot_device_up is a 0/1
    * gauge per device (online = latest value >= 1); battery/signal tiles
    * average the latest value of each reporting device.
+   *
+   * The picker, Refresh and the auto-refresh can each start a load while
+   * another is in flight; only the most recently started one may commit, or
+   * a slow answer for the range the reader just left would paint the tiles
+   * under the range in the picker (#12476).
    */
+  const goldenLoadSeqRef: React.MutableRefObject<number> = useRef<number>(0);
+
   const loadGoldenMetrics: (fleetName: string) => Promise<void> = async (
     fleetName: string,
   ): Promise<void> => {
+    const seq: number = ++goldenLoadSeqRef.current;
+    const isStale: () => boolean = (): boolean => {
+      return seq !== goldenLoadSeqRef.current;
+    };
+
     setIsRefreshing(true);
     setGoldenError("");
     try {
@@ -345,6 +357,10 @@ const IoTFleetOverview: FunctionComponent<
           ),
         }),
       ]);
+
+      if (isStale()) {
+        return;
+      }
 
       const getBucketTimestamp: (p: AggregatedModel) => number = (
         p: AggregatedModel,
@@ -434,10 +450,15 @@ const IoTFleetOverview: FunctionComponent<
 
       setLastRefreshedAt(OneUptimeDate.getCurrentDate());
     } catch (err) {
-      setGoldenError(API.getFriendlyMessage(err));
+      if (!isStale()) {
+        setGoldenError(API.getFriendlyMessage(err));
+      }
     } finally {
-      setIsRefreshing(false);
-      setIsGoldenLoading(false);
+      // A superseded load leaves the spinner to the load that replaced it.
+      if (!isStale()) {
+        setIsRefreshing(false);
+        setIsGoldenLoading(false);
+      }
     }
   };
 
