@@ -1,5 +1,6 @@
 import DataSecurityRunner, {
   buildAutomaticAiProjectsStatement,
+  buildDataSecurityConnectionsStatement,
   buildDiscoveryProjectsStatement,
   buildEvaluationProjectsStatement,
   buildPostureChangesStatement,
@@ -7,6 +8,7 @@ import DataSecurityRunner, {
   CONFIGURATION_READ_INTERVAL_IN_HOURS,
   countRequests,
   CountedTransport,
+  DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
   DATA_SECURITY_TURN_TIME_LIMIT_IN_MS,
   DISCOVERY_PROJECTS_PAGE_SIZE,
   getConnectionDataSecurityLevel,
@@ -101,6 +103,7 @@ import DataSecuritySetting from "../../../../Models/DatabaseModels/DataSecurityS
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import DataStoreFinding from "../../../../Models/DatabaseModels/DataStoreFinding";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
+import { CLOUD_CONNECTION_DATA_SECURITY_LEVELS } from "../../../../Types/CloudConnection/CloudConnectionCatalog";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
@@ -2017,12 +2020,53 @@ describe("dueConnections", () => {
     );
   }
 
-  function connectionsAre(
-    connections: Array<CloudConnection>,
-  ): jest.SpyInstance {
-    return jest
-      .spyOn(CloudConnectionService, "findBy")
-      .mockResolvedValue(connections as never);
+  /*
+   * The project's cloud connections, as Postgres answers the due read's
+   * statement (buildDataSecurityConnectionsStatement): the enabled ones
+   * whose `dataSecurity` setting is one of the statement's levels, after
+   * its id, in id order, up to its limit.
+   */
+  function connectionsAre(connections: Array<CloudConnection>): jest.Mock {
+    const query: jest.Mock = jest.fn(
+      async (_sql: string, params: Array<unknown>) => {
+        const [afterConnectionId, limit, key, levels] = params as [
+          string,
+          number,
+          string,
+          Array<string>,
+        ];
+
+        return connections
+          .filter((connection: CloudConnection): boolean => {
+            const level: unknown = (connection.config || {})[key];
+
+            return (
+              connection.isEnabled !== false &&
+              Boolean(connection.projectId) &&
+              typeof level === "string" &&
+              levels.includes(level) &&
+              connection.id!.toString() > afterConnectionId
+            );
+          })
+          .sort((a: CloudConnection, b: CloudConnection): number => {
+            return a.id!.toString() < b.id!.toString() ? -1 : 1;
+          })
+          .slice(0, limit)
+          .map((connection: CloudConnection) => {
+            return {
+              cloudConnectionId: connection.id!.toString(),
+              projectId: connection.projectId!.toString(),
+              provider: connection.provider,
+            };
+          });
+      },
+    );
+
+    jest
+      .spyOn(CloudConnectionService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+
+    return query;
   }
 
   async function dueIds(): Promise<Array<string>> {
@@ -2049,11 +2093,7 @@ describe("dueConnections", () => {
       PROJECT_ID,
       undefined,
     );
-    const connectionsSpy: jest.SpyInstance = connectionsAre([
-      unread,
-      read,
-      off,
-    ]);
+    const connectionsSpy: jest.Mock = connectionsAre([unread, read, off]);
     const scansSpy: jest.Mock = readsAre([
       { connection: read, startedAt: hoursAgo(23) },
     ]);
@@ -2065,9 +2105,20 @@ describe("dueConnections", () => {
     expect(due).toEqual([
       { projectId: PROJECT_ID, cloudConnectionId: unread.id! },
     ]);
-    expect(
-      (connectionsSpy.mock.calls[0]![0] as { query: JSONObject }).query,
-    ).toEqual({ isEnabled: true });
+    // The connections Data Security is on for, from the first id, in one statement.
+    expect(connectionsSpy).toHaveBeenCalledTimes(1);
+    expect(connectionsSpy.mock.calls[0]![0]).toBe(
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: "00000000-0000-0000-0000-000000000000",
+        limit: DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
+      }).sql,
+    );
+    expect(connectionsSpy.mock.calls[0]![1]).toEqual([
+      "00000000-0000-0000-0000-000000000000",
+      DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
+      "dataSecurity",
+      ["configuration", "content"],
+    ]);
 
     // Each connection's last read of the last day, in one statement.
     expect(scansSpy).toHaveBeenCalledTimes(1);
@@ -2514,6 +2565,207 @@ describe("dueConnections", () => {
     } as never);
 
     expect(await dueIds()).toEqual([]);
+  });
+
+  test("past 5,000 connections, every one Data Security is on for is judged, a page at a time (#12626)", async () => {
+    const on: Array<CloudConnection> = [];
+    const all: Array<CloudConnection> = [];
+
+    // 5,003 connections never read, beside as many with Data Security off or unset.
+    for (let index: number = 0; index < 5_003; index++) {
+      const connection: CloudConnection = connectionNamed(
+        ObjectID.generate(),
+        index % 2 === 0 ? PROJECT_ID : OTHER_PROJECT_ID,
+        index % 3 === 0 ? "content" : "configuration",
+      );
+      on.push(connection);
+      all.push(
+        connection,
+        connectionNamed(
+          ObjectID.generate(),
+          PROJECT_ID,
+          index % 2 === 0 ? "off" : undefined,
+        ),
+      );
+    }
+
+    const connectionsSpy: jest.Mock = connectionsAre(all);
+    readsAre([]);
+    changesAre([]);
+
+    const due: Array<string> = await dueIds();
+    const onIds: Array<string> = on
+      .map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      })
+      .sort();
+
+    expect(due).toHaveLength(5_003);
+    expect([...due].sort()).toEqual(onIds);
+
+    // Five full pages and a short one, each after the last id of the page before.
+    expect(connectionsSpy).toHaveBeenCalledTimes(6);
+    expect(
+      connectionsSpy.mock.calls.map((call: Array<unknown>): unknown => {
+        return (call[1] as Array<unknown>)[0];
+      }),
+    ).toEqual([
+      "00000000-0000-0000-0000-000000000000",
+      onIds[999],
+      onIds[1999],
+      onIds[2999],
+      onIds[3999],
+      onIds[4999],
+    ]);
+  });
+
+  test("a small page reads every connection Data Security is on for, in id order, and a full last page is followed by an empty one", async () => {
+    const on: Array<CloudConnection> = [];
+
+    for (let index: number = 0; index < 4; index++) {
+      on.push(
+        connectionNamed(ObjectID.generate(), PROJECT_ID, "configuration"),
+      );
+    }
+
+    const disabled: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "content",
+    );
+    disabled.isEnabled = false;
+    const connectionsSpy: jest.Mock = connectionsAre([
+      ...on,
+      disabled,
+      connectionNamed(ObjectID.generate(), PROJECT_ID, "off"),
+    ]);
+    const onIds: Array<string> = on
+      .map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      })
+      .sort();
+
+    const listed: Array<CloudConnection> =
+      await DataSecurityRunner.listDataSecurityConnections(2);
+
+    expect(
+      listed.map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      }),
+    ).toEqual(onIds);
+    expect(listed[0]!.projectId).toEqual(PROJECT_ID);
+    expect(listed[0]!.provider).toBe(CloudProvider.AWS);
+    expect(
+      connectionsSpy.mock.calls.map((call: Array<unknown>): unknown => {
+        return call[1];
+      }),
+    ).toEqual([
+      [
+        "00000000-0000-0000-0000-000000000000",
+        2,
+        "dataSecurity",
+        ["configuration", "content"],
+      ],
+      [onIds[1], 2, "dataSecurity", ["configuration", "content"]],
+      [onIds[3], 2, "dataSecurity", ["configuration", "content"]],
+    ]);
+  });
+
+  test("a row with no valid id or project is passed over, and a page that moves on to no later id ends the read", async () => {
+    const first: string = "0192f1a0-0000-7000-8000-000000000001";
+    const second: string = "0192f1a0-0000-7000-8000-000000000002";
+    // A stand-in that answers every statement with the same full page.
+    const query: jest.Mock = jest.fn(async () => {
+      return [
+        { cloudConnectionId: "not an id", projectId: PROJECT_ID.toString() },
+        { cloudConnectionId: first, projectId: PROJECT_ID.toString() },
+        { cloudConnectionId: second, projectId: null, provider: "aws" },
+      ];
+    });
+    jest
+      .spyOn(CloudConnectionService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+
+    const listed: Array<CloudConnection> =
+      await DataSecurityRunner.listDataSecurityConnections(3);
+
+    expect(
+      listed.map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      }),
+    ).toEqual([first]);
+    // The second statement starts after the row with no project, and ends the read.
+    expect(query).toHaveBeenCalledTimes(2);
+    expect((query.mock.calls[1] as Array<Array<unknown>>)[1]![0]).toBe(second);
+  });
+
+  test("an answer that is not a list of rows lists no connection", async () => {
+    const query: jest.Mock = jest.fn(async () => {
+      return undefined;
+    });
+    jest
+      .spyOn(CloudConnectionService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+
+    expect(await DataSecurityRunner.listDataSecurityConnections()).toEqual([]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("buildDataSecurityConnectionsStatement (#12626)", () => {
+  test("the enabled connections of a project Data Security is on for, after an id, in id order, with no config loaded", () => {
+    const statement: { sql: string; params: Array<unknown> } =
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: CONNECTION_ID.toString(),
+        limit: 250,
+      });
+
+    expect(statement.sql).toContain('FROM "CloudConnection" c');
+    expect(statement.sql).toContain('c."deletedAt" IS NULL');
+    expect(statement.sql).toContain('c."isEnabled" = true');
+    expect(statement.sql).toContain('c."projectId" IS NOT NULL');
+    // The level is read in the statement: a connection off takes no place in a page.
+    expect(statement.sql).toContain('c."config" ->> $3 = ANY($4::text[])');
+    expect(statement.sql).toContain('c."_id" > $1::uuid');
+    expect(statement.sql).toContain('ORDER BY c."_id" ASC');
+    expect(statement.sql).toContain("LIMIT $2");
+    expect(statement.sql.split("FROM")[0]).not.toContain('"config"');
+    expect(statement.params).toEqual([
+      CONNECTION_ID.toString(),
+      250,
+      "dataSecurity",
+      ["configuration", "content"],
+    ]);
+  });
+
+  test("its levels are the ones getConnectionDataSecurityLevel reads as on", () => {
+    const levels: Array<string> = buildDataSecurityConnectionsStatement({
+      afterConnectionId: CONNECTION_ID.toString(),
+      limit: 1,
+    }).params[3] as Array<string>;
+
+    for (const level of CLOUD_CONNECTION_DATA_SECURITY_LEVELS) {
+      expect(levels.includes(level)).toBe(
+        getConnectionDataSecurityLevel({ dataSecurity: level }) !== "off",
+      );
+    }
+
+    expect(levels).not.toContain("off");
+  });
+
+  test("its limit is a whole number of at least one", () => {
+    expect(
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: CONNECTION_ID.toString(),
+        limit: 0,
+      }).params[1],
+    ).toBe(1);
+    expect(
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: CONNECTION_ID.toString(),
+        limit: 12.7,
+      }).params[1],
+    ).toBe(12);
   });
 });
 

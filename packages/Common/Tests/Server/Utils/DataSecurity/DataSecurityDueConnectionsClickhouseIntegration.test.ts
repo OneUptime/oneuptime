@@ -6,7 +6,6 @@ import { createClient, ClickHouseClient } from "@clickhouse/client";
 import { afterAll, beforeAll, describe, expect, test } from "@jest/globals";
 import ChangeEvent from "../../../../Models/AnalyticsModels/ChangeEvent";
 import CloudAccount from "../../../../Models/DatabaseModels/CloudAccount";
-import CloudConnection from "../../../../Models/DatabaseModels/CloudConnection";
 import DataSecurityScan from "../../../../Models/DatabaseModels/DataSecurityScan";
 import ClickhouseDatabase from "../../../../Server/Infrastructure/ClickhouseDatabase";
 import ChangeEventService from "../../../../Server/Services/ChangeEventService";
@@ -20,6 +19,7 @@ import { readAwsTrailEvent } from "../../../../Server/Utils/CloudConnection/Aws/
 import { buildCloudChangeEntry } from "../../../../Server/Utils/CloudConnection/CloudChangeRecorder";
 import { CloudChange } from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
 import DataSecurityRunner, {
+  buildDataSecurityConnectionsStatement,
   LAST_CONFIGURATION_READS_STATEMENT,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
 import logger from "../../../../Server/Utils/Logger";
@@ -453,24 +453,46 @@ integration(
 
       day.push(...theDay());
 
-      // Postgres's side: the connections, their accounts, their reads.
-      jest
-        .spyOn(CloudConnectionService, "findBy")
-        .mockImplementation((async (findBy: {
-          query: JSONObject;
-        }): Promise<Array<CloudConnection>> => {
-          expect(findBy.query).toEqual({ isEnabled: true });
+      /*
+       * Postgres's side: the connections Data Security is on for, as the
+       * due read pages them (#12626), their accounts, their reads.
+       */
+      jest.spyOn(CloudConnectionService, "getRepository").mockReturnValue({
+        manager: {
+          query: async (
+            sql: string,
+            parameters: [string, number, string, Array<string>],
+          ): Promise<Array<JSONObject>> => {
+            expect(sql).toBe(
+              buildDataSecurityConnectionsStatement({
+                afterConnectionId: parameters[0],
+                limit: parameters[1],
+              }).sql,
+            );
 
-          return NAMES.map((name: ConnectionName): CloudConnection => {
-            const setup: ConnectionSetup = CONNECTIONS[name];
-            const connection: CloudConnection = new CloudConnection(setup.id);
-            connection.projectId = setup.projectId;
-            connection.provider = setup.provider;
-            connection.isEnabled = true;
-            connection.config = { dataSecurity: setup.level };
-            return connection;
-          });
-        }) as never);
+            return NAMES.map((name: ConnectionName): ConnectionSetup => {
+              return CONNECTIONS[name];
+            })
+              .filter((setup: ConnectionSetup): boolean => {
+                return (
+                  parameters[3].includes(setup.level) &&
+                  setup.id.toString() > parameters[0]
+                );
+              })
+              .sort((a: ConnectionSetup, b: ConnectionSetup): number => {
+                return a.id.toString() < b.id.toString() ? -1 : 1;
+              })
+              .slice(0, parameters[1])
+              .map((setup: ConnectionSetup): JSONObject => {
+                return {
+                  cloudConnectionId: setup.id.toString(),
+                  projectId: setup.projectId.toString(),
+                  provider: setup.provider,
+                };
+              });
+          },
+        },
+      } as never);
       jest
         .spyOn(CloudAccountService, "findBy")
         .mockImplementation((async (findBy: {
