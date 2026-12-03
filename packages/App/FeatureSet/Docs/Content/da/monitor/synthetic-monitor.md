@@ -11,7 +11,7 @@ En syntetisk monitor styrer din webapp i en rigtig browser efter en tidsplan med
 
 ## Sådan fungerer det
 
-Ved hver kontrol kører en sonde dit script én gang for hver browser og skærmstørrelse, du har valgt, den ene efter den anden. Hver kørsel starter en frisk browser uden cookies eller lager fra tidligere kørsler; scriptet styrer sin side, tager skærmbilleder og returnerer et resultat eller kaster en fejl. Sonden rapporterer hver kørsel, og OneUptime evaluerer dine kriterier ud fra dem.
+Ved hver kontrol kører en sonde dit script én gang for hver browser og skærmstørrelse, du har valgt, den ene efter den anden. Hver kørsel åbner en frisk browserkontekst uden cookies eller lager fra tidligere kørsler; scriptet styrer sin side, tager skærmbilleder og returnerer et resultat eller kaster en fejl. Sonden rapporterer hver kørsel, og OneUptime evaluerer dine kriterier ud fra dem.
 
 ```mermaid title="Én kontrol af en syntetisk monitor"
 sequenceDiagram

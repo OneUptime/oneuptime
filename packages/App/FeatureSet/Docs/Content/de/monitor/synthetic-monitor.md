@@ -11,7 +11,7 @@ Ein synthetischer Monitor steuert Ihre Web-App nach Zeitplan in einem echten Bro
 
 ## So funktioniert es
 
-Bei jeder Prüfung führt eine Sonde Ihr Skript einmal für jeden gewählten Browser und jede gewählte Bildschirmgröße aus, nacheinander. Jeder Lauf startet einen frischen Browser ohne Cookies oder Speicher aus früheren Läufen; das Skript steuert seine Seite, macht Screenshots und gibt ein Ergebnis zurück oder wirft einen Fehler. Die Sonde meldet jeden Lauf, und OneUptime prüft Ihre Kriterien daran.
+Bei jeder Prüfung führt eine Sonde Ihr Skript einmal für jeden gewählten Browser und jede gewählte Bildschirmgröße aus, nacheinander. Jeder Lauf öffnet einen frischen Browserkontext ohne Cookies oder Speicher aus früheren Läufen; das Skript steuert seine Seite, macht Screenshots und gibt ein Ergebnis zurück oder wirft einen Fehler. Die Sonde meldet jeden Lauf, und OneUptime prüft Ihre Kriterien daran.
 
 ```mermaid title="Eine Prüfung eines synthetischen Monitors"
 sequenceDiagram

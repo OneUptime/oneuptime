@@ -11,7 +11,7 @@ Un monitor sintético maneja su aplicación web en un navegador real, de forma p
 
 ## Cómo funciona
 
-En cada comprobación, una sonda ejecuta su script una vez por cada navegador y tamaño de pantalla que haya elegido, uno tras otro. Cada ejecución arranca un navegador nuevo, sin cookies ni almacenamiento de ejecuciones anteriores; el script maneja su página, toma capturas de pantalla y devuelve un resultado o lanza un error. La sonda informa de cada ejecución, y OneUptime evalúa sus criterios con ellas.
+En cada comprobación, una sonda ejecuta su script una vez por cada navegador y tamaño de pantalla que haya elegido, uno tras otro. Cada ejecución abre un contexto de navegador nuevo, sin cookies ni almacenamiento de ejecuciones anteriores; el script maneja su página, toma capturas de pantalla y devuelve un resultado o lanza un error. La sonda informa de cada ejecución, y OneUptime evalúa sus criterios con ellas.
 
 ```mermaid title="Una comprobación de un monitor sintético"
 sequenceDiagram

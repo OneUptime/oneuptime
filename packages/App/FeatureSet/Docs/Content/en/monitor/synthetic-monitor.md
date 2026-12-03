@@ -11,7 +11,7 @@ A Synthetic Monitor drives your web app in a real browser, on a schedule, with a
 
 ## How it works
 
-On every check, a probe runs your script once for each browser and screen size you picked, one after another. Each run starts a fresh browser with no cookies or storage from earlier runs; the script drives its page, takes screenshots, and returns a result or throws an error. The probe reports every run, and OneUptime evaluates your criteria against them.
+On every check, a probe runs your script once for each browser and screen size you picked, one after another. Each run opens a fresh browser context, with no cookies or storage from earlier runs; the script drives its page, takes screenshots, and returns a result or throws an error. The probe reports every run, and OneUptime evaluates your criteria against them.
 
 ```mermaid title="One check of a synthetic monitor"
 sequenceDiagram

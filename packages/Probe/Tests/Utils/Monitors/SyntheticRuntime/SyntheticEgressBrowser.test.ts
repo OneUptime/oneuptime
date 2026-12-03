@@ -15,6 +15,7 @@ import { LaunchOptions, chromium, firefox } from "playwright";
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
 import SyntheticBrowser, {
+  SyntheticBrowserPage,
   SyntheticBrowserSession,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticBrowser";
 import WorkerController from "../../../../Utils/Monitors/SyntheticRuntime/WorkerController";
@@ -165,9 +166,13 @@ describe.each(BROWSERS)(
         config: {
           code,
           browserType,
-          screenSizeType: ScreenSizeType.Desktop,
+          screenSizes: [
+            {
+              screenSizeType: ScreenSizeType.Desktop,
+              viewport: { width: 800, height: 600 },
+            },
+          ],
           executablePath: executablePath(),
-          viewport: { width: 800, height: 600 },
           timeoutInMs: 60_000,
           chromiumSandboxEnabled: false,
           proxy: {
@@ -180,9 +185,15 @@ describe.each(BROWSERS)(
       });
 
       try {
+        const opened: SyntheticBrowserPage = await SyntheticBrowser.openPage({
+          browser: session.browser,
+          browserType,
+          viewport: { width: 800, height: 600 },
+        });
+
         return await WorkerController.execute({
-          browserContext: session.browserContext,
-          page: session.page,
+          browserContext: opened.browserContext,
+          page: opened.page,
           code,
           browserType,
           screenSizeType: ScreenSizeType.Desktop,
@@ -939,9 +950,13 @@ describe.each(BROWSERS)(
         config: {
           code: "",
           browserType,
-          screenSizeType: ScreenSizeType.Desktop,
+          screenSizes: [
+            {
+              screenSizeType: ScreenSizeType.Desktop,
+              viewport: { width: 800, height: 600 },
+            },
+          ],
           executablePath: executablePath(),
-          viewport: { width: 800, height: 600 },
           timeoutInMs: 60_000,
           chromiumSandboxEnabled: false,
           egressPolicy: HOSTED_GLOBAL_PROBE,
@@ -950,9 +965,14 @@ describe.each(BROWSERS)(
       });
 
       try {
+        const opened: SyntheticBrowserPage = await SyntheticBrowser.openPage({
+          browser: session.browser,
+          browserType,
+          viewport: { width: 800, height: 600 },
+        });
         await session.egress.close();
 
-        const answers: Array<string> = await session.page.evaluate(
+        const answers: Array<string> = await opened.page.evaluate(
           async (port: number): Promise<Array<string>> => {
             const results: Array<string> = [];
             for (const url of [

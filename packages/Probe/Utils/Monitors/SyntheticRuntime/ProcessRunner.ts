@@ -12,6 +12,7 @@ import logger from "Common/Server/Utils/Logger";
 import { SyntheticRuntimeFaultKind } from "./SyntheticRuntimeFault";
 import { SYNTHETIC_RUNTIME_CONTROLLER_HOST } from "./ControllerOrigin";
 import {
+  SyntheticWorkerFailure,
   SyntheticWorkerResultEnvelope,
   createWorkerNonce,
   createWorkerStartEnvelope,
@@ -380,6 +381,46 @@ class BoundedOutput {
     const text: string = this.buffer.toString("utf8");
     return this.truncated ? `[output truncated]\n${text}` : text;
   }
+}
+
+/*
+ * The error a worker's failure is thrown as: by run() for a worker that
+ * failed, and by its caller for one screen size that failed in a run that
+ * answered for its others (SyntheticMonitorWorkerTypes, #12309).
+ *
+ * A worker that could not start itself already produced a message written
+ * for whoever reads the monitor. Appending its stack would bury that message
+ * under the internals it was written to replace, so the stack travels beside
+ * it instead. An ordinary failure carries its stack in its message.
+ */
+export function createWorkerFailureError(data: {
+  failure: SyntheticWorkerFailure;
+  stdout?: BoundedOutput | undefined;
+  stderr?: BoundedOutput | undefined;
+}): SyntheticProcessRunnerError {
+  const failure: SyntheticWorkerFailure = data.failure;
+  const stdout: BoundedOutput = data.stdout || new BoundedOutput(0);
+  const stderr: BoundedOutput = data.stderr || new BoundedOutput(0);
+
+  if (failure.kind) {
+    return new SyntheticProcessRunnerError({
+      message: failure.message,
+      stdout,
+      stderr,
+      kind: failure.kind,
+      ...(failure.stack ? { remoteStack: failure.stack } : {}),
+      ...(failure.internalDetail
+        ? { internalDetail: failure.internalDetail }
+        : {}),
+    });
+  }
+
+  const remoteStack: string = failure.stack ? `\n${failure.stack}` : "";
+  return new SyntheticProcessRunnerError({
+    message: `${failure.message}${remoteStack}`,
+    stdout,
+    stderr,
+  });
 }
 
 export default class ProcessRunner {
@@ -1110,32 +1151,8 @@ export default class ProcessRunner {
       }
 
       if (!envelope.ok) {
-        /*
-         * A worker that could not start itself already produced a message
-         * written for whoever reads the monitor. Appending its stack would
-         * bury that message under the internals it was written to replace, so
-         * the stack travels beside it instead.
-         */
-        if (envelope.error.kind) {
-          throw this.createRunnerError({
-            message: envelope.error.message,
-            stdout,
-            stderr,
-            kind: envelope.error.kind,
-            ...(envelope.error.stack
-              ? { remoteStack: envelope.error.stack }
-              : {}),
-            ...(envelope.error.internalDetail
-              ? { internalDetail: envelope.error.internalDetail }
-              : {}),
-          });
-        }
-
-        const remoteStack: string = envelope.error.stack
-          ? `\n${envelope.error.stack}`
-          : "";
-        throw this.createRunnerError({
-          message: `${envelope.error.message}${remoteStack}`,
+        throw createWorkerFailureError({
+          failure: envelope.error,
           stdout,
           stderr,
         });

@@ -11,7 +11,10 @@ import ProcessRunner, {
 } from "../../../../Utils/Monitors/SyntheticRuntime/ProcessRunner";
 import {
   SyntheticMonitorWorkerConfig,
+  SyntheticMonitorWorkerExecution,
   SyntheticMonitorWorkerResult,
+  SyntheticMonitorWorkerScreenSize,
+  SyntheticMonitorWorkerScreenSizeResult,
   isSyntheticMonitorWorkerResult,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerTypes";
 import ProcessTreeMemory, {
@@ -155,9 +158,13 @@ describe("SyntheticMonitorWorker full process boundary", () => {
         } };
       `,
       browserType: BrowserType.Chromium,
-      screenSizeType: ScreenSizeType.Desktop,
+      screenSizes: [
+        {
+          screenSizeType: ScreenSizeType.Desktop,
+          viewport: { width: 1_920, height: 1_080 },
+        },
+      ],
       executablePath: chromium.executablePath(),
-      viewport: { width: 1_920, height: 1_080 },
       timeoutInMs: 30_000,
       chromiumSandboxEnabled: false,
       args: {},
@@ -174,9 +181,11 @@ describe("SyntheticMonitorWorker full process boundary", () => {
       });
 
     expect(output.stderr).toBe("");
-    expect(output.result.scriptError).toBeUndefined();
-    expect(output.result.logMessages).toEqual(["worker boundary active"]);
-    expect(output.result.returnValue).toEqual({
+    expect(onlyExecution(output).scriptError).toBeUndefined();
+    expect(onlyExecution(output).logMessages).toEqual([
+      "worker boundary active",
+    ]);
+    expect(onlyExecution(output).returnValue).toEqual({
       data: {
         processType: "undefined",
         requireType: "undefined",
@@ -230,9 +239,13 @@ describe("SyntheticMonitorWorker full process boundary", () => {
         return { data: results };
       `,
       browserType: BrowserType.Chromium,
-      screenSizeType: ScreenSizeType.Desktop,
+      screenSizes: [
+        {
+          screenSizeType: ScreenSizeType.Desktop,
+          viewport: { width: 1_920, height: 1_080 },
+        },
+      ],
       executablePath: chromium.executablePath(),
-      viewport: { width: 1_920, height: 1_080 },
       timeoutInMs: 60_000,
       chromiumSandboxEnabled: false,
       args: {},
@@ -248,9 +261,9 @@ describe("SyntheticMonitorWorker full process boundary", () => {
         validateResult: isSyntheticMonitorWorkerResult,
       });
 
-    expect(output.result.scriptError).toBeUndefined();
+    expect(onlyExecution(output).scriptError).toBeUndefined();
     const data: Record<string, string> = (
-      output.result.returnValue as { data: Record<string, string> }
+      onlyExecution(output).returnValue as { data: Record<string, string> }
     ).data;
     expect(data["pageOn"]).toContain(
       "error:Playwright API 'page.on()' is not available",
@@ -310,14 +323,135 @@ describe("SyntheticMonitorWorker full process boundary", () => {
         validateResult: isSyntheticMonitorWorkerResult,
       });
 
-    expect(output.result.scriptError).toBeUndefined();
-    expect(output.result.logMessages).toEqual(["firefox check ran"]);
-    expect(output.result.returnValue).toEqual({
+    expect(onlyExecution(output).scriptError).toBeUndefined();
+    expect(onlyExecution(output).logMessages).toEqual(["firefox check ran"]);
+    expect(onlyExecution(output).returnValue).toEqual({
       data: { browserType: BrowserType.Firefox, title: "Synthetic target" },
     });
     expect(runner.activeCount).toBe(0);
     expect(runner.pendingCount).toBe(0);
   }, 300_000);
+
+  test.each([
+    {
+      browserType: BrowserType.Chromium,
+      executablePath: (): string => {
+        return chromium.executablePath();
+      },
+    },
+    {
+      browserType: BrowserType.Firefox,
+      executablePath: (): string => {
+        return firefox.executablePath();
+      },
+    },
+  ])(
+    "runs a $browserType check at every screen size in one forked worker, each in a fresh context at its own viewport (#12309)",
+    async (data: {
+      browserType: BrowserType;
+      executablePath: () => string;
+    }) => {
+      const screenSizes: Array<SyntheticMonitorWorkerScreenSize> = [
+        {
+          screenSizeType: ScreenSizeType.Desktop,
+          viewport: { width: 1_366, height: 768 },
+        },
+        {
+          screenSizeType: ScreenSizeType.Mobile,
+          viewport: { width: 360, height: 640 },
+        },
+        {
+          screenSizeType: ScreenSizeType.Tablet,
+          viewport: { width: 1_024, height: 768 },
+        },
+      ];
+      const runner: ProcessRunner = createWorkerRunner();
+
+      /*
+       * Each size reads what an earlier size's page would have left behind
+       * on the same origin - a cookie, local storage - then leaves its own.
+       */
+      const output: ProcessRunResult<SyntheticMonitorWorkerResult> =
+        await runner.run<
+          SyntheticMonitorWorkerConfig,
+          SyntheticMonitorWorkerResult
+        >({
+          payload: {
+            ...createWorkerConfig({
+              browserType: data.browserType,
+              executablePath: data.executablePath(),
+              code: `
+                await page.goto(${JSON.stringify(targetUrl)});
+                const before = await page.evaluate(() => {
+                  return {
+                    cookie: document.cookie,
+                    stored: window.localStorage.getItem("seen-at"),
+                  };
+                });
+                await page.evaluate((size) => {
+                  document.cookie = "seen-at=" + size;
+                  window.localStorage.setItem("seen-at", size);
+                }, screenSizeType);
+                const innerWidth = await page.evaluate(() => window.innerWidth);
+                console.log("ran at " + screenSizeType);
+                return { data: {
+                  screenSizeType,
+                  viewport: page.viewportSize(),
+                  innerWidth,
+                  before,
+                } };
+              `,
+              timeoutInMs: 60_000,
+            }),
+            screenSizes,
+          },
+          timeoutInMs:
+            screenSizes.length *
+            (60_000 + SYNTHETIC_MONITOR_WORKER_STARTUP_ALLOWANCE_IN_MS),
+          validateResult: isSyntheticMonitorWorkerResult,
+        });
+
+      expect(
+        output.result.screenSizes.map(
+          (result: SyntheticMonitorWorkerScreenSizeResult): unknown => {
+            return {
+              screenSizeType: result.screenSizeType,
+              failure: result.failure,
+              scriptError: result.execution?.scriptError,
+              logMessages: result.execution?.logMessages,
+              returnValue: result.execution?.returnValue,
+            };
+          },
+        ),
+      ).toEqual(
+        screenSizes.map(
+          (screenSize: SyntheticMonitorWorkerScreenSize): unknown => {
+            return {
+              screenSizeType: screenSize.screenSizeType,
+              failure: undefined,
+              scriptError: undefined,
+              logMessages: [`ran at ${screenSize.screenSizeType}`],
+              returnValue: {
+                data: {
+                  screenSizeType: screenSize.screenSizeType,
+                  viewport: screenSize.viewport,
+                  innerWidth: screenSize.viewport.width,
+                  // Nothing an earlier size's page left behind.
+                  before: { cookie: "", stored: null },
+                },
+              },
+            };
+          },
+        ),
+      );
+      for (const result of output.result.screenSizes) {
+        expect(result.elapsedInMs).toBeGreaterThan(0);
+      }
+      expect(runner.activeCount).toBe(0);
+      expect(runner.pendingCount).toBe(0);
+    },
+    600_000,
+  );
 
   test.each([
     {
@@ -378,16 +512,18 @@ describe("SyntheticMonitorWorker full process boundary", () => {
           validateResult: isSyntheticMonitorWorkerResult,
         });
 
-      expect(output.result.scriptError).toBe(
+      expect(onlyExecution(output).scriptError).toBe(
         `Synthetic monitor script timed out after ${scriptTimeoutInMs} ms.`,
       );
-      expect(output.result.logMessages).toEqual(["waiting for the dashboard"]);
-      expect(Object.keys(output.result.screenshots)).toEqual([
+      expect(onlyExecution(output).logMessages).toEqual([
+        "waiting for the dashboard",
+      ]);
+      expect(Object.keys(onlyExecution(output).screenshots)).toEqual([
         "timed-out-page",
       ]);
 
       const image: Buffer = Buffer.from(
-        output.result.screenshots["timed-out-page"] || "",
+        onlyExecution(output).screenshots["timed-out-page"] || "",
         "base64",
       );
       expect(image.subarray(0, 8)).toEqual(
@@ -509,8 +645,8 @@ describe("SyntheticMonitorWorker full process boundary", () => {
     await settled;
     const output: ProcessRunResult<SyntheticMonitorWorkerResult> = await check;
 
-    expect(output.result.scriptError).toBeUndefined();
-    expect(output.result.returnValue).toEqual({ data: true });
+    expect(onlyExecution(output).scriptError).toBeUndefined();
+    expect(onlyExecution(output).returnValue).toEqual({ data: true });
     const entries: string[] = [...observedEntries].sort();
     expect(entries).not.toContain("browser-profile");
     expect(entries).toEqual(
@@ -732,8 +868,8 @@ describe("SyntheticMonitorWorker full process boundary", () => {
           validateResult: isSyntheticMonitorWorkerResult,
         });
 
-      expect(healthy.result.scriptError).toBeUndefined();
-      expect(healthy.result.returnValue).toEqual({
+      expect(onlyExecution(healthy).scriptError).toBeUndefined();
+      expect(onlyExecution(healthy).returnValue).toEqual({
         data: {
           browserType,
           ambientOpfsAvailable: true,
@@ -819,7 +955,12 @@ describe("SyntheticMonitorWorker full process boundary", () => {
           code,
           timeoutInMs: 120_000,
         }),
-        viewport: { width: 1_920, height: 1_080 },
+        screenSizes: [
+          {
+            screenSizeType: ScreenSizeType.Desktop,
+            viewport: { width: 1_920, height: 1_080 },
+          },
+        ],
       };
       const run: (
         limits: Parameters<typeof createWorkerRunner>[0],
@@ -875,7 +1016,7 @@ describe("SyntheticMonitorWorker full process boundary", () => {
         });
       await sampler;
 
-      expect(measured.result.scriptError).toBeUndefined();
+      expect(onlyExecution(measured).scriptError).toBeUndefined();
       expect(peaks.proportionalBytes).toBeGreaterThan(0);
       // The over-count this fixes: shared pages summed once per process.
       expect(peaks.residentBytes).toBeGreaterThan(
@@ -920,8 +1061,8 @@ describe("SyntheticMonitorWorker full process boundary", () => {
         rssPollIntervalInMs: 100,
       });
 
-      expect(fitted.result.scriptError).toBeUndefined();
-      expect(fitted.result.returnValue).toEqual(
+      expect(onlyExecution(fitted).scriptError).toBeUndefined();
+      expect(onlyExecution(fitted).returnValue).toEqual(
         expect.objectContaining({ data: "checked" }),
       );
       expect(watchdogReadings.length).toBeGreaterThan(0);
@@ -1063,8 +1204,8 @@ describe("SyntheticMonitorWorker full process boundary", () => {
             validateResult: isSyntheticMonitorWorkerResult,
           });
 
-        expect(output.result.scriptError).toBeUndefined();
-        expect(output.result.returnValue).toEqual({
+        expect(onlyExecution(output).scriptError).toBeUndefined();
+        expect(onlyExecution(output).returnValue).toEqual({
           data: {
             axiosLoopback:
               "refused: Monitor target host 127.0.0.1 is not allowed: loopback address.",
@@ -1084,7 +1225,7 @@ describe("SyntheticMonitorWorker full process boundary", () => {
           "loopback-sentinel",
         );
         expect(loopbackConnections).toBe(before);
-        expect(output.result.logMessages).toContain(
+        expect(onlyExecution(output).logMessages).toContain(
           `The probe did not send the browser's request to ${new URL(loopbackUrl).host}: Monitor target host 127.0.0.1 is not allowed: loopback address.`,
         );
       });
@@ -1129,8 +1270,8 @@ describe("SyntheticMonitorWorker full process boundary", () => {
             validateResult: isSyntheticMonitorWorkerResult,
           });
 
-        expect(output.result.scriptError).toBeUndefined();
-        expect(output.result.returnValue).toEqual({
+        expect(onlyExecution(output).scriptError).toBeUndefined();
+        expect(onlyExecution(output).returnValue).toEqual({
           data: {
             gotoPrivate: 200,
             title: "Synthetic target",
@@ -1247,7 +1388,7 @@ async function measureCheckPeakBytes(
     });
   await sampler;
 
-  expect(result.result.scriptError).toBeUndefined();
+  expect(onlyExecution(result).scriptError).toBeUndefined();
   return peakBytes;
 }
 
@@ -1318,15 +1459,38 @@ function createWorkerConfig(data: {
   return {
     code: data.code,
     browserType: data.browserType,
-    screenSizeType: ScreenSizeType.Desktop,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 800, height: 600 },
+      },
+    ],
     executablePath: data.executablePath,
-    viewport: { width: 800, height: 600 },
     timeoutInMs: data.timeoutInMs,
     chromiumSandboxEnabled: false,
     // The test's outbound proxy, which serves the test pages (FakeInternet).
     ...(testOutboundProxy ? { proxy: { server: testOutboundProxy } } : {}),
     args: {},
   };
+}
+
+/*
+ * What a run at one screen size reports for it: the worker answers for every
+ * screen size it was given (#12309).
+ */
+function onlyExecution(
+  output: ProcessRunResult<SyntheticMonitorWorkerResult>,
+): SyntheticMonitorWorkerExecution {
+  expect(output.result.screenSizes).toHaveLength(1);
+  const screenSize: SyntheticMonitorWorkerScreenSizeResult =
+    output.result.screenSizes[0]!;
+  expect(screenSize.failure).toBeUndefined();
+  if (!screenSize.execution) {
+    throw new Error(
+      `The run did not report its screen size's execution: ${JSON.stringify(screenSize)}`,
+    );
+  }
+  return screenSize.execution;
 }
 
 async function listDirectory(directory: string): Promise<string[]> {

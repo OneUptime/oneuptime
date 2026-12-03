@@ -11,7 +11,7 @@ Een synthetische monitor bestuurt uw webapp volgens een schema in een echte brow
 
 ## Zo werkt het
 
-Bij elke controle voert een sonde uw script één keer uit voor elke browser en elk schermformaat dat u hebt gekozen, na elkaar. Elke uitvoering start een verse browser zonder cookies of opslag van eerdere uitvoeringen; het script bestuurt zijn pagina, maakt schermafbeeldingen en geeft een resultaat terug of gooit een fout. De sonde meldt elke uitvoering, en OneUptime toetst daar uw criteria aan.
+Bij elke controle voert een sonde uw script één keer uit voor elke browser en elk schermformaat dat u hebt gekozen, na elkaar. Elke uitvoering opent een verse browsercontext zonder cookies of opslag van eerdere uitvoeringen; het script bestuurt zijn pagina, maakt schermafbeeldingen en geeft een resultaat terug of gooit een fout. De sonde meldt elke uitvoering, en OneUptime toetst daar uw criteria aan.
 
 ```mermaid title="Eén controle van een synthetische monitor"
 sequenceDiagram

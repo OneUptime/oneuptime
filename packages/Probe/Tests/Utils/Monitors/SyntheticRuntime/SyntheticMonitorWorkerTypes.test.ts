@@ -1,27 +1,43 @@
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
 import ScreenSizeType from "Common/Types/Monitor/SyntheticMonitors/ScreenSizeType";
 import {
+  MAX_RUN_SCREENSHOT_BYTES,
+  MAX_SCREEN_SIZES_PER_WORKER,
   SyntheticMonitorWorkerConfig,
-  SyntheticMonitorWorkerResult,
+  SyntheticMonitorWorkerExecution,
+  SyntheticMonitorWorkerScreenSizeResult,
   isSyntheticMonitorWorkerConfig,
+  isSyntheticMonitorWorkerExecution,
   isSyntheticMonitorWorkerResult,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerTypes";
-import { MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS } from "../../../../Utils/Monitors/SyntheticRuntime/Limits";
+import {
+  MAX_NODE_TIMER_DELAY_IN_MS,
+  MAX_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS,
+} from "../../../../Utils/Monitors/SyntheticRuntime/Limits";
+import { SYNTHETIC_RUNTIME_FAULT_KIND } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticRuntimeFault";
+import {
+  MAX_SCREENSHOT_BYTES,
+  MAX_TOTAL_SCREENSHOT_BYTES,
+} from "../../../../Utils/Monitors/SyntheticRuntime/RpcProtocol";
 
 function validConfig(): SyntheticMonitorWorkerConfig {
   return {
     code: "return { data: true };",
     browserType: BrowserType.Chromium,
-    screenSizeType: ScreenSizeType.Desktop,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 1_920, height: 1_080 },
+      },
+    ],
     executablePath: "/usr/bin/chromium",
-    viewport: { width: 1_920, height: 1_080 },
     timeoutInMs: 60_000,
     chromiumSandboxEnabled: true,
     args: { region: "eu-west" },
   };
 }
 
-function validResult(): SyntheticMonitorWorkerResult {
+function validResult(): SyntheticMonitorWorkerExecution {
   return {
     returnValue: { data: true },
     logMessages: ["started"],
@@ -36,6 +52,13 @@ function validResult(): SyntheticMonitorWorkerResult {
       page: Buffer.from("synthetic-image").toString("base64"),
     },
   };
+}
+
+// What the worker says about one screen size whose script ran.
+function ranAt(
+  screenSizeType: ScreenSizeType,
+): SyntheticMonitorWorkerScreenSizeResult {
+  return { screenSizeType, elapsedInMs: 1_250, execution: validResult() };
 }
 
 describe("SyntheticMonitorWorkerTypes", () => {
@@ -83,7 +106,12 @@ describe("SyntheticMonitorWorkerTypes", () => {
     expect(
       isSyntheticMonitorWorkerConfig({
         ...validConfig(),
-        viewport: { width: 1_920, height: 1_080, deviceScaleFactor: 4 },
+        screenSizes: [
+          {
+            screenSizeType: ScreenSizeType.Desktop,
+            viewport: { width: 1_920, height: 1_080, deviceScaleFactor: 4 },
+          },
+        ],
       }),
     ).toBe(false);
     expect(
@@ -193,18 +221,18 @@ describe("SyntheticMonitorWorkerTypes", () => {
   });
 
   test("accepts a bounded copied worker result", () => {
-    expect(isSyntheticMonitorWorkerResult(validResult())).toBe(true);
+    expect(isSyntheticMonitorWorkerExecution(validResult())).toBe(true);
   });
 
   test("rejects oversized logs, errors, and non-transferable return values", () => {
     expect(
-      isSyntheticMonitorWorkerResult({
+      isSyntheticMonitorWorkerExecution({
         ...validResult(),
         logMessages: ["x".repeat(1_000_001)],
       }),
     ).toBe(false);
     expect(
-      isSyntheticMonitorWorkerResult({
+      isSyntheticMonitorWorkerExecution({
         ...validResult(),
         scriptError: "x".repeat(4_001),
       }),
@@ -213,7 +241,7 @@ describe("SyntheticMonitorWorkerTypes", () => {
     const cyclicReturnValue: Record<string, unknown> = {};
     cyclicReturnValue["self"] = cyclicReturnValue;
     expect(
-      isSyntheticMonitorWorkerResult({
+      isSyntheticMonitorWorkerExecution({
         ...validResult(),
         returnValue: cyclicReturnValue,
       }),
@@ -222,7 +250,7 @@ describe("SyntheticMonitorWorkerTypes", () => {
 
   test("rejects metric count, shape, and attribute quota violations", () => {
     expect(
-      isSyntheticMonitorWorkerResult({
+      isSyntheticMonitorWorkerExecution({
         ...validResult(),
         capturedMetrics: Array.from(
           { length: 101 },
@@ -233,7 +261,7 @@ describe("SyntheticMonitorWorkerTypes", () => {
       }),
     ).toBe(false);
     expect(
-      isSyntheticMonitorWorkerResult({
+      isSyntheticMonitorWorkerExecution({
         ...validResult(),
         capturedMetrics: [
           { name: "metric", value: 1, attributes: { route: false } },
@@ -242,9 +270,120 @@ describe("SyntheticMonitorWorkerTypes", () => {
     ).toBe(false);
   });
 
+  /*
+   * A screenshot as large as the probe keeps is read in one pass: the
+   * pattern that checked base64 before threw on one over about 3.3 MB.
+   */
+  describe("a screenshot's base64", () => {
+    const largest: string = Buffer.alloc(MAX_SCREENSHOT_BYTES, 7).toString(
+      "base64",
+    );
+
+    test.each([
+      {
+        label: "two padding characters",
+        bytes: MAX_SCREENSHOT_BYTES,
+        padding: "==",
+      },
+      { label: "no padding", bytes: MAX_SCREENSHOT_BYTES - 1, padding: "" },
+      {
+        label: "one padding character",
+        bytes: MAX_SCREENSHOT_BYTES - 2,
+        padding: "=",
+      },
+    ])(
+      "accepts a screenshot as large as the probe keeps, or a byte or two smaller, ending in $label",
+      ({
+        bytes,
+        padding,
+      }: {
+        label: string;
+        bytes: number;
+        padding: string;
+      }) => {
+        const page: string = Buffer.alloc(bytes, 7).toString("base64");
+        expect(page.slice(-3).replace(/[^=]/g, "")).toBe(padding);
+
+        expect(
+          isSyntheticMonitorWorkerExecution({
+            ...validResult(),
+            screenshots: { page },
+          }),
+        ).toBe(true);
+      },
+    );
+
+    test.each([
+      {
+        label: "a character base64 has not",
+        page: `${largest.slice(0, -4)}AA!=`,
+      },
+      { label: "a line break", page: `${largest.slice(0, -4)}\nAAA` },
+      { label: "a padding character inside it", page: `=${largest.slice(1)}` },
+      { label: "a character too few", page: largest.slice(0, -1) },
+    ])(
+      "refuses a screenshot that large with $label, without throwing",
+      ({ page }: { label: string; page: string }) => {
+        expect(
+          isSyntheticMonitorWorkerExecution({
+            ...validResult(),
+            screenshots: { page },
+          }),
+        ).toBe(false);
+      },
+    );
+
+    test("refuses one byte more than the largest", () => {
+      expect(
+        isSyntheticMonitorWorkerExecution({
+          ...validResult(),
+          screenshots: {
+            page: Buffer.alloc(MAX_SCREENSHOT_BYTES + 1, 7).toString("base64"),
+          },
+        }),
+      ).toBe(false);
+    });
+
+    test.each([
+      { label: "missing its padding", page: "YQ" },
+      { label: "one padding character short", page: "YQ=" },
+      { label: "padding in the middle", page: "YQ==YQ==" },
+      { label: "padding before the last characters", page: "Y=Q=" },
+      { label: "three padding characters", page: "Y===" },
+      { label: "unused bits set", page: "YR==" },
+      { label: "base64url's characters", page: "-_-_" },
+      { label: "a trailing space", page: "YWJj " },
+      { label: "padding only", page: "====" },
+    ])("refuses base64 $label", ({ page }: { label: string; page: string }) => {
+      expect(
+        isSyntheticMonitorWorkerExecution({
+          ...validResult(),
+          screenshots: { page },
+        }),
+      ).toBe(false);
+    });
+
+    test.each([
+      { label: "no padding", page: "YWJj" },
+      { label: "one padding character", page: "YWI=" },
+      { label: "two padding characters", page: "YQ==" },
+      { label: "both of base64's last characters", page: "+/+/" },
+    ])(
+      "accepts base64 with $label",
+      ({ page }: { label: string; page: string }) => {
+        expect(
+          isSyntheticMonitorWorkerExecution({
+            ...validResult(),
+            screenshots: { page },
+          }),
+        ).toBe(true);
+      },
+    );
+  });
+
   test("rejects malformed and excessively aliased screenshot payloads", () => {
     expect(
-      isSyntheticMonitorWorkerResult({
+      isSyntheticMonitorWorkerExecution({
         ...validResult(),
         screenshots: { page: "not base64" },
       }),
@@ -257,16 +396,338 @@ describe("SyntheticMonitorWorkerTypes", () => {
       );
     }
     expect(
-      isSyntheticMonitorWorkerResult({ ...validResult(), screenshots }),
+      isSyntheticMonitorWorkerExecution({ ...validResult(), screenshots }),
     ).toBe(false);
   });
 
   test("rejects unknown result fields", () => {
     expect(
-      isSyntheticMonitorWorkerResult({
+      isSyntheticMonitorWorkerExecution({
         ...validResult(),
         hostHandle: { applySync: true },
       }),
     ).toBe(false);
+  });
+
+  /*
+   * One worker runs every screen size of a browser (#12309): its config
+   * names each, and its result answers for each, in order.
+   */
+  describe("screen sizes", () => {
+    test("accepts every screen size a monitor can choose, in one config", () => {
+      expect(
+        isSyntheticMonitorWorkerConfig({
+          ...validConfig(),
+          screenSizes: [
+            {
+              screenSizeType: ScreenSizeType.Desktop,
+              viewport: { width: 1_920, height: 1_080 },
+            },
+            {
+              screenSizeType: ScreenSizeType.Mobile,
+              viewport: { width: 360, height: 640 },
+            },
+            {
+              screenSizeType: ScreenSizeType.Tablet,
+              viewport: { width: 1_024, height: 768 },
+            },
+          ],
+        }),
+      ).toBe(true);
+      expect(MAX_SCREEN_SIZES_PER_WORKER).toBe(3);
+    });
+
+    test.each([
+      { label: "no screen size", screenSizes: [] },
+      {
+        label: "more screen sizes than a worker runs",
+        screenSizes: Array.from({ length: 4 }, () => {
+          return {
+            screenSizeType: ScreenSizeType.Desktop,
+            viewport: { width: 1_920, height: 1_080 },
+          };
+        }),
+      },
+      {
+        label: "an unknown screen size",
+        screenSizes: [
+          { screenSizeType: "Watch", viewport: { width: 200, height: 200 } },
+        ],
+      },
+      {
+        label: "a screen size with no viewport",
+        screenSizes: [{ screenSizeType: ScreenSizeType.Mobile }],
+      },
+      {
+        label: "a viewport larger than any screen",
+        screenSizes: [
+          {
+            screenSizeType: ScreenSizeType.Desktop,
+            viewport: { width: 10_001, height: 1_080 },
+          },
+        ],
+      },
+      {
+        label: "an unknown field",
+        screenSizes: [
+          {
+            screenSizeType: ScreenSizeType.Desktop,
+            viewport: { width: 1_920, height: 1_080 },
+            isMobile: true,
+          },
+        ],
+      },
+      { label: "not a list", screenSizes: ScreenSizeType.Desktop },
+    ])(
+      "refuses a config with $label",
+      ({ screenSizes }: { label: string; screenSizes: unknown }) => {
+        expect(
+          isSyntheticMonitorWorkerConfig({ ...validConfig(), screenSizes }),
+        ).toBe(false);
+      },
+    );
+
+    test("refuses the single screen size a worker config used to carry", () => {
+      const legacy: Record<string, unknown> = {
+        ...validConfig(),
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 1_920, height: 1_080 },
+      };
+      delete legacy["screenSizes"];
+
+      expect(isSyntheticMonitorWorkerConfig(legacy)).toBe(false);
+    });
+
+    test("accepts a result that ran at some screen sizes and failed at another", () => {
+      expect(
+        isSyntheticMonitorWorkerResult({
+          screenSizes: [
+            ranAt(ScreenSizeType.Desktop),
+            {
+              screenSizeType: ScreenSizeType.Mobile,
+              elapsedInMs: 30_004,
+              failure: {
+                message:
+                  "Synthetic monitor could not start on this probe: the Chromium browser did not start.",
+                stack: "SyntheticRuntimeFault: ...",
+                kind: SYNTHETIC_RUNTIME_FAULT_KIND,
+                internalDetail:
+                  "The browser did not open a context and a page within 30000 ms.",
+              },
+            },
+            ranAt(ScreenSizeType.Tablet),
+          ],
+        }),
+      ).toBe(true);
+    });
+
+    test.each([
+      { label: "no screen size", value: { screenSizes: [] } },
+      {
+        label: "more screen sizes than a worker runs",
+        value: {
+          screenSizes: [
+            ranAt(ScreenSizeType.Desktop),
+            ranAt(ScreenSizeType.Mobile),
+            ranAt(ScreenSizeType.Tablet),
+            ranAt(ScreenSizeType.Desktop),
+          ],
+        },
+      },
+      {
+        label: "a screen size that both ran and failed",
+        value: {
+          screenSizes: [
+            {
+              ...ranAt(ScreenSizeType.Desktop),
+              failure: { message: "worker failed" },
+            },
+          ],
+        },
+      },
+      {
+        label: "a screen size that neither ran nor failed",
+        value: {
+          screenSizes: [
+            { screenSizeType: ScreenSizeType.Desktop, elapsedInMs: 10 },
+          ],
+        },
+      },
+      {
+        label: "a failure with a diagnosis but no fault",
+        value: {
+          screenSizes: [
+            {
+              screenSizeType: ScreenSizeType.Desktop,
+              elapsedInMs: 10,
+              failure: { message: "worker failed", internalDetail: "detail" },
+            },
+          ],
+        },
+      },
+      {
+        label: "a failure with no message",
+        value: {
+          screenSizes: [
+            {
+              screenSizeType: ScreenSizeType.Desktop,
+              elapsedInMs: 10,
+              failure: { message: "" },
+            },
+          ],
+        },
+      },
+      {
+        label: "a negative duration",
+        value: {
+          screenSizes: [{ ...ranAt(ScreenSizeType.Desktop), elapsedInMs: -1 }],
+        },
+      },
+      {
+        label: "a fractional duration",
+        value: {
+          screenSizes: [
+            { ...ranAt(ScreenSizeType.Desktop), elapsedInMs: 12.5 },
+          ],
+        },
+      },
+      {
+        label: "a duration no timer could have run for",
+        value: {
+          screenSizes: [
+            {
+              ...ranAt(ScreenSizeType.Desktop),
+              elapsedInMs: MAX_NODE_TIMER_DELAY_IN_MS + 1,
+            },
+          ],
+        },
+      },
+      {
+        label: "an unknown screen size",
+        value: {
+          screenSizes: [
+            { ...ranAt(ScreenSizeType.Desktop), screenSizeType: "Watch" },
+          ],
+        },
+      },
+      {
+        label: "an execution the worker could not have made",
+        value: {
+          screenSizes: [
+            {
+              ...ranAt(ScreenSizeType.Desktop),
+              execution: { ...validResult(), screenshots: { page: "?" } },
+            },
+          ],
+        },
+      },
+      {
+        label: "an unknown field on a screen size",
+        value: {
+          screenSizes: [{ ...ranAt(ScreenSizeType.Desktop), hostHandle: true }],
+        },
+      },
+      {
+        label: "an unknown field beside the screen sizes",
+        value: {
+          screenSizes: [ranAt(ScreenSizeType.Desktop)],
+          browser: "handle",
+        },
+      },
+      // What one run answered before #12309.
+      { label: "a single run's result", value: validResult() },
+    ])("refuses a result with $label", ({ value }: { value: unknown }) => {
+      expect(isSyntheticMonitorWorkerResult(value)).toBe(false);
+    });
+
+    /*
+     * A run's screenshots at all its screen sizes together: no more than one
+     * run's were before (#12309), however they are spread.
+     */
+    describe("a run's screenshot bytes", () => {
+      // The largest screenshot there is; one string, shared by every entry.
+      const largest: string = Buffer.alloc(MAX_SCREENSHOT_BYTES, 7).toString(
+        "base64",
+      );
+
+      function ranWithScreenshots(
+        screenSizeType: ScreenSizeType,
+        count: number,
+        extra: Record<string, string> = {},
+      ): SyntheticMonitorWorkerScreenSizeResult {
+        const screenshots: Record<string, string> = { ...extra };
+        for (let index: number = 0; index < count; index++) {
+          screenshots[`${screenSizeType}-${index}`] = largest;
+        }
+        return {
+          ...ranAt(ScreenSizeType.Desktop),
+          screenSizeType,
+          execution: { ...validResult(), screenshots },
+        };
+      }
+
+      test("are held to what one run kept", () => {
+        expect(MAX_RUN_SCREENSHOT_BYTES).toBe(MAX_TOTAL_SCREENSHOT_BYTES);
+        expect(MAX_RUN_SCREENSHOT_BYTES).toBe(5 * MAX_SCREENSHOT_BYTES);
+      });
+
+      test("accepts a run whose screen sizes' screenshots add up to exactly that", () => {
+        expect(
+          isSyntheticMonitorWorkerResult({
+            screenSizes: [
+              ranWithScreenshots(ScreenSizeType.Desktop, 2),
+              ranWithScreenshots(ScreenSizeType.Mobile, 2),
+              ranWithScreenshots(ScreenSizeType.Tablet, 1),
+            ],
+          }),
+        ).toBe(true);
+      });
+
+      test.each([
+        // Each padding a base64 string can end with, counted to the byte.
+        { label: "no padding", bytes: "abc" },
+        { label: "one padding character", bytes: "ab" },
+        { label: "two padding characters", bytes: "a" },
+      ])(
+        "refuses one byte more, ending in $label",
+        ({ bytes }: { label: string; bytes: string }) => {
+          const extra: string = Buffer.from(bytes).toString("base64");
+
+          // Each screen size alone is well within what one execution may hold.
+          expect(
+            isSyntheticMonitorWorkerResult({
+              screenSizes: [
+                ranWithScreenshots(ScreenSizeType.Desktop, 2),
+                ranWithScreenshots(ScreenSizeType.Mobile, 2),
+                ranWithScreenshots(ScreenSizeType.Tablet, 1, {
+                  [`one more: ${bytes.length}`]: extra,
+                }),
+              ],
+            }),
+          ).toBe(false);
+          expect(
+            isSyntheticMonitorWorkerResult({
+              screenSizes: [
+                ranWithScreenshots(ScreenSizeType.Desktop, 2),
+                ranWithScreenshots(ScreenSizeType.Mobile, 2),
+                {
+                  ...ranAt(ScreenSizeType.Tablet),
+                  execution: {
+                    ...validResult(),
+                    screenshots: {
+                      fits: Buffer.alloc(
+                        MAX_SCREENSHOT_BYTES - bytes.length,
+                        7,
+                      ).toString("base64"),
+                      [`one more: ${bytes.length}`]: extra,
+                    },
+                  },
+                },
+              ],
+            }),
+          ).toBe(true);
+        },
+      );
+    });
   });
 });

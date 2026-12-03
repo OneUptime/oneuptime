@@ -9,6 +9,7 @@ import ProcessRunner, {
   ProcessRunResult,
 } from "../../../../Utils/Monitors/SyntheticRuntime/ProcessRunner";
 import SyntheticBrowser, {
+  SyntheticBrowserPage,
   SyntheticBrowserSession,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticBrowser";
 import WorkerController from "../../../../Utils/Monitors/SyntheticRuntime/WorkerController";
@@ -18,6 +19,7 @@ import SyntheticRuntimeFault, {
 import { SandboxExecutionResult } from "../../../../Utils/Monitors/SyntheticRuntime/RpcProtocol";
 import {
   SyntheticMonitorWorkerConfig,
+  SyntheticMonitorWorkerExecution,
   SyntheticMonitorWorkerResult,
   isSyntheticMonitorWorkerResult,
 } from "../../../../Utils/Monitors/SyntheticRuntime/SyntheticMonitorWorkerTypes";
@@ -272,9 +274,13 @@ function createConfig(executablePath: string): SyntheticMonitorWorkerConfig {
   return {
     code: "return { data: true };",
     browserType: BrowserType.Chromium,
-    screenSizeType: ScreenSizeType.Desktop,
+    screenSizes: [
+      {
+        screenSizeType: ScreenSizeType.Desktop,
+        viewport: { width: 800, height: 600 },
+      },
+    ],
     executablePath,
-    viewport: { width: 800, height: 600 },
     timeoutInMs: 30_000,
     chromiumSandboxEnabled: false,
     args: {},
@@ -390,10 +396,15 @@ describeOnSlowStorage(
         config: createConfig(harness.executablePath),
       });
       const startedAtInMs: number = Date.now();
+      const opened: SyntheticBrowserPage = await SyntheticBrowser.openPage({
+        browser: session.browser,
+        browserType: BrowserType.Chromium,
+        viewport: { width: 800, height: 600 },
+      });
 
       const result: SandboxExecutionResult = await bootstrapOnce(
-        session.browserContext,
-        session.page,
+        opened.browserContext,
+        opened.page,
       );
 
       expect(readRecordedProcessGroups(harness)).toHaveLength(1);
@@ -428,11 +439,15 @@ describeOnSlowStorage(
             validateResult: isSyntheticMonitorWorkerResult,
           });
         const elapsedInMs: number = Date.now() - startedAtInMs;
+        expect(output.result.screenSizes).toHaveLength(1);
+        const execution: SyntheticMonitorWorkerExecution | undefined =
+          output.result.screenSizes[0]!.execution;
 
         // The check really ran on the slow-storage browser.
         expect(readRecordedProcessGroups(harness)).toHaveLength(1);
-        expect(output.result.scriptError).toBeUndefined();
-        expect(output.result.returnValue).toEqual({ data: true });
+        expect(output.result.screenSizes[0]!.failure).toBeUndefined();
+        expect(execution?.scriptError).toBeUndefined();
+        expect(execution?.returnValue).toEqual({ data: true });
         expect(elapsedInMs).toBeLessThan(PRE_FIX_FAILURE_PATH_MINIMUM_IN_MS);
       },
       END_TO_END_RUN_TIMEOUT_IN_MS + 20_000,

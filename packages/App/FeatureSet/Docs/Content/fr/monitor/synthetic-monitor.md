@@ -11,7 +11,7 @@ Un moniteur synthétique pilote votre application web dans un vrai navigateur, s
 
 ## Fonctionnement
 
-À chaque vérification, une sonde exécute votre script une fois pour chaque navigateur et chaque taille d'écran choisis, l'un après l'autre. Chaque exécution démarre un navigateur neuf, sans cookies ni stockage des exécutions précédentes ; le script pilote sa page, prend des captures d'écran, et renvoie un résultat ou lève une erreur. La sonde rapporte chaque exécution, et OneUptime évalue vos critères sur cette base.
+À chaque vérification, une sonde exécute votre script une fois pour chaque navigateur et chaque taille d'écran choisis, l'un après l'autre. Chaque exécution ouvre un contexte de navigateur neuf, sans cookies ni stockage des exécutions précédentes ; le script pilote sa page, prend des captures d'écran, et renvoie un résultat ou lève une erreur. La sonde rapporte chaque exécution, et OneUptime évalue vos critères sur cette base.
 
 ```mermaid title="Une vérification d'un moniteur synthétique"
 sequenceDiagram

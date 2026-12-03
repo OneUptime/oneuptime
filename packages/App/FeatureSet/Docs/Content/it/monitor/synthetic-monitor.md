@@ -11,7 +11,7 @@ Un monitor sintetico pilota la vostra applicazione web in un browser vero, a int
 
 ## Come funziona
 
-A ogni controllo, una sonda esegue il vostro script una volta per ogni browser e ogni dimensione dello schermo che avete scelto, uno dopo l'altro. Ogni esecuzione avvia un browser nuovo, senza cookie né archiviazione delle esecuzioni precedenti; lo script pilota la propria pagina, fa screenshot e restituisce un risultato o genera un errore. La sonda riporta ogni esecuzione, e OneUptime valuta su di esse i vostri criteri.
+A ogni controllo, una sonda esegue il vostro script una volta per ogni browser e ogni dimensione dello schermo che avete scelto, uno dopo l'altro. Ogni esecuzione apre un contesto del browser nuovo, senza cookie né archiviazione delle esecuzioni precedenti; lo script pilota la propria pagina, fa screenshot e restituisce un risultato o genera un errore. La sonda riporta ogni esecuzione, e OneUptime valuta su di esse i vostri criteri.
 
 ```mermaid title="Un controllo di un monitor sintetico"
 sequenceDiagram
