@@ -71405,5 +71405,9 @@
   "Compressed Recording": "壓縮的錄製",
   "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "此提供者更小、更便宜的模型，用於 OneUptime AI 的簡短呼叫，例如為調查分類或為對話命名標題。留空則使用模型名稱。",
   "Fast Model Name": "快速模型名稱",
-  "Same as the Model Name": "與模型名稱相同"
+  "Same as the Model Name": "與模型名稱相同",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "此專案所有工作流程的執行記錄，在此伺服器保留執行日誌的期間內皆可查看。",
+  "Every run of this workflow, for as long as this server keeps run logs.": "此工作流程的執行記錄，在此伺服器保留執行日誌的期間內皆可查看。",
+  "Looks like no workflow ran in the time this server keeps run logs.": "看來在此伺服器保留執行日誌的期間內沒有任何工作流程執行。",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "此工作流程在此伺服器保留執行日誌的期間內似乎沒有執行過。"
 }

@@ -71405,5 +71405,9 @@
   "Compressed Recording": "Komprimeret optagelse",
   "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "En mindre, billigere model fra denne udbyder til OneUptime AI's korte kald, som at klassificere en undersøgelse eller give en samtale en titel. Lad feltet stå tomt for at bruge modelnavnet.",
   "Fast Model Name": "Navn på hurtig model",
-  "Same as the Model Name": "Samme som modelnavnet"
+  "Same as the Model Name": "Samme som modelnavnet",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "Alle kørsler af alle arbejdsgange i dette projekt, så længe denne server opbevarer kørselslogs.",
+  "Every run of this workflow, for as long as this server keeps run logs.": "Alle kørsler af denne arbejdsgang, så længe denne server opbevarer kørselslogs.",
+  "Looks like no workflow ran in the time this server keeps run logs.": "Det ser ud til, at ingen arbejdsgang er kørt i den tid, denne server opbevarer kørselslogs.",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "Det ser ud til, at denne arbejdsgang ikke er kørt i den tid, denne server opbevarer kørselslogs."
 }

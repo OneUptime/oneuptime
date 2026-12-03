@@ -71405,5 +71405,9 @@
   "Compressed Recording": "圧縮された記録",
   "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "OneUptime AI の短い呼び出し（調査の分類や会話のタイトル付けなど）に使う、このプロバイダーのより小さく安価なモデルです。空欄にするとモデル名を使います。",
   "Fast Model Name": "高速モデル名",
-  "Same as the Model Name": "モデル名と同じ"
+  "Same as the Model Name": "モデル名と同じ",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "このプロジェクトのすべてのワークフローの、このサーバーが実行ログを保持している期間の実行履歴。",
+  "Every run of this workflow, for as long as this server keeps run logs.": "このワークフローの、このサーバーが実行ログを保持している期間の実行履歴。",
+  "Looks like no workflow ran in the time this server keeps run logs.": "このサーバーが実行ログを保持している期間に実行されたワークフローはないようです。",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "このワークフローは、このサーバーが実行ログを保持している期間に実行されていないようです。"
 }

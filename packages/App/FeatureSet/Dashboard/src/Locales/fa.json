@@ -71405,5 +71405,9 @@
   "Compressed Recording": "ضبط فشرده",
   "A smaller, cheaper model of this provider for OneUptime AI's short calls, such as classifying an investigation or titling a conversation. Leave empty to use the Model Name.": "مدلی کوچک‌تر و ارزان‌تر از همین ارائه‌دهنده برای فراخوانی‌های کوتاه OneUptime AI، مانند دسته‌بندی یک بررسی یا انتخاب عنوان برای یک گفتگو. برای استفاده از نام مدل خالی بگذارید.",
   "Fast Model Name": "نام مدل سریع",
-  "Same as the Model Name": "همان نام مدل"
+  "Same as the Model Name": "همان نام مدل",
+  "Every run of every workflow in this project, for as long as this server keeps run logs.": "همه اجراهای همه گردش‌های کاری این پروژه، تا زمانی که این سرور گزارش‌های اجرا را نگه می‌دارد.",
+  "Every run of this workflow, for as long as this server keeps run logs.": "همه اجراهای این گردش کاری، تا زمانی که این سرور گزارش‌های اجرا را نگه می‌دارد.",
+  "Looks like no workflow ran in the time this server keeps run logs.": "به نظر می‌رسد در مدتی که این سرور گزارش‌های اجرا را نگه می‌دارد، هیچ گردش کاری‌ای اجرا نشده است.",
+  "Looks like this workflow did not run in the time this server keeps run logs.": "به نظر می‌رسد این گردش کاری در مدتی که این سرور گزارش‌های اجرا را نگه می‌دارد، اجرا نشده است."
 }
