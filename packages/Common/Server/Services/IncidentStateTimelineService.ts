@@ -83,6 +83,9 @@ import PublicNoteApprovalPolicy from "../Utils/Notes/PublicNoteApprovalPolicy";
 import { PublicNoteApprovalEventType } from "../../Types/StatusPage/PublicNoteApproval";
 
 export class Service extends ProjectReferencesService<IncidentStateTimeline> {
+  // countBy rewrites the query as onBeforeFind does: list and count run at once.
+  public override supportsParallelListCount: boolean = true;
+
   public constructor() {
     super(IncidentStateTimeline);
     if (IsBillingEnabled) {
