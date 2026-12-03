@@ -118,7 +118,7 @@ Les remplacements de rétention demandent l'Édition Enterprise sur une installa
 :::
 
 :::details L'espace disque revient un jour après l'expiration des données
-Les enregistrements expirés n'apparaissent plus dans les recherches, les graphiques et les listes dès qu'ils expirent. Sur le disque, les journaux et les métriques sont supprimés au premier minuit qui suit, donc leur espace revient jusqu'à un jour plus tard.
+Les enregistrements expirés n'apparaissent plus dans les recherches, les graphiques et les listes dès qu'ils expirent. Sur le disque, les journaux, les métriques, les traces, les exceptions et les profils sont supprimés au premier minuit qui suit, donc leur espace revient jusqu'à un jour plus tard.
 :::
 
 ## Étapes suivantes

@@ -118,7 +118,7 @@ Overstyringer av oppbevaringen krever Enterprise Edition på en selvhostet insta
 :::
 
 :::details Diskplassen kommer tilbake en dag etter at data utløper
-Utløpte poster slutter å vises i søk, grafer og lister så snart de utløper. På disken slettes logger og målinger ved første midnatt etter det, så plassen deres kommer tilbake opptil en dag senere.
+Utløpte poster slutter å vises i søk, grafer og lister så snart de utløper. På disken slettes logger, målinger, spor, unntak og profiler ved første midnatt etter det, så plassen deres kommer tilbake opptil en dag senere.
 :::
 
 ## Neste steg

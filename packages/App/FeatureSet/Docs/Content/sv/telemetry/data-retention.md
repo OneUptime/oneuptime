@@ -118,7 +118,7 @@ En post behåller det utgångsdatum som den stämplades med när den kom in. Pos
 :::
 
 :::details Diskutrymmet kommer tillbaka en dag efter att data har gått ut
-Utgångna poster slutar synas i sökningar, grafer och listor så snart de går ut. På disken tas loggar och mätvärden bort vid första midnatt efter det, så deras utrymme kommer tillbaka upp till en dag senare.
+Utgångna poster slutar synas i sökningar, grafer och listor så snart de går ut. På disken tas loggar, mätvärden, spår, undantag och profiler bort vid första midnatt efter det, så deras utrymme kommer tillbaka upp till en dag senare.
 :::
 
 ## Nästa steg

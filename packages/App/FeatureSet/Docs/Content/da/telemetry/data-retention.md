@@ -118,7 +118,7 @@ Tilsidesættelser af opbevaringen kræver Enterprise Edition på en selvhostet i
 :::
 
 :::details Diskpladsen kommer tilbage en dag efter, at data udløber
-Udløbne poster holder op med at vise sig i søgninger, grafer og lister, så snart de udløber. På disken slettes protokoller og metrikker ved den første midnat derefter, så deres plads kommer tilbage op til en dag senere.
+Udløbne poster holder op med at vise sig i søgninger, grafer og lister, så snart de udløber. På disken slettes protokoller, metrikker, spor, undtagelser og profiler ved den første midnat derefter, så deres plads kommer tilbage op til en dag senere.
 :::
 
 ## Næste skridt

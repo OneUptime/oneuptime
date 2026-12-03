@@ -118,7 +118,7 @@ As substituições de retenção exigem a Edição Enterprise em uma instalaçã
 :::
 
 :::details O espaço em disco volta um dia depois que os dados expiram
-As entradas expiradas deixam de aparecer em pesquisas, gráficos e listas assim que expiram. No disco, os registros e as métricas são excluídos na primeira meia-noite depois disso, então o espaço deles volta até um dia depois.
+As entradas expiradas deixam de aparecer em pesquisas, gráficos e listas assim que expiram. No disco, os registros, as métricas, os traços, as exceções e os perfis são excluídos na primeira meia-noite depois disso, então o espaço deles volta até um dia depois.
 :::
 
 ## Próximos passos

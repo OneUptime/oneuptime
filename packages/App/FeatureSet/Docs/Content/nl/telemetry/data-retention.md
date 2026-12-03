@@ -118,7 +118,7 @@ Bewaringsoverschrijvingen vragen de Enterprise Edition op een zelfgehoste instal
 :::
 
 :::details Schijfruimte komt een dag nadat gegevens verlopen terug
-Verlopen records verschijnen niet meer in zoekopdrachten, grafieken en lijsten zodra ze verlopen. Op schijf worden logboeken en metrieken bij de eerste middernacht daarna verwijderd, dus hun ruimte komt tot een dag later terug.
+Verlopen records verschijnen niet meer in zoekopdrachten, grafieken en lijsten zodra ze verlopen. Op schijf worden logboeken, metrieken, traces, uitzonderingen en profielen bij de eerste middernacht daarna verwijderd, dus hun ruimte komt tot een dag later terug.
 :::
 
 ## Volgende stappen

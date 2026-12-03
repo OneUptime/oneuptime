@@ -118,7 +118,7 @@ Aufbewahrungs-Überschreibungen erfordern in einer selbst gehosteten Installatio
 :::
 
 :::details Speicherplatz wird einen Tag nach dem Ablauf der Daten frei
-Abgelaufene Datensätze erscheinen nicht mehr in Suchen, Diagrammen und Listen, sobald sie ablaufen. Auf der Festplatte werden Protokolle und Metriken um die erste Mitternacht danach gelöscht, sodass ihr Platz bis zu einen Tag später frei wird.
+Abgelaufene Datensätze erscheinen nicht mehr in Suchen, Diagrammen und Listen, sobald sie ablaufen. Auf der Festplatte werden Protokolle, Metriken, Traces, Ausnahmen und Profile um die erste Mitternacht danach gelöscht, sodass ihr Platz bis zu einen Tag später frei wird.
 :::
 
 ## Nächste Schritte

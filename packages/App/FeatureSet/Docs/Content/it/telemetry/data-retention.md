@@ -118,7 +118,7 @@ Le sostituzioni della conservazione richiedono l'Edizione Enterprise su un'insta
 :::
 
 :::details Lo spazio su disco torna un giorno dopo la scadenza dei dati
-I record scaduti smettono di comparire in ricerche, grafici ed elenchi appena scadono. Sul disco, log e metriche vengono eliminati alla prima mezzanotte successiva, quindi il loro spazio torna fino a un giorno dopo.
+I record scaduti smettono di comparire in ricerche, grafici ed elenchi appena scadono. Sul disco, log, metriche, tracce, eccezioni e profili vengono eliminati alla prima mezzanotte successiva, quindi il loro spazio torna fino a un giorno dopo.
 :::
 
 ## Passaggi successivi

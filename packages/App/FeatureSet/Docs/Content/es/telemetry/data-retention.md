@@ -118,7 +118,7 @@ Las anulaciones de retención requieren la Edición Enterprise en una instalaci�
 :::
 
 :::details El espacio en disco vuelve un día después de que caduquen los datos
-Las entradas caducadas dejan de aparecer en las búsquedas, los gráficos y las listas en cuanto caducan. En el disco, los registros y las métricas se eliminan en la primera medianoche siguiente, así que su espacio vuelve hasta un día después.
+Las entradas caducadas dejan de aparecer en las búsquedas, los gráficos y las listas en cuanto caducan. En el disco, los registros, las métricas, las trazas, las excepciones y los perfiles se eliminan en la primera medianoche siguiente, así que su espacio vuelve hasta un día después.
 :::
 
 ## Próximos pasos
