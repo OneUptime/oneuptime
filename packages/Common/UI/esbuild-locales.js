@@ -496,18 +496,254 @@ function getLocaleModule(locale) {
   return `export default JSON.parse(${JSON.stringify(JSON.stringify(locale))});\n`;
 }
 
+/*
+ * A language in parts, for a frontend whose code loads its areas lazily
+ * (the Dashboard, #12408). A production build plans the parts from a first
+ * build of the bundle (esbuild-locale-areas.js): the core, every sentence
+ * the first load can draw, and shards, the rest, each loaded with the areas
+ * that spell its sentences. The plan names:
+ *
+ *   areas            - each area, as the code that loads it names it
+ *                      ("./Routes/IncidentsRoutes");
+ *   shards           - each part beyond the core: its name, the areas that
+ *                      load it and its sentences;
+ *   sentences        - every sentence the fallback holds (getLocaleSentences);
+ *   shardsOfSentence - the shards a sentence outside the core goes in, by
+ *                      index;
+ *   shardsOfArea     - the shards an area loads, by index;
+ *   digest           - what tells two plans apart.
+ *
+ * A key goes where its sentence goes (getSentenceOfKey): a plural's forms
+ * and their marks travel with the sentence, as the lookup reads them
+ * together. A key of no sentence the plan places - a nested key, a key the
+ * fallback lacks - stays in the core.
+ */
+
+// The suffixes the lookup reads a sentence's plural forms under (Common/Types/Translator.ts).
+const PLURAL_FORM_SUFFIX = /_(zero|one|two|few|many|other)$/;
+
+/**
+ * The sentence a locale key belongs to: a plural form ("<sentence>_one") and
+ * its mark ("<sentence>_one_sameAsEnglish") belong to the sentence, when it
+ * is one of `sentences`; any other key is a sentence of its own.
+ * @param {string} key
+ * @param {Set<string>} sentences
+ * @returns {string}
+ */
+function getSentenceOfKey(key, sentences) {
+  const unmarked = key.endsWith(SAME_AS_ENGLISH_MARK)
+    ? key.slice(0, -SAME_AS_ENGLISH_MARK.length)
+    : key;
+  const form = PLURAL_FORM_SUFFIX.exec(unmarked);
+
+  if (form && sentences.has(unmarked.slice(0, form.index))) {
+    return unmarked.slice(0, form.index);
+  }
+
+  return key;
+}
+
+/**
+ * The sentences of a fallback locale: each flat key's, a plural's forms
+ * folded into its sentence. A nested key is none of them: the code names a
+ * path into it ("navbar.items.formsTitle"), never the key.
+ * @param {Object} fallback - The parsed fallback locale file
+ * @returns {Set<string>}
+ */
+function getLocaleSentences(fallback) {
+  const flat = new Set(
+    Object.keys(fallback).filter((key) => {
+      return typeof fallback[key] === "string";
+    }),
+  );
+  const sentences = new Set();
+
+  for (const key of flat) {
+    sentences.add(getSentenceOfKey(key, flat));
+  }
+
+  return sentences;
+}
+
+/**
+ * A shipped locale in the parts a plan names: the core and each shard's
+ * entries, all in the locale's order. An entry goes in every shard the plan
+ * puts its sentence in, and in the core when it puts it in none.
+ * @param {Object} locale - The locale as it ships
+ * @param {Object} plan - The plan (above)
+ * @returns {{ core: Object, shards: Array<Object> }} New objects, by the plan's shard indices
+ */
+function splitLocaleByPlan(locale, plan) {
+  const core = {};
+  const shards = plan.shards.map(() => {
+    return {};
+  });
+
+  for (const key of Object.keys(locale)) {
+    const value = locale[key];
+    const indices =
+      typeof value === "string"
+        ? plan.shardsOfSentence.get(getSentenceOfKey(key, plan.sentences))
+        : undefined;
+
+    if (!indices) {
+      core[key] = value;
+      continue;
+    }
+
+    for (const index of indices) {
+      shards[index][key] = value;
+    }
+  }
+
+  return { core, shards };
+}
+
+/*
+ * The export a language's module hands its shards out under, by area: what
+ * the Dashboard's Utils/I18nLocaleLoader.ts reads.
+ */
+const AREA_SHARDS_EXPORT = "areaShards";
+
+// The namespace a language's shards are modules of: "<code>.<shard name>.json".
+const LOCALE_SHARD_NAMESPACE = "oneuptime-locale-shard";
+
+// How a language's module names one of its shards: "oneuptime-locale-shard:de/3".
+const LOCALE_SHARD_SPECIFIER = new RegExp(
+  `^${LOCALE_SHARD_NAMESPACE}:([^/]+)/(\\d+)$`,
+);
+
+/**
+ * A language's module when it ships in parts: its core as its default
+ * export (getLocaleModule), and AREA_SHARDS_EXPORT, which hands each area
+ * the loaders of the shards it needs. Each loader is a dynamic import, so
+ * each shard is a chunk of its own, fetched when an area that needs it
+ * loads. A shard this language has no entries in, and an area left needing
+ * none, are left out. The loaders are an array's elements, which no
+ * variable names: keepNames would wrap a named one in a helper the module
+ * then imports.
+ * @param {Object} options
+ * @param {Object} options.core - The core's entries
+ * @param {Array<Object>} options.shards - Each shard's entries, by the plan's indices
+ * @param {Object} options.plan - The plan (above)
+ * @param {Function} options.specifierOf - The specifier the module imports the shard at an index by
+ * @returns {string} The module's source
+ */
+function getAreaLocaleModule(options) {
+  const { core, shards, plan, specifierOf } = options;
+  const loaders = [];
+  const positions = new Map();
+
+  shards.forEach((entries, index) => {
+    if (Object.keys(entries).length > 0) {
+      positions.set(index, loaders.length);
+      loaders.push(`  () => import(${JSON.stringify(specifierOf(index))}),`);
+    }
+  });
+
+  const areas = [];
+
+  for (const area of plan.areas) {
+    const needed = (plan.shardsOfArea.get(area) || []).filter((index) => {
+      return positions.has(index);
+    });
+
+    if (needed.length > 0) {
+      areas.push(
+        `  ${JSON.stringify(area)}: [${needed
+          .map((index) => {
+            return `shards[${positions.get(index)}]`;
+          })
+          .join(", ")}],`,
+      );
+    }
+  }
+
+  return [
+    getLocaleModule(core),
+    "const shards = [",
+    ...loaders,
+    "];",
+    `export const ${AREA_SHARDS_EXPORT} = {`,
+    ...areas,
+    "};",
+    "",
+  ].join("\n");
+}
+
+// Each plugin made with the areas option, to its handle (getLocaleAreasHandle).
+const localeAreaHandles = new WeakMap();
+
+function assertOptionalAreas(areas) {
+  if (areas === undefined) {
+    return;
+  }
+
+  if (typeof areas !== "object" || areas === null) {
+    throw new Error(
+      'createRuntimeLocalesPlugin: "areas" must be an object when given.',
+    );
+  }
+
+  assertNonEmptyString(areas.importer, "areas.importer");
+  assertAbsolutePath(areas.importer, "areas.importer");
+
+  if (
+    areas.minimumSharedBytes !== undefined &&
+    !(
+      Number.isInteger(areas.minimumSharedBytes) &&
+      areas.minimumSharedBytes >= 0
+    )
+  ) {
+    throw new Error(
+      'createRuntimeLocalesPlugin: "areas.minimumSharedBytes" must be a whole number of bytes when given.',
+    );
+  }
+
+  if (areas.dataSources === undefined) {
+    return;
+  }
+
+  const { directories, except } = areas.dataSources || {};
+
+  if (!Array.isArray(directories) || directories.length === 0) {
+    throw new Error(
+      'createRuntimeLocalesPlugin: "areas.dataSources.directories" must list at least one directory.',
+    );
+  }
+
+  if (except !== undefined && !Array.isArray(except)) {
+    throw new Error(
+      'createRuntimeLocalesPlugin: "areas.dataSources.except" must be a list of directories when given.',
+    );
+  }
+
+  for (const directory of [...directories, ...(except || [])]) {
+    assertNonEmptyString(directory, "areas.dataSources");
+    assertAbsolutePath(directory, "areas.dataSources");
+  }
+}
+
 /**
  * The esbuild plugin: every <code>.json directly in localesDirectory is
  * bundled as getRuntimeLocale() makes it - or, with shipsWholeLocales, as
  * getMarkedLocale() does - whether it is imported statically (en.json) or
  * through a template-literal dynamic import (the lazy chunks). Other JSON
  * files are left to esbuild.
+ *
+ * With areas, the plugin can ship each language but the fallback in parts
+ * (getAreaLocaleModule). It does when the build hands it a plan through
+ * its handle (getLocaleAreasHandle), as a production build() does
+ * (esbuild-locale-areas.js); until then it ships each language whole, as a
+ * development build and watch mode do. While the build reads which code
+ * spells which sentence (handle.analyze()), each locale is an empty module.
  * @param {Object} options
  * @param {string} options.localesDirectory - Absolute path of the directory holding <code>.json
  * @param {string} options.fallbackLanguage - The statically bundled language i18next falls back to, e.g. "en"
  * @param {string} [options.sameAsEnglishFile] - Absolute path of the JSON array of the fallback's texts every language holds as they are
  * @param {string} [options.progressDirectory] - Absolute path of the directory holding each language's <code>.json progress file, whose "sameAsEnglish" array lists the texts that language holds as they are
  * @param {boolean} [options.shipsWholeLocales] - Ship every locale whole, adding only the marks (getMarkedLocale), rather than without what the fallback reads the same (getRuntimeLocale)
+ * @param {Object} [options.areas] - Ship each language in parts by area: { importer, minimumSharedBytes, dataSources }, importer the absolute path of the module whose dynamic imports load the areas, dataSources ({ directories, except }) the code that can hand a page a sentence as data, whose every sentence loads first
  * @returns {{ name: string, setup: Function }}
  */
 function createRuntimeLocalesPlugin(options) {
@@ -517,6 +753,7 @@ function createRuntimeLocalesPlugin(options) {
     sameAsEnglishFile,
     progressDirectory,
     shipsWholeLocales,
+    areas,
   } = options || {};
 
   assertNonEmptyString(localesDirectory, "localesDirectory");
@@ -525,6 +762,7 @@ function createRuntimeLocalesPlugin(options) {
   assertOptionalAbsolutePath(sameAsEnglishFile, "sameAsEnglishFile");
   assertOptionalAbsolutePath(progressDirectory, "progressDirectory");
   assertOptionalBoolean(shipsWholeLocales, "shipsWholeLocales");
+  assertOptionalAreas(areas);
 
   const shipLocale = shipsWholeLocales ? getMarkedLocale : getRuntimeLocale;
 
@@ -537,7 +775,15 @@ function createRuntimeLocalesPlugin(options) {
   const parsedFallback = { digest: undefined, tree: undefined };
   const parsedSameAsEnglish = { digest: undefined, list: [] };
 
-  return {
+  /*
+   * How the locales ship: "whole", "analysis" (empty, while the build reads
+   * which code spells which sentence) or "split" by the plan. And each
+   * language's parts, which its shards' modules are made from.
+   */
+  const shipping = { mode: "whole", plan: undefined };
+  const splits = new Map();
+
+  const plugin = {
     name: RUNTIME_LOCALES_PLUGIN_NAME,
     setup(build) {
       // A missing directory fails the build here rather than shipping it all.
@@ -562,8 +808,14 @@ function createRuntimeLocalesPlugin(options) {
           return undefined;
         }
 
+        // What code spells is read without the words: no build ships this.
+        if (shipping.mode === "analysis") {
+          return { contents: "export default {};\n", loader: "js" };
+        }
+
         const language = path.basename(args.path, ".json");
         const isFallback = language === fallbackLanguage;
+        const splitsLanguage = shipping.mode === "split" && !isFallback;
         const text = fs.readFileSync(args.path, "utf8");
         const fallbackText = isFallback
           ? ""
@@ -594,10 +846,15 @@ function createRuntimeLocalesPlugin(options) {
           fallbackDigest,
           readsSameAsEnglish ? sameAsEnglishDigest : "",
           readsProgress ? digestOf(progressText) : "",
+          splitsLanguage ? shipping.plan.digest : "",
         ].join(" ");
         const cached = results.get(args.path);
 
         if (cached && cached.inputs === inputs) {
+          if (cached.split) {
+            splits.set(language, cached.split);
+          }
+
           return cached.result;
         }
 
@@ -642,26 +899,144 @@ function createRuntimeLocalesPlugin(options) {
           watchFiles.push(languageProgressPath);
         }
 
+        const shipped = shipLocale({
+          language: language,
+          fallbackLanguage: fallbackLanguage,
+          locale: parseLocaleText(text, args.path),
+          fallback: isFallback ? undefined : parsedFallback.tree,
+          sameAsEnglish: sameAsEnglish,
+        });
+        const split = splitsLanguage
+          ? splitLocaleByPlan(shipped, shipping.plan)
+          : undefined;
+
+        if (split) {
+          splits.set(language, split);
+        }
+
         const result = {
-          contents: getLocaleModule(
-            shipLocale({
-              language: language,
-              fallbackLanguage: fallbackLanguage,
-              locale: parseLocaleText(text, args.path),
-              fallback: isFallback ? undefined : parsedFallback.tree,
-              sameAsEnglish: sameAsEnglish,
-            }),
-          ),
+          contents: split
+            ? getAreaLocaleModule({
+                core: split.core,
+                shards: split.shards,
+                plan: shipping.plan,
+                specifierOf: (index) => {
+                  return `${LOCALE_SHARD_NAMESPACE}:${language}/${index}`;
+                },
+              })
+            : getLocaleModule(shipped),
           loader: "js",
           watchFiles: watchFiles,
         };
 
-        results.set(args.path, { inputs: inputs, result: result });
+        results.set(args.path, { inputs: inputs, result: result, split });
 
         return result;
       });
+
+      if (!areas) {
+        return;
+      }
+
+      /*
+       * A language's shard, as its module imports it: a module named for
+       * the language and the shard ("de.IncidentsRoutes.json"), so its
+       * chunk is "de.IncidentsRoutes-<hash>.js".
+       */
+      build.onResolve({ filter: LOCALE_SHARD_SPECIFIER }, (args) => {
+        const [, language, index] = LOCALE_SHARD_SPECIFIER.exec(args.path);
+        const shard = shipping.plan && shipping.plan.shards[Number(index)];
+
+        if (!shard) {
+          return {
+            errors: [
+              {
+                text: `${args.path}: the plan the build split with has no such shard.`,
+              },
+            ],
+          };
+        }
+
+        return {
+          path: `${language}.${shard.name}.json`,
+          namespace: LOCALE_SHARD_NAMESPACE,
+          pluginData: { language: language, index: Number(index) },
+        };
+      });
+
+      build.onLoad(
+        { filter: /.*/, namespace: LOCALE_SHARD_NAMESPACE },
+        (args) => {
+          const split = splits.get(args.pluginData.language);
+
+          if (!split) {
+            return {
+              errors: [
+                { text: `${args.path}: its language was not split before it.` },
+              ],
+            };
+          }
+
+          return {
+            contents: getLocaleModule(split.shards[args.pluginData.index]),
+            loader: "js",
+          };
+        },
+      );
     },
   };
+
+  if (areas) {
+    /*
+     * What build() hands the plugin (planLocaleAreas, esbuild-locale-areas.js):
+     * read which code spells which sentence, then ship by the plan made of
+     * it. whole() takes the plugin back to shipping each language whole.
+     * Kept beside the plugin, since esbuild takes a plugin with nothing but
+     * its name and setup.
+     */
+    localeAreaHandles.set(plugin, {
+      importer: areas.importer,
+      minimumSharedBytes: areas.minimumSharedBytes,
+      dataSources: areas.dataSources,
+      readFallback: () => {
+        const fallbackPath = path.join(
+          localesDirectory,
+          `${fallbackLanguage}.json`,
+        );
+
+        return parseLocaleText(
+          fs.readFileSync(fallbackPath, "utf8"),
+          fallbackPath,
+        );
+      },
+      analyze: () => {
+        shipping.mode = "analysis";
+        shipping.plan = undefined;
+      },
+      split: (plan) => {
+        shipping.mode = "split";
+        shipping.plan = plan;
+      },
+      whole: () => {
+        shipping.mode = "whole";
+        shipping.plan = undefined;
+      },
+    });
+  }
+
+  return plugin;
+}
+
+/**
+ * The handle build() plans a plugin's languages through, for a plugin made
+ * with the areas option; undefined for any other.
+ * @param {Object} plugin
+ * @returns {Object|undefined}
+ */
+function getLocaleAreasHandle(plugin) {
+  return plugin && typeof plugin === "object"
+    ? localeAreaHandles.get(plugin)
+    : undefined;
 }
 
 module.exports = {
@@ -676,5 +1051,12 @@ module.exports = {
   getRuntimeLocale,
   getMarkedLocale,
   getLocaleModule,
+  getSentenceOfKey,
+  getLocaleSentences,
+  splitLocaleByPlan,
+  AREA_SHARDS_EXPORT,
+  LOCALE_SHARD_NAMESPACE,
+  getAreaLocaleModule,
   createRuntimeLocalesPlugin,
+  getLocaleAreasHandle,
 };

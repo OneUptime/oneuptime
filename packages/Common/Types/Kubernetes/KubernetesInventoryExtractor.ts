@@ -32,7 +32,9 @@ import {
   parseHPAObject,
   parseVPAObject,
   parseServiceObject,
-  extractObjectFromLogBody,
+  extractObjectRecordFromLogBody,
+  KubernetesObjectLogRecord,
+  KubernetesWatchEventType,
 } from "./KubernetesObjectParser";
 import {
   AnyOpenShiftObject,
@@ -453,14 +455,14 @@ function parseByResourceType(
 export interface ExtractedInventoryRecord {
   resource: ParsedKubernetesResource;
   containers: Array<ParsedKubernetesContainerRow>;
+  /*
+   * The record is a watch's DELETED event: the object is gone, and
+   * `resource` is how it was last. Never stored as a live object; the
+   * inventory deletes its row instead. No containers.
+   */
+  deleted: boolean;
 }
 
-/**
- * Parse a single OTLP log body string + its k8s.resource.name into a
- * ParsedKubernetesResource (and, for Pod records, child container
- * rows) ready for upsert. Returns null when the record is malformed,
- * unsupported, or missing required identity fields.
- */
 /*
  * kubectl's copy of the manifest it last applied, as JSON, on every object
  * `kubectl apply` (or a tool that applies the way it does) wrote: the whole
@@ -509,6 +511,12 @@ export function getStoredKubernetesAnnotations(
   return Object.keys(stored).length > 0 ? stored : null;
 }
 
+/**
+ * Parse a single OTLP log body string + its k8s.resource.name into a
+ * ParsedKubernetesResource (and, for Pod records, child container
+ * rows) ready for upsert. Returns null when the record is malformed,
+ * unsupported, or missing required identity fields.
+ */
 export function extractInventoryResource(data: {
   resourceType: string;
   logBody: string;
@@ -519,14 +527,18 @@ export function extractInventoryResource(data: {
     return null;
   }
 
-  const kvList: JSONObject | null = extractObjectFromLogBody(data.logBody);
-  if (!kvList) {
+  const record: KubernetesObjectLogRecord | null =
+    extractObjectRecordFromLogBody(data.logBody);
+  if (!record) {
     return null;
   }
 
+  const deleted: boolean =
+    record.watchEventType?.toUpperCase() === KubernetesWatchEventType.Deleted;
+
   const parsed: AnyKubernetesObject | null = parseByResourceType(
     data.resourceType,
-    kvList,
+    record.object,
   );
   if (!parsed) {
     return null;
@@ -628,12 +640,12 @@ export function extractInventoryResource(data: {
   resource.healthSeverity = getKubernetesHealthSeverity(resource);
 
   let containers: Array<ParsedKubernetesContainerRow> = [];
-  if (kind === "Pod") {
+  if (kind === "Pod" && !deleted) {
     containers = extractContainersFromPod({
       parsedPod: parsed as KubernetesPodObject,
       lastSeenAt: data.lastSeenAt,
     });
   }
 
-  return { resource, containers };
+  return { resource, containers, deleted };
 }

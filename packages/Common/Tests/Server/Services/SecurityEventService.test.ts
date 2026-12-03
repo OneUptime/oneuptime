@@ -1,4 +1,5 @@
 import SecurityEventService, {
+  DETECTION_GROUP_SET_SETTINGS,
   DetectionArrivalWindow,
   DetectionMatchGroup,
   FindDetectionMatchesData,
@@ -56,9 +57,19 @@ const END_TIME: Date = new Date("2026-08-25T10:05:00.000Z");
 const DATABASE_NAME: string = "oneuptime";
 const MAX_GROUPS: number = 50;
 
-// The trailing SETTINGS clause is shared verbatim by every variant below.
+// The trailing SETTINGS clause of the arrival windows' read.
 const SETTINGS_SUFFIX: string = getQuerySettings({
   maxExecutionTimeInSeconds: 60,
+});
+
+/*
+ * The trailing SETTINGS clause of every findDetectionMatches variant below:
+ * the same, and a sharded install's groups' IN read once and handed to
+ * every shard (#12528) - inert in a read with no such IN.
+ */
+const MATCHES_SETTINGS_SUFFIX: string = getQuerySettings({
+  maxExecutionTimeInSeconds: 60,
+  additionalSettings: DETECTION_GROUP_SET_SETTINGS,
 });
 
 /*
@@ -145,7 +156,7 @@ describe("SecurityEventService.findDetectionMatches — SQL contract", () => {
           "WHERE projectId = {p0:String} AND time >= {p1:DateTime64(9)} AND time < {p2:DateTime64(9)} " +
           "AND (statusName = {p3:String}) " +
           "GROUP BY groupValue ORDER BY matchCount DESC LIMIT {p4:Int32}" +
-          SETTINGS_SUFFIX,
+          MATCHES_SETTINGS_SUFFIX,
       );
 
       expect(statement.query).not.toContain("HAVING");
@@ -316,7 +327,7 @@ describe("SecurityEventService.findDetectionMatches — SQL contract", () => {
           "AND (statusName = {p5:String}) AND _id <= {p6:String} " +
           "GROUP BY groupValue HAVING candidateMatches > 0 AND matchCount >= {p7:Int32} AND matchCountBefore < {p8:Int32} " +
           "ORDER BY matchCount DESC LIMIT {p9:Int32}" +
-          SETTINGS_SUFFIX,
+          MATCHES_SETTINGS_SUFFIX,
       );
       expect(statement.query_params).toStrictEqual({
         p0: ARRIVAL.firstId,
@@ -379,6 +390,32 @@ describe("SecurityEventService.findDetectionMatches — SQL contract", () => {
       expect(statement.query_params["p13"]).toEqual(ARRIVAL.candidateIds);
     });
 
+    /*
+     * #12528: the groups' IN reads the table itself, which a sharded
+     * install reads through a Distributed table. The read asks ClickHouse
+     * to read that set once and hand it to every shard, where a plain IN
+     * was refused on two shards (Code 288). It stays a plain IN in the
+     * text: on one shard ClickHouse keeps it as written, in PREWHERE, which
+     * a GLOBAL IN written out never is.
+     */
+    test("on a sharded install the groups' set is read once and handed to every shard; on one shard the IN is as it was", async () => {
+      const spy: Spy = stubExecuteQuery([]);
+
+      await callFindDetectionMatches({
+        groupByExpression: buildFieldExpression("principalIp"),
+        minMatchCount: 5,
+        arrival: ARRIVAL,
+      });
+
+      const query: string = capturedStatement(spy).query;
+
+      expect(query).toMatch(
+        / SETTINGS [^\n]*\bdistributed_product_mode = 'global'(, |$)/,
+      );
+      expect(query).not.toContain("GLOBAL IN");
+      expect(query).toContain(" IN (SELECT ");
+    });
+
     test("a rule at threshold 1 still waits for the write to bring it there", async () => {
       const spy: Spy = stubExecuteQuery([]);
 
@@ -423,7 +460,7 @@ describe("SecurityEventService.findDetectionMatches — SQL contract", () => {
           "AND (statusName = {p7:String}) AND createdAt <= {p8:DateTime} " +
           "GROUP BY groupValue HAVING candidateMatches > 0 AND matchCount >= {p9:Int32} AND matchCountBefore < {p10:Int32} " +
           "ORDER BY matchCount DESC LIMIT {p11:Int32}" +
-          SETTINGS_SUFFIX,
+          MATCHES_SETTINGS_SUFFIX,
       );
       expect(statement.query_params).toStrictEqual({
         p0: OneUptimeDate.toClickhouseDateTime(RUN.arrivedAfter),

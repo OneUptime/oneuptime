@@ -1,3 +1,4 @@
+import { DEFAULT_PING_REQUEST_TIMEOUT_IN_MS } from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { DEFAULT_NTP_REQUEST_TIMEOUT_IN_MS } from "Common/Types/Monitor/NtpMonitor/NtpMonitorUtil";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -100,6 +101,14 @@ export const NTP_REQUEST_TIMEOUT_DESCRIPTION: string = translationKey(
 );
 
 /*
+ * Ping and IP wait 5 seconds by default too (DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
+ * #12301), counted from an attempt's last echo request (PingMonitor.ts).
+ */
+export const PING_REQUEST_TIMEOUT_DESCRIPTION: string = translationKey(
+  "How long to wait for a reply on each attempt, after its last echo request. Each retry gets a new timeout. Defaults to 5 seconds. Maximum is 60 seconds.",
+);
+
+/*
  * The field is rendered for seven monitor types (the API, Website and
  * Ping/IP/Port/SSL/NTP advanced sections of the monitor step form). Anything
  * else gets the network text, which is the plainest of them. This is the
@@ -143,7 +152,8 @@ export const getRetriesOnFailureField: (
 
 /*
  * The timeout field's line, its rule (in the (i)), and the number it shows
- * when nothing is set: 5 seconds for NTP, 60 for the TCP and HTTP checks.
+ * when nothing is set: 5 seconds for NTP, Ping and IP, 60 for the TCP and
+ * HTTP checks.
  */
 export const getRequestTimeoutField: (
   monitorType: MonitorType,
@@ -159,6 +169,14 @@ export const getRequestTimeoutField: (
       description: REQUEST_TIMEOUT_SHORT_DESCRIPTION,
       tooltip: NTP_REQUEST_TIMEOUT_DESCRIPTION,
       defaultSeconds: DEFAULT_NTP_REQUEST_TIMEOUT_IN_MS / 1000,
+    };
+  }
+
+  if (monitorType === MonitorType.Ping || monitorType === MonitorType.IP) {
+    return {
+      description: REQUEST_TIMEOUT_SHORT_DESCRIPTION,
+      tooltip: PING_REQUEST_TIMEOUT_DESCRIPTION,
+      defaultSeconds: DEFAULT_PING_REQUEST_TIMEOUT_IN_MS / 1000,
     };
   }
 

@@ -31,8 +31,10 @@
  * HardDelete:HardDeleteOlderItemsInDatabase deletes the logs older than that
  * (OlderRowsPurge), where billing is off; Cloud keeps its own windows. A
  * workflow run that is still waiting and an on-call run that is still paging
- * stay however old they are (DatabaseService.onlyPurgeByAgeRowsWhere).
+ * stay however old they are (DatabaseService.getRowsPurgedByAge).
  */
+
+import { NO_BREAK_SPACE } from "../NoBreakSpaces";
 
 // The two kinds of log a server's master admin keeps for a length of their own.
 export enum LogRetentionKind {
@@ -62,7 +64,7 @@ export interface RetentionLengthChoices {
 export interface LogRetentionPolicy extends RetentionLengthChoices {
   kind: LogRetentionKind;
   column: LogRetentionColumn;
-  // The tables of the kind: each one's service says so (DatabaseService.hardDeleteItemsOlderThanServerLogRetention).
+  // The tables of the kind: each one's service says so (DatabaseService.serverLogRetention).
   tables: ReadonlyArray<string>;
 }
 
@@ -208,7 +210,8 @@ export function getLogRetentionProblem(
     return null;
   }
 
-  return `Pick how long ${policy.noun} are kept: ${getChoicesText(policy)} days, or leave it empty to keep every one.`;
+  // The last choice and its unit stay on one line (Docs/ux/README.md#numbers-dates-and-plurals).
+  return `Pick how long ${policy.noun} are kept: ${getChoicesText(policy)}${NO_BREAK_SPACE}days, or leave it empty to keep every one.`;
 }
 
 /*

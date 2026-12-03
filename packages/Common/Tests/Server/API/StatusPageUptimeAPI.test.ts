@@ -223,11 +223,43 @@ function mockMergedDowntime(
     .mockResolvedValue(merged) as ReturnType<typeof jest.spyOn>;
 }
 
-function mockPage(): void {
-  const statusPage: StatusPage = new StatusPage();
-  statusPage.downtimeMonitorStatuses = [OFFLINE];
+// Every row of the page's monitors in the range, as the cap left them.
+function pageRows(): Array<MonitorStatusTimeline> {
+  return [
+    ...cappedRows(MONITOR),
+    ...cappedRows(GROUP_MONITOR),
+    ...cappedRows(UNRECORDED_MONITOR),
+  ];
+}
 
-  const uptimeDailyAggregate: UptimeDailyAggregate = {
+/*
+ * The read of the rows of some of the page's monitors
+ * (StatusPageService.getMonitorStatusTimelineForStatusPage): those of the
+ * monitors asked for.
+ */
+function mockRowRead(): ReturnType<typeof jest.spyOn> {
+  return jest
+    .spyOn(StatusPageService, "getMonitorStatusTimelineForStatusPage")
+    .mockImplementation(
+      async (data: {
+        monitorIds: Array<ObjectID>;
+      }): Promise<Array<MonitorStatusTimeline>> => {
+        const asked: Set<string> = new Set<string>(
+          data.monitorIds.map((monitorId: ObjectID): string => {
+            return monitorId.toString();
+          }),
+        );
+
+        return pageRows().filter((item: MonitorStatusTimeline): boolean => {
+          return asked.has(item.monitorId!.toString());
+        });
+      },
+    ) as ReturnType<typeof jest.spyOn>;
+}
+
+// The day aggregate of the sixty days: no day for the monitor nothing has recorded.
+function aggregateOfSixtyDays(): UptimeDailyAggregate {
+  return {
     monitors: [
       { monitorId: MONITOR, buckets: bucketsForSixtyDays() },
       { monitorId: GROUP_MONITOR, buckets: bucketsForSixtyDays() },
@@ -236,6 +268,16 @@ function mockPage(): void {
     completeFrom: null,
     timezone: "UTC",
   };
+}
+
+function mockPage(options?: {
+  uptimeDailyAggregate?: UptimeDailyAggregate | undefined;
+}): void {
+  const statusPage: StatusPage = new StatusPage();
+  statusPage.downtimeMonitorStatuses = [OFFLINE];
+
+  const uptimeDailyAggregate: UptimeDailyAggregate =
+    options?.uptimeDailyAggregate || aggregateOfSixtyDays();
 
   jest
     .spyOn(StatusPageAPI.prototype, "checkHasReadAccess")
@@ -243,66 +285,72 @@ function mockPage(): void {
 
   jest
     .spyOn(StatusPageAPI.prototype, "getStatusPageResourcesAndTimelines")
-    .mockResolvedValue({
-      statusPageResources: [
-        monitorResource({ name: "lp.chainflip.io", monitorId: MONITOR }),
-        monitorGroupResource(),
-        monitorResource({
-          name: "New monitor",
-          monitorId: UNRECORDED_MONITOR,
-        }),
-        monitorResource({
-          name: "Hidden uptime",
-          monitorId: MONITOR,
-          showUptimePercent: false,
-        }),
-        monitorGroupResource({ name: "Edge again" }),
-        monitorGroupResource({
-          name: "Hidden group uptime",
-          showUptimePercent: false,
-        }),
-      ],
-      monitorStatuses: [OPERATIONAL, OFFLINE],
-      monitorStatusTimelines: [
-        ...cappedRows(MONITOR),
-        ...cappedRows(GROUP_MONITOR),
-        ...cappedRows(UNRECORDED_MONITOR),
-      ],
-      uptimeDailyAggregate: uptimeDailyAggregate,
-      monitorGroupCurrentStatuses: {},
-      notMonitoredResourceIds: [],
-      notMonitoredYetResourceIds: [],
-      statusPageGroups: [],
-      statusPage: statusPage,
-      monitorsOnStatusPage: [MONITOR, GROUP_MONITOR, UNRECORDED_MONITOR],
-      /*
-       * The monitors the page shows a history or an uptime for: every one
-       * here. The uptime endpoint does not read it; it reads each
-       * resource's own switches.
-       */
-      monitorsOnStatusPageForTimeline: [
-        MONITOR,
-        GROUP_MONITOR,
-        UNRECORDED_MONITOR,
-      ],
-      monitorsInGroup: {
-        [MONITOR_GROUP.toString()]: [GROUP_MONITOR],
+    .mockImplementation(
+      async (data: { includeMonitorStatusTimelines?: boolean | undefined }) => {
+        return {
+          statusPageResources: [
+            monitorResource({ name: "lp.chainflip.io", monitorId: MONITOR }),
+            monitorGroupResource(),
+            monitorResource({
+              name: "New monitor",
+              monitorId: UNRECORDED_MONITOR,
+            }),
+            monitorResource({
+              name: "Hidden uptime",
+              monitorId: MONITOR,
+              showUptimePercent: false,
+            }),
+            monitorGroupResource({ name: "Edge again" }),
+            monitorGroupResource({
+              name: "Hidden group uptime",
+              showUptimePercent: false,
+            }),
+          ],
+          monitorStatuses: [OPERATIONAL, OFFLINE],
+          // As the reader answers: none of the rows when it is asked for none.
+          monitorStatusTimelines:
+            data.includeMonitorStatusTimelines === false ? [] : pageRows(),
+          uptimeDailyAggregate: uptimeDailyAggregate,
+          monitorGroupCurrentStatuses: {},
+          notMonitoredResourceIds: [],
+          notMonitoredYetResourceIds: [],
+          statusPageGroups: [],
+          statusPage: statusPage,
+          monitorsOnStatusPage: [MONITOR, GROUP_MONITOR, UNRECORDED_MONITOR],
+          /*
+           * The monitors the page shows a history or an uptime for: every one
+           * here. The uptime endpoint does not read it; it reads each
+           * resource's own switches.
+           */
+          monitorsOnStatusPageForTimeline: [
+            MONITOR,
+            GROUP_MONITOR,
+            UNRECORDED_MONITOR,
+          ],
+          monitorsInGroup: {
+            [MONITOR_GROUP.toString()]: [GROUP_MONITOR],
+          },
+          startDateForMonitorTimeline: new Date(START_DATE),
+          endDateForMonitorTimeline: new Date(END_DATE),
+        };
       },
-      startDateForMonitorTimeline: new Date(START_DATE),
-      endDateForMonitorTimeline: new Date(END_DATE),
-    });
+    );
 
   mockMergedDowntime();
+  mockRowRead();
 }
 
-async function uptimeByResourceName(): Promise<Record<string, number | null>> {
+async function uptimeByResourceName(range?: {
+  startDate: string;
+  endDate: string;
+}): Promise<Record<string, number | null>> {
   const req: ExpressRequest = {
     params: {
       statusPageId: ObjectID.generate().toString(),
     },
     body: {
-      startDate: START_DATE,
-      endDate: END_DATE,
+      startDate: range?.startDate || START_DATE,
+      endDate: range?.endDate || END_DATE,
     },
     query: {},
     cookies: {},
@@ -443,4 +491,176 @@ describe("POST /status-page-api/uptime/:statusPageId", () => {
 
     expect(uptimes["Hidden uptime"]).toBeNull();
   });
+});
+
+/*
+ * The page's timeline rows, up to 10,000 of them with their statuses, were
+ * read on every request of this public endpoint, which nothing caches, and
+ * measured nothing but what the aggregate and the merged downtime leave
+ * out (#12540). Now only the rows of the monitors measured from them are
+ * read: normally none.
+ */
+describe("POST /status-page-api/uptime/:statusPageId reads only the timeline rows it measures from", () => {
+  type RowRequest = {
+    monitorIds: Array<ObjectID>;
+    startDate: Date;
+    endDate: Date;
+  };
+
+  function readerAskedFor(): {
+    includeMonitorStatusTimelines?: boolean | undefined;
+  } {
+    const reader: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      StatusPageAPI.prototype,
+      "getStatusPageResourcesAndTimelines",
+    ) as ReturnType<typeof jest.spyOn>;
+
+    expect(reader).toHaveBeenCalledTimes(1);
+
+    return reader.mock.calls[0]![0] as {
+      includeMonitorStatusTimelines?: boolean | undefined;
+    };
+  }
+
+  function rowRequests(): Array<RowRequest> {
+    const rowRead: ReturnType<typeof jest.spyOn> = jest.spyOn(
+      StatusPageService,
+      "getMonitorStatusTimelineForStatusPage",
+    ) as ReturnType<typeof jest.spyOn>;
+
+    return rowRead.mock.calls.map((call: Array<unknown>): RowRequest => {
+      return call[0] as RowRequest;
+    });
+  }
+
+  function idsOf(monitorIds: Array<ObjectID>): Array<string> {
+    return monitorIds
+      .map((monitorId: ObjectID): string => {
+        return monitorId.toString();
+      })
+      .sort();
+  }
+
+  beforeAll(() => {
+    mockRouter.routes.length = 0;
+    new StatusPageAPI();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockPage();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("asks the page's reads for none of its timeline rows", async () => {
+    await uptimeByResourceName();
+
+    expect(readerAskedFor().includeMonitorStatusTimelines).toBe(false);
+  });
+
+  it("reads the rows of the monitor the aggregate has nothing for, and of no other, over the requested range", async () => {
+    await uptimeByResourceName();
+
+    const requests: Array<RowRequest> = rowRequests();
+
+    expect(requests).toHaveLength(1);
+    expect(idsOf(requests[0]!.monitorIds)).toEqual([
+      UNRECORDED_MONITOR.toString(),
+    ]);
+    expect(requests[0]!.startDate).toEqual(new Date(START_DATE));
+    expect(requests[0]!.endDate).toEqual(new Date(END_DATE));
+  });
+
+  it("reads no rows at all when the aggregate has days for every monitor and every monitor group was merged", async () => {
+    const aggregate: UptimeDailyAggregate = aggregateOfSixtyDays();
+    aggregate.monitors.push({
+      monitorId: UNRECORDED_MONITOR,
+      buckets: bucketsForSixtyDays(),
+    });
+    mockPage({ uptimeDailyAggregate: aggregate });
+
+    const uptimes: Record<string, number | null> = await uptimeByResourceName();
+
+    expect(rowRequests()).toEqual([]);
+    expect(uptimes["lp.chainflip.io"]).toBe(99.67);
+    expect(uptimes["New monitor"]).toBe(99.67);
+    expect(uptimes["Edge"]).toBe(99.67);
+    expect(uptimes["Hidden uptime"]).toBeNull();
+  });
+
+  it("measures a monitor group the merge left out from its own monitors' rows, read with the rest that fall back", async () => {
+    jest
+      .spyOn(StatusPageAPI.prototype, "getMergedDowntimeByMonitorGroupId")
+      .mockResolvedValue({});
+
+    const uptimes: Record<string, number | null> = await uptimeByResourceName();
+
+    const requests: Array<RowRequest> = rowRequests();
+
+    expect(requests).toHaveLength(1);
+    expect(idsOf(requests[0]!.monitorIds)).toEqual(
+      [GROUP_MONITOR.toString(), UNRECORDED_MONITOR.toString()].sort(),
+    );
+
+    // The rows the cap left alone say 99.86%, as they did when every row was read.
+    expect(uptimes["Edge"]).toBe(99.86);
+    expect(uptimes["Edge again"]).toBe(99.86);
+    expect(uptimes["New monitor"]).toBe(99.86);
+    // A monitor with days keeps them.
+    expect(uptimes["lp.chainflip.io"]).toBe(99.67);
+  });
+
+  /*
+   * A range with no time in it up to now has no day in the aggregate, so
+   * every monitor resource falls back. No row can count in it, and the
+   * rows measured it at 100% - as they still do, unread.
+   */
+  const RANGES_WITH_NO_TIME: Array<{
+    name: string;
+    range: () => { startDate: string; endDate: string };
+  }> = [
+    {
+      name: "a range that ends where it starts",
+      range: () => {
+        return { startDate: START_DATE, endDate: START_DATE };
+      },
+    },
+    {
+      name: "a range wholly ahead of now",
+      range: () => {
+        return {
+          startDate: new Date(Date.now() + DAY_SECONDS * 1000).toISOString(),
+          endDate: new Date(Date.now() + 2 * DAY_SECONDS * 1000).toISOString(),
+        };
+      },
+    },
+  ];
+
+  for (const { name, range } of RANGES_WITH_NO_TIME) {
+    it(`reads no rows for ${name}, and answers 100% for each monitor as its rows did`, async () => {
+      mockPage({
+        uptimeDailyAggregate: {
+          monitors: [],
+          isComplete: true,
+          completeFrom: null,
+          timezone: "UTC",
+        },
+      });
+      mockMergedDowntime({ coveredSeconds: 0, downtimeSeconds: 0 });
+
+      const uptimes: Record<string, number | null> =
+        await uptimeByResourceName(range());
+
+      expect(readerAskedFor().includeMonitorStatusTimelines).toBe(false);
+      expect(rowRequests()).toEqual([]);
+
+      expect(uptimes["lp.chainflip.io"]).toBe(100);
+      expect(uptimes["New monitor"]).toBe(100);
+      // Merged with nothing recorded: no uptime, as before.
+      expect(uptimes["Edge"]).toBeNull();
+    });
+  }
 });

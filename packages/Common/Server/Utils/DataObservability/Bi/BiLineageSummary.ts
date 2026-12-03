@@ -116,7 +116,7 @@ export function getConnectHint(source: DataBiSource): {
 // The project's database a source is, where it is one OneUptime watches.
 export function findBiSourceStore(
   source: DataBiSource,
-  stores: Array<UsageStore>,
+  stores: ReadonlyArray<UsageStore>,
 ): UsageStore | null {
   if (!source.engine) {
     return null;

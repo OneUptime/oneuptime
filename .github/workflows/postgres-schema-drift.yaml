@@ -634,6 +634,9 @@ jobs:
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           GLOBAL_RUNNER_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          GROUPING_EPISODE_LONG_VALUES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           GROUPING_WAIT_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           GROUPING_WAIT_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           GROUPING_WAIT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -671,6 +674,7 @@ jobs:
           RUN_POSTGRES_EPISODE_GROUPING_KEY_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBER_DELETE_TESTS: "true"
           RUN_POSTGRES_GLOBAL_RUNNER_CLAIM_TESTS: "true"
+          RUN_POSTGRES_GROUPING_EPISODE_LONG_VALUES_TESTS: "true"
           RUN_POSTGRES_GROUPING_WAIT_TESTS: "true"
           RUN_POSTGRES_INVENTORY_MIRROR_TESTS: "true"
           RUN_POSTGRES_NETWORK_ADDRESS_NAMES_TESTS: "true"
@@ -721,6 +725,7 @@ jobs:
           Tests/Server/Services/WhoIsToldOwnersPostgres.test.ts
           Tests/Server/Services/EpisodeGroupingKeyPostgres.test.ts
           Tests/Server/Services/GroupingWaitPostgres.test.ts
+          Tests/Server/Services/GroupingEpisodeLongValuesPostgres.test.ts
           Tests/Server/Services/DatabaseServerSqlPostgres.test.ts
           Tests/Types/DatabaseServer/DatabaseContainerCommandPostgres.test.ts
           Tests/Server/Services/ContainerSnapshotUpsertPostgres.test.ts
@@ -1058,9 +1063,12 @@ jobs:
         env:
           INCIDENT_SLA_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           INCIDENT_SLA_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          LINKED_AFFECTED_RESOURCES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          LINKED_AFFECTED_RESOURCES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           NEWEST_FIRST_PAGES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_INCIDENT_SLA_DUE_TESTS: "true"
+          RUN_POSTGRES_LINKED_AFFECTED_RESOURCES_TESTS: "true"
           RUN_POSTGRES_NEWEST_FIRST_PAGES_TESTS: "true"
           RUN_POSTGRES_SERVER_ALERTS_TESTS: "true"
           SERVER_ALERTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
@@ -1071,6 +1079,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/AddServerAlertsPostgres.test.ts
           Tests/Server/Utils/Database/NewestFirstPagesPostgres.test.ts
           Tests/Server/Services/IncidentSlaDuePostgres.test.ts
+          Tests/Server/Utils/AffectedResources/LinkedAffectedResourcesPostgres.test.ts
           --forceExit
 
       - name: Run shard 3 App Postgres suites (batch 1/2)
@@ -2023,6 +2032,10 @@ jobs:
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
           RUN_POSTGRES_READ_REPLICA_ROUTING_TESTS: "true"
           RUN_POSTGRES_RELATED_IDS_READ_TESTS: "true"
+          RUN_POSTGRES_TELEMETRY_USAGE_CLAIM_TESTS: "true"
+          TELEMETRY_USAGE_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          TELEMETRY_USAGE_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          TELEMETRY_USAGE_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/API/MonitorListTelemetryPostgres.test.ts
@@ -2031,6 +2044,7 @@ jobs:
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/RelatedIdsReadPostgres.test.ts
+          Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

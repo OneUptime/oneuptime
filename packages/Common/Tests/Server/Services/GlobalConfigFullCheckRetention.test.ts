@@ -112,7 +112,7 @@ describe("GlobalConfigService.applyLogRetentionRules", () => {
         apply({ [COLUMN]: value });
       }).toThrow(
         new BadDataException(
-          "Pick how long full checks are kept: 30, 90, 180, 365 or 730 days, or leave it empty to keep every one.",
+          "Pick how long full checks are kept: 30, 90, 180, 365 or 730\u00A0days, or leave it empty to keep every one.",
         ),
       );
     },

@@ -528,8 +528,6 @@ export interface LogSecurityEventInput {
   severity: OcsfSeverity;
   message: string;
   time?: Date | undefined;
-  // `time` is one the source moves as the record changes (SecurityRecordReading.timeMoves).
-  timeMoves?: boolean | undefined;
   /*
    * Who made the record, when the line says so itself: a CEF or LEEF
    * header's vendor and product, a Windows provider, Microsoft Entra ID's
@@ -766,8 +764,6 @@ export function buildLogSecurityEvent(
     ...(input.eventUid && eventUidAliases.length > 0
       ? { eventUidAliases }
       : {}),
-    // A copy of the record stored before can have another time.
-    ...(input.timeMoves ? { storedTimeRange: null } : {}),
   };
 }
 

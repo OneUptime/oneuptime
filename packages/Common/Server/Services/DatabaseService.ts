@@ -52,7 +52,10 @@ import RelatedRecordReach, {
 } from "../Types/Database/Permissions/RelatedRecordReach";
 import SortValidator from "../Types/Database/Permissions/SortValidator";
 import RuleOwningTeams from "../Utils/Rules/RuleOwningTeams";
-import RuleSetCache, { RULE_SET_MODELS } from "../Utils/Rules/RuleSetCache";
+import RuleSetCache, {
+  RULE_SET_MODELS,
+  RulesChangedByDelete,
+} from "../Utils/Rules/RuleSetCache";
 import RuleEmptiedLimits, {
   EmptiedLimitsOfDelete,
 } from "../Utils/Rules/RuleEmptiedLimits";
@@ -453,6 +456,12 @@ export interface CreateManyBy<TBaseModel extends BaseModel> {
    * models stay comfortably under Postgres's 65,535 bound-parameter ceiling.
    */
   chunkSize?: number | undefined;
+  /*
+   * The transaction to insert in, when the caller holds one: a check made
+   * under its lock (ProjectLimitLock) and the INSERT then commit together.
+   * Without it, each chunk is a statement of its own on the pool.
+   */
+  manager?: EntityManager | undefined;
 }
 
 export interface ForEachBatchByKeyset<TBaseModel extends BaseModel> {
@@ -545,7 +554,7 @@ export interface PendingRecord {
 
 /*
  * The kind of log a table holds, and the column its age is read from, for a
- * self-hosted server's log retention (hardDeleteItemsOlderThanServerLogRetention).
+ * self-hosted server's log retention (DatabaseService.serverLogRetention).
  */
 export interface ServerLogRetentionOfTable {
   kind: LogRetentionKind;
@@ -798,48 +807,38 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     this.hardDeleteItemsOlderThanDays = olderThan;
   }
 
-  // The kind of log the table holds, when it holds one. See below.
-  private _serverLogRetention: ServerLogRetentionOfTable | null = null;
-
   /*
-   * Declared by a log table whose rows a self-hosted server keeps as long as
-   * its master admin sets for their kind (Types/Retention/LogRetention, issue
-   * #12202): notification logs or run logs, by the column their age is read
-   * from. The daily purge by age (OlderRowsPurge) deletes the older ones where
-   * billing is off; a window of the service's own
-   * (hardDeleteItemsOlderThanInDays, OneUptime Cloud's) is used instead
-   * wherever it has one.
+   * The kind of log the table holds, when a self-hosted server keeps its
+   * rows as long as its master admin sets for their kind
+   * (Types/Retention/LogRetention, issue #12202): notification logs or run
+   * logs, by the column their age is read from. The daily purge by age
+   * (OlderRowsPurge) deletes the older ones where billing is off; a window of
+   * the service's own (hardDeleteItemsOlderThanInDays, OneUptime Cloud's) is
+   * used instead wherever it has one. None here: a log table's service
+   * overrides it.
+   *
+   * An override, not a call from the constructor, as getRowsPurgedByAge is.
+   * A suite that replaces DatabaseService with a fake of its own builds every
+   * service it imports over that fake, and a constructor that calls a method
+   * the fake lacks fails the whole suite before it runs a test: these two
+   * did, as calls, in 2026-12. A constructor calls only the hooks every fake
+   * answers (Tests/Server/Services/DatabaseServiceFakesGuard).
    */
-  public hardDeleteItemsOlderThanServerLogRetention(
-    kind: LogRetentionKind,
-    columnName: string,
-  ): void {
-    this._serverLogRetention = { kind: kind, columnName: columnName };
-  }
-
-  // The kind of log the table holds, or null when it holds none.
   public get serverLogRetention(): ServerLogRetentionOfTable | null {
-    return this._serverLogRetention;
+    return null;
   }
-
-  // The rows the purge by age may take, when it may not take every one.
-  private rowsPurgedByAge: (() => Query<TBaseModel>) | null = null;
 
   /*
-   * Declared by a service whose table holds rows the purge by age
-   * (OlderRowsPurge) must leave however old they are: a workflow run still
-   * waiting on a Sleep, an on-call run still paging. `getQuery` names the
-   * rows it may take - those no longer in flight - and is called for each
-   * batch, so every statement has operators of its own. Only the purge by
-   * age is narrowed: a delete somebody asks for takes what it names.
+   * The rows the purge by age (OlderRowsPurge) may take, or null when it may
+   * take every row due. Overridden by a service whose table holds rows the
+   * purge must leave however old they are - a workflow run still waiting on
+   * a Sleep, an on-call run still paging - to name those no longer in
+   * flight. Read for each batch, so every statement has operators of its
+   * own. Only the purge by age is narrowed: a delete somebody asks for takes
+   * what it names.
    */
-  protected onlyPurgeByAgeRowsWhere(getQuery: () => Query<TBaseModel>): void {
-    this.rowsPurgedByAge = getQuery;
-  }
-
-  // The rows the purge by age may take, or null when it may take every row due.
   public getRowsPurgedByAge(): Query<TBaseModel> | null {
-    return this.rowsPurgedByAge ? this.rowsPurgedByAge() : null;
+    return null;
   }
 
   // The rows a delete by query leaves, when the table keeps some. See below.
@@ -2104,6 +2103,28 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     await RuleEmptiedLimits.afterDelete(emptiedLimits);
 
     return deleted;
+  }
+
+  /*
+   * Whose rules the DELETE of `items` (read with their project) changes:
+   * read while the rules' lists and columns still name them, so the delete
+   * starts a new generation of those projects' rules alone, not of every
+   * project's (RuleSetCache.beforeDelete, #12188). Null for a table no rule
+   * names. Never throws.
+   */
+  private async readRulesChangedByDelete(
+    items: Array<TBaseModel>,
+  ): Promise<RulesChangedByDelete | null> {
+    return await RuleSetCache.beforeDelete({
+      tableName: this.model.tableName,
+      rows: items,
+      query: async (
+        sql: string,
+        parameters: Array<unknown>,
+      ): Promise<unknown> => {
+        return await this.getRepository().manager.query(sql, parameters);
+      },
+    });
   }
 
   /*
@@ -7983,11 +8004,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       progress: new WriteProgress(),
     };
 
-    try {
-      await this.markWriteForReadReplica(createBy.props, () => {
-        return [this.getTenantIdOfCreate(createBy)];
-      });
+    /*
+     * Marked for the read replica as it starts (markWriteForReadReplica):
+     * before the try, as nothing is held yet and the mark cannot throw.
+     */
+    await this.markWriteForReadReplica(createBy.props, () => {
+      return [this.getTenantIdOfCreate(createBy)];
+    });
 
+    try {
       return await this._create(createBy, handedBack);
     } catch (error) {
       await this.onCreateError(
@@ -8126,6 +8151,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       createManyBy.chunkSize ?? DatabaseService.CREATE_MANY_DEFAULT_CHUNK_SIZE;
     const chunkSize: number = Math.max(1, Math.floor(requestedChunkSize));
 
+    // The caller's transaction, when it is in one (CreateManyBy.manager).
+    const repository: Repository<TBaseModel> = createManyBy.manager
+      ? createManyBy.manager.getRepository<TBaseModel>(this.modelType.name)
+      : this.getRepository();
+
     try {
       for (
         let start: number = 0;
@@ -8137,7 +8167,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           start + chunkSize,
         );
 
-        await this.getRepository()
+        await repository
           .createQueryBuilder()
           .insert()
           .into(this.modelType)
@@ -11087,6 +11117,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     // The rows the delete removes, once read (see RuleSetCache below).
     let rowsOfDelete: Array<TBaseModel> = [];
+    // Whose rules the DELETE changes, read before it (see RuleSetCache below).
+    let rulesChangedByDelete: RulesChangedByDelete | null = null;
 
     // A hook's read of the rows it removes reads rows deleted before too.
     hardDeletes.add(deleteBy);
@@ -11237,6 +11269,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           Set<string>
         > = await this.readAttachedFilesOfRowsDeleted(items);
 
+        // Whose rules the DELETE changes, while they still name the rows.
+        rulesChangedByDelete = await this.readRulesChangedByDelete(items);
+
         /*
          * The DELETE itself, committed on its own - a rule limited to these
          * rows alone switched off first, a retention purge included. See
@@ -11329,12 +11364,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     } finally {
       /*
        * A rule deleted, or a record a rule names (the database takes it out
-       * of the rule's lists): every process reads the rules again
-       * (RuleSetCache) - last, and also when the delete failed part way.
+       * of the rule's lists): every process reads those projects' rules
+       * again (RuleSetCache) - last, and also when the delete failed part
+       * way.
        */
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+        changed: rulesChangedByDelete,
       });
 
       // Marked again once it is done, in its rows' projects too.
@@ -11656,6 +11693,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     // The rows the delete removes, once read (see RuleSetCache below).
     let rowsOfDelete: Array<TBaseModel> = [];
+    // Whose rules the DELETE changes, read before it (see RuleSetCache below).
+    let rulesChangedByDelete: RulesChangedByDelete | null = null;
 
     try {
       this.setTelemetryContextFromProps(deleteBy.props);
@@ -11809,6 +11848,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           string,
           Set<string>
         > = await this.readAttachedFilesOfRowsDeleted(items);
+
+        // Whose rules the DELETE changes, while they still name the rows.
+        rulesChangedByDelete = await this.readRulesChangedByDelete(items);
 
         /*
          * The DELETE itself, committed on its own - a rule limited to these
@@ -11965,10 +12007,11 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       );
       throw this.getException(error as Exception);
     } finally {
-      // As in hardDeleteBy: every process reads the rules again (RuleSetCache).
+      // As in hardDeleteBy: every process reads those rules again (RuleSetCache).
       await RuleSetCache.afterDelete({
         tableName: this.model.tableName,
         rows: rowsOfDelete,
+        changed: rulesChangedByDelete,
       });
 
       // Marked again once it is done, in its rows' projects too.

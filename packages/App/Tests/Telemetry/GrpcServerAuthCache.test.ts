@@ -60,14 +60,6 @@ jest.mock("Common/Server/Services/DatabaseService", () => {
       // no-op
     }
 
-    public hardDeleteItemsOlderThanServerLogRetention(): void {
-      // no-op: a self-hosted server's log retention config.
-    }
-
-    public onlyPurgeByAgeRowsWhere(): void {
-      // no-op: the rows the daily purge keeps, config too.
-    }
-
     public setDoNotAllowDelete(): void {
       // no-op
     }

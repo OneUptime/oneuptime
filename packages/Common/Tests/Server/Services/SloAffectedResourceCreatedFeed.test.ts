@@ -413,8 +413,8 @@ describe("incident created feed item", () => {
 
     /*
      * Joining every many-to-many relation into this one read would return
-     * the product of their sizes; LinkedAffectedResources reads them one at
-     * a time instead.
+     * the product of their sizes; LinkedAffectedResources reads them in a
+     * read of its own, each list apart from the record (#12332).
      */
     expect(select["monitors"]).toBeUndefined();
     expect(select["serviceLevelObjectives"]).toBeUndefined();
@@ -445,18 +445,22 @@ describe("alert created feed item", () => {
     );
 
     /*
-     * projectId too: the reads run as root, and the feed names only
-     * resources of the record's own project.
+     * One read, carrying the SLOs and the monitor among the alert's
+     * relations (#12332). projectId too: the read runs as root, and the
+     * feed names only resources of the record's own project.
      */
-    expect(selects).toContainEqual({
+    expect(selects).toHaveLength(1);
+    expect(selects[0]!["_id"]).toBe(true);
+    expect(selects[0]!["projectId"]).toBe(true);
+    expect(selects[0]!["serviceLevelObjectives"]).toEqual({
       _id: true,
+      name: true,
       projectId: true,
-      serviceLevelObjectives: { _id: true, name: true, projectId: true },
     });
-    expect(selects).toContainEqual({
+    expect(selects[0]!["monitor"]).toEqual({
       _id: true,
+      name: true,
       projectId: true,
-      monitor: { _id: true, name: true, projectId: true },
     });
   });
 

@@ -525,7 +525,6 @@ export default class AzureActivityLogParser {
             severity: reading.severity,
             message: reading.message,
             time: reading.time || undefined,
-            timeMoves: reading.timeMoves,
             vendorName: isEntra ? ENTRA_ID_VENDOR_NAME : "Microsoft",
             productName: isEntra
               ? ENTRA_ID_PRODUCT_NAME

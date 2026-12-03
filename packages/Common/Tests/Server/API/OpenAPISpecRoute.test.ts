@@ -13,6 +13,7 @@ import timers from "timers";
 import zlib from "zlib";
 import OpenAPI, {
   OPENAPI_SPEC_BUSY_RETRY_AFTER_IN_SECONDS,
+  OPENAPI_SPEC_CSV_REFUSAL,
 } from "../../../Server/API/OpenAPI";
 import LocalCache from "../../../Server/Infrastructure/LocalCache";
 import JsonToCsv from "../../../Server/Utils/JsonToCsv";
@@ -309,13 +310,104 @@ describe("GET /api/openapi/spec", () => {
     expect(result.body.length).toBe(0);
   });
 
-  test("still takes ?output-type=csv, as every JSON response does", async () => {
-    const result: RawResult = await request(
-      "/api/openapi/spec?output-type=csv",
+  /*
+   * The spec is JSON only (#12496). ?output-type=csv, which list requests
+   * take, made the route parse the whole spec and convert it to CSV on the
+   * event loop at every request, for anyone: 400 to 800 ms of it for the
+   * real 24 MB spec, for a CSV no spreadsheet could read (its cells were
+   * the JSON of the spec's top-level keys, 18 MB for "components").
+   */
+  describe("?output-type=csv", () => {
+    test.each([
+      ["the whole spec", "/api/openapi/spec?output-type=csv"],
+      [
+        "a scoped spec",
+        "/api/openapi/spec?group=incidents,monitors&output-type=csv",
+      ],
+      [
+        "a spec of an unknown group",
+        "/api/openapi/spec?output-type=csv&group=does-not-exist",
+      ],
+    ])(
+      "for %s, is refused with a 400 that says the spec is JSON only, before anything is built or converted",
+      async (_case: string, requestPath: string) => {
+        const whole: number = jest.mocked(OpenAPIUtil.getOpenAPISpecResponse)
+          .mock.calls.length;
+        const scoped: number = jest.mocked(
+          OpenAPIUtil.getScopedOpenAPISpecResponse,
+        ).mock.calls.length;
+        const toCsv: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          JsonToCsv,
+          "ToCsv",
+        );
+
+        try {
+          const result: RawResult = await request(requestPath, {
+            headers: { "accept-encoding": "gzip" },
+          });
+
+          expect(result.status).toBe(400);
+          expect(result.headers["content-encoding"]).toBeUndefined();
+          expect(
+            (
+              JSON.parse(result.body.toString("utf8")) as Record<
+                string,
+                unknown
+              >
+            )["message"],
+          ).toBe(OPENAPI_SPEC_CSV_REFUSAL);
+
+          expect(
+            jest.mocked(OpenAPIUtil.getOpenAPISpecResponse).mock.calls.length,
+          ).toBe(whole);
+          expect(
+            jest.mocked(OpenAPIUtil.getScopedOpenAPISpecResponse).mock.calls
+              .length,
+          ).toBe(scoped);
+          expect(toCsv).not.toHaveBeenCalled();
+        } finally {
+          toCsv.mockRestore();
+        }
+      },
     );
 
-    expect(result.status).toBe(200);
-    expect(result.body.toString("utf8")).toBe(JsonToCsv.ToCsv([DOCUMENT]));
+    test("says how to get the spec instead", () => {
+      expect(OPENAPI_SPEC_CSV_REFUSAL).toBe(
+        "The OpenAPI specification is served as JSON only. Ask for it without ?output-type=csv.",
+      );
+    });
+
+    test("is refused to HEAD too, with no body", async () => {
+      const result: RawResult = await request(
+        "/api/openapi/spec?output-type=csv",
+        { method: "HEAD" },
+      );
+
+      expect(result.status).toBe(400);
+      expect(result.body.length).toBe(0);
+    });
+
+    test("another output-type is served the spec's JSON, as before", async () => {
+      const result: RawResult = await request(
+        "/api/openapi/spec?output-type=json",
+        { headers: { "accept-encoding": "gzip" } },
+      );
+
+      expect(result.status).toBe(200);
+      expect(result.headers["etag"]).toBe(SPEC.etag);
+      expect(JSON.parse(zlib.gunzipSync(result.body).toString("utf8"))).toEqual(
+        DOCUMENT,
+      );
+    });
+
+    test("asked for as JSON afterwards, the spec is served as before", async () => {
+      await request("/api/openapi/spec?output-type=csv");
+
+      const result: RawResult = await request("/api/openapi/spec");
+
+      expect(result.status).toBe(200);
+      expect(result.body.toString("utf8")).toBe(JSON_TEXT);
+    });
   });
 
   test("serves the kept response: it never builds the spec or keeps the document", async () => {

@@ -18,6 +18,7 @@ import {
   SloAffectedResourceLinkSubject,
 } from "../../../Utils/Slo/SloAffectedResourceMarkdown";
 import { mdText, MarkdownText } from "../../../Utils/Markdown/FeedMarkdown";
+import SharedReads from "../SharedReads";
 
 /*
  * What an incident, alert or scheduled maintenance event affects, for the
@@ -366,10 +367,21 @@ export default class LinkedAffectedResources {
   /*
    * The resources linked to any of `recordIds`, merged into one list.
    *
-   * One query per relation rather than one query selecting them all: the
-   * relations are many-to-many, and joining a dozen of them at once returns
-   * the product of their sizes - an incident on 50 monitors and 50 hosts
-   * would come back as 2,500 rows. Read one at a time, the rows add up.
+   * One read selecting every relation. The relations are many-to-many, and
+   * joined in one statement they would return the product of their sizes -
+   * an incident on 50 monitors and 50 hosts as 2,500 rows - but a read that
+   * selects two or more of them reads each apart from its records
+   * (PagedFind, #12185): the records, then one statement asking which of the
+   * lists any of them has an entry in, then one statement for each list
+   * that has, one after the other on one connection. An incident on a
+   * monitor is three statements. It used to be a read per relation, all at
+   * once: eighteen for an incident or an alert, each on a connection of its
+   * own - three emails composed at the same moment took more connections
+   * than the pool holds (#12332).
+   *
+   * Inside a pass that shares its reads (SharedReads) - the people one
+   * on-call level pages, whose emails each name these - the same records
+   * are read once for the pass.
    */
   private static async read<TBaseModel extends DatabaseBaseModel>(data: {
     service: LinkedAffectedResourceReader<TBaseModel>;
@@ -395,49 +407,69 @@ export default class LinkedAffectedResources {
       return [];
     }
 
-    const rowsPerRelation: Array<Array<TBaseModel> | undefined> =
-      await Promise.all(
-        LinkedAffectedResources.getRelations(data.model).map(
-          (
-            relation: LinkedAffectedResourceRelation,
-          ): Promise<Array<TBaseModel>> => {
-            return data.service.findAllBy({
-              query: {
-                _id: QueryHelper.any(recordIds),
-                projectId: data.projectId,
-              } as unknown as Query<TBaseModel>,
-              select: {
-                _id: true,
-                projectId: true,
-                [relation.column]: {
-                  _id: true,
-                  name: true,
-                  projectId: true,
-                  ...Object.fromEntries(
-                    (relation.extraColumns || []).map(
-                      (column: string): [string, boolean] => {
-                        return [column, true];
-                      },
-                    ),
-                  ),
-                },
-              } as unknown as Select<TBaseModel>,
-              props: {
-                isRoot: true,
-              },
-            });
+    const resources: Array<LinkedAffectedResource> = await SharedReads.once(
+      [
+        "LinkedAffectedResources",
+        data.model.tableName,
+        data.projectId.toString(),
+        ...[...seenRecordIds].sort(),
+      ].join(":"),
+      async (): Promise<Array<LinkedAffectedResource>> => {
+        const records: Array<TBaseModel> = await data.service.findAllBy({
+          query: {
+            _id: QueryHelper.any(recordIds),
+            projectId: data.projectId,
+          } as unknown as Query<TBaseModel>,
+          select: LinkedAffectedResources.getSelect(data.model),
+          props: {
+            isRoot: true,
           },
-        ),
-      );
+        });
 
-    return LinkedAffectedResources.collect({
-      projectId: data.projectId,
-      records: rowsPerRelation.flatMap(
-        (rows: Array<TBaseModel> | undefined): Array<TBaseModel> => {
-          return rows || [];
-        },
-      ) as unknown as Array<RecordWithRelations>,
-    });
+        return LinkedAffectedResources.collect({
+          projectId: data.projectId,
+          records: records as unknown as Array<RecordWithRelations>,
+        });
+      },
+    );
+
+    // A copy, of each resource too: the next reader in the pass is handed the same.
+    return resources.map(
+      (resource: LinkedAffectedResource): LinkedAffectedResource => {
+        return { ...resource };
+      },
+    );
+  }
+
+  /*
+   * What a read of `model`'s resources selects: the record's id and project,
+   * and each relation it carries with the related row's id, name and project
+   * (to hold it to the record's), and any more columns the relation names.
+   */
+  public static getSelect<TBaseModel extends DatabaseBaseModel>(
+    model: TBaseModel,
+  ): Select<TBaseModel> {
+    const select: Record<string, unknown> = {
+      _id: true,
+      projectId: true,
+    };
+
+    for (const relation of LinkedAffectedResources.getRelations(model)) {
+      select[relation.column] = {
+        _id: true,
+        name: true,
+        projectId: true,
+        ...Object.fromEntries(
+          (relation.extraColumns || []).map(
+            (column: string): [string, boolean] => {
+              return [column, true];
+            },
+          ),
+        ),
+      };
+    }
+
+    return select as unknown as Select<TBaseModel>;
   }
 
   /*

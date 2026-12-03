@@ -156,7 +156,7 @@ describe("GlobalConfigService.applyLogRetentionRules", () => {
         apply({ notificationLogRetentionInDays: value });
       }).toThrow(
         new BadDataException(
-          "Pick how long notification logs are kept: 7, 14, 30, 60, 90, 180 or 365 days, or leave it empty to keep every one.",
+          "Pick how long notification logs are kept: 7, 14, 30, 60, 90, 180 or 365\u00A0days, or leave it empty to keep every one.",
         ),
       );
     },
@@ -168,7 +168,7 @@ describe("GlobalConfigService.applyLogRetentionRules", () => {
       expect(() => {
         apply({ runLogRetentionInDays: value });
       }).toThrow(
-        "Pick how long run logs are kept: 90, 180, 365, 730 or 1095 days, or leave it empty to keep every one.",
+        "Pick how long run logs are kept: 90, 180, 365, 730 or 1095\u00A0days, or leave it empty to keep every one.",
       );
     },
   );

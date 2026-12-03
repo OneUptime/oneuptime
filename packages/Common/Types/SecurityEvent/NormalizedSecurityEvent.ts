@@ -30,9 +30,12 @@ export default interface NormalizedSecurityEvent {
    * Other ids the same record may already be stored under, by another way
    * that reads it or by an older reading of it: an Azure Activity Log
    * record read from the REST API was stored by its eventDataId before its
-   * id was made of what both of its shapes say (#10032). Only ever looked
-   * up, before the record is stored (SecurityEventStoreOnce): never a
-   * column of its own.
+   * id was made of what both of its shapes say (#10032), and each change
+   * of a Microsoft Entra ID risky user's risk by the user's id alone
+   * before its id said when the risk changed (#12484) - an id every change
+   * shared, so a copy under it is this record's only at this record's
+   * time. Only ever looked up, before the record is stored
+   * (SecurityEventStoreOnce): never a column of its own.
    */
   eventUidAliases?: Array<string> | undefined;
 
@@ -46,7 +49,7 @@ export default interface NormalizedSecurityEvent {
    *
    *   - null: anywhere. The source gave no time, and `time` is when
    *     OneUptime read the record (sourceTimeOrNow), or only one it moves
-   *     as the record changes (UpdatedAt, riskLastUpdatedDateTime).
+   *     as the record changes (UpdatedAt, lastModifiedTimeUtc).
    *   - from the record's own time to when it was read: `time` is when
    *     OneUptime stored it, the record's own time kept beside it (Cloud
    *     audit logs, Data Security), so an earlier read stored its copy

@@ -11,7 +11,7 @@ En IP-monitor sjekker at en IPv4- eller IPv6-adresse svarer på ping (ICMP-ekkof
 
 ## Slik fungerer det
 
-En IP-monitor kjører den samme sjekken som en [ping-monitor](/docs/monitor/ping-monitor). Ved hver sjekk sender en sonde fem ekkoforespørsler til adressen. Kommer minst ett svar tilbake, er adressen tilkoblet, og sonden registrerer gjennomsnittlig tur-retur-tid som svartid, sammen med pakketapet, jitteren og det raskeste og tregeste svaret. Kommer det ikke noe svar tilbake, prøver sonden igjen, opptil antallet nye forsøk du tillater. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
+En IP-monitor kjører den samme sjekken som en [ping-monitor](/docs/monitor/ping-monitor). Ved hver sjekk sender en sonde fem ekkoforespørsler til adressen, med et femtedels sekund mellom hver. Kommer minst ett svar tilbake, er adressen tilkoblet, og sonden registrerer gjennomsnittlig tur-retur-tid som svartid, sammen med pakketapet, jitteren og det raskeste og tregeste svaret. Kommer det ikke noe svar tilbake, prøver sonden igjen, opptil antallet nye forsøk du tillater. Deretter kjører OneUptime resultatet gjennom monitorens kriterier.
 
 ```mermaid title="Én sjekk av en IP-adresse"
 flowchart TB
@@ -75,7 +75,7 @@ Behold eller endre **Sonder** og **Overvåkingsintervall** (det starter på **Hv
 | Felt | Standard | Hva du angir |
 | --- | --- | --- |
 | **IP-adresse** | Ingen | En IPv4-adresse, som `192.168.1.1`, eller en IPv6-adresse, som `2001:db8::1`. Hakeparenteser rundt en IPv6-adresse fjernes. |
-| **Tidsavbrudd for forespørsel (sekunder)** (under **Flere felt**) | `60` | Hvor lenge det ventes på svar ved hvert forsøk. Maksimum er 60 sekunder. |
+| **Tidsavbrudd for forespørsel (sekunder)** (under **Flere felt**) | `5` | Hvor lenge det ventes på svar ved hvert forsøk etter den siste ekkoforespørselen. Maksimum er 60 sekunder. |
 | **Nye forsøk ved feil** (under **Flere felt**) | Sondens standard, som regel `3` | Hvor mange ganger et mislykket forsøk gjentas. Maksimum er 3. |
 
 **Nye forsøk ved feil** teller nye forsøk _etter_ det første forsøket, så `0` kjører sjekken én gang og `2` opptil tre ganger. Står feltet tomt, brukes sondens standard: 3, med mindre sondens `PROBE_MONITOR_RETRY_LIMIT` sier noe annet. Hver feil prøves på nytt, tidsavbrudd medregnet, med ett sekunds pause mellom forsøkene. En vellykket sjekk der svarene tok lenger enn 10 sekunder, sjekkes også på nytt.

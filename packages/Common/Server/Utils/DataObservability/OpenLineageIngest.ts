@@ -50,8 +50,14 @@ import {
   OpenLineageRunState,
 } from "./OpenLineageEvent";
 import { readTableHealthTarget, TableHealthTarget } from "./TableHealthTarget";
-import { UsageAsset, UsageStore } from "./TableUsageMatching";
+import {
+  getUsageAssetPositions,
+  indexUsageLists,
+  UsageAsset,
+  UsageStore,
+} from "./TableUsageMatching";
 import { DATA_OBSERVABILITY_KINDS } from "./DataObservabilityEngines";
+import ProjectCatalogs from "./ProjectCatalogCache";
 
 /*
  * WHAT OPENLINEAGE EVENTS SAY, KEPT.
@@ -200,12 +206,17 @@ interface LineageEdgeToKeep {
   columnMappings?: Array<DataColumnMapping> | undefined;
 }
 
-// The stores and tables of a project, read once per request and matched against.
+/*
+ * The stores and tables of a project, as read to be matched against: never
+ * changed once read, since the events of a minute share one
+ * (ProjectCatalogCache), and its lists are indexed as they are read
+ * (TableUsageMatching).
+ */
 export interface ProjectCatalog {
-  stores: Array<UsageStore>;
-  assets: Array<UsageAsset>;
+  stores: ReadonlyArray<UsageStore>;
+  assets: ReadonlyArray<UsageAsset>;
   // Each store's name, by its id.
-  storeNames: Map<string, string>;
+  storeNames: ReadonlyMap<string, string>;
 }
 
 export default class OpenLineageIngest {
@@ -221,7 +232,7 @@ export default class OpenLineageIngest {
     }
 
     const catalog: ProjectCatalog =
-      data.catalog || (await this.readCatalog(data.projectId));
+      data.catalog || (await this.getCatalog(data.projectId));
     const retentionDays: number = await MonitorMetricUtil.getRetentionDays();
     const metricRows: Array<JSONObject> = [];
     // In the order they happened: a START before its COMPLETE.
@@ -264,17 +275,31 @@ export default class OpenLineageIngest {
       return;
     }
 
-    const named: Set<string> = new Set(ids);
     const matched: Set<string> = new Set(
       assets.map((asset: UsageAsset): string => {
         return asset.dataAssetId;
       }),
     );
+    // Each named table looked up by its id, and added in the catalog's order.
+    const positionById: Map<string, number> = getUsageAssetPositions(
+      catalog.assets,
+    );
+    const positions: Array<number> = [];
 
-    for (const asset of catalog.assets) {
-      if (named.has(asset.dataAssetId) && !matched.has(asset.dataAssetId)) {
-        assets.push(asset);
+    for (const id of new Set(ids)) {
+      const position: number | undefined = positionById.get(id);
+
+      if (position !== undefined && !matched.has(id)) {
+        positions.push(position);
       }
+    }
+
+    positions.sort((a: number, b: number): number => {
+      return a - b;
+    });
+
+    for (const position of positions) {
+      assets.push(catalog.assets[position]!);
     }
   }
 
@@ -900,6 +925,21 @@ export default class OpenLineageIngest {
     return Array.from(matched.values());
   }
 
+  /*
+   * The project's catalog as each server keeps it for a minute, read again
+   * at once when its tables change (ProjectCatalogCache): what the events
+   * OpenLineage and the sync webhooks send one by one are matched against.
+   */
+  public static async getCatalog(projectId: ObjectID): Promise<ProjectCatalog> {
+    return await ProjectCatalogs.getCatalog(
+      projectId,
+      (): Promise<ProjectCatalog> => {
+        return this.readCatalog(projectId);
+      },
+    );
+  }
+
+  // The project's catalog as it is now, read from Postgres and indexed.
   public static async readCatalog(
     projectId: ObjectID,
   ): Promise<ProjectCatalog> {
@@ -952,7 +992,7 @@ export default class OpenLineageIngest {
       props: { isRoot: true },
     });
 
-    return {
+    const catalog: ProjectCatalog = {
       stores: usageStores,
       storeNames,
       assets: assets
@@ -971,6 +1011,11 @@ export default class OpenLineageIngest {
           };
         }),
     };
+
+    // Indexed once, as it is read: each match then looks its table up (#12282).
+    indexUsageLists(catalog);
+
+    return catalog;
   }
 
   public static async writeMetricRows(

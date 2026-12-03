@@ -1,5 +1,7 @@
 import RunCron from "../../Utils/Cron";
 import OneUptimeDate from "Common/Types/Date";
+import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import ScheduledMaintenanceService from "Common/Server/Services/ScheduledMaintenanceService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
@@ -106,13 +108,37 @@ async function getRecordsUsableInProject<
   });
 }
 
+export const SCHEDULE_RECURRING_EVENTS_JOB_NAME: string =
+  "ScheduledMaintenance:ScheduleRecurringEvents";
+
+/*
+ * A run's time limit: with the 30 s it has past it to finish the template in
+ * flight (JOB_DEADLINE_GRACE_MS), inside the minute to the next run. No
+ * template is started once it has passed, and the templates still due are
+ * the next run's, the longest due first. It was the 5-minute default, which
+ * only marked a longer run failed while it went on, beside the next runs
+ * (#12154).
+ */
+export const SCHEDULE_RECURRING_EVENTS_TIME_LIMIT_MS: number = 25 * 1000;
+
+/*
+ * The templates a run reads, the longest due first: more than a run can
+ * make events from in its time limit, each read with every resource it
+ * names. Those not read are still due, and are read by the next runs.
+ */
+export const RECURRING_TEMPLATES_PER_RUN: number = 200;
+
 RunCron(
-  "ScheduledMaintenance:ScheduleRecurringEvents",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
-  async () => {
+  SCHEDULE_RECURRING_EVENTS_JOB_NAME,
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    timeoutInMS: SCHEDULE_RECURRING_EVENTS_TIME_LIMIT_MS,
+  },
+  async (deadline: JobDeadline = JobDeadline.none()) => {
     logger.debug("ScheduledMaintenance:ScheduleRecurringEvents  Running");
 
-    // get all scheduled events of all the projects.
+    // The templates whose next event is due, of all the projects.
     const recurringTemplates: Array<ScheduledMaintenanceTemplate> =
       await ScheduledMaintenanceTemplateService.findAllBy({
         query: {
@@ -121,6 +147,10 @@ RunCron(
             OneUptimeDate.getCurrentDate(),
           ),
         },
+        sort: {
+          scheduleNextEventAt: SortOrder.Ascending,
+        },
+        limit: RECURRING_TEMPLATES_PER_RUN,
         props: {
           isRoot: true,
         },
@@ -170,9 +200,22 @@ RunCron(
         },
       });
 
-    // change their state to Ongoing.
+    let started: number = 0;
 
     for (const recurringTemplate of recurringTemplates) {
+      /*
+       * No template once the run's deadline has passed: the event of the one
+       * in flight is finished, and those still due are the next run's.
+       */
+      if (deadline.hasPassed()) {
+        logger.warn(
+          `${SCHEDULE_RECURRING_EVENTS_JOB_NAME}: started ${started} of ${recurringTemplates.length} due template(s) before its deadline passed; its next run carries on with the rest.`,
+        );
+        break;
+      }
+
+      started++;
+
       try {
         logger.debug(
           `ScheduledMaintenance:ScheduleRecurringEvents: Updating event: ${recurringTemplate.id}`,

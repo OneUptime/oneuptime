@@ -436,8 +436,9 @@ describe("every page of this merge is mounted, and nothing else is", () => {
       path.join(DASHBOARD_SRC, "App.tsx"),
     );
 
+    // Loaded lazily, with its words in the reader's language (#12408).
     expect(dense(readSource("App.tsx"))).toContain(
-      'lazy(()=>{returnimport("./Routes/OpenStackRoutes");})',
+      'lazy(()=>{returnwithLocaleArea("./Routes/OpenStackRoutes",()=>{returnimport("./Routes/OpenStackRoutes");});})',
     );
     expect(routesAt(routes, routeMapPath("OPENSTACK_ROOT"))).toEqual([
       {

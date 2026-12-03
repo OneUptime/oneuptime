@@ -5,7 +5,7 @@ Import [Google Workspace](https://workspace.google.com)'s audit logs into OneUpt
 :::cards
 - [Set up the connection](#set-up-the-connection): A service account, domain-wide delegation, and the connection's form.
 - [What is imported](#what-is-imported): Which activities, and how each becomes a security event.
-- [How polling works](#how-polling-works): The window each poll reads, and why it overlaps by 2 hours.
+- [How polling works](#how-polling-works): The window each poll reads, and how it reads again what Google makes readable late.
 - [Troubleshooting](#troubleshooting): What each error means, and what to change.
 :::
 
@@ -84,7 +84,7 @@ The rule library's rules for Google Workspace read these as imported here, such 
 
 - **Activities are read by when they happened.** The Reports API has no other time to list them by, and Google documents its logs arriving minutes to hours late.
 - **The first poll looks back 24 hours**, so a new connection shows its recent activities at once.
-- **Every later poll starts 120 minutes before the saved cursor**, so an activity Google makes readable up to 2 hours late is read on the next poll, and duplicates are dropped by each event's ID within the project. One that arrives later than that is not read by polling, except OAuth token activity, which Google documents as arriving up to a few hours late: every 6 hours, one poll also reads the day before its window again for it, 5 pages at most, and its **Read late OAuth token activity** check says what it found. For the other logs, import the time range from **Diagnostics**.
+- **Every later poll starts 5 minutes before the saved cursor**, since Google documents most of its logs as readable within a couple of minutes, and duplicates are dropped by each event's ID within the project. Account security activity, which Google documents as taking longer, is read from an hour before the cursor, so one Google makes readable up to an hour late is read on the next poll. Once an hour, one poll also reads the 3 hours before the cursor again, and its **Read late records** check says what it found, so any activity Google makes readable up to 2 hours late is read within about an hour. OAuth token activity, which Google documents as arriving up to a few hours late, is also read further back: every 6 hours, one poll reads the day before its window again for it, 5 pages at most, and its **Read late OAuth token activity** check says what it found. An activity that arrives later than that is not read by polling; import its time range from **Diagnostics**.
 - **A poll reads at most 24 hours past the cursor.** A connection whose cursor fell behind catches up in a row of 24 hour windows.
 - **Drive is read one event at a time**, since Drive records every file anyone opens. When Google refuses Drive's log, the run warns, and the other logs are still imported.
 - **A failed run changes nothing.** After a network error, or an error status from Google, the cursor and the window length stay as they were, and the next poll reads the same window again. The one exception is a request that timed out: the cursor stays, but the next window is half as long, since a window too heavy to answer in time would time out on every try.

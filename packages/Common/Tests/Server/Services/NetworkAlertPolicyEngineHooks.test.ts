@@ -157,7 +157,7 @@ describe("NetworkDeviceService.onCreateSuccess hands the new device to the engin
       .spyOn(NetworkDeviceOwnerRuleEngineService, "applyRulesToNetworkDevice")
       .mockResolvedValue(undefined as never);
     jest
-      .spyOn(NetworkSiteService, "recomputeRollupForSiteAndAncestors")
+      .spyOn(NetworkSiteService, "requestRollupsForSitesAndAncestors")
       .mockResolvedValue(undefined as never);
     jest
       .spyOn(NetworkDeviceService, "applySiteAssignmentRulesToDevice")

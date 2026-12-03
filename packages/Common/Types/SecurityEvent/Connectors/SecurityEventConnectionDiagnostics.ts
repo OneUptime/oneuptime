@@ -45,6 +45,23 @@ export interface SecurityEventConnectionRunOptions {
   endTime?: string | undefined;
 }
 
+/*
+ * A scheduled poll's late sweep (#12365): the stretch before its window it
+ * read again for records the provider made readable late, and what that
+ * found. The run's own counts include these.
+ */
+export interface SecurityEventConnectionLateSweepResult {
+  windowStart: string;
+  windowEnd: string;
+  fetchedCount: number;
+  ingestedCount: number;
+  duplicateCount: number;
+  requestCount: number;
+  // False when a bound, a failure or no budget left part of it unread.
+  complete: boolean;
+  error?: string | undefined;
+}
+
 export interface SecurityEventConnectionRunResult {
   type: SecurityEventConnectionRunType;
   provider: string;
@@ -55,7 +72,11 @@ export interface SecurityEventConnectionRunResult {
   durationMs: number;
   windowStart: string;
   windowEnd: string;
-  // Records returned by the source before normalization.
+  /*
+   * Records returned by the source before normalization. This, the rows
+   * written, the duplicates and the requests count a poll's late sweep
+   * (lateSweep) too; the rejected and failed counts are the window's.
+   */
   fetchedCount: number;
   // Rows written to the security event store.
   ingestedCount: number;
@@ -98,6 +119,8 @@ export interface SecurityEventConnectionRunResult {
    * one more minute per poll for the whole overlap.
    */
   overlapFloor?: string | undefined;
+  // The poll's late sweep, when it swept (SecurityEventConnectionLateSweepResult).
+  lateSweep?: SecurityEventConnectionLateSweepResult | undefined;
   /*
    * Provider-specific diagnostics the connector reported for this fetch
    * (ConnectorFetchResult.details), e.g. Google SecOps's per-pass counts,

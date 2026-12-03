@@ -81,7 +81,9 @@ import * as Y from "yjs";
  *     awareness update it sends.
  *   - What leaves: edits and cursors are held for DELIVERY_DELAY_MS, merged,
  *     then handed to Realtime.deliverPostmortemDocumentEvents, which sends
- *     them to the room's sockets whose person may read the incident now.
+ *     them to the room's sockets whose person may read the incident now -
+ *     one delivery at a time per room, with what arrives while one is on
+ *     its way leaving, merged, as soon as it is done (#12169).
  *   - What is kept: each edit at once (IncidentPostmortemDocumentService),
  *     the incident's note written back once the edits settle, and the
  *     editing session closed once nobody has edited for a while - here, by
@@ -89,8 +91,18 @@ import * as Y from "yjs";
  *     sweep for an App server that stopped (settle).
  */
 
-interface PendingDelivery extends PostmortemDocumentDelivery {
-  timer: ReturnType<typeof setTimeout>;
+/*
+ * What a room has to send (#12169): the events it holds, the wait before
+ * they leave, and the delivery on its way, if one is. A delivery asks the
+ * other App servers who listens and reads who may hear, so it can take as
+ * long as the slowest server's answer: the events held meanwhile go in the
+ * next, once it is done, never in one of their own beside it.
+ */
+interface RoomDeliveries extends PostmortemDocumentDelivery {
+  // The wait before the held events leave (DELIVERY_DELAY_MS), while it runs.
+  timer: ReturnType<typeof setTimeout> | null;
+  // The deliveries on their way: until the room holds nothing more.
+  sending: Promise<void> | null;
 }
 
 interface WriteBackTimer {
@@ -125,9 +137,9 @@ export default class PostmortemCollaboration {
     Map<number, string>
   >();
 
-  private static pendingDeliveries: Map<string, PendingDelivery> = new Map<
+  private static roomDeliveries: Map<string, RoomDeliveries> = new Map<
     string,
-    PendingDelivery
+    RoomDeliveries
   >();
 
   private static writeBackTimers: Map<string, WriteBackTimer> = new Map<
@@ -570,7 +582,8 @@ export default class PostmortemCollaboration {
   /*
    * Holds an event for its room for DELIVERY_DELAY_MS, with the others that
    * arrive meanwhile: edits from one page merged into one, a page's cursor
-   * only as it last was.
+   * only as it last was. While a delivery of the room's is on its way, the
+   * event waits for it instead, and leaves with the next.
    */
   public static queueEvent(data: {
     tenantId: string;
@@ -582,60 +595,120 @@ export default class PostmortemCollaboration {
       data.incidentId,
     );
 
-    let pending: PendingDelivery | undefined =
-      this.pendingDeliveries.get(roomId);
+    let room: RoomDeliveries | undefined = this.roomDeliveries.get(roomId);
 
-    if (!pending) {
-      pending = {
+    if (!room) {
+      room = {
         tenantId: normalizeRealtimeId(data.tenantId),
         incidentId: normalizeRealtimeId(data.incidentId),
         roomId: roomId,
         events: [],
-        timer: setTimeout((): void => {
-          this.flush(roomId).catch((error: unknown): void => {
-            logger.error(error, {
-              projectId: data.tenantId,
-            } as LogAttributes);
-          });
-        }, this.DELIVERY_DELAY_MS),
+        timer: null,
+        sending: null,
       };
 
-      this.unrefTimer(pending.timer);
-      this.pendingDeliveries.set(roomId, pending);
+      this.roomDeliveries.set(roomId, room);
     }
 
-    pending.events = mergeOutgoingEvent(pending.events, data.event);
-  }
+    room.events = mergeOutgoingEvent(room.events, data.event);
 
-  // Sends what a room is holding now.
-  public static async flush(roomId: string): Promise<void> {
-    const pending: PendingDelivery | undefined =
-      this.pendingDeliveries.get(roomId);
-
-    if (!pending) {
+    if (room.timer || room.sending) {
       return;
     }
 
-    clearTimeout(pending.timer);
-    this.pendingDeliveries.delete(roomId);
+    const held: RoomDeliveries = room;
 
-    await Realtime.deliverPostmortemDocumentEvents({
-      tenantId: pending.tenantId,
-      incidentId: pending.incidentId,
-      roomId: pending.roomId,
-      events: pending.events,
-    });
+    held.timer = setTimeout((): void => {
+      held.timer = null;
+      this.flush(roomId).catch((error: unknown): void => {
+        logger.error(error, {
+          projectId: held.tenantId,
+        } as LogAttributes);
+      });
+    }, this.DELIVERY_DELAY_MS);
+
+    this.unrefTimer(held.timer);
+  }
+
+  /*
+   * Sends what a room is holding now - after the delivery on its way, if
+   * one is - and what it is handed until it holds nothing more: one
+   * delivery at a time per room (#12169). A delivery that fails is logged,
+   * and the next one goes.
+   */
+  public static async flush(roomId: string): Promise<void> {
+    const room: RoomDeliveries | undefined = this.roomDeliveries.get(roomId);
+
+    if (!room) {
+      return;
+    }
+
+    if (room.timer) {
+      clearTimeout(room.timer);
+      room.timer = null;
+    }
+
+    if (!room.sending) {
+      if (room.events.length === 0) {
+        this.forgetRoomIfIdle(room);
+        return;
+      }
+
+      room.sending = this.sendHeldEvents(room);
+    }
+
+    await room.sending;
   }
 
   // Sends what every room is holding: for the tests, and a server stopping.
   public static async flushAll(): Promise<void> {
     await Promise.all(
-      Array.from(this.pendingDeliveries.keys()).map(
+      Array.from(this.roomDeliveries.keys()).map(
         (roomId: string): Promise<void> => {
           return this.flush(roomId);
         },
       ),
     );
+  }
+
+  /*
+   * The room's deliveries, one after another, each with everything held
+   * when it leaves. Started only with events held, so it is on its way
+   * before it can end.
+   */
+  private static async sendHeldEvents(room: RoomDeliveries): Promise<void> {
+    try {
+      while (room.events.length > 0) {
+        const events: Array<PostmortemDocumentOutgoingEvent> = room.events;
+        room.events = [];
+
+        try {
+          await Realtime.deliverPostmortemDocumentEvents({
+            tenantId: room.tenantId,
+            incidentId: room.incidentId,
+            roomId: room.roomId,
+            events: events,
+          });
+        } catch (error) {
+          logger.error(error, { projectId: room.tenantId } as LogAttributes);
+        }
+      }
+    } finally {
+      room.sending = null;
+      this.forgetRoomIfIdle(room);
+    }
+  }
+
+  // A room with nothing held, waiting or on its way is forgotten.
+  private static forgetRoomIfIdle(room: RoomDeliveries): void {
+    if (
+      room.events.length === 0 &&
+      !room.timer &&
+      !room.sending &&
+      this.roomDeliveries.get(room.roomId) === room
+    ) {
+      this.roomDeliveries.delete(room.roomId);
+    }
   }
 
   // ---- settling ---------------------------------------------------------------------
@@ -825,8 +898,10 @@ export default class PostmortemCollaboration {
 
   // Forgets every timer and held event: for the tests.
   public static resetForTests(): void {
-    for (const pending of this.pendingDeliveries.values()) {
-      clearTimeout(pending.timer);
+    for (const room of this.roomDeliveries.values()) {
+      if (room.timer) {
+        clearTimeout(room.timer);
+      }
     }
 
     for (const writeBack of this.writeBackTimers.values()) {
@@ -837,7 +912,7 @@ export default class PostmortemCollaboration {
       clearTimeout(timer);
     }
 
-    this.pendingDeliveries.clear();
+    this.roomDeliveries.clear();
     this.writeBackTimers.clear();
     this.sessionTimers.clear();
     this.awarenessSpeakers.clear();

@@ -1577,6 +1577,7 @@ export default class AppMetrics {
   private static redisConnectionGaugeRegistered: boolean = false;
   private static cacheRequestCounter: TelemetryCounter | null = null;
   private static cacheEvictionCounter: TelemetryCounter | null = null;
+  private static ruleSetCacheGenerationCounter: TelemetryCounter | null = null;
 
   public static getRedisReconnectCounter(): TelemetryCounter {
     if (!this.redisReconnectCounter) {
@@ -1637,6 +1638,27 @@ export default class AppMetrics {
     }
 
     return this.cacheEvictionCounter;
+  }
+
+  /*
+   * New generations of the projects' rules kept between creates
+   * (RuleSetCache, #12188): after each, the rules are read from Postgres
+   * again. `scope` is `project` (some projects' rules) or `every_project`
+   * (every process reads every project's rules again); `cause` is `rule` (a
+   * rule written), `named_record_deleted` or `named_record_written` (a
+   * record the rules name), or `unknown` (a hook that could not tell).
+   */
+  public static getRuleSetCacheGenerationCounter(): TelemetryCounter {
+    if (!this.ruleSetCacheGenerationCounter) {
+      this.ruleSetCacheGenerationCounter = Telemetry.getCounter({
+        name: "oneuptime.cache.rule_set.generation.count",
+        description:
+          "Number of new generations of the projects' kept rules, partitioned by scope (project, every_project) and cause (rule, named_record_deleted, named_record_written, unknown). An every_project generation makes every process read every project's rules again.",
+        unit: "1",
+      });
+    }
+
+    return this.ruleSetCacheGenerationCounter;
   }
 
   // -- BullMQ queue enqueue & worker health -----------------------------

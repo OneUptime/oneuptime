@@ -115,7 +115,7 @@ Ohne Vorlage wird eine Episode nach dem Monitor ihrer ersten Warnung benannt ode
 | `{{monitorName}}`      | Dem Namen des Monitors der ersten Warnung.                                                    |
 | `{{alertCount}}`       | Der Anzahl der Warnungen in der Episode, neu geschrieben, wenn Warnungen beitreten oder gehen. |
 
-Eine Variable, für die die erste Warnung keinen Wert hat, oder eine, die nicht in dieser Liste steht, wird weggelassen. Ist die erste Warnung privat, lauten `{{alertTitle}}` und `{{alertDescription}}` „Private alert“, weil die Episode nicht privat ist.
+Eine Variable, für die die erste Warnung keinen Wert hat, oder eine, die nicht in dieser Liste steht, wird weggelassen. Ist die erste Warnung privat, lauten `{{alertTitle}}` und `{{alertDescription}}` „Private alert“, weil die Episode nicht privat ist. Eine Beschreibung bleibt vollständig erhalten, egal wie lang sie ist, und ein Titel mit mehr als 500 Zeichen wird passend gekürzt und endet auf „…“. Passt eine Regel zu einer Warnung, kann aber keine Episode für sie öffnen, zeigt der Feed der Warnung **Episode nicht geöffnet** mit dem Grund, und Sie können die Warnung aus der Warnungsliste einer Episode hinzufügen.
 
 ## So verhält sich eine Episode
 

@@ -25,14 +25,6 @@ jest.mock("Common/Server/Services/DatabaseService", () => {
         // no-op: retention config.
       }
 
-      public hardDeleteItemsOlderThanServerLogRetention(): void {
-        // no-op: a self-hosted server's log retention config.
-      }
-
-      public onlyPurgeByAgeRowsWhere(): void {
-        // no-op: the rows the daily purge keeps, config too.
-      }
-
       public setDoNotAllowDelete(): void {
         // no-op: delete-permission config.
       }
@@ -76,6 +68,9 @@ import TracePipelineService, {
   LoadedTracePipeline,
 } from "../../FeatureSet/Telemetry/Services/TracePipelineService";
 import TraceScrubRuleService from "../../FeatureSet/Telemetry/Services/TraceScrubRuleService";
+import PipelineCache, {
+  FAILED_READ_RETRY_MS,
+} from "../../FeatureSet/Telemetry/Utils/PipelineCache";
 import ConfiguredProjects, {
   CONFIGURED_PROJECTS_MAX_STALE_MS,
   CONFIGURED_PROJECTS_TTL_MS,
@@ -392,6 +387,8 @@ beforeEach(() => {
 
   ConfiguredProjects.clearAll();
   MetricPipelineRuleService.clearCache();
+  // Every loader's projects, and when it last logged a read that failed.
+  PipelineCache.clearAll();
 
   jest.spyOn(Date, "now").mockImplementation((): number => {
     return now;
@@ -706,6 +703,194 @@ describe("a set that cannot be read", () => {
     expect(await LogScrubRuleService.loadScrubRules(project)).toHaveLength(1);
     expect(queriesOf(LogScrubRule)).toBe(1);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe("a project's configuration that cannot be read again (#12532)", () => {
+  const POSTGRES_DOWN: string =
+    "Connection terminated due to connection timeout";
+
+  // Postgres fails every read: of a project's rows, and of which projects have a kind.
+  function failPostgres(): void {
+    rowsOf = (): Array<unknown> => {
+      throw new Error(POSTGRES_DOWN);
+    };
+    setReadFails = true;
+  }
+
+  function configureEveryKind(...projects: Array<ObjectID>): void {
+    for (const loader of LOADERS) {
+      configure(loader.modelType, ...projects);
+    }
+  }
+
+  test("each kind answers what it read last, and asks Postgres again only a few seconds later", async () => {
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+    const project: ObjectID = ObjectID.generate();
+    configureEveryKind(project);
+
+    const read: Array<unknown> = [];
+
+    for (const loader of LOADERS) {
+      const loaded: unknown = await loader.load(project);
+
+      expect([loader.kind, loader.isNone(loaded)]).toEqual([
+        loader.kind,
+        false,
+      ]);
+      read.push(loaded);
+    }
+
+    const queriesWhileUp: number = findByCalls.length;
+
+    failPostgres();
+    now = T0 + PROJECT_CONFIG_TTL_MS + 1;
+
+    for (let index: number = 0; index < LOADERS.length; index++) {
+      const loader: Loader = LOADERS[index]!;
+
+      // The very value read last: not none, not a copy.
+      expect([
+        loader.kind,
+        (await loader.load(project)) === read[index],
+      ]).toEqual([loader.kind, true]);
+    }
+
+    // One read again of each kind, each failing at its first query.
+    expect(findByCalls.length).toBe(queriesWhileUp + LOADERS.length);
+
+    // Until the retry interval is over, no batch asks Postgres.
+    now = T0 + PROJECT_CONFIG_TTL_MS + 1 + FAILED_READ_RETRY_MS;
+
+    for (const loader of LOADERS) {
+      await loader.load(project);
+    }
+
+    expect(findByCalls.length).toBe(queriesWhileUp + LOADERS.length);
+
+    // Then it is asked again, once a kind: still failing, still the last read.
+    now = T0 + PROJECT_CONFIG_TTL_MS + 2 + FAILED_READ_RETRY_MS;
+
+    for (let index: number = 0; index < LOADERS.length; index++) {
+      const loader: Loader = LOADERS[index]!;
+
+      expect([
+        loader.kind,
+        (await loader.load(project)) === read[index],
+      ]).toEqual([loader.kind, true]);
+    }
+
+    expect(findByCalls.length).toBe(queriesWhileUp + 2 * LOADERS.length);
+
+    // Postgres is back: what it reads is used at once.
+    rowsOf = rowsOfEveryKind;
+    setReadFails = false;
+    now = T0 + PROJECT_CONFIG_TTL_MS + 3 + 2 * FAILED_READ_RETRY_MS;
+
+    for (let index: number = 0; index < LOADERS.length; index++) {
+      const loader: Loader = LOADERS[index]!;
+      const loaded: unknown = await loader.load(project);
+
+      expect([
+        loader.kind,
+        loaded === read[index],
+        loader.isNone(loaded),
+      ]).toEqual([loader.kind, false, false]);
+    }
+  });
+
+  test("a project never read on this server: a read that fails rejects, as before, and its caller decides", async () => {
+    const project: ObjectID = ObjectID.generate();
+    configureEveryKind(project);
+    rowsOf = (): Array<unknown> => {
+      throw new Error(POSTGRES_DOWN);
+    };
+
+    for (const loader of LOADERS) {
+      await expect(loader.load(project)).rejects.toThrow(POSTGRES_DOWN);
+    }
+
+    // Asked again by the next batch: nothing is kept of a read that failed.
+    for (const loader of LOADERS) {
+      await expect(loader.load(project)).rejects.toThrow(POSTGRES_DOWN);
+    }
+
+    expect(findByCalls.length).toBe(2 * LOADERS.length);
+  });
+
+  test("a project that has none of a kind any more lets what it read go: once it has some again, a read that fails rejects, never answering what it had", async () => {
+    const project: ObjectID = ObjectID.generate();
+    configure(LogScrubRule, project);
+
+    expect(await LogScrubRuleService.loadScrubRules(project)).toHaveLength(1);
+
+    // Its rules removed: none, once the set is read again.
+    configure(LogScrubRule);
+    now =
+      T0 + CONFIGURED_PROJECTS_TTL_MS + CONFIGURED_PROJECTS_MAX_STALE_MS + 1;
+
+    expect(await LogScrubRuleService.loadScrubRules(project)).toEqual([]);
+
+    // A rule added again, and the read of the project's rules fails.
+    configure(LogScrubRule, project);
+    now += CONFIGURED_PROJECTS_TTL_MS + CONFIGURED_PROJECTS_MAX_STALE_MS + 1;
+    rowsOf = (): Array<unknown> => {
+      throw new Error(POSTGRES_DOWN);
+    };
+
+    await expect(LogScrubRuleService.loadScrubRules(project)).rejects.toThrow(
+      POSTGRES_DOWN,
+    );
+  });
+
+  test("a read that fails is logged once a minute for each kind, not for each batch or project", async () => {
+    const warn: SpyInstance<typeof logger.warn> = jest
+      .spyOn(logger, "warn")
+      .mockImplementation((): void => {});
+    const projects: Array<ObjectID> = [
+      ObjectID.generate(),
+      ObjectID.generate(),
+    ];
+    configure(LogScrubRule, ...projects);
+    configure(LogDropFilter, ...projects);
+
+    for (const project of projects) {
+      await LogScrubRuleService.loadScrubRules(project);
+      await LogDropFilterService.loadDropFilters(project);
+    }
+
+    failPostgres();
+    now = T0 + PROJECT_CONFIG_TTL_MS + 1;
+
+    for (let batch: number = 0; batch < 3; batch++) {
+      for (const project of projects) {
+        expect(await LogScrubRuleService.loadScrubRules(project)).toHaveLength(
+          1,
+        );
+        expect(
+          await LogDropFilterService.loadDropFilters(project),
+        ).toHaveLength(1);
+      }
+
+      now += FAILED_READ_RETRY_MS + 1;
+    }
+
+    const logged: Array<string> = warn.mock.calls.map(
+      (call: Array<unknown>): string => {
+        return String(call[0]);
+      },
+    );
+
+    for (const kind of ["log scrub rules", "log drop filters"]) {
+      expect([
+        kind,
+        logged.filter((message: string): boolean => {
+          return message.startsWith(
+            `Telemetry ingest: could not read the ${kind} of project `,
+          );
+        }).length,
+      ]).toEqual([kind, 1]);
+    }
   });
 });
 

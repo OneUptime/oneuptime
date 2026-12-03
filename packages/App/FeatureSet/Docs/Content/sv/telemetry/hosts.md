@@ -149,6 +149,8 @@ Varje sparad ändring är en ny version, och de värdar den gäller för får de
 
 En värd kör den första konfigurationen i listan som gäller för den: Dra raderna under **Insamlarkonfigurationer** för att ändra ordningen. Lägg de smalaste konfigurationerna först, till exempel en för webbservrar med `env:production`, och breda, till exempel en för alla Linux-värdar, efter dem. Varje rad visar hur många värdar som kör konfigurationen och på hur många den misslyckades. Kortet **OneUptime-standarder** under listan visar vad en värd kör när ingen konfiguration gäller, och hur många värdar som kör den. Om du vill ändra det för ett system väljer du **Visa konfiguration** på dess standard och sedan **Skapa en konfiguration från den**.
 
+OneUptimes standard för Windows läser bara de händelser ur händelseloggen Security som [Säkerhetshändelser](/docs/telemetry/security-events) läser: inloggningar, startade processer, ändringar av konton, grupper, tjänster, schemalagda aktiviteter och granskningsprincipen, och rensad logg. Nätverks- och tjänstinloggningar, utloggningar och Kerberos-biljetter, det mesta av loggen på en domänkontrollant eller en filserver, stannar på värden. För att skicka hela loggen skapar du en konfiguration från Windows-standarden och sätter, i dess mottagare `windows_event_log/security`, `channel: Security` i stället för `query`: mottagaren tar det ena eller det andra, inte båda.
+
 ### Versioner och återställning
 
 En konfigurations flik **Versioner** sparar varje ändring, nyast först, med vem som sparade den och när. Välj **Visa** för att läsa en version och **Återställ** för att skicka den till värdarna igen: Den sparas som en ny version som anger vilken den återställde, så listan alltid visar vad varje värd fick.

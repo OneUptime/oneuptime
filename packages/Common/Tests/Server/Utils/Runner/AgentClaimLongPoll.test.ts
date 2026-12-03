@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import { SpyInstance } from "jest-mock";
 import EventEmitter from "events";
 import Redis, { ClientType } from "../../../../Server/Infrastructure/Redis";
 import GracefulShutdown from "../../../../Server/Utils/GracefulShutdown";
@@ -463,7 +464,7 @@ describe("AgentClaimLongPoll.claim", () => {
 
   test("a wait asked past the cap is held at most MAX_AGENT_CLAIM_WAIT_SECONDS", async () => {
     const waits: Array<number> = [];
-    const watchPendingJobs: jest.SpiedFunction<
+    const watchPendingJobs: SpyInstance<
       typeof RunnerJobServiceClass.watchPendingJobs
     > = jest.mocked(RunnerJobServiceClass.watchPendingJobs) as never;
     const realWatch: (scope: PendingJobHintScope) => Promise<PendingJobWatch> =

@@ -35,7 +35,10 @@ import MonitorService from "./MonitorService";
 import Semaphore, { SemaphoreMutex } from "../Infrastructure/Semaphore";
 import IncidentEpisodeFeedService from "./IncidentEpisodeFeedService";
 import { IncidentEpisodeFeedEventType } from "../../Models/DatabaseModels/IncidentEpisodeFeed";
-import { Green500 } from "../../Types/BrandColors";
+import { Green500, Red500 } from "../../Types/BrandColors";
+import IncidentFeedService from "./IncidentFeedService";
+import { IncidentFeedEventType } from "../../Models/DatabaseModels/IncidentFeed";
+import { getEpisodeNotOpenedFeedMarkdown } from "../Utils/Rules/GroupingRuleEpisodeNotOpened";
 import logIfRuleReadWasTruncated from "../Utils/Rules/RuleEngineRuleRead";
 import RuleSetCache from "../Utils/Rules/RuleSetCache";
 import Select from "../Types/Database/Select";
@@ -47,6 +50,7 @@ import EpisodeGroupingKey from "../Utils/Rules/EpisodeGroupingKey";
 import {
   clearPlaceholders,
   clearPlaceholdersExcept,
+  fitEpisodeTitle,
   replaceAllLiterally,
 } from "../Utils/Rules/GroupingRuleEpisodeTemplate";
 import { mdText } from "../../Utils/Markdown/FeedMarkdown";
@@ -1473,12 +1477,13 @@ class IncidentGroupingEngineServiceClass {
   /*
    * THE EPISODE A RULE OPENS FOR AN INCIDENT, AS IT IS CREATED - READ ONLY
    * (#12124): its title and description from the rule's templates, with the
-   * incident's count of 1, and the incident's severity. What createNewEpisode
-   * starts from, and what "When this goes down" and Setup health
-   * (WhoIsToldService) match the episode's on-call rules on, as its
-   * create's chain matches them. The rule's episode labels and on-call
-   * policies are the episode's too, kept to the project's own as
-   * createNewEpisode copies them. Nothing is created.
+   * incident's count of 1 - the title held to the length a title holds - and
+   * the incident's severity. What createNewEpisode starts from, and what
+   * "When this goes down" and Setup health (WhoIsToldService) match the
+   * episode's on-call rules on, as its create's chain matches them. The
+   * rule's episode labels and on-call policies are the episode's too, kept
+   * to the project's own as createNewEpisode copies them. Nothing is
+   * created.
    */
   public planNewEpisode(data: {
     incident: Incident;
@@ -1490,11 +1495,14 @@ class IncidentGroupingEngineServiceClass {
 
     const episode: IncidentEpisode = new IncidentEpisode();
     episode.projectId = data.incident.projectId!;
-    episode.title = this.generateEpisodeTitle(
-      data.incident,
-      data.rule,
-      templateValues,
-      1, // Initial incident count
+    // Held to the length a title holds (fitEpisodeTitle).
+    episode.title = fitEpisodeTitle(
+      this.generateEpisodeTitle(
+        data.incident,
+        data.rule,
+        templateValues,
+        1, // Initial incident count
+      ),
     );
 
     const description: string | undefined = this.generateEpisodeDescription(
@@ -1787,10 +1795,55 @@ class IncidentGroupingEngineServiceClass {
 
       return createdEpisode;
     } catch (error) {
-      logger.error(`Error creating new episode: ${error}`, {
-        projectId: incident.projectId?.toString(),
-      } as LogAttributes);
+      logger.error(
+        `Error creating new episode for incident ${incident.id?.toString()} by grouping rule ${rule.id?.toString()}: ${error}`,
+        {
+          projectId: incident.projectId?.toString(),
+        } as LogAttributes,
+      );
+
+      await this.announceEpisodeNotOpened({
+        incident: incident,
+        rule: rule,
+        error: error,
+      });
+
       return null;
+    }
+  }
+
+  /*
+   * The incident's feed says its rule could not open an episode for it, and
+   * why (GroupingRuleEpisodeNotOpened): a failure here was only logged,
+   * and a rule that opened no episode looked like one that worked (#12125).
+   * Never throws: the incident is grouped, or left alone, as before.
+   */
+  private async announceEpisodeNotOpened(data: {
+    incident: Incident;
+    rule: IncidentGroupingRule;
+    error: unknown;
+  }): Promise<void> {
+    try {
+      if (!data.incident.id || !data.incident.projectId) {
+        return;
+      }
+
+      await IncidentFeedService.createIncidentFeedItem({
+        incidentId: data.incident.id,
+        projectId: data.incident.projectId,
+        incidentFeedEventType: IncidentFeedEventType.EpisodeNotOpened,
+        displayColor: Red500,
+        feedInfoInMarkdown: getEpisodeNotOpenedFeedMarkdown({
+          recordNoun: "incident",
+          ruleName: data.rule.name,
+          error: data.error,
+        }),
+      });
+    } catch (feedError) {
+      logger.error(
+        `Error recording that grouping rule ${data.rule.id?.toString()} opened no episode for incident ${data.incident.id?.toString()}: ${feedError}`,
+        { projectId: data.incident.projectId?.toString() } as LogAttributes,
+      );
     }
   }
 
@@ -1862,6 +1915,9 @@ class IncidentGroupingEngineServiceClass {
    * the episode's to show (getEpisodeTemplateValues); the incidents that
    * come later find the episode by that form too (getGroupingKeysToMatch).
    * Any other incident's key is stored as built, as before.
+   * Either is fitted to the key's column (EpisodeGroupingKey.fitToColumn),
+   * as every key the incidents that come later match it by is: a key that
+   * fits is stored as it is.
    */
   private getGroupingKeyToStore(
     incident: Incident,
@@ -1869,10 +1925,12 @@ class IncidentGroupingEngineServiceClass {
     groupingKey: string,
   ): string {
     if (incident.isPrivate !== true) {
-      return groupingKey;
+      return EpisodeGroupingKey.fitToColumn(groupingKey);
     }
 
-    return this.getGroupingKeyWithTitleHashed(incident, rule, groupingKey);
+    return EpisodeGroupingKey.fitToColumn(
+      this.getGroupingKeyWithTitleHashed(incident, rule, groupingKey),
+    );
   }
 
   /*
@@ -1894,11 +1952,18 @@ class IncidentGroupingEngineServiceClass {
       groupingKey,
     );
 
+    /*
+     * Each fitted to the key's column, as the episode's own key was stored
+     * (getGroupingKeyToStore).
+     */
     if (keyWithTitleHashed === groupingKey) {
-      return [groupingKey];
+      return [EpisodeGroupingKey.fitToColumn(groupingKey)];
     }
 
-    return [groupingKey, keyWithTitleHashed];
+    return [
+      EpisodeGroupingKey.fitToColumn(groupingKey),
+      EpisodeGroupingKey.fitToColumn(keyWithTitleHashed),
+    ];
   }
 
   // The key as built, with the incident's title in it hashed.

@@ -80,6 +80,32 @@ export interface FlamegraphRequest {
    * `traceId`, but span ids are random enough to stand alone.
    */
   spanIds?: Array<string>;
+  /*
+   * With a profileId: when that profile's samples were taken
+   * (getProfileSampleTime). A read of one profile sets it itself before
+   * it reads (#12260), so the read opens only the days the profile ran.
+   * It narrows the samples read and nothing else: the window
+   * (startTime, endTime) and a trace's window stay as the caller gave
+   * them.
+   */
+  profileSampleTime?: ProfileSampleTime | undefined;
+}
+
+/*
+ * When one profile's samples were taken: its rows' time, widened by
+ * SAMPLE_TIME_SLACK_IN_MINUTES (getProfileSampleTime).
+ */
+export interface ProfileSampleTime {
+  startTime: Date;
+  endTime: Date;
+}
+
+export interface ProfileSampleTimeRequest {
+  projectId: ObjectID;
+  profileId: string;
+  // The read's own scope: the profile's rows the read could match.
+  serviceIds?: Array<ObjectID> | undefined;
+  excludedServiceIds?: Array<ObjectID> | undefined;
 }
 
 export interface FlamegraphResult {
@@ -485,7 +511,9 @@ export class ProfileAggregationService {
   /*
    * A profile covers a short collection window (10 to 60 seconds for every
    * profiler OneUptime knows); a sample of a profile that started in a
-   * window is read up to this much later.
+   * window is read up to this much later, and a read of one profile reads
+   * its samples from this much before its start to this much after its end
+   * (getProfileSampleTime).
    */
   private static readonly SAMPLE_TIME_SLACK_IN_MINUTES: number = 10;
   public static readonly TRACE_TIME_SLACK_IN_MINUTES: number = 5;
@@ -505,6 +533,128 @@ export class ProfileAggregationService {
    * raw unordered sample rows.
    */
   private static readonly MAX_STACK_FETCH: number = 10000;
+
+  /*
+   * When one profile's samples were taken (#12260): from the first start
+   * to the last end of the profile's rows, SAMPLE_TIME_SLACK_IN_MINUTES
+   * before and after. null when no row of it is found.
+   *
+   * ProfileSample is partitioned by the day of its time and sorted by
+   * project and time; its profileId has only a bloom filter. A read by
+   * profileId alone opened every day of the retention, and tested the
+   * filter of each of the project's granules in all of them. A profile's
+   * samples are taken while it runs - each at its own time, or at the
+   * profile's start when it has none - so a read over the profile's own
+   * time opens the day it ran, or two across a midnight.
+   *
+   * The rows are read from Profile, a row a profile, by the same bloom
+   * filter: a small read beside the samples. The time covers every row of
+   * the id, as the read by id alone did: a profile sent twice, an id an
+   * agent gives several profiles, both ends of a row whose end is before
+   * its start. Rows past their retention count too: they can only widen
+   * the time, and their samples are left out by the samples' own
+   * retention filter. The read keeps to the services the samples' read
+   * does, so a profile the caller may not read is not found here either.
+   */
+  @CaptureSpan()
+  public static async getProfileSampleTime(
+    request: ProfileSampleTimeRequest,
+  ): Promise<ProfileSampleTime | null> {
+    const dbResult: Results = await ProfileDatabaseService.executeQuery(
+      ProfileAggregationService.buildProfileSampleTimeQuery(request),
+    );
+    const response: DbJSONResponse = await dbResult.json<{
+      data?: Array<JSONObject>;
+    }>();
+    const row: JSONObject | undefined = (response.data || [])[0];
+
+    if (!row || Number(row["profileRows"] || 0) <= 0) {
+      return null;
+    }
+
+    const firstMs: number = Number(row["firstMs"]);
+    const lastMs: number = Number(row["lastMs"]);
+
+    if (!Number.isFinite(firstMs) || !Number.isFinite(lastMs)) {
+      return null;
+    }
+
+    const slack: number =
+      ProfileAggregationService.SAMPLE_TIME_SLACK_IN_MINUTES;
+
+    return {
+      startTime: OneUptimeDate.addRemoveMinutes(new Date(firstMs), -slack),
+      endTime: OneUptimeDate.addRemoveMinutes(new Date(lastMs), slack),
+    };
+  }
+
+  /*
+   * A read of one profile, with when its samples were taken
+   * (getProfileSampleTime). A read of no one profile, one with both ends
+   * of its window given, or one that already has the time goes as it
+   * came; so does one whose profile is not found, read as it always was.
+   */
+  private static async withProfileSampleTime(
+    request: FlamegraphRequest,
+  ): Promise<FlamegraphRequest> {
+    if (
+      !request.profileId ||
+      request.profileSampleTime ||
+      (request.startTime && request.endTime)
+    ) {
+      return request;
+    }
+
+    const profileSampleTime: ProfileSampleTime | null =
+      await ProfileAggregationService.getProfileSampleTime({
+        projectId: request.projectId,
+        profileId: request.profileId,
+        serviceIds: request.serviceIds,
+        excludedServiceIds: request.excludedServiceIds,
+      });
+
+    if (!profileSampleTime) {
+      return request;
+    }
+
+    return { ...request, profileSampleTime };
+  }
+
+  /*
+   * The time of one profile's rows (getProfileSampleTime), in
+   * milliseconds: the earliest of their starts and ends, the latest of
+   * them, and how many rows there are (none: not found).
+   */
+  private static buildProfileSampleTimeQuery(
+    request: ProfileSampleTimeRequest,
+  ): Statement {
+    const statement: Statement = SQL`
+      SELECT
+        count() AS profileRows,
+        toUnixTimestamp64Milli(min(least(startTime, endTime))) AS firstMs,
+        toUnixTimestamp64Milli(max(greatest(startTime, endTime))) AS lastMs
+      FROM ${ProfileAggregationService.PROFILE_TABLE_NAME}
+      WHERE projectId = ${{
+        type: TableColumnType.ObjectID,
+        value: request.projectId,
+      }}
+        AND profileId = ${{
+          type: TableColumnType.Text,
+          value: request.profileId,
+        }}`;
+
+    TelemetryReadScopeUtil.appendServiceFilter(statement, request);
+
+    statement.append(
+      getQuerySettings({
+        ...INTERACTIVE_READ_TIME_LIMIT,
+        tier: "interactive",
+        boundScanMemory: true,
+      }),
+    );
+
+    return statement;
+  }
 
   /**
    * Build a flamegraph tree from ProfileSample records.
@@ -527,7 +677,9 @@ export class ProfileAggregationService {
     request: FlamegraphRequest,
   ): Promise<FlamegraphResult> {
     const statement: Statement =
-      ProfileAggregationService.buildGroupedStackQuery(request);
+      ProfileAggregationService.buildGroupedStackQuery(
+        await ProfileAggregationService.withProfileSampleTime(request),
+      );
 
     const dbResult: Results =
       await ProfileSampleDatabaseService.executeQuery(statement);
@@ -647,27 +799,33 @@ export class ProfileAggregationService {
   public static async getFunctionList(
     request: FunctionListRequest,
   ): Promise<FunctionListResult> {
-    const filters: FlamegraphRequest = {
-      projectId: request.projectId,
-      ...(request.startTime !== undefined && { startTime: request.startTime }),
-      ...(request.endTime !== undefined && { endTime: request.endTime }),
-      ...(request.profileId !== undefined && { profileId: request.profileId }),
-      ...(request.serviceIds !== undefined && {
-        serviceIds: request.serviceIds,
-      }),
-      ...(request.excludedServiceIds !== undefined && {
-        excludedServiceIds: request.excludedServiceIds,
-      }),
-      ...(request.profileType !== undefined && {
-        profileType: request.profileType,
-      }),
-      ...(request.profileTypes !== undefined && {
-        profileTypes: request.profileTypes,
-      }),
-      ...(request.traceId !== undefined && { traceId: request.traceId }),
-      ...(request.spanIds !== undefined && { spanIds: request.spanIds }),
-    };
+    const filters: FlamegraphRequest =
+      await ProfileAggregationService.withProfileSampleTime({
+        projectId: request.projectId,
+        ...(request.startTime !== undefined && {
+          startTime: request.startTime,
+        }),
+        ...(request.endTime !== undefined && { endTime: request.endTime }),
+        ...(request.profileId !== undefined && {
+          profileId: request.profileId,
+        }),
+        ...(request.serviceIds !== undefined && {
+          serviceIds: request.serviceIds,
+        }),
+        ...(request.excludedServiceIds !== undefined && {
+          excludedServiceIds: request.excludedServiceIds,
+        }),
+        ...(request.profileType !== undefined && {
+          profileType: request.profileType,
+        }),
+        ...(request.profileTypes !== undefined && {
+          profileTypes: request.profileTypes,
+        }),
+        ...(request.traceId !== undefined && { traceId: request.traceId }),
+        ...(request.spanIds !== undefined && { spanIds: request.spanIds }),
+      });
 
+    // Both statements read the same samples: the profile is looked up once.
     const statement: Statement =
       ProfileAggregationService.buildGroupedStackQuery(filters);
     const windowTotalStatement: Statement =
@@ -1105,27 +1263,33 @@ export class ProfileAggregationService {
   public static async getFunctionFocus(
     request: FunctionFocusRequest,
   ): Promise<FunctionFocusResult> {
-    const filters: FlamegraphRequest = {
-      projectId: request.projectId,
-      ...(request.profileId !== undefined && { profileId: request.profileId }),
-      ...(request.startTime !== undefined && { startTime: request.startTime }),
-      ...(request.endTime !== undefined && { endTime: request.endTime }),
-      ...(request.serviceIds !== undefined && {
-        serviceIds: request.serviceIds,
-      }),
-      ...(request.excludedServiceIds !== undefined && {
-        excludedServiceIds: request.excludedServiceIds,
-      }),
-      ...(request.profileType !== undefined && {
-        profileType: request.profileType,
-      }),
-      ...(request.profileTypes !== undefined && {
-        profileTypes: request.profileTypes,
-      }),
-      ...(request.traceId !== undefined && { traceId: request.traceId }),
-      ...(request.spanIds !== undefined && { spanIds: request.spanIds }),
-    };
+    const filters: FlamegraphRequest =
+      await ProfileAggregationService.withProfileSampleTime({
+        projectId: request.projectId,
+        ...(request.profileId !== undefined && {
+          profileId: request.profileId,
+        }),
+        ...(request.startTime !== undefined && {
+          startTime: request.startTime,
+        }),
+        ...(request.endTime !== undefined && { endTime: request.endTime }),
+        ...(request.serviceIds !== undefined && {
+          serviceIds: request.serviceIds,
+        }),
+        ...(request.excludedServiceIds !== undefined && {
+          excludedServiceIds: request.excludedServiceIds,
+        }),
+        ...(request.profileType !== undefined && {
+          profileType: request.profileType,
+        }),
+        ...(request.profileTypes !== undefined && {
+          profileTypes: request.profileTypes,
+        }),
+        ...(request.traceId !== undefined && { traceId: request.traceId }),
+        ...(request.spanIds !== undefined && { spanIds: request.spanIds }),
+      });
 
+    // Both statements read the same samples: the profile is looked up once.
     const statement: Statement =
       ProfileAggregationService.buildFunctionStackQuery(
         filters,
@@ -2498,6 +2662,19 @@ export class ProfileAggregationService {
           value: request.profileId,
         }}`,
       );
+
+      // Only the days the profile ran (getProfileSampleTime, #12260).
+      if (request.profileSampleTime) {
+        statement.append(
+          SQL` AND time >= ${{
+            type: TableColumnType.Date,
+            value: request.profileSampleTime.startTime,
+          }} AND time <= ${{
+            type: TableColumnType.Date,
+            value: request.profileSampleTime.endTime,
+          }}`,
+        );
+      }
     }
 
     if (request.startTime) {

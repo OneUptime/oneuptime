@@ -103,8 +103,8 @@ import ServerlessFunctionOwnerUserService from "../../../Services/ServerlessFunc
 import ServiceOwnerTeamService from "../../../Services/ServiceOwnerTeamService";
 import ServiceOwnerUserService from "../../../Services/ServiceOwnerUserService";
 import StatusPageResourceService from "../../../Services/StatusPageResourceService";
+import Select from "../../../Types/AnalyticsDatabase/Select";
 import ModelPermission from "../../../Types/Database/Permissions/Index";
-import QueryHelper from "../../../Types/Database/QueryHelper";
 import { getQuerySettings } from "../../AnalyticsDatabase/QuerySettingsHelper";
 import {
   SQL,
@@ -906,7 +906,7 @@ export default class SecurityCaseImpact {
       ),
       data.scope.window.end,
     );
-    const select: JSONObject = {
+    const select: Select<ChangeEvent> = {
       _id: true,
       time: true,
       eventType: true,
@@ -926,20 +926,24 @@ export default class SecurityCaseImpact {
       })
       .slice(0, IMPACT_MAX_CLOUD_RESOURCES_READ);
 
-    // The records' own changes, and each cloud resource's by the attribute that names it.
+    /*
+     * The records' own changes, and each cloud resource's by the attribute
+     * that names it. ClickHouse's operators: Postgres's QueryHelper builds
+     * TypeORM's, which a ClickHouse read cannot send (#12542).
+     */
     const reads: Array<Array<ChangeEvent>> = await Promise.all([
       ChangeEventService.findBy({
         query: {
           projectId: data.projectId,
           time,
-          primaryEntityId: QueryHelper.any(
+          primaryEntityId: new Includes(
             Array.from(keyOfId.keys()).map((id: string): ObjectID => {
               return new ObjectID(id);
             }),
           ),
-        } as never,
-        select: select as never,
-        sort: { time: SortOrder.Descending } as never,
+        },
+        select,
+        sort: { time: SortOrder.Descending },
         limit: IMPACT_MAX_CHANGES_READ,
         skip: 0,
         props: data.props,
@@ -949,10 +953,11 @@ export default class SecurityCaseImpact {
           query: {
             projectId: data.projectId,
             time,
-            attributes: { [ChangeEventAttribute.ResourceId]: id },
-          } as never,
-          select: select as never,
-          sort: { time: SortOrder.Descending } as never,
+            // Its type is more than TypeScript will check (TS2589): the map's filter alone is cast.
+            attributes: { [ChangeEventAttribute.ResourceId]: id } as never,
+          },
+          select,
+          sort: { time: SortOrder.Descending },
           limit: IMPACT_MAX_CHANGES_READ,
           skip: 0,
           props: data.props,

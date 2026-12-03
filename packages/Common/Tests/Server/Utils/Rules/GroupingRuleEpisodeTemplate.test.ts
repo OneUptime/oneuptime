@@ -1,8 +1,10 @@
 import { describe, expect, test } from "@jest/globals";
 import {
   clearPlaceholdersExcept,
+  fitEpisodeTitle,
   replaceAllLiterally,
 } from "../../../../Server/Utils/Rules/GroupingRuleEpisodeTemplate";
+import ColumnLength from "../../../../Types/Database/ColumnLength";
 
 /*
  * Episode title and description templates are filled with an incident's (or
@@ -131,4 +133,81 @@ describe("clearPlaceholdersExcept", () => {
       expect(stored.split(COUNT).join("")).not.toMatch(/\{\{[^}]+\}\}/);
     },
   );
+});
+
+/*
+ * An episode's title holds 500 characters, and a title template filled in
+ * with a long title, or a description, can come to more: the episode was
+ * refused after its number was taken, and its rule opened none (#12125).
+ * fitEpisodeTitle cuts what is over to fit, with "…" at its end, and leaves
+ * every title that fits exactly as it is.
+ */
+describe("fitEpisodeTitle", () => {
+  test.each([
+    ["an empty title", ""],
+    ["a short one", "Checkout is failing (3)"],
+    ["one just short of the limit", "x".repeat(ColumnLength.LongText - 1)],
+    ["one exactly at the limit", "y".repeat(ColumnLength.LongText)],
+    ["one with an emoji and braces", "🔥 {checkout} is failing"],
+  ])("leaves %s exactly as it is", (_label: string, title: string) => {
+    expect(fitEpisodeTitle(title)).toBe(title);
+  });
+
+  test("REGRESSION (#12125): cuts a title one character over the limit to fit, ending in …", () => {
+    const title: string = "a".repeat(ColumnLength.LongText + 1);
+
+    expect(fitEpisodeTitle(title)).toBe(
+      `${"a".repeat(ColumnLength.LongText - 1)}…`,
+    );
+  });
+
+  test("cuts a title template filled in with a whole Markdown description to fit, keeping how it starts", () => {
+    const description: string = [
+      "**Checkout is failing:** 3 requests in a row answered **503**.",
+      "",
+      `Open [the failing requests](<https://oneuptime.example.com/logs?${"q=1&".repeat(80)}>) to see each one.`,
+      "",
+      "```json",
+      '{ "status": 503, "retries": 3 }',
+      "```",
+    ].join("\n");
+    const title: string = `[Prod] ${description} (1)`;
+
+    expect(title.length).toBeGreaterThan(ColumnLength.LongText);
+
+    const fitted: string = fitEpisodeTitle(title);
+
+    expect(fitted.length).toBeLessThanOrEqual(ColumnLength.LongText);
+    expect(fitted.endsWith("…")).toBe(true);
+    expect(fitted.startsWith("[Prod] **Checkout is failing:**")).toBe(true);
+    expect(title.startsWith(fitted.slice(0, -1).trimEnd())).toBe(true);
+  });
+
+  test("never leaves half an emoji before the …", () => {
+    const title: string = `${"b".repeat(ColumnLength.LongText - 2)}🔥🔥🔥`;
+
+    const fitted: string = fitEpisodeTitle(title);
+
+    expect(fitted.length).toBeLessThanOrEqual(ColumnLength.LongText);
+    expect(fitted.endsWith("…")).toBe(true);
+    expect(fitted).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+    expect(fitted).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+  });
+
+  test("gives the same title each time the stored template is written again, whatever the count", () => {
+    const stored: string = `${"Checkout failing - ".repeat(30)}({{incidentCount}})`;
+
+    const titles: Array<string> = [1, 2, 37, 12345].map(
+      (count: number): string => {
+        return fitEpisodeTitle(
+          stored.replace(/\{\{incidentCount\}\}/g, count.toString()),
+        );
+      },
+    );
+
+    for (const title of titles) {
+      expect(title.length).toBeLessThanOrEqual(ColumnLength.LongText);
+      expect(title).toBe(titles[0]);
+    }
+  });
 });

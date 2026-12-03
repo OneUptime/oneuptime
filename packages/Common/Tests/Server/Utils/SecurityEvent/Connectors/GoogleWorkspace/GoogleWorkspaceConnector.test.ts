@@ -4,6 +4,7 @@ import GoogleWorkspaceConnector, {
   GOOGLE_WORKSPACE_LATE_SWEEP_EVERY_HOURS,
   GOOGLE_WORKSPACE_LATE_SWEEP_LOOK_BACK_HOURS,
   GOOGLE_WORKSPACE_LATE_SWEEP_PAGES,
+  GOOGLE_WORKSPACE_LOOK_BACK_IN_MINUTES,
   GOOGLE_WORKSPACE_PAGE_BUDGETS,
 } from "../../../../../../Server/Utils/SecurityEvent/Connectors/GoogleWorkspace/GoogleWorkspaceConnector";
 import {
@@ -25,7 +26,10 @@ import { JSONObject } from "../../../../../../Types/JSON";
 import NormalizedSecurityEvent from "../../../../../../Types/SecurityEvent/NormalizedSecurityEvent";
 import { SecurityConnectorCheck } from "../../../../../../Types/SecurityEvent/Connectors/ConnectorDiagnostics";
 import SecurityEventConnectorProvider from "../../../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorProvider";
-import { GOOGLE_WORKSPACE_DRIVE_KEY } from "../../../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
+import {
+  GOOGLE_WORKSPACE_DRIVE_KEY,
+  getSecurityEventConnectorDefinition,
+} from "../../../../../../Types/SecurityEvent/Connectors/SecurityEventConnectorCatalog";
 import {
   GOOGLE_DRIVE_EVENTS,
   GoogleWorkspaceApplication,
@@ -846,16 +850,20 @@ describe("GoogleWorkspaceConnector - fetchEvents", () => {
 });
 
 /*
- * Google documents every log the connection reads as readable within
- * minutes, but OAuth token activity, which can take a few hours - past the
- * two-hour overlap each poll reads again. So once every six hours of UTC
- * time a poll also sweeps the day before its window for token activity,
- * with a budget of its own; the id dedupe drops what was imported before.
- * A sweep adds to a poll: a bound or a failure is a warning, never a
- * window left unread.
+ * Google documents OAuth token activity as readable up to a few hours
+ * late - past the overlap each poll reads again and the poller's hourly
+ * sweep of the three hours before it (#12365). So once every six hours of
+ * UTC time a poll also sweeps the day before its window for token
+ * activity, with a budget of its own; the id dedupe drops what was
+ * imported before. A sweep adds to a poll: a bound or a failure is a
+ * warning, never a window left unread.
  */
 describe("GoogleWorkspaceConnector - the late sweep", () => {
-  const OVERLAP_IN_MS: number = 120 * MINUTE_IN_MS;
+  // The catalog's overlap, which the connector reads a window's new ground by.
+  const OVERLAP_IN_MS: number =
+    getSecurityEventConnectorDefinition(
+      SecurityEventConnectorProvider.GoogleWorkspace,
+    )!.cursorOverlapInMinutes * MINUTE_IN_MS;
 
   // A poll's window as the poller makes it: from the last end, less the overlap.
   function pollWindow(
@@ -1005,7 +1013,7 @@ describe("GoogleWorkspaceConnector - the late sweep", () => {
     const inWindow: JSONObject = activity(
       GoogleWorkspaceApplication.Token,
       "authorize",
-      "2026-10-30T11:00:00.000Z",
+      "2026-10-30T11:55:00.000Z",
       "window-token-grant",
       [
         { name: "client_id", value: "5678.apps.googleusercontent.com" },
@@ -1072,11 +1080,11 @@ describe("GoogleWorkspaceConnector - the late sweep", () => {
       status: "pass",
     });
     expect(check(result.checks!, "read-late-activity").message).toContain(
-      "Read OAuth token activity again from 2026-10-29T11:58:00.000Z to 2026-10-30T09:58:00.000Z, which Google can make readable hours late: 1 activity, 1 not in this run already",
+      "Read OAuth token activity again from 2026-10-29T11:58:00.000Z to 2026-10-30T11:53:00.000Z, which Google can make readable hours late: 1 activity, 1 not in this run already",
     );
     expect(result.details!["lateSweep"]).toEqual({
       from: "2026-10-29T11:58:00.000Z",
-      to: "2026-10-30T09:58:00.000Z",
+      to: "2026-10-30T11:53:00.000Z",
       activitiesRead: 1,
     });
   });
@@ -1095,10 +1103,14 @@ describe("GoogleWorkspaceConnector - the late sweep", () => {
       }),
     ).toBe(false);
     expect(result.details!["lateSweep"]).toBeUndefined();
+    // Account security alone reads from an hour before the cursor (#12365).
     expect(
       activityRequests(api).every((url: URL): boolean => {
         return (
-          url.searchParams.get("startTime") === WINDOW.startTime.toISOString()
+          url.searchParams.get("startTime") ===
+          (url.pathname.endsWith(`/${GoogleWorkspaceApplication.UserAccounts}`)
+            ? "2026-10-30T08:05:00.000Z"
+            : WINDOW.startTime.toISOString())
         );
       }),
     ).toBe(true);
@@ -1115,7 +1127,7 @@ describe("GoogleWorkspaceConnector - the late sweep", () => {
           activity(
             GoogleWorkspaceApplication.Token,
             "authorize",
-            "2026-10-30T11:00:00.000Z",
+            "2026-10-30T11:55:00.000Z",
             "window-token-grant",
             [
               { name: "client_id", value: "5678.apps.googleusercontent.com" },
@@ -1211,5 +1223,189 @@ describe("GoogleWorkspaceConnector - the late sweep", () => {
     expect(connector.fetchBudget.maxEvents).toBe(
       (connector.fetchBudget.maxRequests! - 3) * GOOGLE_WORKSPACE_PAGE_SIZE,
     );
+  });
+
+  test("the poller's own sweep reads its stretch as it is: no day-long token sweep and no hour back inside it", async () => {
+    // The poller's hourly sweep of the three hours before a cursor of 11:58.
+    const stretch: { startTime: Date; endTime: Date } = {
+      startTime: new Date("2026-10-30T08:58:00.000Z"),
+      endTime: new Date("2026-10-30T11:53:00.000Z"),
+    };
+    const { api, connector } = connectorFor({});
+
+    expect(
+      GoogleWorkspaceConnector.getLateSweepWindow({
+        window: stretch,
+        purpose: "lateSweep",
+      }),
+    ).toBeNull();
+
+    const result: ConnectorFetchResult = await connector.fetchEvents(
+      settings(),
+      stretch,
+      fetchOptions({ purpose: "lateSweep", sampleLimit: 0 }),
+    );
+
+    expect(result.complete).toBe(true);
+    expect(result.details?.["lateSweep"]).toBeUndefined();
+    expect(activityRequests(api).length).toBeGreaterThan(0);
+    expect(
+      activityRequests(api).every((url: URL): boolean => {
+        return (
+          url.searchParams.get("startTime") ===
+            stretch.startTime.toISOString() &&
+          url.searchParams.get("endTime") === stretch.endTime.toISOString()
+        );
+      }),
+    ).toBe(true);
+  });
+});
+
+/*
+ * Account security activity - passwords, 2-step verification, recovery
+ * details - Google documents as readable "tens of minutes" late, past the
+ * catalog's five minute overlap; and it is few. So each scheduled poll
+ * lists it from an hour before where the previous poll stopped, while the
+ * logs Google makes readable in a couple of minutes are listed from the
+ * window's start (#12365).
+ */
+describe("GoogleWorkspaceConnector - account security read an hour back", () => {
+  // A scheduled poll after a cursor of 11:58: five minutes back, to now.
+  const POLL_WINDOW: { startTime: Date; endTime: Date } = {
+    startTime: new Date("2026-10-30T11:53:00.000Z"),
+    endTime: new Date("2026-10-30T12:03:00.000Z"),
+  };
+
+  test("only account security is read from an hour before the cursor, and only on a scheduled poll's short window", () => {
+    expect(GOOGLE_WORKSPACE_LOOK_BACK_IN_MINUTES).toEqual({
+      [GoogleWorkspaceApplication.UserAccounts]: 60,
+    });
+
+    expect(
+      GoogleWorkspaceConnector.getListingWindow({
+        application: GoogleWorkspaceApplication.UserAccounts,
+        window: POLL_WINDOW,
+        purpose: "poll",
+      }),
+    ).toEqual({
+      startTime: new Date("2026-10-30T10:58:00.000Z"),
+      endTime: POLL_WINDOW.endTime,
+    });
+    // A connector given no purpose is polled.
+    expect(
+      GoogleWorkspaceConnector.getListingWindow({
+        application: GoogleWorkspaceApplication.UserAccounts,
+        window: POLL_WINDOW,
+      }).startTime.toISOString(),
+    ).toBe("2026-10-30T10:58:00.000Z");
+
+    for (const application of [
+      GoogleWorkspaceApplication.Login,
+      GoogleWorkspaceApplication.Admin,
+      GoogleWorkspaceApplication.Token,
+      GoogleWorkspaceApplication.Saml,
+    ]) {
+      expect(
+        GoogleWorkspaceConnector.getListingWindow({
+          application,
+          window: POLL_WINDOW,
+          purpose: "poll",
+        }),
+      ).toBe(POLL_WINDOW);
+    }
+
+    // A range somebody picked, or the poller's sweep, is read as it is.
+    for (const purpose of ["preview", "backfill", "lateSweep"]) {
+      expect(
+        GoogleWorkspaceConnector.getListingWindow({
+          application: GoogleWorkspaceApplication.UserAccounts,
+          window: POLL_WINDOW,
+          purpose,
+        }),
+      ).toBe(POLL_WINDOW);
+    }
+
+    // A first poll looks back a day already.
+    const firstPoll: { startTime: Date; endTime: Date } = {
+      startTime: new Date("2026-10-29T12:03:00.000Z"),
+      endTime: POLL_WINDOW.endTime,
+    };
+
+    expect(
+      GoogleWorkspaceConnector.getListingWindow({
+        application: GoogleWorkspaceApplication.UserAccounts,
+        window: firstPoll,
+        purpose: "poll",
+      }),
+    ).toBe(firstPoll);
+  });
+
+  test("a poll imports the password change Google made readable forty minutes late, and no sign-in older than its window", async () => {
+    const { api, connector } = connectorFor({
+      activities: {
+        [GoogleWorkspaceApplication.UserAccounts]: [
+          activity(
+            GoogleWorkspaceApplication.UserAccounts,
+            "password_change",
+            "2026-10-30T11:18:00.000Z",
+            "late-password-change",
+          ),
+        ],
+        [GoogleWorkspaceApplication.Login]: [
+          activity(
+            GoogleWorkspaceApplication.Login,
+            "login_failure",
+            "2026-10-30T11:18:00.000Z",
+            "earlier-sign-in",
+          ),
+          activity(
+            GoogleWorkspaceApplication.Login,
+            "login_failure",
+            "2026-10-30T12:01:00.000Z",
+            "new-sign-in",
+          ),
+        ],
+      },
+    });
+    const result: ConnectorFetchResult = await connector.fetchEvents(
+      settings(),
+      POLL_WINDOW,
+      fetchOptions({ purpose: "poll" }),
+    );
+    const uids: Array<string> = result.events.map(
+      (event: NormalizedSecurityEvent): string => {
+        return event.eventUid;
+      },
+    );
+
+    expect(result.complete).toBe(true);
+    expect(
+      uids.some((uid: string): boolean => {
+        return uid.includes("late-password-change");
+      }),
+    ).toBe(true);
+    expect(
+      uids.some((uid: string): boolean => {
+        return uid.includes("new-sign-in");
+      }),
+    ).toBe(true);
+    expect(
+      uids.some((uid: string): boolean => {
+        return uid.includes("earlier-sign-in");
+      }),
+    ).toBe(false);
+
+    const starts: Record<string, string | null> = {};
+
+    for (const url of activityRequests(api)) {
+      starts[url.pathname.split("/").pop() || ""] =
+        url.searchParams.get("startTime");
+    }
+
+    expect(starts).toMatchObject({
+      [GoogleWorkspaceApplication.UserAccounts]: "2026-10-30T10:58:00.000Z",
+      [GoogleWorkspaceApplication.Login]: "2026-10-30T11:53:00.000Z",
+      [GoogleWorkspaceApplication.Admin]: "2026-10-30T11:53:00.000Z",
+    });
   });
 });

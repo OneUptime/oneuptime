@@ -51,6 +51,7 @@ import {
   getDataStoreExposure,
 } from "../../Types/DataSecurity/DataStorePosture";
 import { DATA_OBSERVABILITY_KINDS } from "../Utils/DataObservability/DataObservabilityEngines";
+import ProjectCatalogs from "../Utils/DataObservability/ProjectCatalogCache";
 import {
   readSearchConnection,
   SEARCH_CONNECTION_EXAMPLE,
@@ -762,16 +763,27 @@ export class Service extends ProjectReferencesService<Model> {
     const carried: DeletedStores | undefined = onDelete.carryForward as
       | DeletedStores
       | undefined;
+    const deletedStores: Array<Model> = Service.getRowsDeleted<Model>({
+      rows: carried?.stores || [],
+      deletedIds: deletedIds,
+    });
+
+    /*
+     * Their tables went with them: no server matches an event against them
+     * again (ProjectCatalogCache).
+     */
+    await ProjectCatalogs.forgetProjects(
+      deletedStores.map((store: Model): ObjectID | undefined => {
+        return store.projectId;
+      }),
+    );
 
     if (!carried || carried.openIssues.length === 0) {
       return onDelete;
     }
 
     const deletedStoreIds: Set<string> = new Set(
-      Service.getRowsDeleted<Model>({
-        rows: carried.stores,
-        deletedIds: deletedIds,
-      }).map((store: Model): string => {
+      deletedStores.map((store: Model): string => {
         return store.id!.toString().toLowerCase();
       }),
     );
