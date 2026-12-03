@@ -17,6 +17,11 @@
  * Now a copy is served stale only within the app's own
  * stale-while-revalidate, and after it the private answer reaches everyone.
  *
+ * Since #12391 the app reads a page's lists and items with GET too, and
+ * the overview with the visitor's zone in its address: each is kept like the
+ * overview, one copy per zone; a tab still running the app from before
+ * reads them with POST, which nginx never keeps.
+ *
  * These run the real script and a real nginx at least as new as the shipped
  * image's, wherever there is one - the Nginx Test workflow's image job runs
  * them in the ingress image; the runner without nginx skips them. The app is
@@ -335,16 +340,29 @@ async function startNginx(app) {
   };
 }
 
-// A visitor's GET of `address` on `host`: what they were served, and whether from the cache.
-function read(port, host, address, headers = {}) {
+/*
+ * A visitor's request for `address` on `host`, a GET unless `method` says
+ * otherwise: what they were served, and whether from the cache.
+ */
+function read(port, host, address, headers = {}, method = "GET") {
   return new Promise((resolve, reject) => {
+    const requestBody = method === "GET" ? undefined : "{}";
     const request = http.request(
       {
         host: "127.0.0.1",
         port,
-        method: "GET",
+        method,
         path: address,
-        headers: { Host: host, ...headers },
+        headers: {
+          Host: host,
+          ...(requestBody
+            ? {
+                "Content-Type": "application/json",
+                "Content-Length": Buffer.byteLength(requestBody),
+              }
+            : {}),
+          ...headers,
+        },
       },
       (response) => {
         let body = "";
@@ -363,7 +381,7 @@ function read(port, host, address, headers = {}) {
     );
 
     request.on("error", reject);
-    request.end();
+    request.end(requestBody);
   });
 }
 
@@ -533,6 +551,134 @@ test(
     assert.equal(
       (await read(nginx.port, CUSTOM_DOMAIN, address)).answer,
       onItsDomain.answer,
+    );
+  },
+);
+
+// What the app reads of a page's tabs with GET since #12391: each list, and an item of each.
+const LISTS_AND_ITEMS = [
+  "incidents/lists-page",
+  "incidents/lists-page/an-incident",
+  "episodes/lists-page",
+  "episodes/lists-page/an-episode",
+  "announcements/lists-page",
+  "announcements/lists-page/an-announcement",
+  "scheduled-maintenance-events/lists-page",
+  "scheduled-maintenance-events/lists-page/an-event",
+].map((route) => {
+  return `/status-page-api/${route}`;
+});
+
+test(
+  "a page open to everyone: each list and item its tabs read with GET is served to the second visitor by nginx, not the app",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    for (const address of LISTS_AND_ITEMS) {
+      const first = await read(nginx.port, CUSTOM_DOMAIN, address);
+      const second = await read(nginx.port, CUSTOM_DOMAIN, address);
+
+      assert.deepEqual(
+        {
+          address,
+          status: first.status,
+          first: first.cacheStatus,
+          second: second.cacheStatus,
+          sameAnswer: second.answer === first.answer,
+          reachedTheApp: app.reached(appPathOf(address)),
+        },
+        {
+          address,
+          status: 200,
+          first: "MISS",
+          second: "HIT",
+          sameAnswer: true,
+          reachedTheApp: 1,
+        },
+      );
+    }
+  },
+);
+
+test(
+  "a page that is not open to everyone (no-store): nginx keeps none of its lists and items",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    const addresses = [
+      "/status-page-api/incidents/private-lists-page",
+      "/status-page-api/announcements/private-lists-page/an-announcement",
+    ];
+
+    for (const address of addresses) {
+      app.answers.set(appPathOf(address), {
+        body: "a private page's list",
+        cacheControl: NO_STORE,
+      });
+
+      for (let visit = 0; visit < 3; visit++) {
+        const visitor = await read(nginx.port, CUSTOM_DOMAIN, address);
+
+        assert.equal(visitor.answer, "a private page's list");
+        assert.notEqual(visitor.cacheStatus, "HIT", address);
+      }
+
+      assert.equal(app.reached(appPathOf(address)), 3, address);
+    }
+  },
+);
+
+test(
+  "the overview read with the visitor's ?timezone=: one copy per page and zone",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    const inBerlin =
+      "/status-page-api/overview/zoned-page?timezone=Europe%2FBerlin";
+    const inNewYork =
+      "/status-page-api/overview/zoned-page?timezone=America%2FNew_York";
+
+    const berlin = await read(nginx.port, CUSTOM_DOMAIN, inBerlin);
+    const newYork = await read(nginx.port, CUSTOM_DOMAIN, inNewYork);
+
+    assert.equal(berlin.cacheStatus, "MISS");
+    assert.equal(newYork.cacheStatus, "MISS");
+    assert.notEqual(berlin.answer, newYork.answer);
+
+    const berlinAgain = await read(nginx.port, CUSTOM_DOMAIN, inBerlin);
+    const newYorkAgain = await read(nginx.port, CUSTOM_DOMAIN, inNewYork);
+
+    assert.equal(berlinAgain.cacheStatus, "HIT");
+    assert.equal(berlinAgain.answer, berlin.answer);
+    assert.equal(newYorkAgain.cacheStatus, "HIT");
+    assert.equal(newYorkAgain.answer, newYork.answer);
+    assert.equal(app.reached(appPathOf(inBerlin)), 1);
+    assert.equal(app.reached(appPathOf(inNewYork)), 1);
+  },
+);
+
+test(
+  "a tab still running the app from before reads a list with POST: nginx keeps none of it, and every request reaches the app",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    const address = "/status-page-api/incidents/read-with-post";
+
+    for (let visit = 0; visit < 3; visit++) {
+      const visitor = await read(
+        nginx.port,
+        CUSTOM_DOMAIN,
+        address,
+        {},
+        "POST",
+      );
+
+      assert.equal(visitor.status, 200);
+      assert.notEqual(visitor.cacheStatus, "HIT");
+    }
+
+    assert.equal(app.reached(appPathOf(address)), 3);
+
+    // Nothing the POSTs were answered with was kept for a GET either.
+    assert.equal(
+      (await read(nginx.port, CUSTOM_DOMAIN, address)).cacheStatus,
+      "MISS",
     );
   },
 );

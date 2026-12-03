@@ -2355,6 +2355,14 @@ test("the marketing alias locations leave the redirect itself to Home", () => {
   }
 });
 
+/*
+ * The micro-cache's location: what the status page app reads of a page, with
+ * GET - the overview, summary, settings, SEO data and badge, and since #12391
+ * each tab's list and each item's page.
+ */
+const STATUS_PAGE_MICRO_CACHE_SPEC =
+  "~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/";
+
 test("everything the status page app serves still reaches it", () => {
   const locations = getLocationBlocks(primaryServerBlock.body);
 
@@ -2363,11 +2371,27 @@ test("everything the status page app serves still reaches it", () => {
     ["/status-page/6a7b", "/status-page"],
     ["/status-page/6a7b/incidents", "/status-page"],
     ["/status-page/dist/Index.js", "/status-page"],
+    ["/status-page-api/overview/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/master-page/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/incidents/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/incidents/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/episodes/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/episodes/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/announcements/6a7b", STATUS_PAGE_MICRO_CACHE_SPEC],
+    ["/status-page-api/announcements/6a7b/8c9d", STATUS_PAGE_MICRO_CACHE_SPEC],
     [
-      "/status-page-api/overview/6a7b",
-      "~ ^/status-page-api/(overview|summary|master-page|seo|badge)/",
+      "/status-page-api/scheduled-maintenance-events/6a7b",
+      STATUS_PAGE_MICRO_CACHE_SPEC,
     ],
+    [
+      "/status-page-api/scheduled-maintenance-events/6a7b/8c9d",
+      STATUS_PAGE_MICRO_CACHE_SPEC,
+    ],
+    // Everything else under /status-page-api/ reaches the app as before.
     ["/status-page-api/subscribe/email", "/status-page-api/"],
+    ["/status-page-api/domain", "/status-page-api/"],
+    ["/status-page-api/uptime/6a7b", "/status-page-api/"],
+    ["/status-page-api/logo/6a7b", "/status-page-api/"],
   ]) {
     assert.equal(resolveLocation(locations, uri).spec, spec, uri);
   }
@@ -2401,6 +2425,7 @@ test("the status page micro-cache serves a stale answer on errors only, never wh
   assert.equal(locations.length, 3);
 
   for (const location of locations) {
+    assert.equal(location.spec, STATUS_PAGE_MICRO_CACHE_SPEC);
     assert.deepEqual(getDirectives(location.body, "proxy_cache_use_stale"), [
       "proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;",
     ]);

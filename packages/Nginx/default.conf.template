@@ -49,6 +49,12 @@ upstream backend_ingest_grpc {
 ## unless enabled. Honors upstream Cache-Control so private or restricted
 ## status pages (which send no-store) are never cached.
 ##
+## What the status page app reads of a page: its overview (one copy per
+## ?timezone=), summary, settings, SEO data and badge, and - read with GET
+## since #12391 - each tab's list and each item's page (incidents, episodes,
+## announcements, scheduled-maintenance-events). A tab still running the app
+## from before reads them with POST, which proxy_cache_methods never keeps.
+##
 ## A kept answer is served stale only as long as the app's own
 ## stale-while-revalidate says, never while "updating": proxy_cache_use_stale
 ## has no `updating` in its locations below (#12391). With it, an answer the
@@ -482,7 +488,7 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     }
 
     # BEGIN status-page-proxy-cache
-    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -965,7 +971,7 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     }
 
     # BEGIN status-page-proxy-cache
-    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
@@ -1341,7 +1347,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
 
     # BEGIN status-page-proxy-cache
-    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge)/ {
+    location ~ ^/status-page-api/(overview|summary|master-page|seo|badge|incidents|episodes|announcements|scheduled-maintenance-events)/ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         proxy_set_header Host $host;
