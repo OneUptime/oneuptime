@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 頁面的簡要情況：整體狀態、每個資源的狀態及其是否受進行中維護的影響、進行中的事件，以及進行中與即將到來的維護。 |
 | `/uptime/{statusPageId}` | `POST` | 指定日期範圍內，每個資源與每個群組的運作率百分比。 |
 | `/incidents/{statusPageIdOrDomain}` | `GET`、`POST` | 頁面列出的事件，以及它們的公開備註與狀態變化。 |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 一個事件。 |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | 頁面列出的事件片段。 |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 一個片段。 |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 一個事件。 |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | 頁面列出的事件片段。 |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 一個片段。 |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | 頁面列出的維護事件，以及它們的公開備註與狀態變化。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 一個維護事件。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 一個維護事件。 |
 | `/announcements/{statusPageIdOrDomain}` | `GET`、`POST` | 頁面列出的公告。 |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 一則公告。 |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 一則公告。 |
 
 這些端點會遵循頁面自身的設定，也就是 **狀態頁面顯示的內容** 卡片中的設定（請參閱[決定頁面上顯示什麼](/docs/status-pages/index#決定頁面上顯示什麼)）：
 
@@ -343,7 +343,7 @@ for group in uptime["groupUptimes"]:
 
 ## 事件、片段、維護與公告
 
-清單端點除了 `POST` 也回應 `GET`；單一項目的端點與片段端點回應 `POST`。
+這些端點，無論是清單還是單一項目，除了 `POST` 也都回應 `GET`。
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

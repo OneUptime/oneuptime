@@ -54,13 +54,13 @@ Där en sökväg nedan säger `{statusPageIdOrDomain}` kan du skicka sidans ID e
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Sidan i korthet: dess övergripande status, varje resurs status och om pågående underhåll berör den, de aktiva incidenterna, och det pågående och kommande underhållet. |
 | `/uptime/{statusPageId}` | `POST` | Drifttid i procent per resurs och per grupp, för ett datumintervall. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Incidenterna som sidan listar, med deras offentliga anteckningar och tillståndsändringar. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | En incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Incidentepisoderna som sidan listar. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | En episod. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | En incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Incidentepisoderna som sidan listar. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | En episod. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Underhållshändelserna som sidan listar, med deras offentliga anteckningar och tillståndsändringar. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | En underhållshändelse. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | En underhållshändelse. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Meddelandena som sidan listar. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Ett meddelande. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Ett meddelande. |
 
 Endpoints följer sidans egna inställningar, i kortet **Vad din statussida visar** (se [Välja vad som visas på sidan](/docs/status-pages/index#välja-vad-som-visas-på-sidan)):
 
@@ -343,7 +343,7 @@ Tid räknas som driftstopp när dess monitorstatus är en av sidans statusar und
 
 ## Incidenter, episoder, underhåll och meddelanden
 
-Listendpoints svarar på `GET` likaväl som `POST`; endpoints för enskilda poster och episodendpoints svarar på `POST`.
+Var och en av dessa endpoints, både listorna och de enskilda posterna, svarar på `GET` likaväl som `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ Listendpoints svarar på `GET` likaväl som `POST`; endpoints för enskilda post
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

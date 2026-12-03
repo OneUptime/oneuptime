@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | صفحه به‌اختصار: وضعیت کلی‌اش، وضعیت هر منبع و اینکه آیا تعمیر و نگهداری در جریان بر آن اثر می‌گذارد، حادثه‌های فعال، و تعمیر و نگهداری در جریان و پیش رو. |
 | `/uptime/{statusPageId}` | `POST` | درصد زمان کارکرد هر منبع و هر گروه، برای یک بازهٔ تاریخ. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`، `POST` | حادثه‌هایی که صفحه فهرست می‌کند، با یادداشت‌های عمومی و تغییرات وضعیتشان. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | یک حادثه. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | اپیزودهای حادثه که صفحه فهرست می‌کند. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | یک اپیزود. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | یک حادثه. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | اپیزودهای حادثه که صفحه فهرست می‌کند. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | یک اپیزود. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`، `POST` | رویدادهای تعمیر و نگهداری که صفحه فهرست می‌کند، با یادداشت‌های عمومی و تغییرات وضعیتشان. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | یک رویداد تعمیر و نگهداری. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | یک رویداد تعمیر و نگهداری. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`، `POST` | اطلاعیه‌هایی که صفحه فهرست می‌کند. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | یک اطلاعیه. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | یک اطلاعیه. |
 
 نقطه‌های پایانی از تنظیمات خود صفحه در کارت **آنچه صفحه وضعیت شما نشان می‌دهد** پیروی می‌کنند ([برگزیدن آنچه روی صفحه نشان داده می‌شود](/docs/status-pages/index#برگزیدن-آنچه-روی-صفحه-نشان-داده-میشود) را ببینید):
 
@@ -343,7 +343,7 @@ for group in uptime["groupUptimes"]:
 
 ## حادثه‌ها، اپیزودها، تعمیر و نگهداری و اطلاعیه‌ها
 
-نقطه‌های پایانی فهرستی افزون بر `POST` به `GET` هم پاسخ می‌دهند؛ نقطه‌های پایانی تک‌مورد و نقطه‌های پایانی اپیزود به `POST` پاسخ می‌دهند.
+هر یک از این نقطه‌های پایانی، چه فهرستی و چه تک‌مورد، افزون بر `POST` به `GET` هم پاسخ می‌دهد.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

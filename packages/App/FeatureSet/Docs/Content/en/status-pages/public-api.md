@@ -54,13 +54,13 @@ Wherever a path below says `{statusPageIdOrDomain}`, you can send the page's ID 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | The page in brief: its overall status, each resource's status and whether maintenance in progress affects it, the active incidents, and the maintenance in progress and to come. |
 | `/uptime/{statusPageId}` | `POST` | Uptime percentages per resource and per group, for a date range. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | The incidents the page lists, with their public notes and state changes. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | One incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | The incident episodes the page lists. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | One episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | One incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | The incident episodes the page lists. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | One episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | The maintenance events the page lists, with their public notes and state changes. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | One maintenance event. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | One maintenance event. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | The announcements the page lists. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | One announcement. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | One announcement. |
 
 The endpoints follow the page's own settings, in the **What your status page shows** card (see [Choosing what shows on the page](/docs/status-pages/index#choosing-what-shows-on-the-page)):
 
@@ -343,7 +343,7 @@ Time counts as downtime when its monitor status is one of the page's **Counts as
 
 ## Incidents, episodes, maintenance and announcements
 
-The list endpoints answer `GET` as well as `POST`; the single-item endpoints and the episode endpoints answer `POST`.
+Each of these endpoints, the lists and the single items alike, answers `GET` as well as `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ The list endpoints answer `GET` as well as `POST`; the single-item endpoints and
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

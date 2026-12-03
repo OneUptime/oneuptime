@@ -557,7 +557,10 @@ function makeResponse(answer: Answer): ExpressResponse {
   return response as unknown as ExpressResponse;
 }
 
-// A request, as Express runs it: the page's gate first, then the route.
+/*
+ * A request, as Express runs it: the page's gate first, then the route.
+ * `responseHeaders` are what earlier middleware set on the response.
+ */
 async function call(data: {
   route: string;
   params: Dictionary<string>;
@@ -567,10 +570,11 @@ async function call(data: {
   headers?: Dictionary<string> | undefined;
   cookies?: Dictionary<string> | undefined;
   query?: Dictionary<string> | undefined;
+  responseHeaders?: Dictionary<string> | undefined;
 }): Promise<Answer> {
   const answer: Answer = {
     status: 200,
-    headers: {},
+    headers: { ...(data.responseHeaders || {}) },
     body: undefined,
     error: undefined,
   };
@@ -1755,6 +1759,416 @@ describe("the page's settings, as the app reads them: GET, with no image's bytes
     // And kept apart from what GET answers.
     const read: Answer = await masterPage(acme, acme.domain);
     expect(JSON.stringify(read.body)).not.toContain('"Buffer"');
+  });
+});
+
+/*
+ * THE OVERVIEW, THE LISTS A PAGE'S TABS READ AND AN ITEM OF EACH: GET
+ * (#12391).
+ *
+ * The app read them with POST, which no cache keeps: each visitor of an
+ * outage page asked OneUptime for each of them, every time. It reads them
+ * with GET now: a page open to everyone sends them with a public
+ * Cache-Control and an ETag, so a browser asks again with If-None-Match and
+ * is answered 304, and a cache in front of OneUptime answers a crowd from
+ * one copy. Any other page's answer, and every POST - a tab still running
+ * the app from before - is no-store, as before.
+ */
+interface TabRead {
+  name: string;
+  route: string;
+  // The route parameter that names the item, for an item of a list.
+  itemParam?: string | undefined;
+}
+
+const TAB_READS: Array<TabRead> = [
+  ...LISTS.map((list: { route: string; builder: string }): TabRead => {
+    return { name: `the ${list.builder} list`, route: list.route };
+  }),
+  {
+    name: "an incident",
+    route: ROUTES["incident"]!,
+    itemParam: "incidentId",
+  },
+  {
+    name: "an episode",
+    route: `${ROUTES["episodes"]!}/:episodeId`,
+    itemParam: "episodeId",
+  },
+  {
+    name: "a scheduled maintenance event",
+    route: `${ROUTES["scheduledMaintenance"]!}/:scheduledMaintenanceId`,
+    itemParam: "scheduledMaintenanceId",
+  },
+  {
+    name: "an announcement",
+    route: `${ROUTES["announcements"]!}/:announcementId`,
+    itemParam: "announcementId",
+  },
+];
+
+const ITEM_ID: string = ObjectID.generate().toString();
+
+async function readTab(
+  target: PageState,
+  tabRead: TabRead,
+  options?: {
+    method?: "get" | "post";
+    statusPageIdOrDomain?: string;
+    host?: string;
+    headers?: Dictionary<string>;
+    cookies?: Dictionary<string> | undefined;
+    responseHeaders?: Dictionary<string>;
+  },
+): Promise<Answer> {
+  const params: Dictionary<string> = {
+    statusPageIdOrDomain: options?.statusPageIdOrDomain || target.id.toString(),
+  };
+
+  if (tabRead.itemParam) {
+    params[tabRead.itemParam] = ITEM_ID;
+  }
+
+  return await call({
+    route: tabRead.route,
+    method: options?.method || "get",
+    params: params,
+    host: options?.host || target.domain,
+    headers: options?.headers,
+    cookies: options?.cookies,
+    responseHeaders: options?.responseHeaders,
+  });
+}
+
+const NO_STORE: string = "no-store, no-cache, must-revalidate";
+
+/*
+ * What UserMiddleware sets on a response for a member signed in to
+ * OneUptime whose browser's copy is out of date - their projects and
+ * permissions. A page read on OneUptime's own host carries their session
+ * cookie.
+ */
+const ABOUT_A_SIGNED_IN_MEMBER: Dictionary<string> = {
+  "global-permissions": '{"projectIds":["a project of the member"]}',
+  "global-permissions-hash": "the member's hash",
+  "project-permissions": '{"permissions":["a permission of the member"]}',
+  "project-permissions-hash": "the member's other hash",
+};
+
+function aboutTheMember(answer: Answer): Dictionary<string> {
+  const found: Dictionary<string> = {};
+
+  for (const name of Object.keys(ABOUT_A_SIGNED_IN_MEMBER)) {
+    if (answer.headers[name] !== undefined) {
+      found[name] = answer.headers[name]!;
+    }
+  }
+
+  return found;
+}
+
+describe("the overview, the lists and an item of each, as the app reads them: GET (#12391)", () => {
+  test.each(TAB_READS)(
+    "$name, of a page for everyone: a public Cache-Control and an ETag, and 304 for a browser that has them",
+    async (tabRead: TabRead) => {
+      const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+      const first: Answer = await readTab(acme, tabRead);
+
+      expect(first.error).toBeUndefined();
+      expect(first.status).toBe(200);
+      expect((first.body as JSONObject)["page"]).toBe(acme.id.toString());
+      expect(first.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+      expect(first.headers["etag"]).toMatch(/^"[0-9a-f]{32}"$/);
+      expect(first.headers["pragma"]).toBeUndefined();
+
+      const fresh: Answer = await readTab(acme, tabRead, {
+        headers: { "if-none-match": first.headers["etag"]! },
+      });
+
+      expect(fresh.status).toBe(304);
+      expect(fresh.body).toBeUndefined();
+
+      const stale: Answer = await readTab(acme, tabRead, {
+        headers: { "if-none-match": '"an-older-tag"' },
+      });
+
+      expect(stale.status).toBe(200);
+      expect(stale.body).toEqual(first.body);
+    },
+  );
+
+  test("each list is read once for every visitor, with GET as with POST", async () => {
+    const acme: PageState = addPage();
+
+    for (let i: number = 0; i < 3; i++) {
+      for (const list of LISTS) {
+        expect((await openList(acme, list.route)).status).toBe(200);
+        expect(
+          (
+            await readTab(acme, {
+              name: list.builder,
+              route: list.route,
+            })
+          ).status,
+        ).toBe(200);
+      }
+    }
+
+    for (const list of LISTS) {
+      expect(count(builds, `${list.builder}:${acme.id.toString()}`)).toBe(1);
+    }
+  });
+
+  test.each(TAB_READS)(
+    "$name: a tab still running the app from before reads it with POST, and is answered the same, kept by no cache",
+    async (tabRead: TabRead) => {
+      const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+      const read: Answer = await readTab(acme, tabRead);
+      const posted: Answer = await readTab(acme, tabRead, { method: "post" });
+
+      expect(posted.error).toBeUndefined();
+      expect(posted.status).toBe(200);
+      expect(posted.body).toEqual(read.body);
+      expect(posted.headers["cache-control"]).toBe(NO_STORE);
+      expect(posted.headers["etag"]).toBeUndefined();
+
+      // A POST is never answered 304, whatever tag it sends.
+      const postedWithTag: Answer = await readTab(acme, tabRead, {
+        method: "post",
+        headers: { "if-none-match": read.headers["etag"]! },
+      });
+
+      expect(postedWithTag.status).toBe(200);
+      expect(postedWithTag.body).toEqual(read.body);
+    },
+  );
+
+  test.each(PRIVATE_PAGES)(
+    "$name: an anonymous visitor's GET of every list and item is refused, before any copy is asked for, and carries no public Cache-Control or ETag",
+    async ({ state, error }: { state: Partial<PageState>; error: string }) => {
+      const restricted: PageState = addPage(state);
+
+      for (const tabRead of TAB_READS) {
+        const answer: Answer = await readTab(restricted, tabRead);
+
+        expect({
+          read: tabRead.name,
+          error: (answer.error as Error).constructor.name,
+        }).toEqual({ read: tabRead.name, error: error });
+        expect(answer.body).toBeUndefined();
+        expect(answer.headers["cache-control"] || "").not.toContain("public");
+        expect(answer.headers["etag"]).toBeUndefined();
+      }
+
+      expect(builds).toEqual([]);
+    },
+  );
+
+  test.each([
+    [
+      "its master password",
+      {
+        isPublicStatusPage: false,
+        enableMasterPassword: true,
+        masterPassword: "a-password-hash",
+      },
+    ],
+    // The visitor is on it: let in, though the page is not open to everyone.
+    ["an IP allow list", { ipWhitelist: "203.0.113.0/24" }],
+  ])(
+    "a visitor a page lets in by %s is answered every list and item, never with a public Cache-Control or an ETag",
+    async (_name: string, state: Partial<PageState>) => {
+      const restricted: PageState = addPage(state);
+      const cookies: Dictionary<string> | undefined =
+        restricted.enableMasterPassword
+          ? masterPasswordCookie(restricted)
+          : undefined;
+
+      for (const tabRead of TAB_READS) {
+        const answer: Answer = await readTab(restricted, tabRead, { cookies });
+
+        expect(answer.error).toBeUndefined();
+        expect(answer.status).toBe(200);
+        expect({
+          read: tabRead.name,
+          cacheControl: answer.headers["cache-control"],
+          etag: answer.headers["etag"],
+        }).toEqual({ read: tabRead.name, cacheControl: NO_STORE });
+
+        // A tag a browser sends is never answered 304 for such a page.
+        const tagged: Answer = await readTab(restricted, tabRead, {
+          cookies,
+          headers: { "if-none-match": "*" },
+        });
+
+        expect(tagged.status).toBe(200);
+        expect(tagged.body).toEqual(answer.body);
+      }
+    },
+  );
+
+  test("made private while its lists are kept: from the next read on, no cache in front of OneUptime may keep them", async () => {
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    for (const tabRead of TAB_READS) {
+      expect((await readTab(acme, tabRead)).headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+    }
+
+    // An allow list the visitor is on: still let in, no longer open to everyone.
+    await writePage(acme, { ipWhitelist: "203.0.113.0/24" });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(acme, tabRead);
+
+      expect(answer.error).toBeUndefined();
+      expect(answer.headers["cache-control"]).toBe(NO_STORE);
+      expect(answer.headers["etag"]).toBeUndefined();
+    }
+
+    // Signing in required: refused.
+    await writePage(acme, {
+      isPublicStatusPage: false,
+      ipWhitelist: undefined,
+    });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(acme, tabRead);
+
+      expect((answer.error as Error).constructor.name).toBe(
+        "NotAuthenticatedException",
+      );
+      expect(answer.body).toBeUndefined();
+      expect(answer.headers["cache-control"] || "").not.toContain("public");
+    }
+  });
+
+  test("on a page's custom domain as by its id: one answer, kept for everyone - and a private page's refused there too", async () => {
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    for (const tabRead of TAB_READS) {
+      const onItsDomain: Answer = await readTab(acme, tabRead, {
+        statusPageIdOrDomain: acme.domain,
+        host: acme.domain,
+      });
+      const byItsId: Answer = await readTab(acme, tabRead, {
+        host: PRIMARY_HOST,
+      });
+
+      expect(onItsDomain.error).toBeUndefined();
+      expect(onItsDomain.headers["cache-control"]).toBe(
+        PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+      );
+      expect(onItsDomain.body).toEqual(byItsId.body);
+    }
+
+    const restricted: PageState = addPage({ isPublicStatusPage: false });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(restricted, tabRead, {
+        statusPageIdOrDomain: restricted.domain,
+        host: restricted.domain,
+      });
+
+      expect((answer.error as Error).constructor.name).toBe(
+        "NotAuthenticatedException",
+      );
+      expect(answer.body).toBeUndefined();
+      expect(answer.headers["cache-control"] || "").not.toContain("public");
+    }
+  });
+
+  test("a member signed in to OneUptime reads a page for everyone on its host: no answer any cache may keep carries their projects or permissions", async () => {
+    const acme: PageState = addPage({ incidents: ["Website is slow"] });
+
+    const answers: Array<{ read: string; answer: Answer }> = [];
+
+    for (const tabRead of TAB_READS) {
+      answers.push({
+        read: tabRead.name,
+        answer: await readTab(acme, tabRead, {
+          host: PRIMARY_HOST,
+          responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+        }),
+      });
+    }
+
+    answers.push({
+      read: "the overview",
+      answer: await call({
+        route: ROUTES["overview"]!,
+        method: "get",
+        params: page("overview", acme.id.toString()),
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      }),
+    });
+    answers.push({
+      read: "the settings",
+      answer: await call({
+        route: ROUTES["masterPage"]!,
+        method: "get",
+        params: { statusPageId: acme.id.toString() },
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      }),
+    });
+    answers.push({
+      read: "the favicon",
+      answer: await call({
+        route: ROUTES["favicon"]!,
+        method: "get",
+        params: { statusPageIdOrDomain: acme.id.toString() },
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      }),
+    });
+
+    for (const { read, answer } of answers) {
+      expect({
+        read,
+        public: (answer.headers["cache-control"] || "").startsWith("public"),
+        aboutTheMember: aboutTheMember(answer),
+      }).toEqual({ read, public: true, aboutTheMember: {} });
+    }
+
+    // A page not for everyone: kept by the member's own browser alone, which is still sent them.
+    const restricted: PageState = addPage({ ipWhitelist: "203.0.113.0/24" });
+
+    for (const tabRead of TAB_READS) {
+      const answer: Answer = await readTab(restricted, tabRead, {
+        host: PRIMARY_HOST,
+        responseHeaders: ABOUT_A_SIGNED_IN_MEMBER,
+      });
+
+      expect(answer.headers["cache-control"]).toBe(NO_STORE);
+      expect(aboutTheMember(answer)).toEqual(ABOUT_A_SIGNED_IN_MEMBER);
+    }
+  });
+
+  test("the overview, read with GET and the visitor's ?timezone=: its history cut in their zone, kept for everyone", async () => {
+    const acme: PageState = addPage();
+
+    const answer: Answer = await call({
+      route: ROUTES["overview"]!,
+      method: "get",
+      params: page("overview", acme.id.toString()),
+      host: acme.domain,
+      query: { timezone: "Asia/Shanghai" },
+    });
+
+    expect(answer.error).toBeUndefined();
+    expect(answer.headers["cache-control"]).toBe(
+      PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+    );
+    expect(answer.headers["etag"]).toMatch(/^"[0-9a-f]{32}"$/);
+    expect(builds).toContain("history:Asia/Shanghai");
+    expect(JSON.stringify(answer.body)).toContain("Asia/Shanghai");
   });
 });
 

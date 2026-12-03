@@ -54,13 +54,13 @@ Der en sti nedenfor sier `{statusPageIdOrDomain}`, kan du sende ID-en til siden 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Siden i korte trekk: den samlede statusen, statusen til hver ressurs og om pågående vedlikehold berører den, de aktive hendelsene, og det pågående og kommende vedlikeholdet. |
 | `/uptime/{statusPageId}` | `POST` | Oppetidsprosenter per ressurs og per gruppe, for et datointervall. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Hendelsene siden viser, med offentlige notater og tilstandsendringer. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Én hendelse. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Hendelsesepisodene siden viser. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Én episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Én hendelse. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Hendelsesepisodene siden viser. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Én episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Vedlikeholdshendelsene siden viser, med offentlige notater og tilstandsendringer. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Én vedlikeholdshendelse. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Én vedlikeholdshendelse. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Kunngjøringene siden viser. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Én kunngjøring. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Én kunngjøring. |
 
 Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din viser** (se [Å velge hva som vises på siden](/docs/status-pages/index#å-velge-hva-som-vises-på-siden)):
 
@@ -343,7 +343,7 @@ Tid teller som nedetid når monitorstatusen er en av sidens statuser under **Tel
 
 ## Hendelser, episoder, vedlikehold og kunngjøringer
 
-Listeendepunktene svarer på `GET` i tillegg til `POST`; endepunktene for enkeltoppføringer og episodeendepunktene svarer på `POST`.
+Hvert av disse endepunktene, både listene og enkeltoppføringene, svarer på `GET` i tillegg til `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ Listeendepunktene svarer på `GET` i tillegg til `POST`; endepunktene for enkelt
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

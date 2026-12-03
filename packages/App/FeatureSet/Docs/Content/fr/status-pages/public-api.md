@@ -54,13 +54,13 @@ Partout où un chemin ci-dessous indique `{statusPageIdOrDomain}`, vous pouvez e
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | La page en bref : son statut global, le statut de chaque ressource et si une maintenance en cours la touche, les incidents actifs, et la maintenance en cours et à venir. |
 | `/uptime/{statusPageId}` | `POST` | Les pourcentages de disponibilité par ressource et par groupe, sur une période. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Les incidents que la page liste, avec leurs notes publiques et leurs changements d'état. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Un incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Les épisodes d'incidents que la page liste. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Un épisode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Un incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Les épisodes d'incidents que la page liste. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Un épisode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Les événements de maintenance que la page liste, avec leurs notes publiques et leurs changements d'état. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Un événement de maintenance. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Un événement de maintenance. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Les annonces que la page liste. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Une annonce. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Une annonce. |
 
 Les points de terminaison suivent les réglages propres à la page, dans la carte **Ce que montre votre page de statut** (voir [Choisir ce qui s'affiche sur la page](/docs/status-pages/index#choisir-ce-qui-saffiche-sur-la-page)) :
 
@@ -343,7 +343,7 @@ Le temps compte comme indisponibilité quand son statut de moniteur fait partie 
 
 ## Incidents, épisodes, maintenance et annonces
 
-Les points de terminaison de liste répondent à `GET` comme à `POST` ; ceux d'un seul élément et ceux des épisodes répondent à `POST`.
+Chacun de ces points de terminaison, ceux de liste comme ceux d'un seul élément, répond à `GET` comme à `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ Les points de terminaison de liste répondent à `GET` comme à `POST` ; ceux d'
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

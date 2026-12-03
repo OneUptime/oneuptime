@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ संक्षेप में: उसकी समग्र स्थिति, हर संसाधन की स्थिति और क्या कोई जारी रखरखाव उसे प्रभावित करता है, सक्रिय घटनाएँ, और जारी और आने वाला रखरखाव। |
 | `/uptime/{statusPageId}` | `POST` | किसी तारीख-सीमा के लिए हर संसाधन और हर समूह का अपटाइम प्रतिशत। |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | एक घटना। |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | पृष्ठ पर सूचीबद्ध घटना एपिसोड। |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | एक एपिसोड। |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | एक घटना। |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घटना एपिसोड। |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | एक एपिसोड। |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध रखरखाव इवेंट, उनके सार्वजनिक नोट और स्थिति बदलावों के साथ। |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | एक रखरखाव इवेंट। |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | एक रखरखाव इवेंट। |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | पृष्ठ पर सूचीबद्ध घोषणाएं। |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | एक घोषणा। |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | एक घोषणा। |
 
 एंडपॉइंट पृष्ठ की अपनी सेटिंग्स का पालन करते हैं, जो **आपका स्थिति पृष्ठ क्या दिखाता है** कार्ड में हैं (देखें [पेज पर क्या दिखेगा, यह चुनना](/docs/status-pages/index#पेज-पर-क्या-दिखेगा-यह-चुनना)):
 
@@ -343,7 +343,7 @@ for group in uptime["groupUptimes"]:
 
 ## घटनाएं, एपिसोड, रखरखाव और घोषणाएं
 
-सूची वाले एंडपॉइंट `POST` के साथ-साथ `GET` का भी जवाब देते हैं; एक आइटम वाले एंडपॉइंट और एपिसोड वाले एंडपॉइंट `POST` का जवाब देते हैं।
+इनमें से हर एंडपॉइंट, सूची वाले और एक आइटम वाले दोनों, `POST` के साथ-साथ `GET` का भी जवाब देता है।
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

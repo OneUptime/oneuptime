@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Страница вкратце: её общий статус, статус каждого ресурса и затрагивают ли его идущие работы, активные инциденты, а также идущее и предстоящее плановое обслуживание. |
 | `/uptime/{statusPageId}` | `POST` | Процент времени работы по каждому ресурсу и группе за период. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Инциденты, которые показывает страница, с их публичными заметками и сменами состояний. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Один инцидент. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Эпизоды инцидентов, которые показывает страница. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Один эпизод. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Один инцидент. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Эпизоды инцидентов, которые показывает страница. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Один эпизод. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | События обслуживания, которые показывает страница, с их публичными заметками и сменами состояний. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Одно событие обслуживания. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Одно событие обслуживания. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Объявления, которые показывает страница. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Одно объявление. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Одно объявление. |
 
 Адреса следуют собственным настройкам страницы в карточке **Что показывает ваша страница статуса** (см. [Выбор того, что показывается на странице](/docs/status-pages/index#выбор-того-что-показывается-на-странице)):
 
@@ -343,7 +343,7 @@ for group in uptime["groupUptimes"]:
 
 ## Инциденты, эпизоды, обслуживание и объявления
 
-Адреса списков отвечают и на `GET`, и на `POST`; адреса отдельных записей и адреса эпизодов отвечают на `POST`.
+Каждый из этих адресов, и списки, и отдельные записи, отвечает и на `GET`, и на `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

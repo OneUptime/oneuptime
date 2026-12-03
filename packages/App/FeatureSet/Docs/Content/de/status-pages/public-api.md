@@ -54,13 +54,13 @@ Wo ein Pfad unten `{statusPageIdOrDomain}` sagt, können Sie die ID der Seite od
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | Die Seite in Kürze: ihr Gesamtstatus, der Status jeder Ressource und ob eine laufende Wartung sie betrifft, die aktiven Vorfälle und die laufende und anstehende Wartung. |
 | `/uptime/{statusPageId}` | `POST` | Verfügbarkeit in Prozent pro Ressource und pro Gruppe, für einen Zeitraum. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Die Vorfälle, die die Seite auflistet, mit ihren öffentlichen Notizen und Statuswechseln. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Ein Vorfall. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Die Vorfall-Episoden, die die Seite auflistet. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Eine Episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Ein Vorfall. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Die Vorfall-Episoden, die die Seite auflistet. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Eine Episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Die Wartungsereignisse, die die Seite auflistet, mit ihren öffentlichen Notizen und Statuswechseln. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Ein Wartungsereignis. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Ein Wartungsereignis. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Die Ankündigungen, die die Seite auflistet. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Eine Ankündigung. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Eine Ankündigung. |
 
 Die Endpunkte folgen den eigenen Einstellungen der Seite in der Karte **Was Ihre Statusseite zeigt** (siehe [Auswählen, was auf der Seite erscheint](/docs/status-pages/index#auswählen-was-auf-der-seite-erscheint)):
 
@@ -343,7 +343,7 @@ Zeit zählt als Ausfallzeit, wenn ihr Monitorstatus einer der Status unter **Zä
 
 ## Vorfälle, Episoden, Wartung und Ankündigungen
 
-Die Listen-Endpunkte beantworten `GET` ebenso wie `POST`; die Endpunkte für einzelne Einträge und die Episoden-Endpunkte beantworten `POST`.
+Jeder dieser Endpunkte, die Listen wie die einzelnen Einträge, beantwortet `GET` ebenso wie `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ Die Listen-Endpunkte beantworten `GET` ebenso wie `POST`; die Endpunkte für ein
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

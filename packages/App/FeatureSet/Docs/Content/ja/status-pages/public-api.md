@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | ページの要点です。全体のステータス、各リソースのステータスと進行中のメンテナンスの影響を受けているかどうか、アクティブなインシデント、進行中と予定のメンテナンス。 |
 | `/uptime/{statusPageId}` | `POST` | 指定期間の、リソースごととグループごとの稼働率。 |
 | `/incidents/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるインシデントと、その公開メモと状態の変化。 |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 1 件のインシデント。 |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | ページが一覧に載せるインシデントのエピソード。 |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 1 件のエピソード。 |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 1 件のインシデント。 |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | ページが一覧に載せるインシデントのエピソード。 |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 1 件のエピソード。 |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるメンテナンスイベントと、その公開メモと状態の変化。 |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 1 件のメンテナンスイベント。 |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 1 件のメンテナンスイベント。 |
 | `/announcements/{statusPageIdOrDomain}` | `GET`、`POST` | ページが一覧に載せるお知らせ。 |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 1 件のお知らせ。 |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 1 件のお知らせ。 |
 
 エンドポイントは、**ステータスページに表示する内容** カードにあるページ自身の設定に従います ([ページに表示する内容を選ぶ](/docs/status-pages/index#ページに表示する内容を選ぶ) を参照)。
 
@@ -343,7 +343,7 @@ for group in uptime["groupUptimes"]:
 
 ## インシデント、エピソード、メンテナンス、お知らせ
 
-一覧のエンドポイントは `POST` だけでなく `GET` にも応答します。単一項目のエンドポイントとエピソードのエンドポイントは `POST` に応答します。
+これらのエンドポイントは、一覧も単一項目も、すべて `POST` だけでなく `GET` にも応答します。
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

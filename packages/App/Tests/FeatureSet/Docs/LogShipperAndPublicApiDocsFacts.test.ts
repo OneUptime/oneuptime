@@ -2965,15 +2965,30 @@ describe("the Public API page", () => {
     }
   });
 
-  it("answers GET on the lists, and POST only on single items, episodes and uptime", () => {
+  it("answers GET as well as POST on every list and single item, and POST only on uptime", () => {
     const page: string = englishPage(PUBLIC_API);
 
     expect(page).toContain(
-      "The list endpoints answer `GET` as well as `POST`; the single-item endpoints and the episode endpoints answer `POST`.",
+      "Each of these endpoints, the lists and the single items alike, answers `GET` as well as `POST`.",
     );
-    expect(
-      STATUS_PAGE_ROUTES["/status-page/episodes/:statusPageIdOrDomain"],
-    ).toEqual(["POST"]);
+
+    // The status page app reads them with GET (#12391).
+    for (const route of [
+      "/status-page/incidents/:statusPageIdOrDomain",
+      "/status-page/incidents/:statusPageIdOrDomain/:incidentId",
+      "/status-page/episodes/:statusPageIdOrDomain",
+      "/status-page/episodes/:statusPageIdOrDomain/:episodeId",
+      "/status-page/scheduled-maintenance-events/:statusPageIdOrDomain",
+      "/status-page/scheduled-maintenance-events/:statusPageIdOrDomain/:scheduledMaintenanceId",
+      "/status-page/announcements/:statusPageIdOrDomain",
+      "/status-page/announcements/:statusPageIdOrDomain/:announcementId",
+    ]) {
+      expect({ route, methods: STATUS_PAGE_ROUTES[route] }).toEqual({
+        route,
+        methods: ["GET", "POST"],
+      });
+    }
+
     expect(STATUS_PAGE_ROUTES["/status-page/uptime/:statusPageId"]).toEqual([
       "POST",
     ]);

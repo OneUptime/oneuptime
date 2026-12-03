@@ -54,13 +54,13 @@ flowchart TB
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지를 간추린 것입니다. 전체 상태, 각 리소스의 상태와 진행 중인 유지 관리의 영향 여부, 활성 인시던트, 진행 중이거나 예정된 유지 관리. |
 | `/uptime/{statusPageId}` | `POST` | 기간별, 리소스별, 그룹별 가동률 백분율. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 인시던트와 그 공개 메모, 상태 변경. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | 인시던트 하나. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | 페이지가 목록에 올리는 인시던트 에피소드. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | 에피소드 하나. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | 인시던트 하나. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 인시던트 에피소드. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | 에피소드 하나. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 유지 관리 이벤트와 그 공개 메모, 상태 변경. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | 유지 관리 이벤트 하나. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | 유지 관리 이벤트 하나. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | 페이지가 목록에 올리는 공지. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | 공지 하나. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | 공지 하나. |
 
 엔드포인트는 **상태 페이지에 표시되는 내용** 카드에 있는 페이지 자체의 설정을 따릅니다([페이지에 무엇을 표시할지 고르기](/docs/status-pages/index#페이지에-무엇을-표시할지-고르기) 참고).
 
@@ -343,7 +343,7 @@ for group in uptime["groupUptimes"]:
 
 ## 인시던트, 에피소드, 유지 관리, 공지
 
-목록 엔드포인트는 `POST`뿐 아니라 `GET`에도 응답합니다. 단일 항목 엔드포인트와 에피소드 엔드포인트는 `POST`에 응답합니다.
+이 엔드포인트들은 목록이든 단일 항목이든 모두 `POST`뿐 아니라 `GET`에도 응답합니다.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ for group in uptime["groupUptimes"]:
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

@@ -54,13 +54,13 @@ Waar een pad hieronder `{statusPageIdOrDomain}` zegt, kun je het ID van de pagin
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | De pagina in het kort: haar algemene status, de status van elke resource en of lopend onderhoud die raakt, de actieve incidenten, en het lopende en komende onderhoud. |
 | `/uptime/{statusPageId}` | `POST` | Beschikbaarheidspercentages per resource en per groep, over een periode. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | De incidenten die de pagina toont, met hun publieke notities en statuswijzigingen. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Eén incident. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | De incidentepisodes die de pagina toont. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Eén episode. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Eén incident. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | De incidentepisodes die de pagina toont. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Eén episode. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | De onderhoudsgebeurtenissen die de pagina toont, met hun publieke notities en statuswijzigingen. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Eén onderhoudsgebeurtenis. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Eén onderhoudsgebeurtenis. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | De aankondigingen die de pagina toont. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Eén aankondiging. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Eén aankondiging. |
 
 De endpoints volgen de eigen instellingen van de pagina, in de kaart **Wat uw statuspagina toont** (zie [Kiezen wat er op de pagina komt](/docs/status-pages/index#kiezen-wat-er-op-de-pagina-komt)):
 
@@ -343,7 +343,7 @@ Tijd telt als downtime wanneer de monitorstatus een van de statussen onder **Tel
 
 ## Incidenten, episodes, onderhoud en aankondigingen
 
-De lijst-endpoints beantwoorden `GET` en ook `POST`; de endpoints voor één item en de episode-endpoints beantwoorden `POST`.
+Elk van deze endpoints, de lijsten en de afzonderlijke items, beantwoordt `GET` en ook `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ De lijst-endpoints beantwoorden `GET` en ook `POST`; de endpoints voor één ite
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

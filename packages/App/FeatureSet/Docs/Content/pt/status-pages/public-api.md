@@ -54,13 +54,13 @@ Onde um caminho abaixo indicar `{statusPageIdOrDomain}`, você pode enviar o ID 
 | `/summary/{statusPageIdOrDomain}` | `GET`, `POST` | A página em resumo: o status geral, o status de cada recurso e se uma manutenção em andamento o afeta, os incidentes ativos, e a manutenção em andamento e por vir. |
 | `/uptime/{statusPageId}` | `POST` | Percentuais de disponibilidade por recurso e por grupo, para um intervalo de datas. |
 | `/incidents/{statusPageIdOrDomain}` | `GET`, `POST` | Os incidentes que a página lista, com as suas notas públicas e mudanças de estado. |
-| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `POST` | Um incidente. |
-| `/episodes/{statusPageIdOrDomain}` | `POST` | Os episódios de incidentes que a página lista. |
-| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `POST` | Um episódio. |
+| `/incidents/{statusPageIdOrDomain}/{incidentId}` | `GET`, `POST` | Um incidente. |
+| `/episodes/{statusPageIdOrDomain}` | `GET`, `POST` | Os episódios de incidentes que a página lista. |
+| `/episodes/{statusPageIdOrDomain}/{episodeId}` | `GET`, `POST` | Um episódio. |
 | `/scheduled-maintenance-events/{statusPageIdOrDomain}` | `GET`, `POST` | Os eventos de manutenção que a página lista, com as suas notas públicas e mudanças de estado. |
-| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `POST` | Um evento de manutenção. |
+| `/scheduled-maintenance-events/{statusPageIdOrDomain}/{scheduledMaintenanceId}` | `GET`, `POST` | Um evento de manutenção. |
 | `/announcements/{statusPageIdOrDomain}` | `GET`, `POST` | Os avisos que a página lista. |
-| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `POST` | Um aviso. |
+| `/announcements/{statusPageIdOrDomain}/{announcementId}` | `GET`, `POST` | Um aviso. |
 
 Os endpoints seguem as próprias configurações da página, no cartão **O que sua página de status mostra** (veja [Escolher o que aparece na página](/docs/status-pages/index#escolher-o-que-aparece-na-página)):
 
@@ -343,7 +343,7 @@ O tempo conta como indisponibilidade quando o seu status de monitor é um dos st
 
 ## Incidentes, episódios, manutenção e avisos
 
-Os endpoints de lista respondem a `GET` além de `POST`; os de um único item e os de episódios respondem a `POST`.
+Cada um destes endpoints, tanto os de lista como os de um único item, responde a `GET` além de `POST`.
 
 :::tabs
 @tab curl
@@ -352,7 +352,7 @@ Os endpoints de lista respondem a `GET` além de `POST`; os de um único item e 
 curl https://oneuptime.com/status-page-api/incidents/YOUR_STATUS_PAGE_ID
 
 # One maintenance event
-curl -X POST https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
+curl https://oneuptime.com/status-page-api/scheduled-maintenance-events/YOUR_STATUS_PAGE_ID/EVENT_ID
 ```
 @tab Node.js
 ```javascript title="incidents.mjs"

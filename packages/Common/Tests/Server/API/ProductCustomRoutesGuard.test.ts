@@ -199,16 +199,11 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       incidentsListApiPath: PUBLIC_PAGE,
       scheduledMaintenanceEventsListApiPath: PUBLIC_PAGE,
       announcementsListApiPath: PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/incidents/:statusPageIdOrDomain/:incidentId`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/scheduled-maintenance-events/:statusPageIdOrDomain/:scheduledMaintenanceId`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/announcements/:statusPageIdOrDomain/:announcementId`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/episodes/:statusPageIdOrDomain`":
-        PUBLIC_PAGE,
-      "`${new this.entityType() .getCrudApiPath() ?.toString()}/episodes/:statusPageIdOrDomain/:episodeId`":
-        PUBLIC_PAGE,
+      incidentApiPath: PUBLIC_PAGE,
+      scheduledMaintenanceEventApiPath: PUBLIC_PAGE,
+      announcementApiPath: PUBLIC_PAGE,
+      episodesListApiPath: PUBLIC_PAGE,
+      episodeApiPath: PUBLIC_PAGE,
     },
   },
   /*

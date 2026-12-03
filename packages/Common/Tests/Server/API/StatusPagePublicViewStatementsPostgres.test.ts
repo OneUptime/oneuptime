@@ -1,6 +1,8 @@
 import Entities from "../../../Models/DatabaseModels/Index";
 import PostgresAppInstance from "../../../Server/Infrastructure/PostgresDatabase";
-import StatusPageAPI from "../../../Server/API/StatusPageAPI";
+import StatusPageAPI, {
+  PUBLIC_STATUS_PAGE_CACHE_CONTROL,
+} from "../../../Server/API/StatusPageAPI";
 import ProjectService from "../../../Server/Services/ProjectService";
 import API from "../../../Utils/API";
 import StatusPageService from "../../../Server/Services/StatusPageService";
@@ -72,6 +74,12 @@ import { DataSource, Logger } from "typeorm";
  * none of an image's bytes. Measured on 2026-12-03 with a 3 MB cover photo:
  * 11.2 MB of JSON per view (4.05 MB gzipped), never kept, before; 2 KB, kept,
  * after.
+ *
+ * Since #12391 it reads the overview, the lists and an item of each with GET
+ * too: the same statements, and a page for everyone's answers carry a public
+ * Cache-Control, so a browser or a cache in front of OneUptime keeps them.
+ * POST answers the same, kept by no cache, for a tab running the app from
+ * before.
  *
  * Opt in with RUN_POSTGRES_STATUS_PAGE_VIEW_STATEMENT_TESTS=true against a
  * database the registered migrations have been applied to, e.g.
@@ -761,6 +769,7 @@ describePostgres(
     function makeRequest(data: {
       params: Dictionary<string>;
       body?: JSONObject | undefined;
+      query?: Dictionary<string> | undefined;
       host: string;
       headers?: Dictionary<string> | undefined;
     }): ExpressRequest {
@@ -772,7 +781,7 @@ describePostgres(
       return {
         params: data.params,
         body: data.body || {},
-        query: {},
+        query: data.query || {},
         cookies: {},
         headers: headers,
         hostname: data.host,
@@ -846,6 +855,7 @@ describePostgres(
       route: string;
       params: Dictionary<string>;
       body?: JSONObject | undefined;
+      query?: Dictionary<string> | undefined;
       host: string;
       headers?: Dictionary<string> | undefined;
     }): Promise<Answer> {
@@ -968,13 +978,14 @@ describePostgres(
           },
         },
         {
+          // Read with GET and the visitor's zone, as the app reads it (#12391).
           name: "overview",
           request: () => {
             return call({
-              method: "post",
+              method: "get",
               route: ROUTES.overview,
               params: { statusPageIdOrDomain: id },
-              body: { timezone: "Europe/Berlin" },
+              query: { timezone: "Europe/Berlin" },
               host: host,
             });
           },
@@ -1330,13 +1341,15 @@ describePostgres(
       announcements: ROUTES.announcements,
     };
 
+    // A tab's list, read with GET as the app reads it (#12391), or with POST as it did.
     async function openList(
       page: SeededPage,
       route: string,
+      method: "get" | "post" = "get",
     ): Promise<{ statements: Array<string>; result: Answer }> {
       return await count(() => {
         return call({
-          method: "post",
+          method: method,
           route: route,
           params: { statusPageIdOrDomain: page.statusPageId.toString() },
           host: page.domain,
@@ -1356,9 +1369,9 @@ describePostgres(
 
           expect(counted.result.error).toBeUndefined();
           expect(counted.result.status).toBe(200);
-          // Never kept by a cache in front of OneUptime.
+          // A page for everyone's: kept by a cache in front of OneUptime too (#12391).
           expect(counted.result.headers["cache-control"]).toBe(
-            "no-store, no-cache, must-revalidate",
+            PUBLIC_STATUS_PAGE_CACHE_CONTROL,
           );
 
           counts[`${name}, ${pass}`] = counted.statements.length;
@@ -1397,6 +1410,26 @@ describePostgres(
       ).toBeLessThanOrEqual(1 + 3);
     });
 
+    test("a tab still running the app from before reads each list with POST: the same answer, from the same copy, kept by no cache", async () => {
+      const page: SeededPage = await seedPage();
+
+      for (const route of Object.values(LISTS)) {
+        const read: { statements: Array<string>; result: Answer } =
+          await openList(page, route);
+        const posted: { statements: Array<string>; result: Answer } =
+          await openList(page, route, "post");
+
+        expect(posted.result.error).toBeUndefined();
+        expect(posted.result.status).toBe(200);
+        expect(posted.result.body).toEqual(read.result.body);
+        expect(posted.statements).toEqual([]);
+        expect(posted.result.headers["cache-control"]).toBe(
+          "no-store, no-cache, must-revalidate",
+        );
+        expect(posted.result.headers["etag"]).toBeUndefined();
+      }
+    });
+
     test("an incident opened from a subscriber's email link reads Postgres the first time only; one the page does not show, every time", async () => {
       const page: SeededPage = await seedPage();
       const counts: Dictionary<number> = {};
@@ -1408,7 +1441,7 @@ describePostgres(
       ): Promise<{ statements: Array<string>; result: Answer }> => {
         return await count(() => {
           return call({
-            method: "post",
+            method: "get",
             route: ROUTES.incident,
             params: {
               statusPageIdOrDomain: page.statusPageId.toString(),
