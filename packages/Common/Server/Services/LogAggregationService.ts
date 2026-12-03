@@ -1,5 +1,6 @@
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import { getAnalyticsDimensionAlias } from "../Utils/Telemetry/AnalyticsDimensionAlias";
 import Timezone from "../../Types/Timezone";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
 import HashedAddressSearch, {
@@ -834,8 +835,8 @@ export class LogAggregationService {
     return rows.map((row: JSONObject): AnalyticsTimeseriesRow => {
       const groupValues: Record<string, string> = {};
 
-      for (const key of groupByKeys) {
-        const alias: string = LogAggregationService.groupByAlias(key);
+      for (const [index, key] of groupByKeys.entries()) {
+        const alias: string = LogAggregationService.groupByAlias(key, index);
         groupValues[key] = String(row[alias] || "");
       }
 
@@ -903,8 +904,8 @@ export class LogAggregationService {
     return rows.map((row: JSONObject): AnalyticsTableRow => {
       const groupValues: Record<string, string> = {};
 
-      for (const key of groupByKeys) {
-        const alias: string = LogAggregationService.groupByAlias(key);
+      for (const [index, key] of groupByKeys.entries()) {
+        const alias: string = LogAggregationService.groupByAlias(key, index);
         groupValues[key] = String(row[alias] || "");
       }
 
@@ -915,26 +916,29 @@ export class LogAggregationService {
     });
   }
 
-  private static groupByAlias(key: string): string {
-    if (LogAggregationService.isTopLevelColumn(key)) {
-      return key;
-    }
-
-    // For attribute keys, use a sanitized alias
-    return `attr_${key.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+  /*
+   * The alias a dimension is selected and grouped under, a column's as an
+   * attribute's: never the name of a log's column, which a filter beside it
+   * (traceIds reads traceId) would read in its place, and never one alias
+   * for two keys that read alike (http.route, http_route) -
+   * getAnalyticsDimensionAlias (#12543).
+   */
+  private static groupByAlias(key: string, index: number): string {
+    return getAnalyticsDimensionAlias(key, index);
   }
 
   private static appendGroupBySelect(
     statement: Statement,
     groupByKeys: Array<string>,
   ): void {
-    for (const key of groupByKeys) {
+    for (const [index, key] of groupByKeys.entries()) {
       LogAggregationService.validateFacetKey(key);
 
+      const alias: string = LogAggregationService.groupByAlias(key, index);
+
       if (LogAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, toString(${key}) AS ${key}`);
+        statement.append(`, toString(${key}) AS ${alias}`);
       } else {
-        const alias: string = LogAggregationService.groupByAlias(key);
         statement.append(
           SQL`, attributes[${{
             type: TableColumnType.Text,
@@ -949,13 +953,8 @@ export class LogAggregationService {
     statement: Statement,
     groupByKeys: Array<string>,
   ): void {
-    for (const key of groupByKeys) {
-      if (LogAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, ${key}`);
-      } else {
-        const alias: string = LogAggregationService.groupByAlias(key);
-        statement.append(`, ${alias}`);
-      }
+    for (const [index, key] of groupByKeys.entries()) {
+      statement.append(`, ${LogAggregationService.groupByAlias(key, index)}`);
     }
   }
 
@@ -1286,13 +1285,11 @@ export class LogAggregationService {
     LogAggregationService.appendAggregationFilter(statement, request);
 
     // Build GROUP BY from aliases
-    const aliases: Array<string> = groupByKeys.map((key: string) => {
-      if (LogAggregationService.isTopLevelColumn(key)) {
-        return key;
-      }
-
-      return LogAggregationService.groupByAlias(key);
-    });
+    const aliases: Array<string> = groupByKeys.map(
+      (key: string, index: number): string => {
+        return LogAggregationService.groupByAlias(key, index);
+      },
+    );
 
     statement.append(` GROUP BY ${aliases.join(", ")}`);
 

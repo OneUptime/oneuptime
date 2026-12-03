@@ -1,5 +1,6 @@
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import TelemetryHistogramBuckets from "../Utils/Telemetry/TelemetryHistogramBuckets";
+import { getAnalyticsDimensionAlias } from "../Utils/Telemetry/AnalyticsDimensionAlias";
 import Timezone from "../../Types/Timezone";
 import { appendAttributeFilters } from "../Utils/AnalyticsDatabase/AttributeFilterStatement";
 import HashedAddressSearch, {
@@ -1810,6 +1811,12 @@ export class TraceAggregationService {
    * Metric → ClickHouse aggregate expression. Values are an allowlist — the
    * expression is interpolated into SQL, so it must never come from user
    * input directly. Durations are converted to milliseconds.
+   *
+   * Each reads its columns by their bare names (statusCode,
+   * durationUnixNano), which read the columns only because no alias of the
+   * statement spells one: a group-by dimension is selected as
+   * dim_<n>_<key> (groupByAlias), never as the column it splits by
+   * (#12543).
    */
   private static readonly METRIC_EXPRESSIONS: Record<
     TraceAnalyticsMetric,
@@ -2682,20 +2689,15 @@ export class TraceAggregationService {
       .slice(0, Math.max(0, limit));
   }
 
+  /*
+   * The alias a dimension is selected and grouped under, a column's as an
+   * attribute's: never the name of a span's column, which the metric (the
+   * error count reads statusCode) and the filters (rootOnly reads
+   * isRootSpan) would read in its place (getAnalyticsDimensionAlias,
+   * #12543).
+   */
   private static groupByAlias(key: string, index: number): string {
-    if (
-      TraceAggregationService.isTopLevelColumn(key) ||
-      TraceAggregationService.RESOURCE_FACET_KEYS.has(key)
-    ) {
-      return key;
-    }
-
-    /*
-     * Attribute keys get a sanitized alias. The dimension index is included
-     * so two distinct keys that sanitize identically (url.host vs url:host)
-     * never collide into one alias (ClickHouse rejects duplicate aliases).
-     */
-    return `attr_${index}_${key.replace(/[^a-zA-Z0-9_]/g, "_")}`;
+    return getAnalyticsDimensionAlias(key, index);
   }
 
   /*
@@ -2711,12 +2713,13 @@ export class TraceAggregationService {
     for (const [index, key] of groupByKeys.entries()) {
       TraceAggregationService.validateFacetKey(key);
 
+      const alias: string = TraceAggregationService.groupByAlias(key, index);
+
       if (TraceAggregationService.RESOURCE_FACET_KEYS.has(key)) {
-        statement.append(`, toString(primaryEntityId) AS ${key}`);
+        statement.append(`, toString(primaryEntityId) AS ${alias}`);
       } else if (TraceAggregationService.isTopLevelColumn(key)) {
-        statement.append(`, toString(${key}) AS ${key}`);
+        statement.append(`, toString(${key}) AS ${alias}`);
       } else {
-        const alias: string = TraceAggregationService.groupByAlias(key, index);
         statement.append(
           SQL`, attributes[${{
             type: TableColumnType.Text,
