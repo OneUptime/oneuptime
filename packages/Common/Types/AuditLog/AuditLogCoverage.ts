@@ -341,6 +341,8 @@ export const AUDIT_LOG_REPORTED_COLUMNS: Readonly<
     "poolCount",
     "healthStatus",
   ],
+  // Counted by Docker:CleanupStaleResources from the host's inventory (#12362).
+  DockerHost: ["containersRunning", "containersStopped", "containersPaused"],
   DockerSwarmCluster: [
     "nodeCount",
     "readyNodeCount",
@@ -393,6 +395,8 @@ export const AUDIT_LOG_REPORTED_COLUMNS: Readonly<
     "interfacesUp",
     "interfacesDown",
   ],
+  // Counted by Podman:CleanupStaleResources from the host's inventory (#12362).
+  PodmanHost: ["containersRunning", "containersStopped", "containersPaused"],
   Probe: ["probeVersion"],
   ProxmoxCluster: [
     "nodeCount",

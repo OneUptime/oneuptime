@@ -491,31 +491,31 @@ MQTT_INGEST_ENABLED=false
 | 設定 | 作用 |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | 每個專案提供監測器、事件、待命、狀態頁面和排定維護。 |
-| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime 不保存傳送給它的任何日誌、指標、追蹤或效能剖析資料。日誌、指標、追蹤、效能設定檔和例外顯示為已關閉。 |
+| `DISABLE_TELEMETRY_INGESTION=true` | OneUptime 不保存傳送給它的任何日誌、指標、追蹤或效能剖析資料。探測器轉發的 SNMP Trap 也不會作為日誌保存，但仍會透過監測它們的監測器產生事件和警示。日誌、指標、追蹤、效能設定檔和例外顯示為已關閉。 |
 | `GLOBAL_RUNNER_REPLICAS=0` | `global-runner` 服務不會啟動。只有運行手冊和 OneUptime AI 的程式碼修正會用到它。 |
 | `MQTT_INGEST_ENABLED=false` | 關閉 IoT 裝置傳送資料所用的 MQTT 監聽器。 |
 
 仍有六個服務在執行：`ingress`、`app`、`probe-1`、`postgres`、`clickhouse` 和 `valkey`。ClickHouse 會保留，因為監控會把結果和日誌保存在其中。在 Kubernetes 上，請在 Helm values 中設定 `products.onThisServer: monitoring-and-status-pages`、`telemetry.disableIngestion: true` 和 `globalRunner.enabled: false`。
 
-**所需資源。** 在 15.0.0 版本上以 Docker Compose 測量，每個服務都限制在相同的 4 個 CPU 核心上，與 4 核心伺服器相同。記憶體為 `docker stats` 回報的值，取間隔 30 秒的五次讀數平均值：
+**所需資源。** 在 18.3.0 版本上以 Docker Compose 測量，每個服務都限制在相同的 4 個 CPU 核心上，與 4 核心伺服器相同。記憶體為 `docker stats` 回報的值，取間隔 30 秒的五次讀數平均值：
 
 | 服務 | 閒置時 | 100 個監測器 |
 | --- | --- | --- |
-| `ingress` | 304 MiB | 302 MiB |
-| `app` | 782 MiB | 849 MiB |
-| `probe-1` | 286 MiB | 231 MiB |
-| `postgres` | 228 MiB | 269 MiB |
-| `clickhouse` | 661 MiB | 818 MiB |
-| `valkey` | 13 MiB | 17 MiB |
-| 合計 | 2,274 MiB | 2,486 MiB |
+| `ingress` | 397 MiB | 389 MiB |
+| `app` | 623 MiB | 659 MiB |
+| `probe-1` | 196 MiB | 173 MiB |
+| `postgres` | 186 MiB | 198 MiB |
+| `clickhouse` | 550 MiB | 574 MiB |
+| `valkey` | 12 MiB | 13 MiB |
+| 合計 | 1,964 MiB | 2,006 MiB |
 
-閒置時是指 OneUptime 就緒 10 分鐘後、沒有任何監測器時。100 個監測器是指新增 100 個每分鐘檢查一次的 Website 監測器，以及一個顯示它們的公開狀態頁面 30 分鐘後。OneUptime 啟動期間，各服務會在一兩分鐘內用得更多：合計最多 3,584 MiB。閒置時，沒有任何服務使用超過十分之一個 CPU 核心。
+閒置時是指 OneUptime 就緒 10 分鐘後、沒有任何監測器時。100 個監測器是指新增 100 個每分鐘檢查一次的 Website 監測器，以及一個顯示它們的公開狀態頁面 30 分鐘後。OneUptime 啟動期間，各服務會在一兩分鐘內用得更多：合計最多 3,639 MiB。閒置時，沒有任何服務使用超過十分之一個 CPU 核心。
 
-這 30 分鐘後，PostgreSQL 的資料占用 163 MiB，ClickHouse 的資料占用 452 MiB，幾乎全是 ClickHouse 自己的日誌：監測器的檢查結果占用不到 2 MiB。
+這 30 分鐘後，PostgreSQL 的資料占用 189 MiB，ClickHouse 的資料占用 322 MiB，幾乎全是 ClickHouse 自己的日誌：監測器的檢查結果占用不到 2 MiB。
 
-因此，這個設定組合可以在 4 個 CPU 核心、6 GB 記憶體的伺服器上執行，還為系統、Docker 和更新留有餘裕。`ingress` 中的 nginx 會為每個核心啟動一個 worker，因此在核心更多的伺服器上會用得更多：32 核心時約 510 MiB。
+因此，這個設定組合可以在 4 個 CPU 核心、6 GB 記憶體的伺服器上執行，還為系統、Docker 和更新留有餘裕。`ingress` 中的 nginx 會為每個核心啟動一個 worker，因此在核心更多的伺服器上會用得更多：32 核心時約 655 MiB。
 
-在預設設定下，一個探測器一次最多檢查 50 個監測器：5 個 worker（`GLOBAL_PROBE_1_MONITORING_WORKERS`），每個檢查 10 個監測器（`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`）。它一有空位就請求更多，因此每分鐘不限於 50 個監測器：用 252 個每分鐘檢查一次的網站、API 和連接埠監測器測量時，它每分鐘都檢查了其中每一個。版本 15.0.0 的探測器每分鐘只請求一次，所以每分鐘最多檢查 50 個監測器：為了讓 100 個監測器每分鐘都被檢查，上面的測量在 `config.env` 中設定了 `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20`。落後的探測器會在管理員儀表板的 OneUptime 健康狀態中提示：在 `config.env` 中調高其中任一設定，讓它一次檢查更多。
+在預設設定下，一個探測器一次最多檢查 50 個監測器：5 個 worker（`GLOBAL_PROBE_1_MONITORING_WORKERS`），每個檢查 10 個監測器（`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`）。它一有空位就請求更多，因此每分鐘不限於 50 個監測器：用 252 個每分鐘檢查一次的網站、API 和連接埠監測器測量時，它每分鐘都檢查了其中每一個。上面的測量保留了這些預設設定：探測器每分鐘都檢查了 100 個監測器中的每一個。落後的探測器會在管理員儀表板的 OneUptime 健康狀態中提示：在 `config.env` 中調高其中任一設定，讓它一次檢查更多。
 
 ## 記憶體上限
 

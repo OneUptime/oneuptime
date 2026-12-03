@@ -2129,7 +2129,9 @@ alerts:
 # Set disableIngestion to true to reject all incoming OpenTelemetry traces /
 # metrics / logs / profiles (HTTP + gRPC), Fluentd logs, Syslog logs, and
 # Pyroscope profiles. Endpoints stay reachable and return success quickly so
-# clients do not retry, but no data is queued or persisted.
+# clients do not retry, but no data is queued or persisted. SNMP traps that
+# probes forward are not kept as logs either, but still raise incidents and
+# alerts through their monitors.
 telemetry:
   disableIngestion: false
   # Telemetry waits in Valkey until a worker stores it. A project with this

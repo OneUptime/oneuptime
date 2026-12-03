@@ -5037,5 +5037,8 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "यह सर्वर OneUptime AI द्वारा अपने प्रोजेक्ट्स के लिए किए गए काम को कितने समय तक रखता है। पुराना इतिहास हर दिन हटाया जाता है और वापस नहीं लाया जा सकता।",
   "Edit AI History Retention": "एआई इतिहास प्रतिधारण संपादित करें",
   "Tasks, Investigations and Chats": "कार्य, जाँचें और चैट",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "कोड कार्य, घटनाओं और अलर्ट की जाँचें और एआई के साथ चैट, एआई द्वारा उठाए गए हर कदम के साथ। जो अभी चल रहा है वह रहता है, और वह कार्य भी जिसकी पुल रिक्वेस्ट खुली है।"
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "कोड कार्य, घटनाओं और अलर्ट की जाँचें और एआई के साथ चैट, एआई द्वारा उठाए गए हर कदम के साथ। जो अभी चल रहा है वह रहता है, और वह कार्य भी जिसकी पुल रिक्वेस्ट खुली है।",
+  "A call message is text. Write it as text, or leave it empty.": "कॉल का संदेश टेक्स्ट होता है। इसे टेक्स्ट के रूप में लिखें, या खाली छोड़ दें।",
+  "A call message holds up to {{count}} characters. Make it shorter.": "कॉल के संदेश में अधिकतम {{count}} अक्षर हो सकते हैं। इसे छोटा करें।",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} ऐसा कुछ नहीं है जो कॉल बोल सके। टेम्पलेट वेरिएबल में से कोई वेरिएबल चुनें, या इसे हटा दें।"
 }

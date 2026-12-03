@@ -5037,5 +5037,8 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "此伺服器保留 OneUptime AI 為其專案所做工作的時間長度。較舊的歷程記錄每天都會刪除，且無法復原。",
   "Edit AI History Retention": "編輯 AI 歷程記錄保留",
   "Tasks, Investigations and Chats": "任務、調查和聊天",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "程式碼任務、事件和警示調查以及與 AI 的聊天，包括 AI 執行的每一步。仍在進行的會保留，拉取請求仍處於開啟狀態的任務也會保留。"
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "程式碼任務、事件和警示調查以及與 AI 的聊天，包括 AI 執行的每一步。仍在進行的會保留，拉取請求仍處於開啟狀態的任務也會保留。",
+  "A call message is text. Write it as text, or leave it empty.": "通話訊息是文字。請以文字填寫，或留空。",
+  "A call message holds up to {{count}} characters. Make it shorter.": "通話訊息最多 {{count}} 個字元。請縮短。",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通話可以說出的內容。請從「範本變數」中選擇變數，或將其刪除。"
 }

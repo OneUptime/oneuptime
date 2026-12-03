@@ -35,7 +35,7 @@ export const MIN_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: number =
 
 /*
  * What the probe keeps of its memory limit for itself. The Docker Compose
- * guide measured probe-1 at 231 to 286 MiB, at rest and checking 100
+ * guide measured probe-1 at 173 to 196 MiB, at rest and checking 100
  * Website monitors every minute; this leaves room above that.
  */
 export const PROBE_OWN_MEMORY_BYTES: number = 384 * 1024 * 1024;

@@ -241,7 +241,13 @@ import RecordCreatedFollowUp, {
   HandOverResult,
   RecordCreatedFollowUpHandle,
 } from "../Utils/RecordCreatedFollowUp/RecordCreatedFollowUp";
-import CreatedFollowUpSteps from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import CreatedFollowUpSteps, {
+  CreatedFollowUpProgress,
+} from "../Utils/RecordCreatedFollowUp/CreatedFollowUpSteps";
+import MonitorCreateAdditionsUtil, {
+  MONITOR_ADDITIONS_STEP,
+  MonitorCreateAdditions,
+} from "../Utils/Monitor/MonitorCreateAdditions";
 import RunbookExecutionService from "./RunbookExecutionService";
 import RunbookTriggerType from "../../Types/Runbook/RunbookTriggerType";
 import StartingStageUtil, {
@@ -474,6 +480,8 @@ interface IncidentCreatedFollowUpContext {
   ownerUserIds: Array<ObjectID>;
   ownerTeamIds: Array<ObjectID>;
   notifyOwners: boolean;
+  // And what the monitor that opened it handed over (MonitorCreateAdditions).
+  monitorCreateAdditions: MonitorCreateAdditions | null;
 }
 
 export class Service extends ProjectReferencesService<Model> {
@@ -2955,24 +2963,24 @@ export class Service extends ProjectReferencesService<Model> {
 
     /*
      * An incident gets its owners after it is written: from
-     * onCreateSuccess's chain (the owners handed over with the create and
-     * the project's owner rules, before its Slack / Microsoft Teams channels
-     * are opened), from its create as it returns (its creator), and from the
-     * code that made it once the create returns (a monitor's criteria, the
-     * network device the monitor watches). The owners' "Incident Created"
-     * notification is sent by a job that runs every minute and takes every
-     * incident not yet marked as notified: run in between, it would find no
-     * owners, tell the project's owners instead, and mark the incident
-     * done, and its owners would hear nothing of it ("owner added" is off
-     * by default). So every incident is written as notified already, and is
-     * marked not notified once all of its owners are in
-     * (CreatedNotificationHold, releaseCreatedNotificationHeldForOwners):
-     * the job then tells them - or, should it have no owner at all, the
-     * project's owners, as before. When the hold began is written with it,
-     * so that a hold nobody lets go - this process stopped - ends by itself
-     * (findCreatedNotificationsDue). A create that says it was notified
-     * already is written as it says, with no hold: only this hook writes
-     * one.
+     * onCreateSuccess's chain (the owners handed over with the create - a
+     * monitor's criteria's and those of the network device it watches among
+     * them - and the project's owner rules, before its Slack / Microsoft
+     * Teams channels are opened), from its create as it returns (its
+     * creator), and from the code that made it once the create returns (an
+     * SLO rule). The owners' "Incident Created" notification is sent by a
+     * job that runs every minute and takes every incident not yet marked as
+     * notified: run in between, it would find no owners, tell the project's
+     * owners instead, and mark the incident done, and its owners would hear
+     * nothing of it ("owner added" is off by default). So every incident is
+     * written as notified already, and is marked not notified once all of
+     * its owners are in (CreatedNotificationHold,
+     * releaseCreatedNotificationHeldForOwners): the job then tells them -
+     * or, should it have no owner at all, the project's owners, as before.
+     * When the hold began is written with it, so that a hold nobody lets go
+     * - this process stopped - ends by itself (findCreatedNotificationsDue).
+     * A create that says it was notified already is written as it says,
+     * with no hold: only this hook writes one.
      */
     if (createBy.data.isOwnerNotifiedOfResourceCreation !== true) {
       createBy.data.isOwnerNotifiedOfResourceCreation = true;
@@ -4037,19 +4045,37 @@ export class Service extends ProjectReferencesService<Model> {
       })
       .then(async () => {
         /*
+         * What the monitor that opened it handed over with the create
+         * (MonitorCreateAdditions): what the rules on an OpenStack project
+         * or domain add, who is to be told of it, and its criteria's member
+         * roles. Ahead of the owners below, as the monitor added them, and
+         * here, in its first steps, so that a server that stops before they
+         * are in loses none of it: the follow-up job adds them then (#12533).
+         */
+        await this.addMonitorCreateAdditions({
+          onCreate: onCreate,
+          createdItem: createdItem,
+          followUp: followUp,
+        });
+      })
+      .then(async () => {
+        /*
          * Owners handed over with the create: a template's owners, from the
-         * dashboard's Declare Incident page or from an incident form. Added
-         * here, in the chain - before its channels are opened and
-         * "Incident Created" is posted, so its rules match on them and the
-         * channels' setup invites them - rather than by the caller once the
-         * create returns, when its channels may be opening already.
+         * dashboard's Declare Incident page or from an incident form, and
+         * the owners a monitor's criteria name with those of the network
+         * device it watches (MonitorIncident). Added here, in the chain -
+         * before its channels are opened and "Incident Created" is posted,
+         * so its rules match on them and the channels' setup invites them -
+         * rather than by the caller once the create returns, when its
+         * channels may be opening already, and when a server that stops
+         * loses them (#12533).
          *
          * Whether they are notified is the caller's to say, but only an
-         * internal (root) caller's: an incident form asks for its
-         * template's owners to be notified - they are the people a report
-         * through it is meant to reach. A user's request cannot: the
-         * dashboard's declare has always added them quietly, and misc data
-         * is whatever the request body says.
+         * internal (root) caller's: an incident form and a monitor ask for
+         * theirs to be notified - they are the people the incident is meant
+         * to reach. A user's request cannot: the dashboard's declare has
+         * always added them quietly, and misc data is whatever the request
+         * body says.
          */
         try {
           if (
@@ -4261,10 +4287,11 @@ export class Service extends ProjectReferencesService<Model> {
       .then(async () => {
         /*
          * Its rules are matched from here on, on what it ends up with: the
-         * owners and labels this chain adds are in. Those its creator and
-         * the code that made it add - a monitor's criteria's - are waited
-         * for a moment, in a project with a rule that asks who owns an
-         * incident (WorkspaceRuleOwnersOnCreate). Never throws.
+         * owners and labels this chain adds are in - a monitor's criteria's
+         * among them. Those its creator and the code that made it add - an
+         * SLO rule's - are waited for a moment, in a project with a rule
+         * that asks who owns an incident (WorkspaceRuleOwnersOnCreate).
+         * Never throws.
          */
         await WorkspaceRuleOwnersOnCreate.waitForOwnersOfCreate({
           createBy: onCreate.createBy,
@@ -4765,7 +4792,76 @@ export class Service extends ProjectReferencesService<Model> {
       ownerTeamIds: idsOf(miscDataProps["ownerTeams"]),
       notifyOwners:
         props.isRoot === true && miscDataProps["notifyOwners"] === true,
+      ...this.getMonitorCreateAdditionsForFollowUp(data.onCreate),
     };
+  }
+
+  /*
+   * What the monitor that opened the incident handed over with its create
+   * (MonitorCreateAdditions): kept with its follow-up job, for a take-over.
+   */
+  private getMonitorCreateAdditionsForFollowUp(
+    onCreate: OnCreate<Model>,
+  ): JSONObject {
+    const additions: MonitorCreateAdditions | null =
+      MonitorCreateAdditionsUtil.fromCreate({
+        miscDataProps: onCreate.createBy.miscDataProps,
+        props: onCreate.createBy.props,
+      });
+
+    return additions
+      ? { monitorCreateAdditions: additions as unknown as JSONObject }
+      : {};
+  }
+
+  /*
+   * Adds what the monitor that opened the incident handed over with its
+   * create, as one of its first steps here. Once that is done, its follow-up
+   * job is told, so a job that takes over from this server adds none of it a
+   * second time; until then, the job adds it (takeOverCreated). Never
+   * throws.
+   */
+  private async addMonitorCreateAdditions(data: {
+    onCreate: OnCreate<Model>;
+    createdItem: Model;
+    followUp: RecordCreatedFollowUpHandle;
+  }): Promise<void> {
+    const logAttributes: LogAttributes = {
+      projectId: data.createdItem.projectId?.toString(),
+      incidentId: data.createdItem.id?.toString(),
+    } as LogAttributes;
+
+    try {
+      const additions: MonitorCreateAdditions | null =
+        MonitorCreateAdditionsUtil.fromCreate({
+          miscDataProps: data.onCreate.createBy.miscDataProps,
+          props: data.onCreate.createBy.props,
+        });
+
+      if (!additions) {
+        return;
+      }
+
+      const steps: CreatedFollowUpSteps = new CreatedFollowUpSteps({
+        save: async (progress: CreatedFollowUpProgress): Promise<void> => {
+          await data.followUp.saveFirstStepsProgress(progress);
+        },
+        logAttributes: logAttributes,
+      });
+
+      await steps.run(MONITOR_ADDITIONS_STEP, async () => {
+        await MonitorCreateAdditionsUtil.applyToIncident({
+          projectId: data.createdItem.projectId!,
+          incidentId: data.createdItem.id!,
+          additions: additions,
+        });
+      });
+    } catch (error) {
+      logger.error(
+        `Adding what a monitor handed over with an incident's create failed in IncidentService.onCreateSuccess: ${error}`,
+        logAttributes,
+      );
+    }
   }
 
   private readCreatedFollowUpContext(
@@ -4815,6 +4911,9 @@ export class Service extends ProjectReferencesService<Model> {
       ownerUserIds: ids("ownerUserIds"),
       ownerTeamIds: ids("ownerTeamIds"),
       notifyOwners: context["notifyOwners"] === true,
+      monitorCreateAdditions: MonitorCreateAdditionsUtil.read(
+        context["monitorCreateAdditions"],
+      ),
     };
   }
 
@@ -4979,6 +5078,9 @@ export class Service extends ProjectReferencesService<Model> {
    *   - its rules add no owner or label it has, and change nothing they
    *     changed already;
    *   - its first state is written only when it has none;
+   *   - what the monitor that opened it handed over adds no owner, member
+   *     role or notice it has (MonitorCreateAdditions, #12533), and is
+   *     skipped when that server told the job it was in;
    *   - runbooks start only when no rule started one for it;
    *   - its on-call policies were claimed before any was paged, so only
    *     those that have not run for it are paged (OnCallPoliciesStart). A
@@ -5050,6 +5152,23 @@ export class Service extends ProjectReferencesService<Model> {
           logAttributes,
         );
       }
+    });
+
+    /*
+     * What the monitor that opened it handed over with its create, unless
+     * the server that declared it added that before it stopped
+     * (addMonitorCreateAdditions told the job so).
+     */
+    await steps.run(MONITOR_ADDITIONS_STEP, async () => {
+      if (!context.monitorCreateAdditions) {
+        return;
+      }
+
+      await MonitorCreateAdditionsUtil.applyToIncident({
+        projectId: createdItem.projectId!,
+        incidentId: createdItem.id!,
+        additions: context.monitorCreateAdditions,
+      });
     });
 
     await steps.run("owners", async () => {

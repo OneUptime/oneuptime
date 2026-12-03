@@ -142,6 +142,38 @@ map $http_x_forwarded_proto $visitor_scheme {
     "~*^\s*https\s*(,|$)"   https;
 }
 
+## What /accounts, /dashboard and /admin add to the App's Cache-Control.
+##
+## Those three locations add "no-cache, no-store, must-revalidate", so that
+## no browser and no cache keeps a page of the sign-in pages, the Dashboard
+## or the Admin Dashboard. They used to add it to every answer, the
+## frontends' own files too: a development build's Index.js, build.json, the
+## reading-direction script, the icons and the images. The App sends those
+## with an ETag and a Last-Modified, as "public, max-age=0, must-revalidate"
+## (FrontendStaticFiles.ts in the App), so that a browser keeps them and
+## asks again. add_header adds a header and never replaces one, so a browser
+## got both headers, and no-store won: it kept none of those files, and
+## downloaded each whole on every load, reload and new tab, where the App
+## would have answered 304 (#12400).
+##
+## Now nothing is added to an answer the App says anyone may keep (public)
+## when it does not also say no one may keep or share it (no-store,
+## private) and it is not a page. The App's own header reaches the browser,
+## which asks again with If-None-Match and gets 304. A 304 carries the
+## App's Cache-Control and no Content-Type, so it is left alone too.
+## Everything else still gets no-store: every page; env.js, and a page that
+## carries its settings, beside the App's own private no-store, which these
+## locations do not hide; an answer the App says nothing about; and an error,
+## nginx's own 502 included. add_header sends no header for an empty value.
+## The hashed chunks, the Tailwind runtime and the fonts never reach these
+## locations: their regex locations keep them a year.
+map "$upstream_http_cache_control|$upstream_http_content_type" $spa_cache_control {
+    default                         "no-cache, no-store, must-revalidate";
+    "~*^[^|]*(no-store|private)"    "no-cache, no-store, must-revalidate";
+    "~*\|\s*text/html"              "no-cache, no-store, must-revalidate";
+    "~*^[^|]*\bpublic\b"            "";
+}
+
 # Status Pages
 
 server {
@@ -1539,7 +1571,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # no-store on a page; a file the App says may be kept and asked
+        # again, as the App says ($spa_cache_control, #12400).
+        add_header Cache-Control $spa_cache_control always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header X-XSS-Protection "1; mode=block" always;
@@ -2020,18 +2054,20 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # hash, which changes the URL.
     #
     # Without this block these requests fall through to the prefix locations
-    # below (/dashboard, /admin, /status-page, /public-dashboard, /accounts),
-    # every one of which sends "no-cache, no-store, must-revalidate". That is
-    # right for the HTML entrypoint and wrong for the chunks: it means every
-    # page load re-downloads the whole bundle. A regex location wins over all
-    # of those prefix locations, so a chunk request is served HERE and those
-    # blocks simply never run. Their no-store was never inheritable in the
-    # first place: add_header is inherited only DOWN a level -- http into
-    # server, server into a location that declares no add_header of its own --
-    # and never sideways from one location to a sibling. What declaring
-    # add_header here does affect is the level above: it would drop any
-    # server-level add_header. This server block declares none, so nothing is
-    # being suppressed.
+    # below (/dashboard, /admin, /status-page, /public-dashboard, /accounts).
+    # /status-page and /public-dashboard add "no-cache, must-revalidate" to
+    # every answer, which is right for the HTML entrypoint and wrong for the
+    # chunks: every page load would ask for the whole bundle again. (The
+    # other three add no-store only to what the App does not say may be
+    # kept: $spa_cache_control, at the top of this file.) A regex location
+    # wins over all of those prefix locations, so a chunk request is served
+    # HERE and those blocks simply never run. Their headers were never
+    # inheritable in the first place: add_header is inherited only DOWN a
+    # level -- http into server, server into a location that declares no
+    # add_header of its own -- and never sideways from one location to a
+    # sibling. What declaring add_header here does affect is the level above:
+    # it would drop any server-level add_header. This server block declares
+    # none, so nothing is being suppressed.
     #
     # proxy_hide_header Cache-Control keeps the header below the only one a
     # browser gets. add_header APPENDS; it can never replace a header the
@@ -2166,7 +2202,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # no-store on a page; a file the App says may be kept and asked
+        # again, as the App says ($spa_cache_control, #12400).
+        add_header Cache-Control $spa_cache_control always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header X-XSS-Protection "1; mode=block" always;
@@ -2187,7 +2225,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        # no-store on a page; a file the App says may be kept and asked
+        # again, as the App says ($spa_cache_control, #12400).
+        add_header Cache-Control $spa_cache_control always;
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;
         add_header X-XSS-Protection "1; mode=block" always;

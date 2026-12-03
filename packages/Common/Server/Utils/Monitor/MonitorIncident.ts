@@ -2,7 +2,6 @@ import Incident from "../../../Models/DatabaseModels/Incident";
 import OnCallPageTiming from "../OnCall/OnCallPageTiming";
 import IncidentSeverity from "../../../Models/DatabaseModels/IncidentSeverity";
 import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
-import IncidentMember from "../../../Models/DatabaseModels/IncidentMember";
 import Label from "../../../Models/DatabaseModels/Label";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import OnCallDutyPolicy from "../../../Models/DatabaseModels/OnCallDutyPolicy";
@@ -27,8 +26,6 @@ import DatabaseBaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/
 import ProjectScopedReferenceValidator from "../Database/ProjectScopedReferenceValidator";
 import { toStorableJson } from "../Database/PostgresStorableValue";
 import IncidentStateTimelineService from "../../Services/IncidentStateTimelineService";
-import IncidentMemberService from "../../Services/IncidentMemberService";
-import TeamMemberService from "../../Services/TeamMemberService";
 import NetworkDeviceOwnerUserService, {
   NetworkDeviceOwners,
 } from "../../Services/NetworkDeviceOwnerUserService";
@@ -71,16 +68,15 @@ import PerSeriesResolutionRootCause from "./PerSeriesResolutionRootCause";
 import OpenStackAlertContext, {
   OpenStackSeriesDescription,
 } from "../OpenStack/OpenStackAlertContext";
-import OpenStackProjectNotices from "../OpenStack/OpenStackProjectNotices";
+import OpenStackProjectNotices, {
+  OpenStackIncidentNotices,
+} from "../OpenStack/OpenStackProjectNotices";
 import OpenStackScopedRules, {
   OpenStackScopedRulesMatch,
 } from "../OpenStack/OpenStackScopedRules";
 import SeriesResourceLinker from "./SeriesResourceLinker";
 import SeriesResourceLabels from "./SeriesResourceLabels";
-import IncidentRoleFeedText from "../Incident/IncidentRoleFeedText";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Notification/CreatedNotificationHold";
+import MonitorCreateAdditionsUtil from "./MonitorCreateAdditions";
 import CreateBy from "../../Types/Database/CreateBy";
 import MonitorOpenRecords from "./MonitorOpenRecords";
 import { EventLoopBudget } from "../EventLoop";
@@ -1351,29 +1347,79 @@ export default class MonitorIncident {
           }
 
           /*
-           * Its owners are added below, once it exists - the rules on an
-           * OpenStack project's, the criteria's and the network device's -
-           * and its owners' "Incident Created" notification waits for them
-           * (CreatedNotificationHold): until they are in, or adding them
-           * failed.
+           * Its owners: those the criteria names, merged (deduped) with the
+           * owners of the network device this monitor watches, so device
+           * ownership flows into the incidents its monitor raises. Read
+           * before the create, which hands them over. Should the device's
+           * not be read, it opens with the criteria's.
+           */
+          if (networkDeviceOwners === null) {
+            networkDeviceOwners = await this.readNetworkDeviceOwners({
+              monitor: input.monitor,
+              dataToProcess: input.dataToProcess,
+              logAttributes: incidentLogAttributes,
+            });
+          }
+
+          const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
+            criteriaIncident.ownerUserIds || [],
+            networkDeviceOwners?.ownerUserIds || [],
+          );
+
+          const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
+            criteriaIncident.ownerTeamIds || [],
+            networkDeviceOwners?.ownerTeamIds || [],
+          );
+
+          // Whoever asked to hear about a project this reaches, once they have seen who that tells.
+          const openStackNotices: OpenStackIncidentNotices | null =
+            await OpenStackProjectNotices.prepareForIncident({
+              projectId: input.monitor.projectId!,
+              isPrivate: incident.isPrivate,
+              series: openStackSeries,
+              monitorSteps: input.monitor.monitorSteps,
+            });
+
+          /*
+           * What the monitor adds to the incident goes with its create, and
+           * the incident's first steps add it - here, or in its follow-up
+           * job should this server stop first - so that a stop right after
+           * the create loses none of it (#12533): its owners, notified, whom
+           * its owners' "Incident Created" notification waits for
+           * (CreatedNotificationHold), and the rest (MonitorCreateAdditions):
+           * what the rules on an OpenStack project or domain add, who is to
+           * be told of it, and the criteria's member roles - a user who has
+           * since left the project gets none.
            */
           const createBy: CreateBy<Incident> = {
             data: incident,
+            miscDataProps: {
+              ...MonitorCreateAdditionsUtil.ownersToMiscDataProps({
+                userIds: ownerUserIds,
+                teamIds: ownerTeamIds,
+              }),
+              ...MonitorCreateAdditionsUtil.toMiscDataProps({
+                monitorName: input.monitor.name?.toString() || undefined,
+                memberRoles: MonitorCreateAdditionsUtil.memberRolesOf(
+                  criteriaIncident.incidentMemberRoles as
+                    | Array<IncidentMemberRoleAssignment>
+                    | undefined,
+                ),
+                openStackRules: openStackRules,
+                openStackNotices: openStackNotices || undefined,
+              }),
+            },
             props: {
               isRoot: true,
             },
           };
 
-          CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-          let createdIncident: Incident;
-
-          try {
-            /*
-             * Its pages start when OneUptime received the data that tripped
-             * the monitor, when it knows it (OnCallPageTiming).
-             */
-            createdIncident = await OnCallPageTiming.runAsMonitorTriggered(
+          /*
+           * Its pages start when OneUptime received the data that tripped
+           * the monitor, when it knows it (OnCallPageTiming).
+           */
+          const createdIncident: Incident =
+            await OnCallPageTiming.runAsMonitorTriggered(
               {
                 dataReceivedAt: OnCallPageTiming.getMonitorDataReceivedAt(
                   input.dataToProcess,
@@ -1384,150 +1430,15 @@ export default class MonitorIncident {
               },
             );
 
-            /*
-             * An open incident this monitor's criteria raised: what was known
-             * of its open incidents no longer counts, so the next result reads
-             * them - and resolves this one when it recovers
-             * (MonitorOpenRecords). IncidentService's own update hook says the same
-             * once the incident's state is set; this says it before anything
-             * else can go wrong.
-             */
-            await MonitorOpenRecords.forgetMonitors([input.monitor.id]);
-
-            await OpenStackScopedRules.finishIncident({
-              projectId: input.monitor.projectId!,
-              incidentId: createdIncident.id!,
-              match: openStackRules,
-            });
-
-            // Whoever asked to hear about a project this reaches, once they have seen who that tells.
-            await OpenStackProjectNotices.recordForIncident({
-              projectId: input.monitor.projectId!,
-              incidentId: createdIncident.id!,
-              isPrivate: incident.isPrivate,
-              series: openStackSeries,
-              monitorSteps: input.monitor.monitorSteps,
-            });
-
-            /*
-             * Add owner teams and users after incident creation. Owners
-             * configured on the criteria template are merged (deduped) with
-             * the owners of the network device this monitor watches, so
-             * device ownership flows into the incidents its monitor raises.
-             */
-            if (networkDeviceOwners === null) {
-              networkDeviceOwners =
-                await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
-                  monitor: input.monitor,
-                  monitorStepId: (
-                    input.dataToProcess as ProbeMonitorResponse
-                  ).monitorStepId?.toString(),
-                });
-            }
-
-            const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
-              criteriaIncident.ownerUserIds || [],
-              networkDeviceOwners.ownerUserIds,
-            );
-
-            const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
-              criteriaIncident.ownerTeamIds || [],
-              networkDeviceOwners.ownerTeamIds,
-            );
-
-            if (ownerTeamIds.length || ownerUserIds.length) {
-              await IncidentService.addOwners(
-                input.monitor.projectId!,
-                createdIncident.id!,
-                ownerUserIds,
-                ownerTeamIds,
-                true, // notify owners
-                {
-                  isRoot: true,
-                },
-              );
-            }
-          } finally {
-            await CreatedNotificationHold.ownersAreIn(
-              createBy,
-              OwnersAddedBy.Caller,
-            );
-          }
-
-          // Add incident member role assignments after incident creation
-          if (
-            criteriaIncident.incidentMemberRoles &&
-            criteriaIncident.incidentMemberRoles.length > 0
-          ) {
-            for (const roleAssignment of criteriaIncident.incidentMemberRoles) {
-              try {
-                const assignment: IncidentMemberRoleAssignment =
-                  roleAssignment as IncidentMemberRoleAssignment;
-
-                /*
-                 * The criteria is saved configuration and can name a user
-                 * who has since left the project; they get no role on new
-                 * incidents.
-                 */
-                if (
-                  assignment.roleId &&
-                  assignment.userId &&
-                  !(await TeamMemberService.isUserMemberOfProject({
-                    projectId: input.monitor.projectId!,
-                    userId: new ObjectID(assignment.userId.toString()),
-                  }))
-                ) {
-                  logger.debug(
-                    `${input.monitor.id?.toString()} - Skipped incident member role ${assignment.roleId.toString()} for user ${assignment.userId.toString()}: not a member of the project`,
-                    incidentLogAttributes,
-                  );
-                  continue;
-                }
-
-                if (assignment.roleId && assignment.userId) {
-                  const incidentMember: IncidentMember = new IncidentMember();
-                  incidentMember.incidentId = createdIncident.id!;
-                  incidentMember.projectId = input.monitor.projectId!;
-                  incidentMember.userId = new ObjectID(
-                    assignment.userId.toString(),
-                  );
-                  incidentMember.incidentRoleId = new ObjectID(
-                    assignment.roleId.toString(),
-                  );
-
-                  /*
-                   * The monitor gives the role, and the incident's feed
-                   * says so: "Monitor API Health added Deane Looi as
-                   * Responder" (IncidentRoleFeedText).
-                   */
-                  await IncidentMemberService.create({
-                    data: incidentMember,
-                    ...(input.monitor.name
-                      ? {
-                          miscDataProps: IncidentRoleFeedText.toMiscDataProps({
-                            kind: "monitor",
-                            monitorName: input.monitor.name.toString(),
-                          }),
-                        }
-                      : {}),
-                    props: {
-                      isRoot: true,
-                    },
-                  });
-
-                  logger.debug(
-                    `${input.monitor.id?.toString()} - Assigned incident member role ${assignment.roleId.toString()} to user ${assignment.userId.toString()}`,
-                    incidentLogAttributes,
-                  );
-                }
-              } catch (memberError) {
-                logger.error(
-                  `${input.monitor.id?.toString()} - Failed to assign incident member role: ${memberError}`,
-                  incidentLogAttributes,
-                );
-              }
-            }
-          }
+          /*
+           * An open incident this monitor's criteria raised: what was known
+           * of its open incidents no longer counts, so the next result reads
+           * them - and resolves this one when it recovers
+           * (MonitorOpenRecords). IncidentService's own update hook says the same
+           * once the incident's state is set; this says it before anything
+           * else can go wrong.
+           */
+          await MonitorOpenRecords.forgetMonitors([input.monitor.id]);
 
           input.evaluationSummary?.events.push({
             type: "incident-created",
@@ -1707,6 +1618,33 @@ export default class MonitorIncident {
     }
 
     return result.usableIds;
+  }
+
+  /*
+   * The owners of the network device the monitor watches, for its new
+   * incidents' owners. Null when they could not be read: the incident opens
+   * with its criteria's owners, and the next one reads them again.
+   */
+  private static async readNetworkDeviceOwners(data: {
+    monitor: Monitor;
+    dataToProcess: DataToProcess;
+    logAttributes: LogAttributes;
+  }): Promise<NetworkDeviceOwners | null> {
+    try {
+      return await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
+        monitor: data.monitor,
+        monitorStepId: (
+          data.dataToProcess as ProbeMonitorResponse
+        ).monitorStepId?.toString(),
+      });
+    } catch (error) {
+      logger.error(
+        `${data.monitor.id?.toString()} - Could not read the owners of the network device this monitor watches. Its incident opens with its criteria's owners: ${error}`,
+        data.logAttributes,
+      );
+
+      return null;
+    }
   }
 
   /*

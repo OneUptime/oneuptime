@@ -6,11 +6,13 @@ import SecurityLogSource from "../../../../Models/DatabaseModels/SecurityLogSour
 import SecurityTelemetrySource from "../../../../Models/DatabaseModels/SecurityTelemetrySource";
 import ThreatIntelFeed from "../../../../Models/DatabaseModels/ThreatIntelFeed";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
+import Semaphore from "../../../../Server/Infrastructure/Semaphore";
 import SecurityLogSourceService from "../../../../Server/Services/SecurityLogSourceService";
 import SecurityEventForwarder from "../../../../Server/Utils/SecurityEvent/Destinations/SecurityEventForwarder";
 import DetectionRuleEvaluator, {
   getDetectionRuleDueTime,
 } from "../../../../Server/Utils/SecurityEvent/DetectionRuleEvaluator";
+import DetectionRuleExceptions from "../../../../Server/Utils/SecurityEvent/DetectionRuleExceptions";
 import SecurityLogScanner from "../../../../Server/Utils/SecurityEvent/LogScan/SecurityLogScanner";
 import {
   SecurityProjectWatermark,
@@ -78,7 +80,10 @@ jest.mock("isolated-vm", () => {
  *     getDetectionRuleDueTime, on every edge of the interval, the default,
  *     an interval of 0 or less, and a failing rule's retry (#10490);
  *   - a row turned off or deleted, and a real-time rule, never line its
- *     project up.
+ *     project up;
+ *   - a project's turn of the detection rules reads exactly its rules due
+ *     by getDetectionRuleDueTime, in one statement and without their YAML,
+ *     and each due rule's YAML once, by its run (#12382).
  *
  * Needs only a bare Postgres: CI's Common test job sets the flag for the
  * one test-setup.sh starts. The five tables are made from their models'
@@ -750,6 +755,204 @@ describePostgres("the security crons' one read each, on Postgres", () => {
 
       expect(halfAnHourOn.projectIds).toEqual([]);
       expect(anHourOn.projectIds).toEqual([project]);
+    });
+  });
+
+  describe("a project's turn of the detection rules (#12382)", () => {
+    const RULE_CLOCK: Date = before(
+      DETECTION_EVALUATION_DELAY_IN_SECONDS * 1000,
+    );
+    const YAML: string =
+      "title: Failed sign-ins\ndetection:\n  s:\n    statusName: Failure\n  condition: s\n";
+
+    function dueTimeOf(rule: Row): number {
+      return getDetectionRuleDueTime({
+        lastEvaluatedAt: rule["lastEvaluatedAt"] as Date | null,
+        lastFailedAt: rule["lastFailedAt"] as Date | null,
+        evaluationIntervalInMinutes: rule["evaluationIntervalInMinutes"] as
+          | number
+          | null,
+      });
+    }
+
+    // One turn of the project: the rules it ran, in order, and every statement it sent.
+    async function turnOf(projectId: string): Promise<{
+      ran: Array<string>;
+      runs: Array<DetectionRule>;
+      statements: Array<string>;
+    }> {
+      const evaluateRule: SpyInstance<
+        typeof DetectionRuleEvaluator.evaluateRule
+      > = jest
+        .spyOn(DetectionRuleEvaluator, "evaluateRule")
+        .mockResolvedValue({} as never);
+      const sent: { result: void; statements: Array<string> } =
+        await statementsSentBy((): Promise<void> => {
+          return DetectionRuleEvaluator.evaluateDueRulesForProject(
+            new ObjectID(projectId),
+          );
+        });
+      const runs: Array<DetectionRule> = evaluateRule.mock.calls.map(
+        (call: Parameters<typeof DetectionRuleEvaluator.evaluateRule>) => {
+          return call[0];
+        },
+      );
+
+      evaluateRule.mockRestore();
+
+      return {
+        ran: runs.map((rule: DetectionRule): string => {
+          return rule.id!.toString();
+        }),
+        runs,
+        statements: sent.statements,
+      };
+    }
+
+    beforeEach(() => {
+      // Each rule's own lock is free; the exceptions are DetectionRuleExceptions' suite's.
+      jest.spyOn(Semaphore, "lock").mockResolvedValue({} as never);
+      jest.spyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+      jest
+        .spyOn(DetectionRuleExceptions, "loadForProject")
+        .mockResolvedValue(new Map() as never);
+    });
+
+    test("reads exactly the rules getDetectionRuleDueTime says are due, in one statement without their YAML, and runs them the longest overdue first", async () => {
+      jest
+        .spyOn(OneUptimeDate, "getCurrentDate")
+        .mockReturnValue(new Date(NOW.getTime()));
+
+      const project: string = ObjectID.generate().toString();
+      const rules: Array<Row> = [];
+
+      // Every edge of every interval, and of a failing rule's retry, as the cron's own test has them.
+      for (const interval of [null, 0, -3, 1, 5, 15, 60, 1440]) {
+        const effective: number = Math.max(1, interval || 1) * MINUTE;
+        const retry: number = Math.min(effective, 60 * MINUTE);
+        const delay: number = DETECTION_EVALUATION_DELAY_IN_SECONDS * 1000;
+
+        for (const lastEvaluatedAt of [
+          null,
+          before(0, RULE_CLOCK),
+          before(effective - 1, RULE_CLOCK),
+          before(effective, RULE_CLOCK),
+          before(effective + 1, RULE_CLOCK),
+          before(3 * 24 * 60 * MINUTE, RULE_CLOCK),
+        ]) {
+          for (const lastFailedAt of [
+            null,
+            before(retry - delay - 1, RULE_CLOCK),
+            before(retry - delay, RULE_CLOCK),
+            before(retry - delay + 1, RULE_CLOCK),
+            before(30 * MINUTE),
+          ]) {
+            rules.push({
+              projectId: project,
+              _id: ObjectID.generate().toString(),
+              sigmaRuleYaml: YAML,
+              evaluationIntervalInMinutes: interval,
+              lastEvaluatedAt,
+              lastFailedAt,
+              isRealTime: false,
+            });
+          }
+        }
+      }
+
+      await insert(DetectionRule, rules);
+      // Due, but real-time, turned off, deleted, or another project's: never in this turn.
+      await insert(DetectionRule, [
+        { projectId: project, isRealTime: true, lastEvaluatedAt: null },
+        {
+          projectId: project,
+          isRealTime: false,
+          isEnabled: false,
+          lastEvaluatedAt: null,
+        },
+        {
+          projectId: project,
+          isRealTime: false,
+          lastEvaluatedAt: null,
+          deletedAt: before(MINUTE),
+        },
+        { isRealTime: false, lastEvaluatedAt: null },
+      ]);
+
+      const due: Array<Row> = rules
+        .filter((rule: Row): boolean => {
+          return dueTimeOf(rule) <= RULE_CLOCK.getTime();
+        })
+        .sort((a: Row, b: Row): number => {
+          if (dueTimeOf(a) !== dueTimeOf(b)) {
+            return dueTimeOf(a) - dueTimeOf(b);
+          }
+
+          // Postgres orders ids by their bytes: as their text, in hex.
+          return String(a["_id"]) < String(b["_id"]) ? -1 : 1;
+        });
+
+      const turn: { ran: Array<string>; statements: Array<string> } =
+        await turnOf(project);
+
+      expect(rules.length).toBe(8 * 6 * 5);
+      expect(due.length).toBeGreaterThan(20);
+      expect(due.length).toBeLessThan(rules.length);
+      expect(turn.ran).toEqual(
+        due.map((rule: Row): string => {
+          return String(rule["_id"]);
+        }),
+      );
+
+      const reads: Array<string> = turn.statements.filter(
+        (statement: string): boolean => {
+          return statement.includes(`"DetectionRule"`);
+        },
+      );
+      const turnReads: Array<string> = reads.filter(
+        (statement: string): boolean => {
+          return statement.includes(`WHERE "projectId" = $4`);
+        },
+      );
+
+      // Each due rule's YAML once, by its run under its lock; a rule not due is never read.
+      expect(
+        reads.filter((statement: string): boolean => {
+          return statement.includes(`"sigmaRuleYaml"`);
+        }),
+      ).toHaveLength(due.length);
+      // The turn's own read: one statement, no YAML.
+      expect(turnReads).toHaveLength(1);
+      expect(turnReads[0]).not.toMatch(/sigmaRuleYaml/);
+    });
+
+    test("a failing rule is in its project's turn only once its retry is due, and runs from its last good run (#10490)", async () => {
+      const failedAt: Date = new Date("2026-09-18T11:00:00.000Z");
+      const lastEvaluatedAt: Date = new Date("2026-09-17T08:00:00.000Z");
+      const [project] = await insert(DetectionRule, [
+        {
+          isRealTime: false,
+          sigmaRuleYaml: YAML,
+          lastEvaluatedAt,
+          evaluationIntervalInMinutes: 1440,
+          lastFailedAt: failedAt,
+        },
+      ]);
+      const clock: SpyInstance<typeof OneUptimeDate.getCurrentDate> =
+        jest.spyOn(OneUptimeDate, "getCurrentDate");
+
+      clock.mockReturnValue(new Date(failedAt.getTime() + 30 * MINUTE));
+      const halfAnHourOn: { ran: Array<string> } = await turnOf(project!);
+
+      clock.mockReturnValue(new Date(failedAt.getTime() + 60 * MINUTE));
+      const anHourOn: { ran: Array<string>; runs: Array<DetectionRule> } =
+        await turnOf(project!);
+
+      expect(halfAnHourOn.ran).toEqual([]);
+      expect(anHourOn.ran).toHaveLength(1);
+      // Where it got to before it failed: its run judges everything since.
+      expect(anHourOn.runs[0]!.lastEvaluatedAt).toEqual(lastEvaluatedAt);
+      expect(anHourOn.runs[0]!.lastFailedAt).toEqual(failedAt);
     });
   });
 });

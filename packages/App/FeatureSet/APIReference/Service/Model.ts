@@ -24,7 +24,6 @@ import TableColumnType from "Common/Types/Database/TableColumnType";
 import { ModelSchema } from "Common/Utils/Schema/ModelSchema";
 import Dictionary from "Common/Types/Dictionary";
 import { JSONObject, JSONValue, ObjectType } from "Common/Types/JSON";
-import ObjectID from "Common/Types/ObjectID";
 import Permission, {
   PermissionHelper,
   PermissionProps,
@@ -34,6 +33,7 @@ import { GoogleTagManagerEnabled } from "Common/Server/EnvironmentConfig";
 import AnalyticsTableColumn from "Common/Types/AnalyticsDatabase/TableColumn";
 import { getColumnsRequiredOnCreate } from "Common/Utils/DeveloperDocs/TerraformSchema";
 import { getModelEndpoints } from "../Utils/ModelEndpoints";
+import { getExampleObjectId } from "../Utils/ExampleObjectIds";
 
 interface ExampleObjects {
   simpleSelectExample: JSONObject;
@@ -316,16 +316,19 @@ export function generateExampleObjects(
   // Add sort example - sort by createdAt descending using the documented SortOrder string
   simpleSortExample["createdAt"] = SortOrder.Descending;
 
-  // Generate list response with 3 sample items
+  /*
+   * Generate list response with 3 sample items. Their ids are made from the
+   * first one's, so the page is the same on every view (#12397).
+   */
   const simpleListResponseExample: Array<JSONObject> = [
     { ...simpleResponseExample, _id: exampleObjectID },
     {
       ...simpleResponseExample,
-      _id: ObjectID.generate().toString(),
+      _id: getExampleObjectId(exampleObjectID, 1),
     },
     {
       ...simpleResponseExample,
-      _id: ObjectID.generate().toString(),
+      _id: getExampleObjectId(exampleObjectID, 2),
     },
   ];
 
@@ -804,8 +807,11 @@ export default class ServiceHandler {
       create: getDocumentedPermissions(createPermissions),
     };
 
-    // Generate a unique ID for the example object
-    const exampleObjectID: string = ObjectID.generate().toString();
+    /*
+     * The id of the record the examples get, update and delete: the
+     * resource's own, the same on every view (Utils/ExampleObjectIds.ts).
+     */
+    const exampleObjectID: string = getExampleObjectId(currentResource.path);
     pageData["exampleObjectID"] = exampleObjectID;
 
     // Generate dynamic example objects from column metadata

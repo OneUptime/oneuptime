@@ -491,31 +491,31 @@ MQTT_INGEST_ENABLED=false
 | Configuração | O que faz |
 | --- | --- |
 | `SERVER_PRODUCTS=monitoring-and-status-pages` | Todo projeto oferece Monitores, Incidentes, Plantão, Páginas de status e Manutenção programada. |
-| `DISABLE_TELEMETRY_INGESTION=true` | O OneUptime não guarda nenhum dos logs, métricas, traces ou perfis que recebe. Registros, Métricas, Traços, Perfis de desempenho e Exceções aparecem como desativados. |
+| `DISABLE_TELEMETRY_INGESTION=true` | O OneUptime não guarda nenhum dos logs, métricas, traces ou perfis que recebe. Os traps SNMP que as sondas encaminham também não são guardados como logs, mas continuam abrindo incidentes e alertas pelos monitores que os vigiam. Registros, Métricas, Traços, Perfis de desempenho e Exceções aparecem como desativados. |
 | `GLOBAL_RUNNER_REPLICAS=0` | O serviço `global-runner` não inicia. Só os runbooks e as correções de código da OneUptime AI o usam. |
 | `MQTT_INGEST_ENABLED=false` | Os listeners MQTT para os quais os dispositivos IoT enviam dados ficam desativados. |
 
 Seis serviços continuam rodando: `ingress`, `app`, `probe-1`, `postgres`, `clickhouse` e `valkey`. O ClickHouse fica, porque os monitores guardam nele seus resultados e logs. No Kubernetes, defina `products.onThisServer: monitoring-and-status-pages`, `telemetry.disableIngestion: true` e `globalRunner.enabled: false` nos seus values do Helm.
 
-**Do que ele precisa.** Medido na versão 15.0.0 com Docker Compose, cada serviço limitado aos mesmos 4 núcleos de CPU, como em um servidor de 4 núcleos. A memória é a que o `docker stats` informa, a média de cinco leituras com 30 segundos de intervalo:
+**Do que ele precisa.** Medido na versão 18.3.0 com Docker Compose, cada serviço limitado aos mesmos 4 núcleos de CPU, como em um servidor de 4 núcleos. A memória é a que o `docker stats` informa, a média de cinco leituras com 30 segundos de intervalo:
 
 | Serviço | Em repouso | Com 100 monitores |
 | --- | --- | --- |
-| `ingress` | 304 MiB | 302 MiB |
-| `app` | 782 MiB | 849 MiB |
-| `probe-1` | 286 MiB | 231 MiB |
-| `postgres` | 228 MiB | 269 MiB |
-| `clickhouse` | 661 MiB | 818 MiB |
-| `valkey` | 13 MiB | 17 MiB |
-| Total | 2.274 MiB | 2.486 MiB |
+| `ingress` | 397 MiB | 389 MiB |
+| `app` | 623 MiB | 659 MiB |
+| `probe-1` | 196 MiB | 173 MiB |
+| `postgres` | 186 MiB | 198 MiB |
+| `clickhouse` | 550 MiB | 574 MiB |
+| `valkey` | 12 MiB | 13 MiB |
+| Total | 1.964 MiB | 2.006 MiB |
 
-Em repouso é 10 minutos depois que o OneUptime fica pronto, sem monitores. Com 100 monitores é 30 minutos depois de adicionar 100 monitores Website que verificam a cada minuto e uma página de status pública que os mostra. Enquanto o OneUptime inicia, os serviços usam mais por um ou dois minutos: até 3.584 MiB juntos. Em repouso, nenhum usou mais de um décimo de um núcleo de CPU.
+Em repouso é 10 minutos depois que o OneUptime fica pronto, sem monitores. Com 100 monitores é 30 minutos depois de adicionar 100 monitores Website que verificam a cada minuto e uma página de status pública que os mostra. Enquanto o OneUptime inicia, os serviços usam mais por um ou dois minutos: até 3.639 MiB juntos. Em repouso, nenhum usou mais de um décimo de um núcleo de CPU.
 
-Depois desses 30 minutos, os dados do PostgreSQL ocupavam 163 MiB e os do ClickHouse 452 MiB, quase tudo logs do próprio ClickHouse: as verificações dos monitores ocupavam menos de 2 MiB.
+Depois desses 30 minutos, os dados do PostgreSQL ocupavam 189 MiB e os do ClickHouse 322 MiB, quase tudo logs do próprio ClickHouse: as verificações dos monitores ocupavam menos de 2 MiB.
 
-Então este perfil roda em um servidor com 4 núcleos de CPU e 6 GB de memória, com folga para o sistema, o Docker e uma atualização. O nginx em `ingress` inicia um worker por núcleo, então em um servidor com mais núcleos ele usa mais: cerca de 510 MiB com 32 núcleos.
+Então este perfil roda em um servidor com 4 núcleos de CPU e 6 GB de memória, com folga para o sistema, o Docker e uma atualização. O nginx em `ingress` inicia um worker por núcleo, então em um servidor com mais núcleos ele usa mais: cerca de 655 MiB com 32 núcleos.
 
-Com as configurações padrão, uma sonda verifica até 50 monitores ao mesmo tempo: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) de 10 monitores cada (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Ela pede mais assim que tem espaço, por isso não fica limitada a 50 monitores por minuto: medida com 252 monitores de site, API e porta que verificam a cada minuto, ela verificou cada um deles a cada minuto. A sonda da versão 15.0.0 pedia só uma vez por minuto, então verificava no máximo 50 monitores por minuto: para que os 100 monitores fossem verificados a cada minuto, a medição acima definiu `GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT=20` no `config.env`. Uma sonda que se atrasa avisa na Integridade do OneUptime, no Painel do administrador: aumente qualquer uma das duas configurações no `config.env` para que ela verifique mais ao mesmo tempo.
+Com as configurações padrão, uma sonda verifica até 50 monitores ao mesmo tempo: 5 workers (`GLOBAL_PROBE_1_MONITORING_WORKERS`) de 10 monitores cada (`GLOBAL_PROBE_1_MONITOR_FETCH_LIMIT`). Ela pede mais assim que tem espaço, por isso não fica limitada a 50 monitores por minuto: medida com 252 monitores de site, API e porta que verificam a cada minuto, ela verificou cada um deles a cada minuto. A medição acima manteve essas configurações padrão: a sonda verificou cada um dos 100 monitores a cada minuto. Uma sonda que se atrasa avisa na Integridade do OneUptime, no Painel do administrador: aumente qualquer uma das duas configurações no `config.env` para que ela verifique mais ao mesmo tempo.
 
 ## Limites de memória
 

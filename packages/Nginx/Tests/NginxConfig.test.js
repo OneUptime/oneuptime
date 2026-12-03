@@ -1319,11 +1319,19 @@ test("HTML entrypoints revalidate on every load from their prefix locations", ()
     });
 
     assert.ok(location, `missing location ${appPath}`);
+    assert.deepEqual(
+      getDirectives(location.body, "add_header").filter((header) => {
+        return header.startsWith("add_header Cache-Control ");
+      }),
+      ["add_header Cache-Control $spa_cache_control always;"],
+      `${appPath} must keep no-store on its pages ($spa_cache_control) so authenticated documents are not cached`,
+    );
+    // The App's own Cache-Control - env.js's private no-store - still reaches the browser.
     assert.ok(
-      location.body.includes(
-        'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
+      !getDirectives(location.body, "proxy_hide_header").includes(
+        "proxy_hide_header Cache-Control;",
       ),
-      `${appPath} must keep no-store so authenticated documents are not cached`,
+      `${appPath} must not hide the App's Cache-Control`,
     );
   }
 
@@ -1338,6 +1346,197 @@ test("HTML entrypoints revalidate on every load from their prefix locations", ()
         'add_header Cache-Control "no-cache, must-revalidate" always;',
       ),
       `${appPath} must revalidate with ETag/304 without blocking conditional requests via no-store`,
+    );
+  }
+});
+
+/*
+ * $spa_cache_control: what /accounts, /dashboard and /admin add to the App's
+ * Cache-Control (#12400). It is no-store on every page, on env.js and on
+ * every error, as before. It adds nothing to a file the App says anyone may
+ * keep and ask for again: a development build's Index.js, build.json, the
+ * reading-direction script, the icons and images. Those used to get no-store
+ * beside the App's own header, and were downloaded whole on every load.
+ * Read from the template, and run as nginx runs a map: the first regex that
+ * matches, in the order written, else the default. FrontendFilesRevalidate
+ * .test.js runs it in a real nginx.
+ */
+const SPA_CACHE_CONTROL_MAP_PATTERN =
+  /^map\s+"([^"]*)"\s+\$spa_cache_control\s*\{([^}]*)\}/m;
+
+const SPA_NO_STORE = "no-cache, no-store, must-revalidate";
+
+function spaCacheControlMap() {
+  const match = SPA_CACHE_CONTROL_MAP_PATTERN.exec(stripComments(template));
+
+  assert.ok(match, "expected a map driving $spa_cache_control");
+
+  const unquote = (word) => {
+    return word.startsWith('"') ? word.slice(1, -1) : word;
+  };
+
+  const entries = match[2]
+    .split(";")
+    .map((entry) => {
+      return entry.trim();
+    })
+    .filter((entry) => {
+      return entry.length > 0;
+    })
+    .map((entry) => {
+      const parsed = /^("[^"]*"|\S+)\s+("[^"]*"|\S+)$/.exec(entry);
+
+      assert.ok(parsed, `could not read the map entry ${entry}`);
+
+      return { key: unquote(parsed[1]), value: unquote(parsed[2]) };
+    });
+
+  return { source: match[1], entries };
+}
+
+// What nginx adds to an answer the App sent with these two headers.
+function spaCacheControlFor(cacheControl, contentType) {
+  const { entries } = spaCacheControlMap();
+  const subject = `${cacheControl}|${contentType}`;
+
+  for (const entry of entries) {
+    if (!entry.key.startsWith("~")) {
+      continue;
+    }
+
+    const caseless = entry.key.startsWith("~*");
+    const pattern = new RegExp(
+      entry.key.slice(caseless ? 2 : 1),
+      caseless ? "i" : "",
+    );
+
+    if (pattern.test(subject)) {
+      return entry.value;
+    }
+  }
+
+  return entries.find((entry) => {
+    return entry.key === "default";
+  }).value;
+}
+
+// A string constant of another package's source, as it is written there.
+function sourceConstant(relativePath, name) {
+  const source = fs.readFileSync(
+    path.join(NGINX_DIRECTORY, "..", relativePath),
+    "utf8",
+  );
+  const match = new RegExp(`export const ${name}: string =\\s*"([^"]*)"`).exec(
+    source,
+  );
+
+  assert.ok(match, `expected ${name} in ${relativePath}`);
+
+  return match[1];
+}
+
+test("$spa_cache_control reads the App's Cache-Control and Content-Type, and is no-store unless one of its regexes says otherwise", () => {
+  const { source, entries } = spaCacheControlMap();
+
+  assert.equal(
+    source,
+    "$upstream_http_cache_control|$upstream_http_content_type",
+  );
+  assert.deepEqual(
+    entries.filter((entry) => {
+      return entry.key === "default";
+    }),
+    [{ key: "default", value: SPA_NO_STORE }],
+  );
+  // Every other key a regex, which nginx tries in the order written.
+  assert.ok(
+    entries.every((entry) => {
+      return entry.key === "default" || entry.key.startsWith("~");
+    }),
+    JSON.stringify(entries),
+  );
+  // It yields only no-store, or nothing at all.
+  assert.deepEqual(
+    [
+      ...new Set(
+        entries.map((entry) => {
+          return entry.value;
+        }),
+      ),
+    ].sort(),
+    ["", SPA_NO_STORE],
+  );
+});
+
+test("$spa_cache_control adds nothing to a file the App says anyone may keep and ask for again, nor to the 304 it answers it with", () => {
+  const revalidated = sourceConstant(
+    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "REVALIDATED_CACHE_CONTROL",
+  );
+  const immutable = sourceConstant(
+    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "IMMUTABLE_CACHE_CONTROL",
+  );
+
+  for (const [cacheControl, contentType] of [
+    // A development build's Index.js, the reading-direction script.
+    [revalidated, "application/javascript; charset=UTF-8"],
+    // build.json.
+    [revalidated, "application/json; charset=UTF-8"],
+    // The icons and images.
+    [revalidated, "image/svg+xml"],
+    [revalidated, "image/vnd.microsoft.icon"],
+    [revalidated, "image/png"],
+    // The 304 for any of them: the App's Cache-Control, no Content-Type.
+    [revalidated, ""],
+    // A hashed file, which the regex locations take first, as the App says too.
+    [immutable, "application/javascript; charset=UTF-8"],
+    ["PUBLIC, MAX-AGE=0", "text/css"],
+  ]) {
+    assert.equal(
+      spaCacheControlFor(cacheControl, contentType),
+      "",
+      `${cacheControl} | ${contentType}`,
+    );
+  }
+});
+
+test("$spa_cache_control is no-store on every page, env.js, an error, and anything the App does not call public", () => {
+  const environment = sourceConstant(
+    "Common/Server/Utils/FrontendEnvironment.ts",
+    "FRONTEND_ENVIRONMENT_CACHE_CONTROL",
+  );
+  const revalidated = sourceConstant(
+    "App/FeatureSet/Frontend/FrontendStaticFiles.ts",
+    "REVALIDATED_CACHE_CONTROL",
+  );
+
+  for (const [cacheControl, contentType] of [
+    // A page, which carries its settings (#12396, #12423), and env.js.
+    [environment, "text/html; charset=utf-8"],
+    [environment, "application/javascript; charset=utf-8"],
+    // A page whose settings could not be built: no Cache-Control at all.
+    ["", "text/html; charset=utf-8"],
+    // A page, even one the App would call public.
+    [revalidated, "text/html; charset=UTF-8"],
+    ["public, max-age=600", "TEXT/HTML"],
+    // A file the App does not have: 404, no-store.
+    ["no-store", "text/plain; charset=utf-8"],
+    // nginx's own 502, a redirect: nothing from the App.
+    ["", ""],
+    ["", "application/json; charset=utf-8"],
+    // What the App does not call public, or says no one may keep or share.
+    ["no-cache", "application/manifest+json; charset=utf-8"],
+    ["max-age=600", "application/javascript"],
+    ["public, no-store", "application/javascript"],
+    ["public, max-age=600, private", "application/json"],
+    ["Private, Public", "image/png"],
+    ["publicity=1", "image/png"],
+  ]) {
+    assert.equal(
+      spaCacheControlFor(cacheControl, contentType),
+      SPA_NO_STORE,
+      `${cacheControl} | ${contentType}`,
     );
   }
 });
@@ -1672,8 +1871,13 @@ for (const spec of CREDENTIAL_TAKING_SPA_LOCATIONS) {
     );
     assert.ok(
       location.body.includes(
-        'add_header Cache-Control "no-cache, no-store, must-revalidate" always;',
+        "add_header Cache-Control $spa_cache_control always;",
       ),
+      `${spec} serves an authenticated document and must not be cached`,
+    );
+    assert.equal(
+      spaCacheControlFor("", "text/html; charset=utf-8"),
+      SPA_NO_STORE,
       `${spec} serves an authenticated document and must not be cached`,
     );
   });

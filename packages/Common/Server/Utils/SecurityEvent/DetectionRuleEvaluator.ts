@@ -2,7 +2,6 @@ import DetectionRule from "../../../Models/DatabaseModels/DetectionRule";
 import SecurityEvent from "../../../Models/AnalyticsModels/SecurityEvent";
 import GreaterThanOrEqual from "../../../Types/BaseDatabase/GreaterThanOrEqual";
 import Includes from "../../../Types/BaseDatabase/Includes";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
 import { JSONObject } from "../../../Types/JSON";
@@ -115,8 +114,11 @@ import SecurityProjectWork, {
   UNLIMITED_SECURITY_PROJECT_WORK_LEASE,
 } from "./SecurityProjectWork";
 import {
+  SecurityDueRule,
   SecurityProjectsStatement,
   buildDueRuleProjectsStatement,
+  buildDueRulesOfProjectStatement,
+  readDueRules,
   readProjectIds,
 } from "./SecurityProjectReads";
 import SecurityCaseIngest, {
@@ -259,8 +261,8 @@ export function getDetectionRetryAt(rule: {
  * last run (0 for a rule that never ran) - and, while its last run failed,
  * no sooner than its retry (getDetectionRetryAt), which is said on the
  * wall clock its failure was: a failing rule backs off instead of being
- * tried every minute (#10490). The cron asks the same in SQL
- * (buildDueRuleProjectsStatement): change both together.
+ * tried every minute (#10490). The cron and a project's turn ask the same
+ * in SQL (SecurityProjectReads' getDueRuleCondition): change both together.
  */
 export function getDetectionRuleDueTime(rule: {
   lastEvaluatedAt?: Date | null | undefined;
@@ -653,7 +655,7 @@ export const DETECTION_RULES_PROJECT_WORK: SecurityProjectWorkDefinition = {
   maxConcurrentProjects: 16,
 };
 
-// What a turn reads of each rule: everything evaluateRule needs.
+// What a run reads of its rule: everything evaluateRule needs.
 const DETECTION_RULE_EVALUATION_SELECT: Select<DetectionRule> = {
   _id: true,
   projectId: true,
@@ -861,6 +863,51 @@ export default class DetectionRuleEvaluator {
   }
 
   /*
+   * A project's enabled scheduled rules due at `now`, in one statement with
+   * the due check in SQL, as the cron's (#12382): of each, what a turn
+   * needs to put them in order and read their exceptions. A turn used to
+   * read every enabled rule of the project, its YAML and description with
+   * it, to run the few that were due; each due rule's run reads the rest
+   * again under its lock anyway (evaluateScheduledRule).
+   */
+  public static async readDueRulesOfProject(
+    projectId: ObjectID,
+    now: Date,
+  ): Promise<Array<DetectionRule>> {
+    const statement: SecurityProjectsStatement =
+      buildDueRulesOfProjectStatement(projectId, now);
+
+    return readDueRules(
+      await DetectionRuleService.getRepository().manager.query(
+        statement.sql,
+        statement.params,
+      ),
+    ).map((due: SecurityDueRule): DetectionRule => {
+      const rule: DetectionRule = new DetectionRule(new ObjectID(due.id));
+
+      rule.projectId = projectId;
+
+      if (due.evaluationIntervalInMinutes !== null) {
+        rule.evaluationIntervalInMinutes = due.evaluationIntervalInMinutes;
+      }
+
+      if (due.lastEvaluatedAt) {
+        rule.lastEvaluatedAt = due.lastEvaluatedAt;
+      }
+
+      if (due.evaluatingUntil) {
+        rule.evaluatingUntil = due.evaluatingUntil;
+      }
+
+      if (due.lastFailedAt) {
+        rule.lastFailedAt = due.lastFailedAt;
+      }
+
+      return rule;
+    });
+  }
+
+  /*
    * One project's turn: its due rules, the longest overdue first, for as
    * long as the turn has time and keeps its lease. A rule left over is
    * still due next minute and resumes from its own lastEvaluatedAt.
@@ -870,24 +917,12 @@ export default class DetectionRuleEvaluator {
     projectId: ObjectID,
     lease: SecurityProjectWorkLease = UNLIMITED_SECURITY_PROJECT_WORK_LEASE,
   ): Promise<void> {
-    const rules: Array<DetectionRule> = await DetectionRuleService.findAllBy({
-      query: {
-        projectId,
-        isEnabled: true,
-        isRealTime: false,
-      },
-      select: DETECTION_RULE_EVALUATION_SELECT,
-      sort: {
-        _id: SortOrder.Ascending,
-      },
-      props: {
-        isRoot: true,
-      },
-    });
-
     const now: Date = this.evaluationClock();
 
-    const dueRules: Array<DetectionRule> = rules
+    // Due by the statement, and by getDetectionRuleDueTime, the check it mirrors.
+    const dueRules: Array<DetectionRule> = (
+      await this.readDueRulesOfProject(projectId, now)
+    )
       .filter((rule: DetectionRule): boolean => {
         return this.isDue(rule, now);
       })

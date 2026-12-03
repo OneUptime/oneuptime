@@ -8,6 +8,7 @@ import URL from "Common/Types/API/URL";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import InstanceCapacityUtil, {
+  INSTANCE_CAPACITY_STATES,
   InstanceCapacityAnswer,
   InstanceCapacityResult,
   InstanceCapacityState,
@@ -143,8 +144,13 @@ export const CapacityRow: FunctionComponent<{
         <p className="font-semibold text-gray-900" data-testid="capacity-title">
           {translator.translateText(words.title) || words.title}
         </p>
+        {/*
+         * The state's English name, which the pill looks up once in the
+         * reader's language (#8067): words.state is the same name, but it
+         * comes from words the translator was handed.
+         */}
         <Pill
-          text={words.state}
+          text={INSTANCE_CAPACITY_STATES[props.result.state]}
           tone={STATE_TONES[props.result.state]}
           size={PillSize.Small}
           isDotHidden={true}

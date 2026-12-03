@@ -8,6 +8,7 @@ import DocsPageCache, {
 } from "../../../FeatureSet/Docs/Utils/DocsPageCache";
 import DocsRender from "../../../FeatureSet/Docs/Utils/Render";
 import DocsSearchReport from "../../../FeatureSet/Docs/Utils/DocsSearchReport";
+import { RawAnswer, rawRequest, textOf } from "../../Utils/RawHttp";
 import Express, { ExpressApplication } from "Common/Server/Utils/Express";
 import DocsSiteLinksStore from "Common/Server/Utils/HelpAndSupport/DocsSiteLinksStore";
 import LocalFile from "Common/Server/Utils/LocalFile";
@@ -173,7 +174,8 @@ describe("a docs page viewed again", () => {
     const first: Answer = await view(PAGE);
 
     expect(first.status).toBe(200);
-    expect(first.etag).toMatch(/^"[A-Za-z0-9_-]{32}"$/);
+    // fetch takes gzip, and the page is sent gzipped, as it was kept.
+    expect(first.etag).toMatch(/^"[A-Za-z0-9_-]{32}-gzip"$/);
     expect(work().reads).toBeGreaterThan(0);
     expect(work().renders).toBe(1);
 
@@ -270,6 +272,36 @@ describe("a docs page viewed again", () => {
     expect(german.status).toBe(200);
     expect(german.etag).not.toBe(english.etag);
     expect(work().renders).toBe(1);
+  });
+
+  it("is kept gzipped: sent as it was gzipped to a reader that takes gzip, and as its HTML to one that does not", async () => {
+    const gzipped: RawAnswer = await rawRequest(origin, PAGE, {
+      headers: { "accept-encoding": "gzip, deflate, br, zstd" },
+    });
+    const asHtml: RawAnswer = await rawRequest(origin, PAGE);
+
+    expect(gzipped.status).toBe(200);
+    expect(gzipped.headers["content-encoding"]).toBe("gzip");
+    expect(asHtml.status).toBe(200);
+    expect(asHtml.headers["content-encoding"]).toBeUndefined();
+    expect(textOf(gzipped)).toBe(textOf(asHtml));
+    expect(asHtml.headers["etag"]).toBe(
+      String(gzipped.headers["etag"]).replace(/-gzip"$/, '"'),
+    );
+
+    for (const answer of [gzipped, asHtml]) {
+      expect(String(answer.headers["vary"]).toLowerCase()).toContain(
+        "accept-encoding",
+      );
+    }
+
+    // Rendered once, and what is kept is the gzip: a fraction of the page.
+    expect(work().renders).toBe(1);
+    expect(DocsPageCache.size()).toEqual({
+      entries: 1,
+      bytes: gzipped.bytes.length + 32 * 2,
+    });
+    expect(gzipped.bytes.length).toBeLessThan(asHtml.bytes.length / 3);
   });
 });
 

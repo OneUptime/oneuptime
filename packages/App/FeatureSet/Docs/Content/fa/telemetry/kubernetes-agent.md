@@ -269,7 +269,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 | رویدادهای Kubernetes | هر رویداد، Warning و Normal، از هر namespace و هر نوع شیء: [رویدادهای Kubernetes](#رویدادهای-kubernetes) را ببینید |
 | لاگ‌های پاد | stdout و stderr هر کانتینر (از راه `hostPath` روی خوشه‌های استاندارد، از راه API در Kubernetes روی Autopilot و Fargate) |
 | اشیای OpenShift (پیش‌تنظیم‌های OpenShift) | ClusterOperatorها، ClusterVersion، Routeها، DeploymentConfigها و Serviceها: [OpenShift](#openshift) را ببینید |
-| RBAC، حساب‌های سرویس و NetworkPolicies | Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies، به‌صورت فقط‌خواندنی، هر `resourceSpecs.interval`، برای امتیازدهی به مقاوم‌سازی خوشه: [مقاوم‌سازی خوشه](#مقاومسازی-خوشه) را ببینید. هیچ Secretی هرگز خوانده نمی‌شود |
+| RBAC، حساب‌های سرویس و NetworkPolicies | Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies، به‌صورت فقط‌خواندنی، هر تغییر همان لحظه که رخ می‌دهد و همهٔ آن‌ها هر `resourceSpecs.watchResyncInterval`، برای امتیازدهی به مقاوم‌سازی خوشه: [مقاوم‌سازی خوشه](#مقاومسازی-خوشه) را ببینید. هیچ Secretی هرگز خوانده نمی‌شود |
 | ترِیس‌های برنامه (eBPF، به‌طور پیش‌فرض خاموش) | اسپن‌های HTTP، gRPC، SQL و Redis از هر پاد، بدون SDK یا تغییر کد |
 | متریک‌های RED برای HTTP (eBPF) | `http.server.request.duration`، و اندازه بدنه درخواست و پاسخ، برای هر سرویس |
 | گراف سرویس (eBPF) | لبه‌های نرخ درخواست، تأخیر و خطا از فراخواننده به فراخوانده، که نقشه سرویس را می‌کشند |
@@ -379,7 +379,7 @@ kubectl create job --from=cronjob/kubernetes-agent-kube-bench-workers kube-bench
 
 ### آنچه عامل برای آن می‌خواند
 
-`resourceSpecs.compliance` (به‌طور پیش‌فرض روشن) هر `resourceSpecs.interval`، Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies را می‌خواند، فقط با `get`، `list` و `watch` روی آن‌ها و نه بیشتر. هیچ Secretی هرگز خوانده نمی‌شود: یک ServiceAccount فقط Secretهای توکن خود را نام می‌برد، و OneUptime حتی همین نام‌ها را هم دور می‌ریزد. وقتی خاموش باشد (`--set resourceSpecs.compliance=false`)، کنترل‌های RBAC، حساب سرویس و NetworkPolicy بنچمارک *ارزیابی نشده* می‌مانند، و استانداردهای امنیت پاد همچنان از روی پادها امتیازدهی می‌شوند.
+`resourceSpecs.compliance` (به‌طور پیش‌فرض روشن) Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts و NetworkPolicies را می‌خواند، فقط با `get`، `list` و `watch` روی آن‌ها و نه بیشتر. عامل آن‌ها را زیر نظر دارد، پس هر تغییر همان لحظه که رخ می‌دهد به OneUptime می‌رسد، و هر `resourceSpecs.watchResyncInterval` همهٔ آن‌ها را دوباره می‌خواند؛ با `resourceSpecs.watch=false` به‌جای آن، آن‌ها را هر `resourceSpecs.interval` می‌خواند. هیچ Secretی هرگز خوانده نمی‌شود: یک ServiceAccount فقط Secretهای توکن خود را نام می‌برد، و OneUptime حتی همین نام‌ها را هم دور می‌ریزد. وقتی خاموش باشد (`--set resourceSpecs.compliance=false`)، کنترل‌های RBAC، حساب سرویس و NetworkPolicy بنچمارک *ارزیابی نشده* می‌مانند، و استانداردهای امنیت پاد همچنان از روی پادها امتیازدهی می‌شوند.
 
 ### دسترسی‌های خود عامل
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval` (پیش‌فرض `30s`) متریک‌های گره، پاد و کانتینر (`kubeletstats`) و متریک‌های وضعیت خوشه (`k8s_cluster`) را هدایت می‌کند: بیشتر حجم متریک.
 - `hostMetrics.collectionInterval` و `cadvisor.scrapeInterval` متریک‌های سیستم‌عامل گره‌ها و شمارنده‌های محدودسازی و OOM را پوشش می‌دهند، که به‌طور پیش‌فرض خاموش‌اند.
 - `resourceSpecs.interval` (پیش‌فرض `300s`) تعیین می‌کند مشخصات کامل منابع (برچسب‌ها، حاشیه‌نویسی‌ها، وضعیت) هر چند وقت یک بار خوانده شوند: اگر لازم نیست تغییرات مشخصات زود دیده شوند، آن را بالا ببرید. شیئی که از آخرین خواندن تغییر نکرده، حداکثر یک بار در ساعت به‌صورت یک رکورد لاگ ذخیره می‌شود، پس بازهٔ طولانی‌تر بیشتر در کار عامل و ترافیک خروجی صرفه‌جویی می‌کند تا در ذخیره‌سازی لاگ. ClusterOperatorها و ClusterVersion در OpenShift برای هشدارهایشان در هر خواندن ذخیره می‌شوند.
+- `resourceSpecs.watch` (پیش‌فرض `true`) باعث می‌شود عامل به‌جای آن، Roles، ClusterRoles و اتصال‌های نقش آن‌ها، ServiceAccounts، NetworkPolicies و PersistentVolumes را زیر نظر بگیرد: هر تغییر همان لحظه که رخ می‌دهد فرستاده می‌شود، شیء حذف‌شده به‌محض رسیدن خبر حذفش از صفحه‌های خوشه برداشته می‌شود، و همهٔ آن‌ها هر `resourceSpecs.watchResyncInterval` (پیش‌فرض `1h`) دوباره خوانده می‌شوند. انواع دیگر روی `resourceSpecs.interval` می‌مانند، چون سلامتشان با این سنجیده می‌شود که یک وضعیت چه مدت طول کشیده است، مثل پادی که پنج دقیقه در انتظار مانده است. روی یک OneUptime خودمیزبان، سرور را پیش از عامل به‌روز کنید، یا `resourceSpecs.watch=false` را تنظیم کنید: سرور قدیمی‌تر اشیای زیر نظر را میان دو خواندن پیاپی از صفحه‌های خوشه برمی‌دارد.
 - خراشگرهای اختیاری بازه‌های خودشان را دارند: `kubeStateMetrics.scrapeInterval`، `serviceMesh.*.scrapeInterval`، `coreDns.scrapeInterval`، `csi.scrapeInterval`.
 
 ### کاردینالیتی متریک را محدود نگه دارید

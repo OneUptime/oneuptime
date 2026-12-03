@@ -157,6 +157,17 @@ beforeEach(() => {
    */
   getJestSpyOn(Semaphore, "lock").mockResolvedValue({} as never);
   getJestSpyOn(Semaphore, "release").mockResolvedValue(undefined as never);
+  // The turn's read of its due rules (#12382): the rules a test stubbed.
+  getJestSpyOn(
+    DetectionRuleEvaluator,
+    "readDueRulesOfProject",
+  ).mockImplementation((async () => {
+    return (
+      ((await DetectionRuleService.findAllBy({} as never)) as unknown as
+        | Array<DetectionRule>
+        | undefined) || []
+    );
+  }) as never);
   getJestSpyOn(DetectionRuleService, "findOneById").mockImplementation(
     (async (args: { id: ObjectID }) => {
       const rules: Array<DetectionRule> =

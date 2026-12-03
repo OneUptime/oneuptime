@@ -9,7 +9,7 @@
 #
 # What this changes:
 #   - Scopes the server to monitoring-and-status-pages and stops telemetry
-#     ingestion so ClickHouse stays mostly idle (under ~768 MB RAM).
+#     ingestion so ClickHouse stays mostly idle (within its 1024m limit).
 #   - Tunes PostgreSQL, ClickHouse, and Valkey memory/cache limits so every
 #     datastore fits comfortably inside its container memory ceiling on 4-8 GB
 #     hosts without OOM-killing.
@@ -89,10 +89,20 @@ services:
       VALKEY_MAX_MEMORY: "256mb"
 
   clickhouse:
-    mem_limit: 768m
+    # ClickHouse refuses what would take it over 70% of this limit (the
+    # ratio below). The 768m this had left it 537.6 MiB, less than it needs
+    # with monitors running. Measured on 18.3.0 with 100 Website monitors
+    # checked every minute (#12605), it tracked up to 423 MiB at rest, and a
+    # merge of the monitors' metrics (MetricItemV3) took up to 273 MiB more.
+    # Under 768m it refused that merge about once a minute, and the App's
+    # queries while it was at its cap: the App's first start failed, and
+    # docker compose up with it, so the ingress and the probe did not start.
+    # Under this limit, a cap of 716.8 MiB, the App started the first time
+    # and ClickHouse refused nothing.
+    mem_limit: 1024m
     environment:
       # Tighter memory ratio and metadata caches (64 MiB / 32 MiB instead of
-      # 512 MiB / 256 MiB) so ClickHouse fits inside its 768m container limit.
+      # 512 MiB / 256 MiB) so ClickHouse fits inside its container limit.
       CLICKHOUSE_MAX_CONCURRENT_QUERIES: "${CLICKHOUSE_MAX_CONCURRENT_QUERIES:-200}"
       CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO: "${CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO:-0.7}"
       CLICKHOUSE_MARK_CACHE_SIZE: "${CLICKHOUSE_MARK_CACHE_SIZE:-67108864}"
@@ -109,7 +119,7 @@ services:
 
   probe-1:
     # A synthetic check's browser usually takes 600 to 900 MiB beside the
-    # probe's own 231 to 286 MiB, which 768m could not hold even one of
+    # probe's own 173 to 196 MiB, which 768m could not hold even one of
     # (#12132). In 1536m the probe runs them one at a time, each held to the
     # 1152 MiB it leaves after keeping 384 MiB for itself. The two settings
     # are emptied so the probe fits them to this limit, whatever config.env

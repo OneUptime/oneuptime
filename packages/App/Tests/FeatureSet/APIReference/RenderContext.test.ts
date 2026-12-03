@@ -61,6 +61,27 @@ describe("buildRenderContext", () => {
     );
   });
 
+  it("names a page by its own address, whatever query it was asked with (#12397)", () => {
+    /*
+     * A page is kept once for every query it is asked with
+     * (Utils/ReferencePageCache.ts), so it names none of them.
+     */
+    const request: ExpressRequest = {
+      ...requestFor("de", "monitor"),
+      originalUrl: "/reference/de/monitor?utm_source=newsletter",
+    } as ExpressRequest;
+
+    expect(buildRenderContext(request).currentPath).toBe(
+      "/reference/de/monitor",
+    );
+  });
+
+  it("names a request with no page by the address it came with", () => {
+    expect(buildRenderContext(requestFor("en")).currentPath).toBe(
+      "/reference/en",
+    );
+  });
+
   it("builds a navigation with all three sections from the live registries", () => {
     const context: ReferenceRenderContext = buildRenderContext(
       requestFor("en", "introduction"),

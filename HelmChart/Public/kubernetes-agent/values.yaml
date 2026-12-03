@@ -695,6 +695,15 @@ resourceSpecs:
   # Kubernetes Benchmark on its Compliance page. Off leaves those controls
   # "Not evaluated"; the Pod Security Standards are scored either way.
   compliance: true
+  # Watch the specs whose verdicts read nothing of elapsed time (RBAC,
+  # ServiceAccounts, NetworkPolicies and PersistentVolumes) instead of
+  # pulling them every interval: a change is sent as it happens, a deleted
+  # object leaves the inventory at once, and all of them are pulled again
+  # every watchResyncInterval. Every other kind stays on the interval. On a
+  # self-hosted OneUptime, upgrade the server first: an older server drops a
+  # watched object's row between two resyncs. false pulls them all.
+  watch: true
+  watchResyncInterval: 1h  # Hours, minutes and seconds, 24h at most: 1h, 90m, 3600s
 
 # Collection intervals
 collectionInterval: 30s

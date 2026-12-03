@@ -72,9 +72,7 @@ import MonitorEvaluationSummary from "../../../Types/Monitor/MonitorEvaluationSu
 import MonitorSummarySnapshot from "../../../Types/Monitor/MonitorSummarySnapshot";
 import MonitorSummarySnapshotUtil from "../../../Utils/Monitor/MonitorSummarySnapshotUtil";
 import { PerSeriesCriteriaMatch } from "../../../Types/Probe/ProbeApiIngestResponse";
-import CreatedNotificationHold, {
-  OwnersAddedBy,
-} from "../Notification/CreatedNotificationHold";
+import MonitorCreateAdditionsUtil from "./MonitorCreateAdditions";
 import CreateBy from "../../Types/Database/CreateBy";
 import MonitorOpenRecords from "./MonitorOpenRecords";
 import { EventLoopBudget } from "../EventLoop";
@@ -1288,29 +1286,75 @@ export default class MonitorAlert {
           }
 
           /*
-           * Its owners are added below, once it exists - the rules on an
-           * OpenStack project's, a data asset's, the criteria's and the
-           * network device's - and its owners' "Alert Created" notification
-           * waits for them (CreatedNotificationHold): until they are in, or
-           * adding them failed.
+           * Its owners: those the criteria names, merged (deduped) with the
+           * owners of the network device this monitor watches, so device
+           * ownership flows into the alerts its monitor raises. Read before
+           * the create, which hands them over. Should the device's not be
+           * read, it opens with the criteria's.
+           */
+          if (networkDeviceOwners === null) {
+            networkDeviceOwners = await this.readNetworkDeviceOwners({
+              monitor: input.monitor,
+              dataToProcess: input.dataToProcess,
+              logAttributes: alertLogAttributes,
+            });
+          }
+
+          const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
+            criteriaAlert.ownerUserIds || [],
+            networkDeviceOwners?.ownerUserIds || [],
+          );
+
+          const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
+            criteriaAlert.ownerTeamIds || [],
+            networkDeviceOwners?.ownerTeamIds || [],
+          );
+
+          /*
+           * What the monitor adds to the alert goes with its create, and the
+           * alert's first steps add it - here, or in its follow-up job should
+           * this server stop first - so that a stop right after the create
+           * loses none of it (#12533): its owners, notified, whom its owners'
+           * "Alert Created" notification waits for
+           * (CreatedNotificationHold), and the rest (MonitorCreateAdditions):
+           * what the rules on an OpenStack project or domain add, and what a
+           * data alert is about, with its data asset's owners.
            */
           const createBy: CreateBy<Alert> = {
             data: alert,
+            miscDataProps: {
+              ...MonitorCreateAdditionsUtil.ownersToMiscDataProps({
+                userIds: ownerUserIds,
+                teamIds: ownerTeamIds,
+              }),
+              ...MonitorCreateAdditionsUtil.toMiscDataProps({
+                openStackRules: openStackRules,
+                ...(dataSubject
+                  ? {
+                      dataAlert: {
+                        dataAssetId:
+                          dataSubject.dataAssetId?.toString() || null,
+                        dataPipelineId:
+                          dataSubject.dataPipelineId?.toString() || null,
+                        dataStoreId:
+                          dataSubject.dataStoreId?.toString() || null,
+                        causeAlertId: dataCause?.id?.toString() || null,
+                      },
+                    }
+                  : {}),
+              }),
+            },
             props: {
               isRoot: true,
             },
           };
 
-          CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
-
-          let createdAlert: Alert;
-
-          try {
-            /*
-             * Its pages start when OneUptime received the data that tripped
-             * the monitor, when it knows it (OnCallPageTiming).
-             */
-            createdAlert = await OnCallPageTiming.runAsMonitorTriggered(
+          /*
+           * Its pages start when OneUptime received the data that tripped
+           * the monitor, when it knows it (OnCallPageTiming).
+           */
+          const createdAlert: Alert =
+            await OnCallPageTiming.runAsMonitorTriggered(
               {
                 dataReceivedAt: OnCallPageTiming.getMonitorDataReceivedAt(
                   input.dataToProcess,
@@ -1321,82 +1365,15 @@ export default class MonitorAlert {
               },
             );
 
-            /*
-             * An open alert this monitor's criteria raised: what was known
-             * of its open alerts no longer counts, so the next result reads
-             * them - and resolves this one when it recovers
-             * (MonitorOpenRecords). AlertService's own update hook says the same
-             * once the alert's state is set; this says it before anything
-             * else can go wrong.
-             */
-            await MonitorOpenRecords.forgetMonitors([input.monitor.id]);
-
-            await OpenStackScopedRules.finishAlert({
-              projectId: input.monitor.projectId!,
-              alertId: createdAlert.id!,
-              match: openStackRules,
-            });
-
-            if (dataSubject) {
-              try {
-                await DataAlertCause.record({
-                  alert: createdAlert,
-                  subject: dataSubject,
-                  cause: dataCause,
-                });
-              } catch (error) {
-                logger.error(
-                  `${input.monitor.id?.toString()} - Could not record what a data alert is about.`,
-                  alertLogAttributes,
-                );
-                logger.error(error, alertLogAttributes);
-              }
-            }
-
-            /*
-             * Add owner teams and users after alert creation. Owners
-             * configured on the criteria template are merged (deduped) with
-             * the owners of the network device this monitor watches, so
-             * device ownership flows into the alerts its monitor raises.
-             */
-            if (networkDeviceOwners === null) {
-              networkDeviceOwners =
-                await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
-                  monitor: input.monitor,
-                  monitorStepId: (
-                    input.dataToProcess as ProbeMonitorResponse
-                  ).monitorStepId?.toString(),
-                });
-            }
-
-            const ownerUserIds: Array<ObjectID> = this.mergeOwnerIds(
-              criteriaAlert.ownerUserIds || [],
-              networkDeviceOwners.ownerUserIds,
-            );
-
-            const ownerTeamIds: Array<ObjectID> = this.mergeOwnerIds(
-              criteriaAlert.ownerTeamIds || [],
-              networkDeviceOwners.ownerTeamIds,
-            );
-
-            if (ownerTeamIds.length || ownerUserIds.length) {
-              await AlertService.addOwners(
-                input.monitor.projectId!,
-                createdAlert.id!,
-                ownerUserIds,
-                ownerTeamIds,
-                true, // notify owners
-                {
-                  isRoot: true,
-                },
-              );
-            }
-          } finally {
-            await CreatedNotificationHold.ownersAreIn(
-              createBy,
-              OwnersAddedBy.Caller,
-            );
-          }
+          /*
+           * An open alert this monitor's criteria raised: what was known
+           * of its open alerts no longer counts, so the next result reads
+           * them - and resolves this one when it recovers
+           * (MonitorOpenRecords). AlertService's own update hook says the same
+           * once the alert's state is set; this says it before anything
+           * else can go wrong.
+           */
+          await MonitorOpenRecords.forgetMonitors([input.monitor.id]);
 
           input.evaluationSummary?.events.push({
             type: "alert-created",
@@ -1556,6 +1533,33 @@ export default class MonitorAlert {
     }
 
     return result.usableIds;
+  }
+
+  /*
+   * The owners of the network device the monitor watches, for its new
+   * alerts' owners. Null when they could not be read: the alert opens with
+   * its criteria's owners, and the next one reads them again.
+   */
+  private static async readNetworkDeviceOwners(data: {
+    monitor: Monitor;
+    dataToProcess: DataToProcess;
+    logAttributes: LogAttributes;
+  }): Promise<NetworkDeviceOwners | null> {
+    try {
+      return await NetworkDeviceOwnerUserService.getDeviceOwnersForMonitor({
+        monitor: data.monitor,
+        monitorStepId: (
+          data.dataToProcess as ProbeMonitorResponse
+        ).monitorStepId?.toString(),
+      });
+    } catch (error) {
+      logger.error(
+        `${data.monitor.id?.toString()} - Could not read the owners of the network device this monitor watches. Its alert opens with its criteria's owners: ${error}`,
+        data.logAttributes,
+      );
+
+      return null;
+    }
   }
 
   /*

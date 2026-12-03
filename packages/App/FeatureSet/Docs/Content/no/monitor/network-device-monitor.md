@@ -1048,7 +1048,7 @@ Traps matches gjennom enhetsinventaret:
 
 1. En trap kommer inn til en sondes mottaker og videresendes til OneUptime.
 2. OneUptime ser etter nettverksenhetene som er tildelt den sonden, der vertsnavnet, eller en av **Andre adresser**, er trapens kilde-IP-adresse, eller der DNS-navnet slås opp til den.
-3. Trapen logges i enhetens traphistorikk, og hver nettverksenhetsmonitor på en enhet som passer, vurderer den mot kriteriene sine, som regel et filter **SNMP-trap mottatt (trap-OID)**.
+3. Trapen logges i enhetens traphistorikk, og hver nettverksenhetsmonitor på en enhet som passer, vurderer den mot kriteriene sine, som regel et filter **SNMP-trap mottatt (trap-OID)**. På en selvhostet server med telemetriinntak slått av (`DISABLE_TELEMETRY_INGESTION=true`) logges ikke traps, men monitorene vurderer dem fortsatt og oppretter hendelser og varsler.
 
 Matchingen skjer på adresse, ikke på påloggingsinformasjon, så en enhet med bare ping kan likevel ta imot v1- og v2c-traps: en enhet du ikke har lesepålogging for, kan likevel sende dem. En SNMPv3-trap trenger i tillegg brukeren den er signert med (se [SNMPv3-traps og -informs](#snmpv3-traps-og-informs)), og matches deretter også på adressen sin, og på hvem som signerte den når enheter deler adressen. Registrer enheten med adressen den sender traps fra, eller legg til den adressen under **Andre adresser** på enhetens side **Innstillinger**. Generiske SNMPv1-traps (coldStart, linkDown, linkUp og så videre) gjøres om til standard SNMPv2-varslings-OID-er, så linkDown treffer trap-OID `1.3.6.1.6.3.1.1.5.3` uansett SNMP-versjon.
 

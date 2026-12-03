@@ -23,8 +23,8 @@ See [Installation & Upgrades](installation.md#upgrading) for the upgrade command
   - **Check what each Node.js service uses before you upgrade**, with
     `kubectl top pod`. The new limits are the app 4Gi, each probe 4Gi, nginx
     2Gi, the migration Job 2Gi and the global Runner 1Gi: several times what
-    the app, nginx and a probe were measured to use with 100 monitors (849,
-    302 and 231 MiB), but a busy install can use more, and a container that
+    the app, nginx and a probe were measured to use with 100 monitors (659,
+    389 and 173 MiB), but a busy install can use more, and a container that
     reaches its limit is restarted. For one that uses more than half of its
     new limit, set its `resources` before you upgrade, with a higher limit,
     as [Resources](configuration.md#resources) shows.

@@ -535,6 +535,15 @@
         "compliance": {
           "type": "boolean",
           "description": "Read RBAC (Roles, ClusterRoles and their bindings), ServiceAccounts and NetworkPolicies, read-only, to score the cluster against the CIS Kubernetes Benchmark on its Compliance page"
+        },
+        "watch": {
+          "type": "boolean",
+          "description": "Watch RBAC, ServiceAccounts, NetworkPolicies and PersistentVolumes instead of pulling them every interval, and pull them again every watchResyncInterval. Every other kind stays on the interval"
+        },
+        "watchResyncInterval": {
+          "type": "string",
+          "pattern": "^([0-9]+h)?([0-9]+m)?([0-9]+s)?$",
+          "description": "How often the watched specs are pulled again, in hours, minutes and seconds (e.g., 1h, 90m, 3600s), 24h at most"
         }
       },
       "additionalProperties": false

@@ -18,6 +18,7 @@ import DeviceManagementReadRunner, {
   getCheckInWindowStart,
 } from "../../../../Server/Utils/DeviceManagement/DeviceManagementReadRunner";
 import DeviceManagementConnectorRegistry from "../../../../Server/Utils/DeviceManagement/DeviceManagementConnectorRegistry";
+import ManagedDeviceService from "../../../../Server/Services/ManagedDeviceService";
 import {
   DeviceManagementConnector,
   DeviceManagementFleetRead,
@@ -862,6 +863,142 @@ describe("keeping it current", () => {
         .toISOString()
         .replace(/\.\d{3}Z$/, "Z"),
     );
+  });
+});
+
+/*
+ * A read wrote each new device with a create of its own and each changed
+ * one with an update of its own (a read of the row, then its UPDATE), one
+ * after the other (#12359). Now the new devices go in as one bulk insert
+ * and the changed ones as one batched write, each device with only what
+ * changed on it: ManagedDeviceService's tests pin the statements.
+ */
+describe("how a read writes its devices", () => {
+  // The columns of each device a read's batched write named, by service ID.
+  function writtenColumns(): Array<Record<string, Array<string>>> {
+    return jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mock.calls.map(
+        (
+          call: Parameters<
+            typeof ManagedDeviceService.updateColumnsOfDevicesWithoutHooks
+          >,
+        ): Record<string, Array<string>> => {
+          const byDevice: Record<string, Array<string>> = {};
+
+          for (const write of call[0].writes) {
+            const row: JSONObject | undefined = db.devices.get(write.id);
+            byDevice[String(row?.["providerDeviceId"])] = Object.keys(
+              write.columns,
+            ).sort();
+          }
+
+          return byDevice;
+        },
+      );
+  }
+
+  test("the first read inserts its new devices all at once, created by OneUptime", async () => {
+    await run();
+
+    expect(ManagedDeviceService.create).not.toHaveBeenCalled();
+    expect(ManagedDeviceService.createMany).toHaveBeenCalledTimes(1);
+    expect(
+      jest.mocked(ManagedDeviceService.createMany).mock.calls[0]![0],
+    ).toMatchObject({ props: { isRoot: true } });
+    expect(
+      jest
+        .mocked(ManagedDeviceService.createMany)
+        .mock.calls[0]![0].items.map(
+          (device: { providerDeviceId?: string }): string | undefined => {
+            return device.providerDeviceId;
+          },
+        )
+        .sort(),
+    ).toEqual([KIOSK_A, KIOSK_B].sort());
+    expect(deviceRow(KIOSK_A)["createdByActorType"]).toBe("System");
+    expect(deviceRow(KIOSK_B)["createdByActorType"]).toBe("System");
+  });
+
+  test("a later read writes every device that changed in one batched write, each with only what changed", async () => {
+    await run();
+
+    // KIOSK_A checks in again with its battery down; KIOSK_B is as it was.
+    api.state.heartbeats[KIOSK_A] = new Date(START.getTime() + 14 * MINUTE);
+    (api.state.devices[0]!["battery_stats"] as JSONObject)["battery_level"] =
+      61;
+    clock.advance(15 * MINUTE);
+
+    jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mockClear();
+    jest.mocked(ManagedDeviceService.updateOneById).mockClear();
+
+    await run();
+
+    expect(
+      ManagedDeviceService.updateColumnsOfDevicesWithoutHooks,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      jest.mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks).mock
+        .calls[0]![0],
+    ).toMatchObject({ projectId: PROJECT, connectionId: CONNECTION });
+    expect(writtenColumns()).toEqual([
+      { [KIOSK_A]: ["batteryLevel", "lastCheckInAt"] },
+    ]);
+    expect(deviceRow(KIOSK_A)["batteryLevel"]).toBe(61);
+    expect(new Date(deviceRow(KIOSK_A)["lastCheckInAt"] as string)).toEqual(
+      new Date(START.getTime() + 14 * MINUTE),
+    );
+
+    // None of what the read says of a device is written one device at a time.
+    for (const call of jest.mocked(ManagedDeviceService.updateOneById).mock
+      .calls) {
+      const columns: Array<string> = Object.keys(
+        (call[0] as { data: JSONObject }).data,
+      );
+
+      expect(columns).not.toContain("lastCheckInAt");
+      expect(columns).not.toContain("batteryLevel");
+    }
+  });
+
+  test("a read where nothing changed writes no device", async () => {
+    await run();
+    clock.advance(MINUTE);
+
+    jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mockClear();
+    jest.mocked(ManagedDeviceService.createMany).mockClear();
+
+    await run();
+
+    expect(
+      ManagedDeviceService.updateColumnsOfDevicesWithoutHooks,
+    ).not.toHaveBeenCalled();
+    expect(ManagedDeviceService.createMany).not.toHaveBeenCalled();
+  });
+
+  test("a device back on the list is written in the same batch, no longer removed", async () => {
+    await run();
+
+    api.state.devices = api.state.devices.filter((device: JSONObject) => {
+      return device["id"] !== KIOSK_B;
+    });
+    clock.advance(15 * MINUTE);
+    await run();
+    expect(deviceRow(KIOSK_B)["removedAt"]).toBeTruthy();
+
+    api.state.devices.push(devices()[1]!);
+    clock.advance(15 * MINUTE);
+    jest
+      .mocked(ManagedDeviceService.updateColumnsOfDevicesWithoutHooks)
+      .mockClear();
+    await run();
+
+    expect(writtenColumns()[0]![KIOSK_B]).toContain("removedAt");
+    expect(deviceRow(KIOSK_B)["removedAt"]).toBeNull();
   });
 });
 

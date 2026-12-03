@@ -5037,5 +5037,8 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Por quanto tempo este servidor mantém o que a OneUptime AI fez para seus projetos. O histórico mais antigo é excluído todos os dias e não pode ser recuperado.",
   "Edit AI History Retention": "Editar retenção do histórico de IA",
   "Tasks, Investigations and Chats": "Tarefas, investigações e chats",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Tarefas de código, investigações de incidentes e alertas e chats com a IA, com cada passo que a IA deu. O que ainda está em andamento permanece, assim como uma tarefa cujo pedido de pull está aberto."
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Tarefas de código, investigações de incidentes e alertas e chats com a IA, com cada passo que a IA deu. O que ainda está em andamento permanece, assim como uma tarefa cujo pedido de pull está aberto.",
+  "A call message is text. Write it as text, or leave it empty.": "Uma mensagem das chamadas é texto. Escreva-a como texto ou deixe-a vazia.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Uma mensagem das chamadas comporta até {{count}} caracteres. Encurte-a.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} não é algo que uma chamada possa dizer. Escolha uma variável em Variáveis de modelo, ou remova-a."
 }

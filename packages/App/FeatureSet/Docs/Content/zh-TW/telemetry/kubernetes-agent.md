@@ -269,7 +269,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 | Kubernetes 事件 | 來自每個命名空間、每種物件的每個事件（Warning 和 Normal）：請參閱 [Kubernetes 事件](#kubernetes-事件) |
 | Pod 日誌 | 每個容器的 stdout 和 stderr（標準叢集上透過 `hostPath`，Autopilot 和 Fargate 上透過 Kubernetes API） |
 | OpenShift 物件（OpenShift 預設集） | ClusterOperator、ClusterVersion、Route、DeploymentConfig 和 Service：請參閱 [OpenShift](#openshift) |
-| RBAC、服務帳戶和 NetworkPolicy | Role、ClusterRole 及其繫結、ServiceAccount 和 NetworkPolicy，唯讀，每隔 `resourceSpecs.interval` 讀取一次，用於為叢集強化評分：請參閱 [叢集強化](#叢集強化)。從不讀取任何 Secret |
+| RBAC、服務帳戶和 NetworkPolicy | Role、ClusterRole 及其繫結、ServiceAccount 和 NetworkPolicy，唯讀，每次變更發生時立即讀取，並每隔 `resourceSpecs.watchResyncInterval` 全部重新讀取一次，用於為叢集強化評分：請參閱 [叢集強化](#叢集強化)。從不讀取任何 Secret |
 | 應用程式追蹤（eBPF，預設關閉） | 來自每個 Pod 的 HTTP、gRPC、SQL 和 Redis Span，不需 SDK 或修改程式碼 |
 | HTTP RED 指標（eBPF） | 每個服務的 `http.server.request.duration`，以及要求和回應的本文大小 |
 | 服務圖（eBPF） | 呼叫端到被呼叫端的要求速率、延遲和錯誤邊，用於繪製服務地圖 |
@@ -379,7 +379,7 @@ kube-bench 會執行叢集所在平台的基準，並依據叢集的 Kubernetes 
 
 ### 代理程式為此讀取的內容
 
-`resourceSpecs.compliance`（預設開啟）每隔 `resourceSpecs.interval` 讀取一次 Role、ClusterRole 及其繫結、ServiceAccount 和 NetworkPolicy，對它們只使用 `get`、`list` 和 `watch`，別無其他。它從不讀取任何 Secret：ServiceAccount 只會列出其權杖 Secret 的名稱，而 OneUptime 連這些名稱也會捨棄。關閉它（`--set resourceSpecs.compliance=false`）後，該基準的 RBAC、服務帳戶和 NetworkPolicy 控制項會顯示為 *未評估*，而 Pod 安全性標準仍會根據 Pod 評分。
+`resourceSpecs.compliance`（預設開啟）讀取 Role、ClusterRole 及其繫結、ServiceAccount 和 NetworkPolicy，對它們只使用 `get`、`list` 和 `watch`，別無其他。代理程式會監看它們，因此每次變更一發生就會送達 OneUptime，並且每隔 `resourceSpecs.watchResyncInterval` 全部重新讀取一次；設定 `resourceSpecs.watch=false` 時，則改為每隔 `resourceSpecs.interval` 讀取一次。它從不讀取任何 Secret：ServiceAccount 只會列出其權杖 Secret 的名稱，而 OneUptime 連這些名稱也會捨棄。關閉它（`--set resourceSpecs.compliance=false`）後，該基準的 RBAC、服務帳戶和 NetworkPolicy 控制項會顯示為 *未評估*，而 Pod 安全性標準仍會根據 Pod 評分。
 
 ### 代理程式本身的權限
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval`（預設 `30s`）驅動節點、Pod 和容器指標（`kubeletstats`）以及叢集狀態指標（`k8s_cluster`）：指標資料量的大部分都來自這裡。
 - `hostMetrics.collectionInterval` 和 `cadvisor.scrapeInterval` 涵蓋節點的作業系統指標以及節流和 OOM 計數器，兩者預設關閉。
 - `resourceSpecs.interval`（預設 `300s`）會設定讀取完整資源規格（標籤、註解、狀態）的頻率：如果規格變更不需要很快顯示，就調高它。自上次讀取以來沒有變更的物件，最多每小時儲存一次日誌記錄，因此調高間隔節省的主要是代理程式的工作量和輸出流量，而不是日誌儲存空間。OpenShift 的 ClusterOperator 和 ClusterVersion 會在每次讀取時儲存，供其警示使用。
+- `resourceSpecs.watch`（預設 `true`）讓代理程式改為監看 Role、ClusterRole 及其繫結、ServiceAccount、NetworkPolicy 和 PersistentVolume：每次變更一發生就會傳送，已刪除的物件在其刪除紀錄送達後立即從叢集頁面中移除，並且每隔 `resourceSpecs.watchResyncInterval`（預設 `1h`）全部重新讀取一次。其他類型仍按 `resourceSpecs.interval` 讀取，因為它們的健康狀況取決於某種狀態持續了多久，例如 Pod 已處於 Pending 狀態 5 分鐘。在自行託管的 OneUptime 上，請先升級伺服器，再升級代理程式，或者設定 `resourceSpecs.watch=false`：舊版伺服器會在兩次這樣的讀取之間把被監看的物件從叢集頁面中移除。
 - 選用的抓取器有各自的間隔：`kubeStateMetrics.scrapeInterval`、`serviceMesh.*.scrapeInterval`、`coreDns.scrapeInterval`、`csi.scrapeInterval`。
 
 ### 控制指標基數

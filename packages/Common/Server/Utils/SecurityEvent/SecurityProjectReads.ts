@@ -25,7 +25,8 @@ import SecurityDataArrivals, {
  *    (SecurityDataArrivals.isTurnDue);
  *  - the feeds' polling and the detection rules read the projects with
  *    something due, the due check in SQL: the same as getDetectionRuleDueTime
- *    and getThreatIntelFeedDueTime.
+ *    and getThreatIntelFeedDueTime. A project's turn of the detection rules
+ *    then reads its due rules alone, by the same check (#12382).
  *
  * Every statement reads live rows only ("deletedAt" IS NULL), as the reads
  * they replace did.
@@ -153,32 +154,69 @@ WHERE "isEnabled" = true AND "deletedAt" IS NULL
 }
 
 /*
- * The projects with an enabled scheduled rule due at `now`, the clock rules
- * are due by: one interval after its last run (at once for a rule that
- * never ran), and, while its last run failed, no sooner than its retry -
- * its interval after the failure, an hour at most, less the evaluation
- * delay (getDetectionRuleDueTime, #10490). A real-time rule has no interval.
+ * An enabled scheduled rule due at $1, the clock rules are due by: one
+ * interval after its last run (at once for a rule that never ran), and,
+ * while its last run failed, no sooner than its retry - its interval after
+ * the failure, $2 minutes at most, less the evaluation delay of $3 seconds
+ * (getDetectionRuleDueTime, #10490). A real-time rule has no interval. The
+ * cron's statement and a project turn's ask the same.
  */
-export function buildDueRuleProjectsStatement(
-  now: Date,
-): SecurityProjectsStatement {
+function getDueRuleCondition(): string {
   const interval: string = `GREATEST(1, COALESCE(NULLIF("evaluationIntervalInMinutes", 0), 1))`;
 
-  return {
-    sql: `SELECT DISTINCT "projectId" FROM "DetectionRule"
-WHERE "isEnabled" = true AND "isRealTime" = false AND "deletedAt" IS NULL
+  return `"isEnabled" = true AND "isRealTime" = false AND "deletedAt" IS NULL
   AND GREATEST(
     CASE WHEN "lastEvaluatedAt" IS NULL THEN '-infinity'::timestamptz
       ELSE "lastEvaluatedAt" + ${interval} * interval '1 minute' END,
     CASE WHEN "lastFailedAt" IS NULL THEN '-infinity'::timestamptz
       ELSE "lastFailedAt" + LEAST(${interval}, $2::integer) * interval '1 minute' - $3::integer * interval '1 second' END
-  ) <= $1::timestamptz`,
-    params: [
-      now.toISOString(),
-      DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES,
-      DETECTION_EVALUATION_DELAY_IN_SECONDS,
-    ],
+  ) <= $1::timestamptz`;
+}
+
+function getDueRuleParams(now: Date): Array<unknown> {
+  return [
+    now.toISOString(),
+    DETECTION_RETRY_AFTER_FAILURE_IN_MINUTES,
+    DETECTION_EVALUATION_DELAY_IN_SECONDS,
+  ];
+}
+
+// The projects with an enabled scheduled rule due at `now` (getDueRuleCondition).
+export function buildDueRuleProjectsStatement(
+  now: Date,
+): SecurityProjectsStatement {
+  return {
+    sql: `SELECT DISTINCT "projectId" FROM "DetectionRule"
+WHERE ${getDueRuleCondition()}`,
+    params: getDueRuleParams(now),
   };
+}
+
+/*
+ * A project's enabled scheduled rules due at `now`, by the cron's own
+ * condition (#12382): of each, what a turn needs to put them in order and
+ * read their exceptions. A rule that is not due is not read at all, and a
+ * due rule's YAML is read once, by its run, under its lock.
+ */
+export function buildDueRulesOfProjectStatement(
+  projectId: ObjectID,
+  now: Date,
+): SecurityProjectsStatement {
+  return {
+    sql: `SELECT "_id", "evaluationIntervalInMinutes", "lastEvaluatedAt", "evaluatingUntil", "lastFailedAt" FROM "DetectionRule"
+WHERE "projectId" = $4 AND ${getDueRuleCondition()}
+ORDER BY "_id"`,
+    params: [...getDueRuleParams(now), projectId.toString()],
+  };
+}
+
+// A scheduled rule a turn runs, as its due rules statement reads it.
+export interface SecurityDueRule {
+  id: string;
+  evaluationIntervalInMinutes: number | null;
+  lastEvaluatedAt: Date | null;
+  evaluatingUntil: Date | null;
+  lastFailedAt: Date | null;
 }
 
 function readDate(value: unknown): Date | null {
@@ -194,6 +232,30 @@ function readDate(value: unknown): Date | null {
 
 function readRows(rows: unknown): Array<Record<string, unknown>> {
   return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
+}
+
+// A due rules statement's rows, in order; a row whose id is not one is dropped.
+export function readDueRules(rows: unknown): Array<SecurityDueRule> {
+  return readRows(rows)
+    .filter((row: Record<string, unknown>): boolean => {
+      return ObjectID.isValidUUID(String(row["_id"] || ""));
+    })
+    .map((row: Record<string, unknown>): SecurityDueRule => {
+      const interval: unknown = row["evaluationIntervalInMinutes"];
+
+      return {
+        id: String(row["_id"]),
+        evaluationIntervalInMinutes:
+          interval === null ||
+          interval === undefined ||
+          !Number.isFinite(Number(interval))
+            ? null
+            : Number(interval),
+        lastEvaluatedAt: readDate(row["lastEvaluatedAt"]),
+        evaluatingUntil: readDate(row["evaluatingUntil"]),
+        lastFailedAt: readDate(row["lastFailedAt"]),
+      };
+    });
 }
 
 // A watermarks statement's rows; a row whose project id is not one is dropped.

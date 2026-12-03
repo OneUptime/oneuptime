@@ -269,7 +269,7 @@ To get them back, move to `openshift` with `--set preset=openshift` on an upgrad
 | Kubernetes events | Every event, Warning and Normal, of every namespace and kind of object: see [Kubernetes events](#kubernetes-events) |
 | Pod logs | The stdout and stderr of every container (through `hostPath` on standard clusters, through the Kubernetes API on Autopilot and Fargate) |
 | OpenShift objects (the OpenShift presets) | ClusterOperators, the ClusterVersion, Routes, DeploymentConfigs and Services: see [OpenShift](#openshift) |
-| RBAC, service accounts and NetworkPolicies | Roles, ClusterRoles and their bindings, ServiceAccounts and NetworkPolicies, read-only, every `resourceSpecs.interval`, to score the cluster's hardening: see [Cluster hardening](#cluster-hardening). No Secret is ever read |
+| RBAC, service accounts and NetworkPolicies | Roles, ClusterRoles and their bindings, ServiceAccounts and NetworkPolicies, read-only, each change as it happens and all of them every `resourceSpecs.watchResyncInterval`, to score the cluster's hardening: see [Cluster hardening](#cluster-hardening). No Secret is ever read |
 | Application traces (eBPF, off by default) | HTTP, gRPC, SQL and Redis spans from every pod, with no SDK or code changes |
 | HTTP RED metrics (eBPF) | `http.server.request.duration`, and request and response body sizes, per service |
 | Service graph (eBPF) | Caller-to-callee request rate, latency and error edges, which draw the service map |
@@ -379,7 +379,7 @@ Turn off what does not apply to a cluster. Each switch is the cluster's own and 
 
 ### What the agent reads for it
 
-`resourceSpecs.compliance` (on by default) reads Roles, ClusterRoles and their bindings, ServiceAccounts and NetworkPolicies every `resourceSpecs.interval`, with `get`, `list` and `watch` on them and nothing more. No Secret is ever read: a ServiceAccount only names its token Secrets, and OneUptime drops even the names. With it off (`--set resourceSpecs.compliance=false`), the benchmark's RBAC, service account and NetworkPolicy controls are *not evaluated*, and the Pod Security Standards are still scored from the pods.
+`resourceSpecs.compliance` (on by default) reads Roles, ClusterRoles and their bindings, ServiceAccounts and NetworkPolicies, with `get`, `list` and `watch` on them and nothing more. The agent watches them, so each change reaches OneUptime as it happens, and reads them all again every `resourceSpecs.watchResyncInterval`; with `resourceSpecs.watch=false` it reads them every `resourceSpecs.interval` instead. No Secret is ever read: a ServiceAccount only names its token Secrets, and OneUptime drops even the names. With it off (`--set resourceSpecs.compliance=false`), the benchmark's RBAC, service account and NetworkPolicy controls are *not evaluated*, and the Pod Security Standards are still scored from the pods.
 
 ### The agent's own permissions
 
@@ -1099,6 +1099,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 - `collectionInterval` (default `30s`) drives the node, pod and container metrics (`kubeletstats`) and the cluster state metrics (`k8s_cluster`): most of the metric volume.
 - `hostMetrics.collectionInterval` and `cadvisor.scrapeInterval` cover the nodes' OS metrics and the throttling and OOM counters, which are off by default.
 - `resourceSpecs.interval` (default `300s`) sets how often full resource specs (labels, annotations, status) are read: raise it if spec changes need not show quickly. An object that has not changed since the last read is stored as a log record at most once an hour, so a longer interval saves the agent's work and egress more than log storage. OpenShift's ClusterOperators and ClusterVersion are stored at every read, for their alerts.
+- `resourceSpecs.watch` (default `true`) has the agent watch Roles, ClusterRoles and their bindings, ServiceAccounts, NetworkPolicies and PersistentVolumes instead: each change is sent as it happens, a deleted object leaves the cluster's pages as soon as its deletion arrives, and all of them are read again every `resourceSpecs.watchResyncInterval` (default `1h`). The other kinds stay on `resourceSpecs.interval`, as their health is judged by how long a state has lasted, such as a pod pending for five minutes. On a self-hosted OneUptime, upgrade the server before the agent, or set `resourceSpecs.watch=false`: an older server takes watched objects off the cluster's pages between two of those reads.
 - The optional scrapers have their own: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
 ### Keep metric cardinality bounded

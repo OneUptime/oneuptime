@@ -1159,6 +1159,8 @@ describe("an alert's steps", () => {
       feedStartsAt: FEED_STARTS_AT.toISOString(),
       ownerUserIds: [],
       ownerTeamIds: [PLATFORM_TEAM.toString()],
+      // Only an internal create's ask - a monitor's (#12533) - notifies them.
+      notifyOwners: false,
     });
     expect(WorkspaceCreatedMessageFirst.isHeld(record)).toBe(true);
   });

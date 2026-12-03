@@ -26,6 +26,7 @@ import Dictionary from "../../../../Types/Dictionary";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
+import PositiveNumber from "../../../../Types/PositiveNumber";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
 import {
   afterEach,
@@ -36,7 +37,9 @@ import {
   jest,
 } from "@jest/globals";
 import { mockProjectStates } from "../../TestingUtils/Services/ProjectStatesHelper";
-import OwnerRuleAssignment from "../../../../Server/Utils/Rules/OwnerRuleAssignment";
+import MonitorCreateAdditionsUtil, {
+  MonitorCreateAdditions,
+} from "../../../../Server/Utils/Monitor/MonitorCreateAdditions";
 
 /*
  * A monitor criteria can assign incident roles ("make Alice the commander of
@@ -44,6 +47,11 @@ import OwnerRuleAssignment from "../../../../Server/Utils/Rules/OwnerRuleAssignm
  * Alice's membership of the project, and new incidents kept giving her the
  * role after she was removed. A user who is no longer a member is now
  * skipped; the other assignments still happen.
+ *
+ * The roles go with the incident's create, and its first steps give them
+ * (MonitorCreateAdditions), so a server that stops right after the create
+ * loses none (#12533): here the real MonitorIncident hands them over, and
+ * they are given as the incident's first steps give them.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -129,7 +137,8 @@ function emptyResourceContext(): SeriesResolvedResourceIds {
 
 describe("MonitorIncident - incident roles from the criteria", () => {
   let memberCheck: any;
-  let createdMembers: Array<IncidentMember> = [];
+  let createdMembers: Array<CreateBy<IncidentMember>> = [];
+  let incidentCreates: Array<CreateBy<Incident>> = [];
 
   beforeEach(() => {
     /*
@@ -138,6 +147,7 @@ describe("MonitorIncident - incident roles from the criteria", () => {
      */
     mockProjectStates();
     createdMembers = [];
+    incidentCreates = [];
 
     jest.spyOn(logger, "debug").mockImplementation((): void => {
       return undefined;
@@ -162,22 +172,33 @@ describe("MonitorIncident - incident roles from the criteria", () => {
     jest
       .spyOn(IncidentService, "create")
       .mockImplementation(async (createBy: unknown): Promise<Incident> => {
+        incidentCreates.push(createBy as CreateBy<Incident>);
         const incident: Incident = (createBy as { data: Incident }).data;
         incident._id = INCIDENT_ID.toString();
         return incident;
       });
-    jest
-      .spyOn(IncidentService, "addOwners")
-      .mockResolvedValue(OwnerRuleAssignment.noOwnersAdded());
 
+    jest.spyOn(IncidentMemberService, "create").mockImplementation((async (
+      createBy: CreateBy<IncidentMember>,
+    ) => {
+      createdMembers.push(createBy);
+      return createBy.data;
+    }) as never);
     jest
-      .spyOn(IncidentMemberService, "create")
-      .mockImplementation(async (createBy: unknown) => {
-        const member: IncidentMember = (createBy as { data: IncidentMember })
-          .data;
-        createdMembers.push(member);
-        return member;
-      });
+      .spyOn(IncidentMemberService, "countBy")
+      .mockImplementation((async (args: {
+        query: { userId: ObjectID; incidentRoleId: ObjectID };
+      }) => {
+        return new PositiveNumber(
+          createdMembers.filter((member: CreateBy<IncidentMember>): boolean => {
+            return (
+              member.data.userId!.toString() === args.query.userId.toString() &&
+              member.data.incidentRoleId!.toString() ===
+                args.query.incidentRoleId.toString()
+            );
+          }).length,
+        );
+      }) as never);
 
     memberCheck = jest
       .spyOn(TeamMemberService, "isUserMemberOfProject")
@@ -192,22 +213,68 @@ describe("MonitorIncident - incident roles from the criteria", () => {
     jest.restoreAllMocks();
   });
 
-  it("skips a user who has left the project and still assigns the others", async () => {
+  async function openIncident(openedBy: Monitor): Promise<void> {
     await MonitorIncident.criteriaMetCreateIncidentsAndUpdateMonitorStatus({
       criteriaInstance: criteriaInstance(),
-      monitor: monitor(),
+      monitor: openedBy,
       dataToProcess: dataToProcess,
       rootCause: "Checkout returned 503",
       autoResolveCriteriaInstanceIdIncidentIdsDictionary: NO_AUTO_RESOLVE,
       props: {},
     });
+  }
+
+  // What the incident's create hands over, given as its first steps give it.
+  async function giveHandedOverRoles(): Promise<void> {
+    expect(incidentCreates).toHaveLength(1);
+
+    const additions: MonitorCreateAdditions | null =
+      MonitorCreateAdditionsUtil.fromCreate({
+        miscDataProps: incidentCreates[0]!.miscDataProps,
+        props: incidentCreates[0]!.props,
+      });
+
+    expect(additions).not.toBeNull();
+
+    await MonitorCreateAdditionsUtil.applyToIncident({
+      projectId: PROJECT_ID,
+      incidentId: INCIDENT_ID,
+      additions: additions!,
+    });
+  }
+
+  it("hands every role over with the incident's create, as OneUptime's own, and gives none itself once the create returns", async () => {
+    await openIncident(monitor());
+
+    // Given by the incident's first steps - here, or in its follow-up job - not by the monitor.
+    expect(createdMembers).toEqual([]);
+
+    expect(incidentCreates).toHaveLength(1);
+    expect(incidentCreates[0]!.props).toEqual({ isRoot: true });
+    expect(
+      MonitorCreateAdditionsUtil.fromCreate({
+        miscDataProps: incidentCreates[0]!.miscDataProps,
+        props: incidentCreates[0]!.props,
+      }),
+    ).toEqual({
+      monitorName: "Checkout API",
+      memberRoles: [
+        { userId: DEPARTED.toString(), roleId: COMMANDER_ROLE.toString() },
+        { userId: MEMBER.toString(), roleId: SCRIBE_ROLE.toString() },
+      ],
+    });
+  });
+
+  it("skips a user who has left the project and still assigns the others", async () => {
+    await openIncident(monitor());
+    await giveHandedOverRoles();
 
     expect(createdMembers).toHaveLength(1);
-    expect(createdMembers[0]!.userId!.toString()).toBe(MEMBER.toString());
-    expect(createdMembers[0]!.incidentRoleId!.toString()).toBe(
+    expect(createdMembers[0]!.data.userId!.toString()).toBe(MEMBER.toString());
+    expect(createdMembers[0]!.data.incidentRoleId!.toString()).toBe(
       SCRIBE_ROLE.toString(),
     );
-    expect(createdMembers[0]!.incidentId!.toString()).toBe(
+    expect(createdMembers[0]!.data.incidentId!.toString()).toBe(
       INCIDENT_ID.toString(),
     );
 
@@ -230,58 +297,36 @@ describe("MonitorIncident - incident roles from the criteria", () => {
    * (IncidentRoleFeedText). Its create says so, as OneUptime's own write.
    */
   it("gives each role as the monitor, which the incident's feed entry names", async () => {
-    const creates: Array<CreateBy<IncidentMember>> = [];
+    await openIncident(monitor());
+    await giveHandedOverRoles();
 
-    jest.spyOn(IncidentMemberService, "create").mockImplementation((async (
-      createBy: CreateBy<IncidentMember>,
-    ) => {
-      creates.push(createBy);
-      return createBy.data;
-    }) as never);
-
-    await MonitorIncident.criteriaMetCreateIncidentsAndUpdateMonitorStatus({
-      criteriaInstance: criteriaInstance(),
-      monitor: monitor(),
-      dataToProcess: dataToProcess,
-      rootCause: "Checkout returned 503",
-      autoResolveCriteriaInstanceIdIncidentIdsDictionary: NO_AUTO_RESOLVE,
-      props: {},
-    });
-
-    expect(creates).toHaveLength(1);
-    expect(creates[0]!.props).toEqual({ isRoot: true });
+    expect(createdMembers).toHaveLength(1);
+    expect(createdMembers[0]!.props).toEqual({ isRoot: true });
     expect(
       IncidentRoleFeedText.readCause({
-        miscDataProps: creates[0]!.miscDataProps,
-        props: creates[0]!.props,
+        miscDataProps: createdMembers[0]!.miscDataProps,
+        props: createdMembers[0]!.props,
       }),
     ).toEqual({ kind: "monitor", monitorName: "Checkout API" });
   });
 
   it("a monitor read without its name gives the role with no cause: the line is as it was", async () => {
-    const creates: Array<CreateBy<IncidentMember>> = [];
-
-    jest.spyOn(IncidentMemberService, "create").mockImplementation((async (
-      createBy: CreateBy<IncidentMember>,
-    ) => {
-      creates.push(createBy);
-      return createBy.data;
-    }) as never);
-
     const unnamed: Monitor = monitor();
     unnamed.name = undefined as never;
 
-    await MonitorIncident.criteriaMetCreateIncidentsAndUpdateMonitorStatus({
-      criteriaInstance: criteriaInstance(),
-      monitor: unnamed,
-      dataToProcess: dataToProcess,
-      rootCause: "Checkout returned 503",
-      autoResolveCriteriaInstanceIdIncidentIdsDictionary: NO_AUTO_RESOLVE,
-      props: {},
-    });
+    await openIncident(unnamed);
+    await giveHandedOverRoles();
 
-    expect(creates).toHaveLength(1);
-    expect(creates[0]!.miscDataProps).toBeUndefined();
-    expect(creates[0]!.props).toEqual({ isRoot: true });
+    expect(createdMembers).toHaveLength(1);
+    expect(createdMembers[0]!.miscDataProps).toBeUndefined();
+    expect(createdMembers[0]!.props).toEqual({ isRoot: true });
+  });
+
+  it("gives a role once, however often its first steps run", async () => {
+    await openIncident(monitor());
+    await giveHandedOverRoles();
+    await giveHandedOverRoles();
+
+    expect(createdMembers).toHaveLength(1);
   });
 });

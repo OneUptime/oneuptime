@@ -222,11 +222,12 @@ export function installFakeDeviceManagementDb(
       });
   }) as never);
 
-  jest.spyOn(ManagedDeviceService, "create").mockImplementation((async (data: {
-    data: ManagedDevice;
-  }) => {
-    const id: string = nextId();
-    const row: JSONObject = { ...plain(data.data), _id: id };
+  // A device inserted, its connection's service ID kept unique as the index keeps it.
+  const insertDevice: (device: ManagedDevice) => ManagedDevice = (
+    device: ManagedDevice,
+  ): ManagedDevice => {
+    const id: string = String(device._id || nextId());
+    const row: JSONObject = { ...plain(device), _id: id };
 
     for (const existing of db.devices.values()) {
       if (
@@ -239,7 +240,77 @@ export function installFakeDeviceManagementDb(
 
     db.devices.set(id, row);
     return toModel(ManagedDevice, row);
+  };
+
+  jest.spyOn(ManagedDeviceService, "create").mockImplementation((async (data: {
+    data: ManagedDevice;
+  }) => {
+    return insertDevice(data.data);
   }) as never);
+
+  // A multi-row INSERT: every row, or none when one is refused.
+  jest
+    .spyOn(ManagedDeviceService, "createMany")
+    .mockImplementation((async (data: { items: Array<ManagedDevice> }) => {
+      const before: Map<string, JSONObject> = new Map<string, JSONObject>(
+        db.devices,
+      );
+
+      try {
+        return data.items.map((item: ManagedDevice): ManagedDevice => {
+          return insertDevice(item);
+        });
+      } catch (error) {
+        db.devices.clear();
+
+        for (const [id, row] of before) {
+          db.devices.set(id, row);
+        }
+
+        throw error;
+      }
+    }) as never);
+
+  /*
+   * The batched write of what a read changed: each named column written,
+   * null clearing it and empty text as none, on the rows of the connection
+   * in its project that are not deleted.
+   */
+  jest
+    .spyOn(ManagedDeviceService, "updateColumnsOfDevicesWithoutHooks")
+    .mockImplementation((async (data: {
+      projectId: ObjectID;
+      connectionId: ObjectID;
+      writes: Array<{ id: string; columns: Record<string, unknown> }>;
+    }) => {
+      let written: number = 0;
+
+      for (const write of data.writes) {
+        const row: JSONObject | undefined = db.devices.get(write.id);
+
+        if (
+          !row ||
+          row["projectId"] !== data.projectId.toString() ||
+          row["connectionId"] !== data.connectionId.toString() ||
+          (row["deletedAt"] !== undefined && row["deletedAt"] !== null)
+        ) {
+          continue;
+        }
+
+        const update: JSONObject = plain(write.columns);
+
+        for (const [key, value] of Object.entries(write.columns)) {
+          if (value === null || value === "") {
+            update[key] = null;
+          }
+        }
+
+        Object.assign(row, update);
+        written++;
+      }
+
+      return written;
+    }) as never);
 
   jest
     .spyOn(ManagedDeviceService, "updateOneById")

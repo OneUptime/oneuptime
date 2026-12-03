@@ -53,6 +53,7 @@ interface Reply {
   cacheControl: string;
   contentEncoding: string;
   vary: string;
+  etag: string;
   body: string;
   bytes: Buffer;
 }
@@ -183,6 +184,7 @@ function request(
                 cacheControl: String(res.headers["cache-control"] || ""),
                 contentEncoding: String(res.headers["content-encoding"] || ""),
                 vary: String(res.headers["vary"] || ""),
+                etag: String(res.headers["etag"] || ""),
                 body: bytes.toString(),
                 bytes: bytes,
               });
@@ -296,6 +298,51 @@ describe("a frontend's built files, served", () => {
 
     expect(reply.status).toBe(200);
     expect(reply.contentType).toContain("javascript");
+  });
+
+  /*
+   * What the ingress reads to leave a file's Cache-Control alone under
+   * /accounts, /dashboard and /admin ($spa_cache_control in
+   * Nginx/default.conf.template, #12400): public, and not a page. Asked
+   * again with its ETag, the file is a 304 that says the same, with no
+   * Content-Type, so the ingress leaves that alone too and the browser keeps
+   * its copy. Sent as it is, and as the build compressed it.
+   */
+  test("a file not named for its content goes public with an ETag, and asked with it is a 304 that says the same, with no Content-Type", async () => {
+    for (const [filePath, headers] of [
+      ["/dashboard/dist/build.json", {}],
+      ["/dashboard/assets/img/logo.svg", {}],
+      ["/dashboard/dist/Index.js", {}],
+      ["/dashboard/dist/Index.js", { "accept-encoding": "br" }],
+    ] as Array<[string, http.OutgoingHttpHeaders]>) {
+      const first: Reply = await request(app(), filePath, headers);
+
+      expect([filePath, first.status, first.cacheControl]).toEqual([
+        filePath,
+        200,
+        REVALIDATED_CACHE_CONTROL,
+      ]);
+      expect(first.etag).not.toBe("");
+
+      const again: Reply = await request(app(), filePath, {
+        ...headers,
+        "if-none-match": first.etag,
+      });
+
+      expect({
+        filePath,
+        status: again.status,
+        cacheControl: again.cacheControl,
+        contentType: again.contentType,
+        body: again.body,
+      }).toEqual({
+        filePath,
+        status: 304,
+        cacheControl: REVALIDATED_CACHE_CONTROL,
+        contentType: "",
+        body: "",
+      });
+    }
   });
 });
 

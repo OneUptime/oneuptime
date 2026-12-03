@@ -1048,7 +1048,7 @@ Trap 通过设备清单进行匹配：
 
 1. Trap 到达探测器的接收器，并被转发给 OneUptime。
 2. OneUptime 查找分配给该探测器、且主机名或某个**其他地址**是 Trap 源 IP 地址，或 DNS 名称解析到该地址的网络设备。
-3. Trap 会记录到设备的 Trap 历史中，匹配设备上的每个 网络设备 监视器都会根据其条件（通常是 **收到的 SNMP Trap（Trap OID）** 过滤器）评估它。
+3. Trap 会记录到设备的 Trap 历史中，匹配设备上的每个 网络设备 监视器都会根据其条件（通常是 **收到的 SNMP Trap（Trap OID）** 过滤器）评估它。在关闭了遥测数据摄取的自托管服务器上（`DISABLE_TELEMETRY_INGESTION=true`），Trap 不会被记录，但监视器仍会评估它们并产生事件和警报。
 
 匹配依据的是地址而不是凭据，所以仅 Ping 设备也能接收 v1 和 v2c 的 Trap：你没有读取凭据的设备仍然可以发送 Trap。SNMPv3 Trap 还需要签名所用的用户（参见 [SNMPv3 Trap 和 Inform](#snmpv3-trap-和-inform)），之后同样按地址匹配；当多台设备共用该地址时，还会按签名者匹配。请用设备发送 Trap 时使用的地址注册设备，或在其**设置**页面上把该地址添加到**其他地址**。SNMPv1 通用 Trap（coldStart、linkDown、linkUp 等）会转换为其标准的 SNMPv2 通知 OID，所以无论 SNMP 版本如何，linkDown 都匹配 Trap OID `1.3.6.1.6.3.1.1.5.3`。
 

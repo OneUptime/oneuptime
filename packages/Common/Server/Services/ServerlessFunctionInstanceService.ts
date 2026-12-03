@@ -6,6 +6,13 @@ import LIMIT_MAX from "../../Types/Database/LimitMax";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import logger from "../Utils/Logger";
+import { readAffectedRowCount } from "../Utils/Database/HostInventorySweep";
+
+// A function whose instances last seen before `olderThan` are stale.
+export interface ServerlessFunctionStaleCutoff {
+  serverlessFunctionId: ObjectID;
+  olderThan: Date;
+}
 
 export class Service extends DatabaseService<Model> {
   public constructor() {
@@ -89,6 +96,43 @@ export class Service extends DatabaseService<Model> {
       skip: 0,
       props: { isRoot: true },
     });
+  }
+
+  /**
+   * The stale instances of a page of functions, each against its own
+   * cutoff, in one statement (#12362). The worker called
+   * deleteStaleForFunction for each connected function every five
+   * minutes: a read of the rows through the ORM, then their DELETE, 50,000
+   * of each for 50,000 functions. Nothing the ORM's delete does applies to
+   * this table: it sends no realtime events, runs no workflows, keeps no
+   * audit log, and has no files or custom fields. The functions and their
+   * cutoffs go as two arrays, read through the index on
+   * serverlessFunctionId. Returns how many instances went.
+   */
+  @CaptureSpan()
+  public async deleteStaleForFunctions(
+    functions: Array<ServerlessFunctionStaleCutoff>,
+  ): Promise<number> {
+    if (functions.length === 0) {
+      return 0;
+    }
+
+    return readAffectedRowCount(
+      await this.getRepository().manager.query(
+        `DELETE FROM "ServerlessFunctionInstance" AS i
+         USING unnest($1::uuid[], $2::timestamptz[]) AS f("serverlessFunctionId", "olderThan")
+         WHERE i."serverlessFunctionId" = f."serverlessFunctionId"
+           AND i."lastSeenAt" < f."olderThan"`,
+        [
+          functions.map((f: ServerlessFunctionStaleCutoff): string => {
+            return f.serverlessFunctionId.toString();
+          }),
+          functions.map((f: ServerlessFunctionStaleCutoff): Date => {
+            return f.olderThan;
+          }),
+        ],
+      ),
+    );
   }
 
   /**

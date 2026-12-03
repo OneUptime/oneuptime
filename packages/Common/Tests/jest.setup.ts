@@ -8,6 +8,26 @@ import {
   refuseRealRequests,
 } from "./Helpers/RealNetworkRequests";
 
+/*
+ * THE HOST THE CLIENT BUILDS ITS URLS FROM, AS CI GIVES IT.
+ *
+ * Common/UI/Config builds the Dashboard client's API URL (APP_API_URL) and
+ * the other service URLs from HOST and HTTP_PROTOCOL once, as it loads.
+ * `npm test` exports the repository's config.env first, which CI writes
+ * (test-setup.sh) with config.example.env's HOST=localhost and
+ * HTTP_PROTOCOL=http. A suite run as `npx jest <file>` has the shell's env
+ * instead, with no HOST: APP_API_URL was "http:///api", which reads back as
+ * a host named "api", so the page sent PUT /incident-member/<id> where the
+ * server answers PUT /api/incident-member/<id>. Every suite that sends a
+ * page's requests to the server's own routes (DashboardRequestsOverHttp)
+ * failed then with a 404 that CI never had - the incident roles card's
+ * Reassign and the watchlist pages among them. Each is given what CI gives
+ * it, when the run gives nothing. A suite that needs another host sets it
+ * before the client loads, as before (Tests/UI/Utils/API/DashboardHost).
+ */
+process.env["HOST"] = process.env["HOST"] || "localhost";
+process.env["HTTP_PROTOCOL"] = process.env["HTTP_PROTOCOL"] || "http";
+
 // Polyfill TextEncoder/TextDecoder for jsdom
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (global as any).TextEncoder = TextEncoder;

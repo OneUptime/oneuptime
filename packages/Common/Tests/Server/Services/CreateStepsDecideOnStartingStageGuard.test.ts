@@ -112,6 +112,10 @@ const SERVICES: Array<ServiceSteps> = [
       "IncidentAlertService.copyAlertOwnersToIncident":
         "its owners, from the alerts it was declared from - and who may see it",
       "this.handleIncidentStateChangeAsync": "its first state",
+      "this.addMonitorCreateAdditions":
+        "what the monitor that opened it handed over with the create (#12533)",
+      "MonitorCreateAdditionsUtil.applyToIncident":
+        "what the monitor that opened it handed over - the OpenStack rules' owners and labels, the notices, its criteria's member roles - when its steps are taken over (#12533)",
       "this.addOwners": "its owners",
       "this.releaseCreatedNotificationHeldForOwners":
         "its owners' created notification",
@@ -175,6 +179,10 @@ const SERVICES: Array<ServiceSteps> = [
       "ChannelMembersNotAddedNotice.noteAll":
         "who its new channels could not add - nobody, when it opened none",
       "this.handleAlertStateChangeAsync": "its first state",
+      "this.addMonitorCreateAdditions":
+        "what the monitor that raised it handed over with the create (#12533)",
+      "MonitorCreateAdditionsUtil.applyToAlert":
+        "what the monitor that raised it handed over - the OpenStack rules' owners and labels, what a data alert is about - when its steps are taken over (#12533)",
       "this.addOwners": "its owners",
       "this.releaseCreatedNotificationHeldForOwners":
         "its owners' created notification",

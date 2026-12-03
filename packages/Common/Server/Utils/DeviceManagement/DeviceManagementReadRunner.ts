@@ -21,12 +21,15 @@ import {
   getManagedDeviceStatus,
 } from "../../../Types/DeviceManagement/ManagedDeviceStatus";
 import { DeviceManagementConnectionReadOutcome } from "../../../Types/DeviceManagement/DeviceManagementConnectionReading";
+import RecordActorType from "../../../Types/Database/RecordActor";
 import { JSONObject } from "../../../Types/JSON";
 import { LlmConnectionFailureKind } from "../../../Types/LlmObservability/LlmConnectionTest";
 import ObjectID from "../../../Types/ObjectID";
 import DeviceManagementConnectionService from "../../Services/DeviceManagementConnectionService";
 import ManagedDeviceAppService from "../../Services/ManagedDeviceAppService";
-import ManagedDeviceService from "../../Services/ManagedDeviceService";
+import ManagedDeviceService, {
+  ManagedDeviceColumnsWrite,
+} from "../../Services/ManagedDeviceService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import DataSourceHttpFetch from "../DataSource/HttpFetch";
 import LlmConnectionPullRunner from "../LlmObservability/LlmConnectionPullRunner";
@@ -59,7 +62,9 @@ import DeviceManagementConnectionReadMetrics, {
 } from "./DeviceManagementConnectionReadMetrics";
 import {
   ManagedDeviceAppSyncPlan,
+  ManagedDeviceCreate,
   ManagedDeviceSyncPlan,
+  ManagedDeviceUpdate,
   StoredManagedDevice,
   planManagedDeviceAppSync,
   planManagedDeviceSync,
@@ -1019,7 +1024,14 @@ export default class DeviceManagementReadRunner {
     return devices;
   }
 
-  // Writes a device plan: creates, updates, removals and purges.
+  /*
+   * Writes a device plan: creates, updates, removals and purges. The new
+   * devices go in as multi-row INSERTs (createMany, 500 a statement), and
+   * the changed ones in one UPDATE per DEVICE_WRITE_BATCH_SIZE devices,
+   * each given only what changed on it (#12359): a fleet whose every
+   * device checked in since the last read is ceil(n / 500) statements, not
+   * a read of each row and its UPDATE, one device after another.
+   */
   private static async applyDevicePlan(data: {
     projectId: ObjectID;
     connectionId: ObjectID;
@@ -1027,31 +1039,33 @@ export default class DeviceManagementReadRunner {
     stored: Array<ManagedDevice>;
     now: Date;
   }): Promise<void> {
-    for (const create of data.plan.creates) {
-      const device: ManagedDevice = new ManagedDevice();
-      device.projectId = data.projectId;
-      device.connectionId = data.connectionId;
-      device.providerDeviceId = create.providerDeviceId;
-      DeviceManagementReadRunner.assignFields(
-        device,
-        create.fields as unknown as Record<string, unknown>,
-      );
-
-      if (create.lastCheckInAt) {
-        device.lastCheckInAt = create.lastCheckInAt;
-      }
-
-      await ManagedDeviceService.create({
-        data: device,
+    if (data.plan.creates.length > 0) {
+      await ManagedDeviceService.createMany({
+        items: data.plan.creates.map(
+          (create: ManagedDeviceCreate): ManagedDevice => {
+            return DeviceManagementReadRunner.toNewDevice({
+              projectId: data.projectId,
+              connectionId: data.connectionId,
+              create,
+            });
+          },
+        ),
         props: { isRoot: true },
       });
     }
 
-    for (const update of data.plan.updates) {
-      await ManagedDeviceService.updateOneById({
-        id: new ObjectID(update.id),
-        data: DeviceManagementReadRunner.toColumns(update.changes) as never,
-        props: { isRoot: true, ignoreHooks: true },
+    if (data.plan.updates.length > 0) {
+      await ManagedDeviceService.updateColumnsOfDevicesWithoutHooks({
+        projectId: data.projectId,
+        connectionId: data.connectionId,
+        writes: data.plan.updates.map(
+          (update: ManagedDeviceUpdate): ManagedDeviceColumnsWrite => {
+            return {
+              id: update.id,
+              columns: DeviceManagementReadRunner.toColumns(update.changes),
+            };
+          },
+        ),
       });
     }
 
@@ -1090,6 +1104,40 @@ export default class DeviceManagementReadRunner {
         props: { isRoot: true },
       });
     }
+  }
+
+  /*
+   * A device new to OneUptime, as its row is inserted: its connection, the
+   * service's ID for it, what the service says of it and its check-in.
+   * Each text is cut to its column's width, so one device's long name
+   * never fails the devices inserted beside it. Created by OneUptime, as
+   * the service's own create stamps a root write (#10290).
+   */
+  private static toNewDevice(data: {
+    projectId: ObjectID;
+    connectionId: ObjectID;
+    create: ManagedDeviceCreate;
+  }): ManagedDevice {
+    const device: ManagedDevice = new ManagedDevice();
+    device.projectId = data.projectId;
+    device.connectionId = data.connectionId;
+    device.providerDeviceId = data.create.providerDeviceId;
+    DeviceManagementReadRunner.assignFields(
+      device,
+      data.create.fields as unknown as Record<string, unknown>,
+    );
+
+    if (data.create.lastCheckInAt) {
+      device.lastCheckInAt = data.create.lastCheckInAt;
+    }
+
+    device.createdByActorType = RecordActorType.System;
+
+    ManagedDeviceService.truncateStringColumnsToMaxLength(
+      device as unknown as Record<string, unknown>,
+    );
+
+    return device;
   }
 
   // A device's columns, as the model takes them (empty text as null).

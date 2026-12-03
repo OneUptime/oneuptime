@@ -5037,5 +5037,8 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Wie lange dieser Server aufbewahrt, was OneUptime AI für seine Projekte getan hat. Älterer Verlauf wird täglich gelöscht und kann nicht wiederhergestellt werden.",
   "Edit AI History Retention": "KI-Verlaufsaufbewahrung bearbeiten",
   "Tasks, Investigations and Chats": "Aufgaben, Untersuchungen und Chats",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Code-Aufgaben, Untersuchungen von Vorfällen und Warnungen sowie Chats mit der KI, mit jedem Schritt, den die KI gemacht hat. Was noch läuft, bleibt, ebenso eine Aufgabe, deren Pull-Request offen ist."
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Code-Aufgaben, Untersuchungen von Vorfällen und Warnungen sowie Chats mit der KI, mit jedem Schritt, den die KI gemacht hat. Was noch läuft, bleibt, ebenso eine Aufgabe, deren Pull-Request offen ist.",
+  "A call message is text. Write it as text, or leave it empty.": "Eine Nachricht für Anrufe ist Text. Schreiben Sie sie als Text, oder lassen Sie sie leer.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Eine Nachricht für Anrufe fasst bis zu {{count}} Zeichen. Kürzen Sie sie.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} kann ein Anruf nicht sagen. Wählen Sie eine Variable unter Vorlagenvariablen, oder entfernen Sie sie."
 }

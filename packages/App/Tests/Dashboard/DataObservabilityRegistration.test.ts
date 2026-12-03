@@ -409,18 +409,22 @@ describe("Data Observability registry wiring", () => {
       ),
     ).toContain('CREATE TABLE "DataAlert"');
 
-    // The cause is looked for before the alert is created, and recorded after.
+    /*
+     * The cause is looked for before the alert is created, and recorded
+     * after: handed over with the create, and recorded by the alert's first
+     * steps, so a server that stops right after the create loses none of it
+     * (MonitorCreateAdditions, #12533).
+     */
     const monitorAlert: string = readSquashed(
       "Common/Server/Utils/Monitor/MonitorAlert.ts",
     );
 
     /*
-     * The alert is created inside its page timing (OnCallPageTiming), from
-     * the create its owners' Created notification waits on
-     * (CreatedNotificationHold): wherever it is, the cause is read around it.
+     * The alert is created inside its page timing (OnCallPageTiming):
+     * wherever that is, the cause is read before it and handed over with it.
      */
     const created: number = monitorAlert.indexOf(
-      "createdAlert = await OnCallPageTiming.runAsMonitorTriggered(",
+      "await OnCallPageTiming.runAsMonitorTriggered(",
     );
 
     expect(created).toBeGreaterThan(-1);
@@ -433,9 +437,20 @@ describe("Data Observability registry wiring", () => {
     expect(
       monitorAlert.indexOf("await DataAlertCause.findCause({"),
     ).toBeLessThan(created);
+    expect(monitorAlert.indexOf("dataAlert: {")).toBeGreaterThan(
+      monitorAlert.indexOf("await DataAlertCause.findCause({"),
+    );
+    expect(monitorAlert.indexOf("dataAlert: {")).toBeLessThan(created);
     expect(
-      monitorAlert.indexOf("await DataAlertCause.record({"),
-    ).toBeGreaterThan(created);
+      readSquashed("Common/Server/Utils/Monitor/MonitorCreateAdditions.ts"),
+    ).toContain("await DataAlertCause.record({");
+
+    const alertService: string = readSquashed(
+      "Common/Server/Services/AlertService.ts",
+    );
+    expect(alertService).toContain(
+      "await MonitorCreateAdditionsUtil.applyToAlert({",
+    );
     expect(
       readSquashed("App/FeatureSet/Dashboard/src/Pages/Alerts/View/Index.tsx"),
     ).toContain("<DataAlertLineage alertId={modelId} />");

@@ -5037,5 +5037,8 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Hvor længe denne server gemmer det, OneUptime AI har gjort for dens projekter. Ældre historik slettes hver dag og kan ikke gendannes.",
   "Edit AI History Retention": "Rediger opbevaring af AI-historik",
   "Tasks, Investigations and Chats": "Opgaver, undersøgelser og chats",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Kodeopgaver, undersøgelser af hændelser og advarsler og chats med AI, med hvert skridt AI tog. Det, der stadig er i gang, bliver, og det gør en opgave, hvis pull-anmodning er åben, også."
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Kodeopgaver, undersøgelser af hændelser og advarsler og chats med AI, med hvert skridt AI tog. Det, der stadig er i gang, bliver, og det gør en opgave, hvis pull-anmodning er åben, også.",
+  "A call message is text. Write it as text, or leave it empty.": "En besked til opkald er tekst. Skriv den som tekst, eller lad den være tom.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "En besked til opkald kan rumme op til {{count}} tegn. Gør den kortere.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noget, et opkald kan sige. Vælg en variabel under Skabelonvariabler, eller fjern den."
 }

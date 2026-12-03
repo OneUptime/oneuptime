@@ -72,30 +72,7 @@ import {
 } from "../../Utils/DocsTailwind";
 import { mountTailwindStylesheet } from "../../Utils/TailwindStylesheet";
 import { docsStaticUrl, setDocsStaticHeaders } from "./Utils/DocsStaticAssets";
-
-// A view rendered to its HTML, with the response's locals, and not sent.
-const renderView: (
-  res: ExpressResponse,
-  view: string,
-  data: Record<string, unknown>,
-) => Promise<string> = (
-  res: ExpressResponse,
-  view: string,
-  data: Record<string, unknown>,
-): Promise<string> => {
-  return new Promise<string>(
-    (resolve: (html: string) => void, reject: (error: Error) => void) => {
-      res.render(view, data, (error: Error | null, html?: string): void => {
-        if (error) {
-          reject(error);
-          return;
-        }
-
-        resolve(html || "");
-      });
-    },
-  );
-};
+import { renderView } from "../../Utils/DocsSitePageCache";
 
 interface DocsContent {
   markdown: string;
@@ -979,7 +956,7 @@ const DocsFeatureSet: FeatureSet = {
           const keptPage: KeptDocsPage | undefined = DocsPageCache.get(pageKey);
 
           if (keptPage) {
-            return DocsPageCache.send(req, res, keptPage);
+            return await DocsPageCache.send(req, res, keptPage);
           }
 
           const t: TranslateFn = makeT(lang);
@@ -1157,10 +1134,10 @@ const DocsFeatureSet: FeatureSet = {
             docsStaticUrl: docsStaticUrl,
           });
 
-          return DocsPageCache.send(
+          return await DocsPageCache.send(
             req,
             res,
-            DocsPageCache.keep({
+            await DocsPageCache.keep({
               key: pageKey,
               html: html,
               helpLinks: helpLinks,

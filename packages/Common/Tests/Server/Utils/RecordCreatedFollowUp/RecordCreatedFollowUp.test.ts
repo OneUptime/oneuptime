@@ -52,8 +52,10 @@ type Mock = ReturnType<typeof jest.fn>;
 
 interface FakeJob {
   data: Record<string, unknown>;
+  progress: unknown;
   changeDelay: Mock;
   updateData: Mock;
+  updateProgress: Mock;
   promote: Mock;
   getState: Mock;
   remove: Mock;
@@ -62,9 +64,13 @@ interface FakeJob {
 function fakeJob(): FakeJob {
   const job: FakeJob = {
     data: { stage: RecordCreatedFollowUpStage.FirstSteps },
+    progress: 0,
     changeDelay: jest.fn(async () => {}),
     updateData: jest.fn(async (data: unknown) => {
       job.data = data as Record<string, unknown>;
+    }),
+    updateProgress: jest.fn(async (progress: unknown) => {
+      job.progress = progress;
     }),
     promote: jest.fn(async () => {}),
     getState: jest.fn(async () => {
@@ -445,6 +451,119 @@ describe("handing the rest over", () => {
       );
     },
   );
+});
+
+/*
+ * A first step done here tells the job (#12533), so a job that takes over
+ * from a server that stopped does not do it a second time - what a monitor
+ * handed over with the create, say (MonitorCreateAdditions).
+ */
+describe("telling the job which first steps are done here", () => {
+  test("writes them to the job's progress, which a job that takes over reads, keeping what each part said", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+
+    await handle.saveFirstStepsProgress({
+      done: ["monitor additions"],
+      values: { said: "first" },
+    });
+    await settle();
+
+    expect(job.progress).toEqual({
+      done: ["monitor additions"],
+      values: { said: "first" },
+    });
+
+    // Another part of the first steps, with steps of its own: neither undoes the other.
+    await handle.saveFirstStepsProgress({
+      done: ["another step"],
+      values: { also: true },
+    });
+    await settle();
+
+    expect(job.progress).toEqual({
+      done: ["monitor additions", "another step"],
+      values: { said: "first", also: true },
+    });
+  });
+
+  test("is never waited for: a Valkey slow to answer holds up no first step", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    let answer: () => void = (): void => {};
+    job.updateProgress.mockImplementation((): Promise<void> => {
+      return new Promise<void>((resolve: () => void) => {
+        answer = resolve;
+      });
+    });
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    await settle();
+
+    let returned: boolean = false;
+    void handle
+      .saveFirstStepsProgress({ done: ["monitor additions"], values: {} })
+      .then(() => {
+        returned = true;
+      });
+    await settle();
+
+    expect(returned).toBe(true);
+    expect(job.updateProgress).toHaveBeenCalledTimes(1);
+    answer();
+  });
+
+  test("a job that cannot be told is no error for the create: it does the step again", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    job.updateProgress.mockRejectedValue(new Error("Valkey is gone"));
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+
+    await expect(
+      handle.saveFirstStepsProgress({
+        done: ["monitor additions"],
+        values: {},
+      }),
+    ).resolves.toBeUndefined();
+    await settle();
+
+    expect(logger.debug).toHaveBeenCalledWith(
+      expect.stringContaining("does those again: Error: Valkey is gone"),
+      expect.anything(),
+    );
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  test("tells nothing once the rest is handed over - the job keeps its own progress - nor without a job", async () => {
+    connectRedis();
+    const job: FakeJob = fakeJob();
+    addJob.mockResolvedValue(job as unknown as QueueJob);
+
+    const handle: RecordCreatedFollowUpHandle = begin();
+    expect(await handle.handOver()).toBe(HandOverResult.Job);
+
+    await handle.saveFirstStepsProgress({
+      done: ["monitor additions"],
+      values: {},
+    });
+    await settle();
+
+    expect(job.updateProgress).not.toHaveBeenCalled();
+
+    // Without Valkey, every step runs here: there is no job to tell.
+    await expect(
+      RecordCreatedFollowUpHandle.runHere().saveFirstStepsProgress({
+        done: ["monitor additions"],
+        values: {},
+      }),
+    ).resolves.toBeUndefined();
+  });
 });
 
 describe("RecordCreatedFollowUp.getPriority: a project's place in the line", () => {

@@ -3202,8 +3202,7 @@ export class Service extends ProjectReferencesService<Model> {
     /*
      * The site's owners own its alert (#10188), so they hear of it: added
      * once it exists, and its owners' "Alert Created" notification waits for
-     * them (CreatedNotificationHold), as a monitor's alert waits for the
-     * owners of the device it watches.
+     * them (CreatedNotificationHold).
      */
     CreatedNotificationHold.willAddOwners(createBy, OwnersAddedBy.Caller);
 
