@@ -414,6 +414,11 @@
           "enum": ["", "daemonset", "api", "disabled"],
           "description": "Advanced override. Leave empty to let 'preset' decide. daemonset: hostPath filelog DaemonSet. api: Kubernetes API log tailer Deployment (GKE Autopilot compatible). disabled: no log collection."
         },
+        "pollInterval": {
+          "type": ["string", "null"],
+          "pattern": "^$|^([1-9][0-9]*|[1-9][0-9]*\\.[0-9]+|0\\.[0-9]*[1-9][0-9]*)(ns|us|ms|s|m|h)$",
+          "description": "How often the node collector looks for new lines in the pod log files and the audit log (the filelog receiver's poll_interval), in daemonset log mode: a positive duration such as '1s' or '500ms'. Each look opens and fingerprints every file it reads. '' or null keeps 1s."
+        },
         "windowsPods": {
           "type": "object",
           "description": "Hybrid log collection for clusters with Windows node pools. Only meaningful in daemonset log mode.",
