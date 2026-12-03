@@ -166,6 +166,9 @@ tests:
 
   - it: reads the kubelet and cAdvisor over the network
     template: templates/configmap-daemonset.yaml
+    # cAdvisor is off by default (#12452): turned on, it needs no hostPath.
+    set:
+      cadvisor.enabled: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]

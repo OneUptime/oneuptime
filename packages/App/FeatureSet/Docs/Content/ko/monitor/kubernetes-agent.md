@@ -32,7 +32,7 @@ flowchart LR
 | 워크로드 | 종류 | 하는 일 | 기본값으로 켜짐 |
 | --- | --- | --- | --- |
 | 클러스터 컬렉터 | Deployment | Kubernetes API에서 클러스터 메트릭, Kubernetes 이벤트, 파드·노드·워크로드의 전체 사양을 수집합니다. | 예 |
-| 노드 컬렉터 | DaemonSet | `/var/log/pods` 의 파드 로그, kubelet 및 cAdvisor 메트릭, 노드의 OS 메트릭. | 예 |
+| 노드 컬렉터 | DaemonSet | `/var/log/pods` 의 파드 로그, kubelet 메트릭, 그리고 켠 경우 cAdvisor 메트릭과 노드의 OS 메트릭. | 예 |
 | eBPF 계측(OBI) | DaemonSet | 모든 파드의 HTTP, gRPC, SQL, Redis 트레이스와 요청 메트릭, 그리고 서비스 맵. | 아니요 |
 | Kubernetes AI 에이전트 | Deployment | OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 읽기 전용 `kubectl` 을 실행할 수 있게 합니다. | 아니요 |
 | 비용 엔진과 폴러 | Deployments | 각 네임스페이스와 워크로드의 비용: OpenCost, 그에 필요한 작은 Prometheus, 그리고 이들이 계산한 결과를 보내는 비용 에이전트. | 예. 단, `gke-autopilot` 및 `eks-fargate` 프리셋에서는 제외 |
@@ -93,11 +93,11 @@ kubectl get pods -n oneuptime-agent
 
 | 프리셋 | 용도 | 파드 로그 | 모든 노드에서 |
 | --- | --- | --- | --- |
-| `standard`(기본값) | 자체 관리형, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | 노드 컬렉터가 `/var/log/pods` 를 읽음 | kubelet, cAdvisor, OS 메트릭 |
-| `gke-autopilot` | **GKE Autopilot** | 로그 테일러가 Kubernetes API를 통해 읽음 | `hostPath` 없이 kubelet 및 cAdvisor 메트릭 |
+| `standard`(기본값) | 자체 관리형, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | 노드 컬렉터가 `/var/log/pods` 를 읽음 | kubelet 메트릭, 그리고 켠 경우 cAdvisor 및 OS 메트릭 |
+| `gke-autopilot` | **GKE Autopilot** | 로그 테일러가 Kubernetes API를 통해 읽음 | `hostPath` 없이 kubelet 메트릭, 그리고 켠 경우 cAdvisor 메트릭 |
 | `eks-fargate` | **EKS Fargate** | 로그 테일러가 Kubernetes API를 통해 읽음 | 없음: Fargate는 DaemonSet을 실행하지 않음 |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | 노드 컬렉터가 `/var/log/pods` 를 읽음 | kubelet, cAdvisor, OS 메트릭 |
-| `openshift-restricted` | **OpenShift**(관리자가 SCC를 추가하지 않는 경우) | 로그 테일러가 Kubernetes API를 통해 읽음 | `hostPath` 없이 kubelet 및 cAdvisor 메트릭 |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | 노드 컬렉터가 `/var/log/pods` 를 읽음 | kubelet 메트릭, 그리고 켠 경우 cAdvisor 및 OS 메트릭 |
+| `openshift-restricted` | **OpenShift**(관리자가 SCC를 추가하지 않는 경우) | 로그 테일러가 Kubernetes API를 통해 읽음 | `hostPath` 없이 kubelet 메트릭, 그리고 켠 경우 cAdvisor 메트릭 |
 
 잘 모르겠다면 `preset` 을 비워 두어 `standard` 를 쓰세요. 설치가 `hostPath` 를 언급하는 Pod Security 오류로 실패하면 `gke-autopilot` 으로, EKS Fargate에서는 `eks-fargate` 로 다시 설치하세요.
 
@@ -356,10 +356,10 @@ eBPF 계측도 켜져 있으면(기본값), 각 샘플이 속한 트레이스를
 
 | 옵션 | 기본값 | 추가하는 것 |
 | --- | --- | --- |
-| `hostMetrics.enabled` | 켜짐 | `/proc` 와 `/sys` 에서 가져오는 각 노드의 OS 메트릭: 디스크 I/O 큐, 파일 시스템 inode, 네트워크 인터페이스 오류, 페이징, 로드 평균. 노드 컬렉터 안에서 실행되며 추가 파드가 없습니다. |
+| `hostMetrics.enabled` | 꺼짐 | `/proc` 와 `/sys` 에서 가져오는 각 노드의 OS 메트릭: 디스크 I/O 큐, 파일 시스템 inode, 네트워크 인터페이스 오류, 페이징, 로드 평균. 노드 컬렉터 안에서 실행되며 추가 파드가 없습니다. OneUptime의 어떤 페이지나 모니터 템플릿도 이를 읽지 않으며, 이를 읽으려고 노드 컬렉터가 노드의 루트 파일 시스템을 마운트합니다. 직접 만든 차트와 모니터에 쓸 때 켜세요. |
 | `kubeletstats.utilizationMetrics.enabled` | 켜짐 | 컨테이너와 파드의 CPU 및 메모리를 request와 limit 대비 백분율로. Pod CPU Saturating Container Limit 및 Pod Memory Saturating Container Limit 템플릿이 이를 읽습니다. limit(또는 request)이 없는 컨테이너에는 이 시리즈가 없으며, 파드에는 모든 컨테이너에 있을 때만 있습니다. |
 | `kubeletstats.volumeMetrics.enabled` | 켜짐 | 각 PVC의 여유 공간과 전체 공간(`k8s.volume.available`, `k8s.volume.capacity`)을 클레임 이름과 함께 보냅니다. 영구 볼륨 클레임 페이지의 사용량, 여유 공간, 용량과 PVC Almost Full 템플릿이 읽는 값입니다. 80% 이상 찬 클레임은 클러스터의 "확인 필요"에 표시됩니다. 데이터를 담는 볼륨(클레임, emptyDir, hostPath)에 대해 볼륨과 Pod마다 몇 개의 시리즈이며, Pod의 configMap, secret, downwardAPI, 서비스 계정 토큰 볼륨은 노드에서 버려집니다. |
-| `cadvisor.enabled` | 켜짐 | 각 kubelet의 `/metrics/cadvisor` 에서 가져오는 CPU 스로틀링과 OOM 종료: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total`, `container_oom_events_total` 만 수집합니다. |
+| `cadvisor.enabled` | 꺼짐 | 각 kubelet의 `/metrics/cadvisor` 에서 가져오는 CPU 스로틀링과 OOM 종료: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total`, `container_oom_events_total` 만 수집합니다. OneUptime의 어떤 페이지나 모니터 템플릿도 이를 읽지 않으며, 스크레이프할 때마다 kubelet이 모든 컨테이너의 cAdvisor 메트릭을 생성합니다. 직접 만든 차트와 모니터에 쓸 때 켜세요. |
 | `kubeStateMetrics.enabled` | 꺼짐 | kube-state-metrics에서 가져오는 파드 단계(Pending, Terminating), 스케줄할 수 없는 파드, 컨테이너 대기 사유(CrashLoopBackOff, ImagePullBackOff), 리소스 쿼터 사용량. `kubeStateMetrics.mode: bundled`(기본값)는 작은 kube-state-metrics를 대신 실행하고, `external` 은 이미 실행 중인 것을 `kubeStateMetrics.endpoint` 에서 읽습니다. |
 | `auditLogs.enabled` | 꺼짐 | Kubernetes 감사 로그 `/var/log/kubernetes/audit.log`: API에 대한 모든 요청과 누가 무엇에 요청했는지. 자체 관리형 클러스터만 해당합니다. 관리형 클러스터(EKS, GKE, AKS, DOKS)는 이를 클라우드 공급자에게 보냅니다. |
 | `csi.enabled` | 꺼짐 | `app=csi-driver` 또는 `app.kubernetes.io/component=csi-driver` 레이블이 붙은 파드에서 가져오는 CSI 스토리지 드라이버 메트릭: 볼륨 연결 및 분리 시간, 프로비저닝 실패, IOPS. |

@@ -770,16 +770,22 @@ kubeletstats:
 # Prometheus scrape in every DaemonSet collector, against its own node's
 # kubelet (authorized by the nodes/metrics grant in templates/rbac.yaml).
 #
-# They are for charts and metric monitors of your own: no built-in monitor
-# template reads them. (The "Pod CPU/Memory Saturating Container Limit"
-# templates, which catch a pod heading for throttling or an OOM kill, read
-# kubeletstats' utilization metrics above.)
+# They are for charts and metric monitors of your own: no OneUptime page or
+# built-in monitor template reads them. (The "Pod CPU/Memory Saturating
+# Container Limit" templates, which catch a pod heading for throttling or an
+# OOM kill, read kubeletstats' utilization metrics above.)
 #
 # cAdvisor exposes hundreds of metrics by default — `metricsAllowlist`
 # drops everything except the named metrics at the receiver, so
 # collector memory and the OneUptime metric store stay bounded.
+#
+# **Off by default**, because the scrape costs far more than the three
+# metrics it keeps: every scrape, the kubelet renders its whole cAdvisor
+# exposition (hundreds of series per container), and the node collector,
+# within its CPU limit, parses all of it before the allowlist drops the rest.
+# Older charts scraped it by default; set `enabled: true` to keep it.
 cadvisor:
-  enabled: true
+  enabled: false
   scrapeInterval: 30s
   # Keep this list tight. Each metric is kept per-container, so adding
   # one entry here multiplies cardinality by the cluster's container
@@ -1984,8 +1990,17 @@ profiling:
 # Every `system.*` series is stamped with the collecting node's
 # `k8s.node.name`, so it groups and alerts per node exactly like the
 # `kubeletstats` node metrics do.
+#
+# **Off by default.** They are for charts and metric monitors of your own:
+# no OneUptime page or built-in monitor template reads a node's `system.*`
+# metrics (a Kubernetes node is not listed under Hosts). They cost about 380
+# data points a node per scrape on a 32-vCPU node, 256 of them
+# `system.cpu.time`, which is kept per CPU and state. And they mount the
+# node's root filesystem, /proc and /sys into the node collector, which
+# otherwise mounts only the node's log directories. Older charts collected
+# them by default; set `enabled: true` to keep them.
 hostMetrics:
-  enabled: true
+  enabled: false
   # How often each node is scraped. Every scraper runs on this interval,
   # and every enabled scraper emits several series per node — so this is
   # the main lever on how many rows host metrics cost. Raise it (60s,

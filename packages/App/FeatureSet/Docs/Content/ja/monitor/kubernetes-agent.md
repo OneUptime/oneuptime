@@ -32,7 +32,7 @@ flowchart LR
 | ワークロード | 種類 | 役割 | デフォルトで有効 |
 | --- | --- | --- | --- |
 | クラスターコレクター | Deployment | クラスターのメトリクス、Kubernetes イベント、Pod、ノード、ワークロードの完全な仕様を Kubernetes API から収集します。 | はい |
-| ノードコレクター | DaemonSet | `/var/log/pods` からの Pod ログ、kubelet と cAdvisor のメトリクス、ノードの OS メトリクス。 | はい |
+| ノードコレクター | DaemonSet | `/var/log/pods` からの Pod ログ、kubelet のメトリクス、オンにした場合は cAdvisor のメトリクスとノードの OS メトリクス。 | はい |
 | eBPF インストルメンテーション (OBI) | DaemonSet | すべての Pod からの HTTP、gRPC、SQL、Redis のトレースとリクエストメトリクス、およびサービスマップ。 | いいえ |
 | Kubernetes AI エージェント | Deployment | OneUptime AI がこのクラスターのインシデントやアラートを調査するときに、読み取り専用の `kubectl` を実行できるようにします。 | いいえ |
 | コストエンジンとポーラー | Deployments | 各名前空間とワークロードのコスト: OpenCost、それが必要とする小さな Prometheus、そしてそれらが算出した結果を送信するコストエージェント。 | はい (`gke-autopilot` と `eks-fargate` のプリセットを除く) |
@@ -93,11 +93,11 @@ Kubernetes プラットフォームによっては、ワークロードが `host
 
 | プリセット | 用途 | Pod ログ | 各ノードで |
 | --- | --- | --- | --- |
-| `standard` (デフォルト) | セルフマネージド、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | ノードコレクターが `/var/log/pods` を読み取る | kubelet、cAdvisor、OS のメトリクス |
-| `gke-autopilot` | **GKE Autopilot** | ログテイラーが Kubernetes API 経由で読み取る | kubelet と cAdvisor のメトリクス (`hostPath` なし) |
+| `standard` (デフォルト) | セルフマネージド、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | ノードコレクターが `/var/log/pods` を読み取る | kubelet のメトリクス、オンにした場合は cAdvisor と OS のメトリクス |
+| `gke-autopilot` | **GKE Autopilot** | ログテイラーが Kubernetes API 経由で読み取る | kubelet のメトリクス、オンにした場合は cAdvisor のメトリクス (`hostPath` なし) |
 | `eks-fargate` | **EKS Fargate** | ログテイラーが Kubernetes API 経由で読み取る | なし: Fargate は DaemonSet を実行しません |
-| `openshift` | **OpenShift**: OpenShift Container Platform、ROSA、ARO、OKD | ノードコレクターが `/var/log/pods` を読み取る | kubelet、cAdvisor、OS のメトリクス |
-| `openshift-restricted` | **OpenShift** (管理者が SCC を追加しない場合) | ログテイラーが Kubernetes API 経由で読み取る | kubelet と cAdvisor のメトリクス (`hostPath` なし) |
+| `openshift` | **OpenShift**: OpenShift Container Platform、ROSA、ARO、OKD | ノードコレクターが `/var/log/pods` を読み取る | kubelet のメトリクス、オンにした場合は cAdvisor と OS のメトリクス |
+| `openshift-restricted` | **OpenShift** (管理者が SCC を追加しない場合) | ログテイラーが Kubernetes API 経由で読み取る | kubelet のメトリクス、オンにした場合は cAdvisor のメトリクス (`hostPath` なし) |
 
 よくわからない場合は、`preset` を未設定のままにすると `standard` になります。インストールが `hostPath` を挙げた Pod Security エラーで失敗した場合は、`gke-autopilot` で、EKS Fargate では `eks-fargate` でインストールし直してください。
 
@@ -356,10 +356,10 @@ eBPF インストルメンテーションもオンにしていると (デフォ�
 
 | オプション | デフォルト | 追加されるもの |
 | --- | --- | --- |
-| `hostMetrics.enabled` | オン | `/proc` と `/sys` からの各ノードの OS メトリクス: ディスク I/O キュー、ファイルシステムの inode、ネットワークインターフェイスのエラー、ページング、ロードアベレージ。ノードコレクターの中で動作し、追加の Pod は不要です。 |
+| `hostMetrics.enabled` | オフ | `/proc` と `/sys` からの各ノードの OS メトリクス: ディスク I/O キュー、ファイルシステムの inode、ネットワークインターフェイスのエラー、ページング、ロードアベレージ。ノードコレクターの中で動作し、追加の Pod は不要です。OneUptime のどのページもモニターテンプレートもこれらを読まず、読み取りのためにノードコレクターがノードのルートファイルシステムをマウントします。独自のチャートやモニターで使う場合にオンにしてください。 |
 | `kubeletstats.utilizationMetrics.enabled` | オン | コンテナーと Pod の CPU とメモリを、request と limit に対する割合で。Pod CPU Saturating Container Limit と Pod Memory Saturating Container Limit のテンプレートがこれを読み取ります。limit (または request) のないコンテナーにはこれらのシリーズがなく、Pod にはそのすべてのコンテナーにある場合にだけあります。 |
 | `kubeletstats.volumeMetrics.enabled` | オン | 各 PVC の空き容量と合計容量 (`k8s.volume.available`、`k8s.volume.capacity`) を、そのクレーム名付きで送ります。永続ボリュームクレームのページの使用量・空き容量・容量と、PVC Almost Full テンプレートが読む値です。使用率が 80% 以上のクレームは、クラスターの「対応が必要」に表示されます。データを保持するボリューム (クレーム、emptyDir、hostPath) について、ボリュームと Pod ごとに数個のシリーズです。Pod の configMap、secret、downwardAPI、サービスアカウントトークンのボリュームはノード上で破棄されます。 |
-| `cadvisor.enabled` | オン | 各 kubelet の `/metrics/cadvisor` からの CPU スロットリングと OOM kill: `container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total`、`container_oom_events_total` だけです。 |
+| `cadvisor.enabled` | オフ | 各 kubelet の `/metrics/cadvisor` からの CPU スロットリングと OOM kill: `container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total`、`container_oom_events_total` だけです。OneUptime のどのページもモニターテンプレートもこれらを読まず、スクレイプのたびに kubelet がすべてのコンテナーの cAdvisor メトリクスを生成します。独自のチャートやモニターで使う場合にオンにしてください。 |
 | `kubeStateMetrics.enabled` | オフ | kube-state-metrics からの Pod のフェーズ (Pending、Terminating)、スケジュールできない Pod、コンテナーの待機理由 (CrashLoopBackOff、ImagePullBackOff)、リソースクォータの使用量。`kubeStateMetrics.mode: bundled` (デフォルト) は小さな kube-state-metrics を実行し、`external` はすでに実行しているものを `kubeStateMetrics.endpoint` で読み取ります。 |
 | `auditLogs.enabled` | オフ | Kubernetes の監査ログ `/var/log/kubernetes/audit.log`: API へのすべてのリクエストと、誰が何に対して行ったか。セルフマネージドのクラスターのみ: マネージドのクラスター (EKS、GKE、AKS、DOKS) はこれをクラウドプロバイダーに送ります。 |
 | `csi.enabled` | オフ | `app=csi-driver` または `app.kubernetes.io/component=csi-driver` のラベルが付いた Pod からの CSI ストレージドライバーのメトリクス: ボリュームのアタッチとデタッチの時間、プロビジョニングの失敗、IOPS。 |

@@ -44,8 +44,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Envie só as linhas importantes.** Descarte linhas de log de pods abaixo de uma severidade antes que saiam do cluster:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     'Aceita `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` e `FATAL`: `WARN` mantém avisos, erros e linhas fatais. A severidade é lida da própria linha de log (`[ERROR]`, `level=warn`, `"level":"info"`). Eventos do Kubernetes nunca são descartados por isso.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Desative os logs de pods.** As métricas não são afetadas: o coletor de nós continua rodando para as métricas de kubelet e cAdvisor, só deixa de ler os logs de pods:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Desative os logs de pods.** As métricas não são afetadas: o coletor de nós continua rodando para as métricas de kubelet, só deixa de ler os logs de pods:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**Mude como os logs são lidos.** O preset escolhe isso por você; um `logs.mode` explícito sempre tem prioridade:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "Para ter traces aqui, instrumente seus serviços com um [SDK do OpenTelemetry](/docs/telemetry/open-telemetry) e envie-os diretamente ao OneUptime.",
   "| **Pod logs** | stdout/stderr of every container, read through the Kubernetes API |":
     "| **Logs de pods** | stdout/stderr de cada contêiner, lidos pela API do Kubernetes |",
-  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet and cAdvisor metrics are.":
-    "O Autopilot bloqueia o hostPath, então as métricas de nó que leem `/proc` e `/sys` do host (E/S de disco, inodes, erros de NIC) não são coletadas; as métricas de kubelet e cAdvisor são.",
+  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet metrics are.":
+    "O Autopilot bloqueia o hostPath, então as métricas de nó que leem `/proc` e `/sys` do host (E/S de disco, inodes, erros de NIC) não são coletadas; as métricas de kubelet são.",
   "Pod logs are read through the Kubernetes API on this platform.":
     "Nesta plataforma, os logs de pods são lidos pela API do Kubernetes.",
   "1. Check that the log reader is ready: `kubectl get pods -n oneuptime-agent -l component=log-collector`":

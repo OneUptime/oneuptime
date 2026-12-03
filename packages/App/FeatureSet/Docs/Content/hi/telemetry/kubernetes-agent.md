@@ -29,7 +29,7 @@ flowchart TB
 | वर्कलोड | प्रकार | यह क्या करता है | कब चलता है |
 | --- | --- | --- | --- |
 | क्लस्टर कलेक्टर | Deployment | Kubernetes API से क्लस्टर मेट्रिक्स, Kubernetes इवेंट और पॉड, नोड और वर्कलोड के स्पेसिफ़िकेशन। | हमेशा |
-| नोड कलेक्टर | DaemonSet | `/var/log/pods` से पॉड लॉग, kubelet और cAdvisor मेट्रिक्स, और नोड के OS मेट्रिक्स। | EKS Fargate को छोड़कर हर जगह |
+| नोड कलेक्टर | DaemonSet | `/var/log/pods` से पॉड लॉग, kubelet मेट्रिक्स, और चालू करने पर cAdvisor मेट्रिक्स और नोड के OS मेट्रिक्स। | EKS Fargate को छोड़कर हर जगह |
 | eBPF इंस्ट्रुमेंटेशन (OBI) | DaemonSet | हर पॉड से HTTP, gRPC, SQL और Redis ट्रेस और अनुरोध मेट्रिक्स, और सेवा मैप। | डिफ़ॉल्ट रूप से, GKE Autopilot और EKS Fargate को छोड़कर |
 | Kubernetes AI एजेंट | Deployment | किसी घटना या अलर्ट की जाँच करते समय OneUptime AI के लिए केवल-पढ़ने वाला `kubectl`। | डिफ़ॉल्ट रूप से |
 | लॉग टेलर | Deployment | Kubernetes API के ज़रिए पॉड लॉग, जहाँ नोड कलेक्टर उन्हें नहीं पढ़ सकता। | `gke-autopilot`, `eks-fargate` और `openshift-restricted` प्रीसेट के साथ |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-नोड कलेक्टर अब भी चलता है और `hostPath` के बिना kubelet और cAdvisor मेट्रिक्स पढ़ता है, और एक लॉग टेलर Deployment Kubernetes API के ज़रिए पॉड लॉग पढ़ता है:
+नोड कलेक्टर अब भी चलता है और `hostPath` के बिना kubelet मेट्रिक्स पढ़ता है, और एक लॉग टेलर Deployment Kubernetes API के ज़रिए पॉड लॉग पढ़ता है:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | किसके लिए | पॉड लॉग | नोड मेट्रिक्स |
 | --- | --- | --- | --- |
-| `standard` (डिफ़ॉल्ट) | स्व-प्रबंधित क्लस्टर, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है (सबसे कम ओवरहेड) | Kubelet, cAdvisor और नोड के OS मेट्रिक्स |
-| `gke-autopilot` | **GKE Autopilot** | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet और cAdvisor, `hostPath` के बिना |
+| `standard` (डिफ़ॉल्ट) | स्व-प्रबंधित क्लस्टर, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है (सबसे कम ओवरहेड) | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor और नोड के OS मेट्रिक्स |
+| `gke-autopilot` | **GKE Autopilot** | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor, `hostPath` के बिना |
 | `eks-fargate` | **EKS Fargate** | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | कोई नहीं: Fargate कोई DaemonSet नहीं चलाता |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है, उस सिक्योरिटी कॉन्टेक्स्ट कंस्ट्रेंट के तहत जिसे चार्ट उसके लिए बनाता है | Kubelet, cAdvisor और नोड के OS मेट्रिक्स |
-| `openshift-restricted` | **OpenShift**, जहाँ कोई एडमिन SCC नहीं जोड़ना चाहता | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet और cAdvisor, `hostPath` के बिना |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | नोड कलेक्टर `hostPath` के ज़रिए `/var/log/pods` पढ़ता है, उस सिक्योरिटी कॉन्टेक्स्ट कंस्ट्रेंट के तहत जिसे चार्ट उसके लिए बनाता है | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor और नोड के OS मेट्रिक्स |
+| `openshift-restricted` | **OpenShift**, जहाँ कोई एडमिन SCC नहीं जोड़ना चाहता | लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है (कोई `hostPath` नहीं, होस्ट तक कोई पहुँच नहीं) | Kubelet मेट्रिक्स, और चालू करने पर cAdvisor, `hostPath` के बिना |
 
 अगर आप निश्चित नहीं हैं, तो `standard` से शुरू करें। अगर इंस्टॉल ऐसी Pod Security त्रुटि के साथ विफल हो जिसमें `hostPath` का नाम हो, तो `preset=gke-autopilot` (या Fargate पर `eks-fargate`) के साथ फिर से इंस्टॉल करें। GKE Autopilot और EKS Fargate विशेषाधिकार वाले पॉड भी अस्वीकार करते हैं, जिनकी eBPF और प्रोफ़ाइलर को ज़रूरत है, इसलिए वे दोनों प्रीसेट दोनों को छोड़ देते हैं। OpenShift पर `openshift` का उपयोग करें, या अगर कोई एडमिन SCC नहीं जोड़ना चाहता तो `openshift-restricted` का: [OpenShift](#openshift) देखें।
 
@@ -240,7 +240,7 @@ SCC बनाने के लिए cluster-admin अधिकार चाह�
 **अगर कोई एडमिन SCC नहीं जोड़ना चाहता,** तो इसके बजाय `--set preset=openshift-restricted` के साथ इंस्टॉल करें। तब चार्ट कोई SCC नहीं बनाता और हर पॉड `gke-autopilot` की तरह `restricted-v2` के तहत चलता है। क्लस्टर फिर भी OpenShift के रूप में दिखता है। बदले में ये चीज़ें नहीं मिलतीं:
 
 - नोड से पॉड लॉग: लॉग टेलर उन्हें Kubernetes API के ज़रिए पढ़ता है, हर कंटेनर के लिए एक लंबे समय तक चलने वाले कनेक्शन के साथ।
-- नोड के OS मेट्रिक्स। नोड, पॉड और कंटेनर मेट्रिक्स बने रहते हैं: नोड कलेक्टर kubelet और cAdvisor को नेटवर्क पर पढ़ता है।
+- नोड के OS मेट्रिक्स। नोड, पॉड और कंटेनर मेट्रिक्स बने रहते हैं: नोड कलेक्टर kubelet को नेटवर्क पर पढ़ता है।
 - eBPF ट्रेस और प्रोफ़ाइलर, चाहे `ebpf.enabled` और `profiling.enabled` कुछ भी कहें। अपनी सेवाओं को ट्रेस करने के लिए उनसे OpenTelemetry SDK के साथ ट्रेस भेजें।
 - ऑडिट लॉग, जो नोड से पढ़े जाते हैं।
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-आपके मेट्रिक्स पर असर नहीं पड़ता: नोड कलेक्टर kubelet, cAdvisor और होस्ट मेट्रिक्स के लिए चलता रहता है, और सिर्फ़ पॉड लॉग पढ़ना बंद करता है। लॉग-आधारित अलर्ट बंद हो जाते हैं, और कुछ नहीं।
+आपके मेट्रिक्स पर असर नहीं पड़ता: नोड कलेक्टर उनके लिए चलता रहता है, और सिर्फ़ पॉड लॉग पढ़ना बंद करता है। लॉग-आधारित अलर्ट बंद हो जाते हैं, और कुछ नहीं।
 
 ### कोई खास लॉग संग्रह मोड लागू करें
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Kubernetes API लॉग टेलर Deployment (किसी भी क्लस्टर पर काम करता है)।
 - `logs.mode=disabled`: कोई पॉड लॉग नहीं।
 
-मोड सिर्फ़ यह तय करता है कि पॉड लॉग कहाँ से आएँ: नोड मेट्रिक्स दोनों ही तरह इकट्ठा होते हैं, इसलिए `api` और `disabled` आपके kubelet, cAdvisor और होस्ट मेट्रिक्स रखते हैं। अपवाद प्लेटफ़ॉर्म है: EKS Fargate DaemonSet शेड्यूल ही नहीं कर सकता, इसलिए उसमें कोई नोड कलेक्टर नहीं होता और कोई नोड, पॉड या कंटेनर मेट्रिक्स नहीं। GKE Autopilot नोड कलेक्टर चलाता है पर `hostPath` रोकता है, इसलिए वह kubelet और cAdvisor मेट्रिक्स इकट्ठा करता है, पर वे `hostmetrics` मेट्रिक्स (डिस्क I/O, inode, NIC त्रुटियाँ) नहीं जो होस्ट के `/proc` और `/sys` पढ़ते हैं।
+मोड सिर्फ़ यह तय करता है कि पॉड लॉग कहाँ से आएँ: नोड मेट्रिक्स दोनों ही तरह इकट्ठा होते हैं, इसलिए `api` और `disabled` आपके kubelet, cAdvisor और होस्ट मेट्रिक्स रखते हैं। अपवाद प्लेटफ़ॉर्म है: EKS Fargate DaemonSet शेड्यूल ही नहीं कर सकता, इसलिए उसमें कोई नोड कलेक्टर नहीं होता और कोई नोड, पॉड या कंटेनर मेट्रिक्स नहीं। GKE Autopilot नोड कलेक्टर चलाता है पर `hostPath` रोकता है, इसलिए वह kubelet मेट्रिक्स इकट्ठा करता है, पर वे `hostmetrics` मेट्रिक्स (डिस्क I/O, inode, NIC त्रुटियाँ) नहीं जो होस्ट के `/proc` और `/sys` पढ़ते हैं।
 
 Windows नोड पूल वाले क्लस्टर पर `daemonset` मोड सिर्फ़ Linux नोड को कवर करता है, क्योंकि हर एजेंट इमेज सिर्फ़ Linux के लिए है। सिर्फ़ Windows नोड के पॉड के लिए API लॉग टेलर को इसके बगल में चलाने के लिए `--set logs.windowsPods.enabled=true` जोड़ें: Linux पॉड नोड-लोकल फ़ाइल टेलिंग रखते हैं, और दोनों कभी एक ही लाइन दो बार नहीं भेजते। इसके लिए कम से कम चार्ट जितनी नई `kubernetes-log-tailer` इमेज चाहिए: पुरानी इमेज यह प्रतिबंध अनदेखा करती है और Linux लॉग दो बार भेजती है।
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (डिफ़ॉल्ट `30s`) नोड, पॉड और कंटेनर मेट्रिक्स (`kubeletstats`) और क्लस्टर स्थिति मेट्रिक्स (`k8s_cluster`) को चलाता है: मेट्रिक मात्रा का ज़्यादातर हिस्सा।
-- `hostMetrics.collectionInterval` और `cadvisor.scrapeInterval` नोड के OS मेट्रिक्स और थ्रॉटलिंग और OOM काउंटर को कवर करते हैं।
+- `hostMetrics.collectionInterval` और `cadvisor.scrapeInterval` नोड के OS मेट्रिक्स और थ्रॉटलिंग और OOM काउंटर को कवर करते हैं, जो डिफ़ॉल्ट रूप से बंद हैं।
 - `resourceSpecs.interval` (डिफ़ॉल्ट `300s`) तय करता है कि पूरे संसाधन स्पेसिफ़िकेशन (लेबल, एनोटेशन, स्थिति) कितनी बार पढ़े जाएँ: अगर स्पेसिफ़िकेशन बदलाव जल्दी दिखने ज़रूरी नहीं हैं तो इसे बढ़ाएँ।
 - वैकल्पिक स्क्रैपर के अपने अंतराल हैं: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`।
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 कार्डिनैलिटी, यानी अलग-अलग सीरीज़ की संख्या, आवृत्ति जितनी ही मायने रखती है, क्योंकि हर सीरीज़ अलग से सहेजी और बिल की जाती है।
 
-- cAdvisor जानबूझकर अलाउलिस्टेड है। cAdvisor रिसीवर (डिफ़ॉल्ट रूप से चालू) सैकड़ों मेट्रिक्स भेज सकता है; चार्ट सिर्फ़ `cadvisor.metricsAllowlist` में दिए CPU थ्रॉटलिंग और OOM kill काउंटर आगे भेजता है, आपके अपने चार्ट और मेट्रिक मॉनिटर के लिए: कोई बिल्ट-इन टेम्पलेट इन्हें नहीं पढ़ता। सूची छोटी रखें: हर प्रविष्टि हर कंटेनर के लिए रखी जाती है, इसलिए एक और मेट्रिक क्लस्टर के कंटेनरों की संख्या से गुणा होता है। kube-state-metrics डिफ़ॉल्ट रूप से बंद है; अगर आप इसे चालू करते हैं (`kubeStateMetrics.enabled=true`), तो इसकी `kubeStateMetrics.metricsAllowlist` उसी तरह काम करती है, और हर प्रविष्टि को किसी मेट्रिक के पूरे नाम से मेल खाना चाहिए।
+- cAdvisor जानबूझकर अलाउलिस्टेड है। cAdvisor रिसीवर (डिफ़ॉल्ट रूप से बंद) सैकड़ों मेट्रिक्स भेज सकता है; चार्ट सिर्फ़ `cadvisor.metricsAllowlist` में दिए CPU थ्रॉटलिंग और OOM kill काउंटर आगे भेजता है, आपके अपने चार्ट और मेट्रिक मॉनिटर के लिए: कोई बिल्ट-इन टेम्पलेट इन्हें नहीं पढ़ता। सूची छोटी रखें: हर प्रविष्टि हर कंटेनर के लिए रखी जाती है, इसलिए एक और मेट्रिक क्लस्टर के कंटेनरों की संख्या से गुणा होता है। kube-state-metrics डिफ़ॉल्ट रूप से बंद है; अगर आप इसे चालू करते हैं (`kubeStateMetrics.enabled=true`), तो इसकी `kubeStateMetrics.metricsAllowlist` उसी तरह काम करती है, और हर प्रविष्टि को किसी मेट्रिक के पूरे नाम से मेल खाना चाहिए।
 - वॉल्यूम मेट्रिक्स (`kubeletstats.volumeMetrics.enabled`, डिफ़ॉल्ट रूप से चालू) हर पॉड के डेटा रखने वाले हर वॉल्यूम (क्लेम, emptyDir, hostPath) की पाँच सीरीज़ भेजते हैं, और Persistent Volume Claims पेजों पर उपयोग, खाली जगह और क्षमता, क्लस्टर के **ध्यान देने की ज़रूरत** में लगभग भरे हुए क्लेम तथा PVC Almost Full टेम्पलेट इन्हीं से चलते हैं। पॉड के configMap, secret, downwardAPI और service account token वॉल्यूम, जिनसे इनमें से ज़्यादातर सीरीज़ आती थीं, नोड पर ही छोड़ दिए जाते हैं। हज़ारों PVC वाले स्टेटफ़ुल वर्कलोड (Kafka, डेटाबेस) पर यह अब भी बहुत ज़्यादा है: अगर आप PVC डिस्क स्पेस नहीं देखते, तो वहाँ उन्हें `--set kubeletstats.volumeMetrics.enabled=false` से बंद करें।
 - सैचुरेशन मेट्रिक्स (`kubeletstats.utilizationMetrics.enabled`, डिफ़ॉल्ट रूप से चालू) "request या limit का %" वाले 8 व्युत्पन्न परिवार जोड़ते हैं। इनके लिए कोई अतिरिक्त स्क्रैप नहीं चाहिए, पर अगर आप limit के मुकाबले CPU और मेमोरी वाले मॉनिटर उपयोग नहीं करते, तो इन्हें `--set kubeletstats.utilizationMetrics.enabled=false` से हटाएँ।
 - नाम के आधार पर मेट्रिक्स `filters.metrics.exclude` से हटाएँ, जो हर रिसीवर पर लागू होता है, उन सबके लिए जिन्हें रिसीवर अलाउलिस्ट नहीं कह सकतीं ([नाम के आधार पर मेट्रिक्स शामिल करना या बाहर रखना](#नाम-के-आधार-पर-मेट्रिक्स-शामिल-करना-या-बाहर-रखना) देखें):

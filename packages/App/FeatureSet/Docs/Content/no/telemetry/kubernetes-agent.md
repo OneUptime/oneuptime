@@ -29,7 +29,7 @@ flowchart TB
 | Arbeidsbelastning | Type | Hva den gjør | Kjører |
 | --- | --- | --- | --- |
 | Klynge-collector | Deployment | Klyngemålinger, Kubernetes-hendelser og spesifikasjonene til poder, noder og arbeidsbelastninger, fra Kubernetes-API-et. | Alltid |
-| Node-collector | DaemonSet | Pod-logger fra `/var/log/pods`, kubelet- og cAdvisor-målinger og nodens OS-målinger. | Overalt unntatt EKS Fargate |
+| Node-collector | DaemonSet | Pod-logger fra `/var/log/pods`, kubelet-målinger og, når du slår dem på, cAdvisor-målinger og nodens OS-målinger. | Overalt unntatt EKS Fargate |
 | eBPF-instrumentering (OBI) | DaemonSet | HTTP-, gRPC-, SQL- og Redis-spor og forespørselsmålinger fra hver pod, og tjenestekartet. | Som standard, unntatt på GKE Autopilot og EKS Fargate |
 | Kubernetes-AI-agent | Deployment | Skrivebeskyttet `kubectl` for OneUptime AI mens den undersøker en hendelse eller et varsel. | Som standard |
 | Logg-tailer | Deployment | Pod-logger gjennom Kubernetes-API-et, der node-collectoren ikke kan lese dem. | Med forhåndsinnstillingene `gke-autopilot`, `eks-fargate` og `openshift-restricted` |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-Node-collectoren kjører fortsatt og leser kubelet- og cAdvisor-målinger uten `hostPath`, og en logg-tailer-Deployment leser pod-logger gjennom Kubernetes-API-et:
+Node-collectoren kjører fortsatt og leser kubelet-målinger uten `hostPath`, og en logg-tailer-Deployment leser pod-logger gjennom Kubernetes-API-et:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ En oppdatering erstatter hele konfigurasjonen: en verdi du utelater, går tilbak
 
 | `preset` | Brukes for | Pod-logger | Nodemålinger |
 | --- | --- | --- | --- |
-| `standard` (standard) | Selvadministrerte klynger, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Node-collectoren leser `/var/log/pods` gjennom `hostPath` (lavest overhead) | Kubelet, cAdvisor og nodens OS-målinger |
-| `gke-autopilot` | **GKE Autopilot** | Logg-taileren leser dem gjennom Kubernetes-API-et (ingen `hostPath`, ingen vertstilgang) | Kubelet og cAdvisor, uten `hostPath` |
+| `standard` (standard) | Selvadministrerte klynger, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Node-collectoren leser `/var/log/pods` gjennom `hostPath` (lavest overhead) | Kubelet-målinger, og cAdvisor og nodens OS-målinger når de er slått på |
+| `gke-autopilot` | **GKE Autopilot** | Logg-taileren leser dem gjennom Kubernetes-API-et (ingen `hostPath`, ingen vertstilgang) | Kubelet-målinger, og cAdvisor når den er slått på, uten `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Logg-taileren leser dem gjennom Kubernetes-API-et (ingen `hostPath`, ingen vertstilgang) | Ingen: Fargate kjører ingen DaemonSets |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Node-collectoren leser `/var/log/pods` gjennom `hostPath`, under en sikkerhetskontekstbegrensning som chartet oppretter for den | Kubelet, cAdvisor og nodens OS-målinger |
-| `openshift-restricted` | **OpenShift**, hvis en administrator ikke vil legge til en SCC | Logg-taileren leser dem gjennom Kubernetes-API-et (ingen `hostPath`, ingen vertstilgang) | Kubelet og cAdvisor, uten `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Node-collectoren leser `/var/log/pods` gjennom `hostPath`, under en sikkerhetskontekstbegrensning som chartet oppretter for den | Kubelet-målinger, og cAdvisor og nodens OS-målinger når de er slått på |
+| `openshift-restricted` | **OpenShift**, hvis en administrator ikke vil legge til en SCC | Logg-taileren leser dem gjennom Kubernetes-API-et (ingen `hostPath`, ingen vertstilgang) | Kubelet-målinger, og cAdvisor når den er slått på, uten `hostPath` |
 
 Hvis du er usikker, start med `standard`. Hvis installasjonen feiler med en Pod Security-feil som nevner `hostPath`, installer på nytt med `preset=gke-autopilot` (eller `eks-fargate` på Fargate). GKE Autopilot og EKS Fargate avviser også privilegerte poder, som eBPF og profileringen trenger, så de to forhåndsinnstillingene utelater begge. På OpenShift bruker du `openshift`, eller `openshift-restricted` hvis en administrator ikke vil legge til en SCC: se [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ Installer med `--set preset=openshift`, slik fanen **OpenShift** ovenfor gjør. 
 **Hvis en administrator ikke vil legge til en SCC,** installerer du i stedet med `--set preset=openshift-restricted`. Chartet oppretter da ingen SCC, og hver pod kjører under `restricted-v2`, som med `gke-autopilot`. Klyngen vises fortsatt som OpenShift. Til gjengjeld mister du:
 
 - Pod-logger fra nodene: logg-taileren leser dem gjennom Kubernetes-API-et, med én langvarig tilkobling per container.
-- Nodens OS-målinger. Node-, pod- og containermålinger blir værende: node-collectoren leser kubelet og cAdvisor over nettverket.
+- Nodens OS-målinger. Node-, pod- og containermålinger blir værende: node-collectoren leser kubelet over nettverket.
 - eBPF-spor og profileringen, uansett hva `ebpf.enabled` og `profiling.enabled` sier. For å spore tjenestene dine sender du spor fra dem med et OpenTelemetry SDK.
 - Revisjonslogger, som leses fra noden.
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-Målingene dine påvirkes ikke: node-collectoren fortsetter å kjøre for kubelet-, cAdvisor- og vertsmålinger, og slutter bare å lese pod-logger. Loggbaserte varsler stopper, og ingenting annet.
+Målingene dine påvirkes ikke: node-collectoren fortsetter å kjøre for dem, og slutter bare å lese pod-logger. Loggbaserte varsler stopper, og ingenting annet.
 
 ### Tving en bestemt logginnsamlingsmodus
 
@@ -643,7 +643,7 @@ Målingene dine påvirkes ikke: node-collectoren fortsetter å kjøre for kubele
 - `logs.mode=api`: logg-tailer-Deploymenten for Kubernetes-API-et (fungerer på alle klynger).
 - `logs.mode=disabled`: ingen pod-logger.
 
-Modusen avgjør bare hvor pod-logger kommer fra: nodemålinger samles inn uansett, så `api` og `disabled` beholder kubelet-, cAdvisor- og vertsmålingene dine. Unntaket er plattformen: EKS Fargate kan ikke planlegge DaemonSets i det hele tatt, så den har ingen node-collector og ingen node-, pod- eller containermålinger. GKE Autopilot kjører node-collectoren, men blokkerer `hostPath`, så den samler inn kubelet- og cAdvisor-målinger uten `hostmetrics`-målingene (disk-I/O, inoder, NIC-feil) som leser vertens `/proc` og `/sys`.
+Modusen avgjør bare hvor pod-logger kommer fra: nodemålinger samles inn uansett, så `api` og `disabled` beholder kubelet-, cAdvisor- og vertsmålingene dine. Unntaket er plattformen: EKS Fargate kan ikke planlegge DaemonSets i det hele tatt, så den har ingen node-collector og ingen node-, pod- eller containermålinger. GKE Autopilot kjører node-collectoren, men blokkerer `hostPath`, så den samler inn kubelet-målinger uten `hostmetrics`-målingene (disk-I/O, inoder, NIC-feil) som leser vertens `/proc` og `/sys`.
 
 På klynger med Windows-nodepooler dekker `daemonset`-modus bare Linux-nodene, fordi alle agentimager er bare for Linux. Legg til `--set logs.windowsPods.enabled=true` for å kjøre API-logg-taileren ved siden av, bare for podene på Windows-noder: Linux-poder beholder lokal filfølging på noden, og de to sender aldri den samme linjen to ganger. Dette krever et `kubernetes-log-tailer`-image som er minst like nytt som chartet: et eldre image ignorerer begrensningen og sender Linux-logger to ganger.
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (standard `30s`) styrer node-, pod- og containermålingene (`kubeletstats`) og klyngetilstandsmålingene (`k8s_cluster`): det meste av målingsvolumet.
-- `hostMetrics.collectionInterval` og `cadvisor.scrapeInterval` dekker nodenes OS-målinger og tellerne for struping og OOM.
+- `hostMetrics.collectionInterval` og `cadvisor.scrapeInterval` dekker nodenes OS-målinger og tellerne for struping og OOM, som er av som standard.
 - `resourceSpecs.interval` (standard `300s`) setter hvor ofte fullstendige ressursspesifikasjoner (etiketter, annotasjoner, status) leses: øk den hvis spesifikasjonsendringer ikke trenger å vises raskt.
 - De valgfrie scraperne har sine egne: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 Kardinalitet, antall distinkte serier, betyr like mye som frekvens, fordi hver serie lagres og faktureres for seg.
 
-- cAdvisor er tillatelseslistet med vilje. cAdvisor-receiveren (på som standard) kan sende hundrevis av målinger; chartet videresender bare tellerne for CPU-struping og OOM-kills i `cadvisor.metricsAllowlist`, til dine egne grafer og målingsmonitorer: ingen innebygd mal leser dem. Hold listen kort: hver oppføring beholdes per container, så én måling til multipliseres med klyngens antall containere. kube-state-metrics er av som standard; hvis du slår den på (`kubeStateMetrics.enabled=true`), fungerer `kubeStateMetrics.metricsAllowlist` på samme måte, og hver oppføring må treffe hele navnet på en måling.
+- cAdvisor er tillatelseslistet med vilje. cAdvisor-receiveren (av som standard) kan sende hundrevis av målinger; chartet videresender bare tellerne for CPU-struping og OOM-kills i `cadvisor.metricsAllowlist`, til dine egne grafer og målingsmonitorer: ingen innebygd mal leser dem. Hold listen kort: hver oppføring beholdes per container, så én måling til multipliseres med klyngens antall containere. kube-state-metrics er av som standard; hvis du slår den på (`kubeStateMetrics.enabled=true`), fungerer `kubeStateMetrics.metricsAllowlist` på samme måte, og hver oppføring må treffe hele navnet på en måling.
 - Volummålinger (`kubeletstats.volumeMetrics.enabled`, på som standard) sender fem serier for hvert volum med data i hver pod (et claim, en emptyDir, en hostPath), fyller brukt, ledig og kapasitet på sidene for Persistent Volume Claims og malen PVC Almost Full, og viser et nesten fullt claim under klyngens Krever oppmerksomhet. En pods configMap-, secret-, downwardAPI- og serviceaccount-token-volumer, som sto for de fleste av disse seriene, droppes på noden. Fortsatt mye på tilstandsfulle arbeidsbelastninger (Kafka, databaser) med tusenvis av PVC-er: slå dem av der hvis du ikke overvåker PVC-diskplass, med `--set kubeletstats.volumeMetrics.enabled=false`.
 - Metningsmålinger (`kubeletstats.utilizationMetrics.enabled`, på som standard) legger til 8 avledede familier av typen «% av request eller limit». De koster ingen ekstra scrape, men hvis du ikke bruker monitorene for CPU og minne mot limit, dropp dem med `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Dropp målinger etter navn med `filters.metrics.exclude`, som spenner over alle receivere, for alt receivernes tillatelseslister ikke kan uttrykke (se [Inkludere eller utelukke målinger etter navn](#inkludere-eller-utelukke-målinger-etter-navn)):

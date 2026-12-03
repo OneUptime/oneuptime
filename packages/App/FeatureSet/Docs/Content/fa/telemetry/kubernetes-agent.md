@@ -29,7 +29,7 @@ flowchart TB
 | بار کاری | نوع | چه می‌کند | اجرا |
 | --- | --- | --- | --- |
 | کالکتور خوشه | Deployment | متریک‌های خوشه، رویدادهای Kubernetes و مشخصات پادها، گره‌ها و بارهای کاری، از API در Kubernetes. | همیشه |
-| کالکتور گره | DaemonSet | لاگ‌های پاد از `/var/log/pods`، متریک‌های kubelet و cAdvisor، و متریک‌های سیستم‌عامل گره. | همه‌جا جز EKS Fargate |
+| کالکتور گره | DaemonSet | لاگ‌های پاد از `/var/log/pods`، متریک‌های kubelet، و اگر روشنشان کنید، متریک‌های cAdvisor و متریک‌های سیستم‌عامل گره. | همه‌جا جز EKS Fargate |
 | ابزارگذاری eBPF (OBI) | DaemonSet | ترِیس‌ها و متریک‌های درخواست HTTP، gRPC، SQL و Redis از هر پاد، و نقشه سرویس. | به‌طور پیش‌فرض، جز روی GKE Autopilot و EKS Fargate |
 | عامل هوش مصنوعی Kubernetes | Deployment | `kubectl` فقط‌خواندنی برای OneUptime AI هنگام بررسی یک حادثه یا هشدار. | به‌طور پیش‌فرض |
 | دنبال‌کننده لاگ | Deployment | لاگ‌های پاد از راه API در Kubernetes، جایی که کالکتور گره نمی‌تواند آن‌ها را بخواند. | با پیش‌تنظیم‌های `gke-autopilot`، `eks-fargate` و `openshift-restricted` |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-کالکتور گره همچنان اجرا می‌شود و متریک‌های kubelet و cAdvisor را بدون `hostPath` می‌خواند، و یک Deployment دنبال‌کننده لاگ، لاگ‌های پاد را از راه API در Kubernetes می‌خواند:
+کالکتور گره همچنان اجرا می‌شود و متریک‌های kubelet را بدون `hostPath` می‌خواند، و یک Deployment دنبال‌کننده لاگ، لاگ‌های پاد را از راه API در Kubernetes می‌خواند:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | برای | لاگ‌های پاد | متریک‌های گره |
 | --- | --- | --- | --- |
-| `standard` (پیش‌فرض) | خوشه‌های خودمدیریت، **EKS on EC2**، **GKE Standard**، **AKS**، minikube، kind، k3s | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند (کمترین سربار) | kubelet، cAdvisor و متریک‌های سیستم‌عامل گره |
-| `gke-autopilot` | **GKE Autopilot** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | kubelet و cAdvisor، بدون `hostPath` |
+| `standard` (پیش‌فرض) | خوشه‌های خودمدیریت، **EKS on EC2**، **GKE Standard**، **AKS**، minikube، kind، k3s | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند (کمترین سربار) | متریک‌های kubelet، و cAdvisor و متریک‌های سیستم‌عامل گره اگر روشن شوند |
+| `gke-autopilot` | **GKE Autopilot** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | متریک‌های kubelet، و cAdvisor اگر روشن شود، بدون `hostPath` |
 | `eks-fargate` | **EKS Fargate** | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | هیچ: Fargate هیچ DaemonSet اجرا نمی‌کند |
-| `openshift` | **OpenShift**: OpenShift Container Platform، ROSA، ARO، OKD | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند، زیر یک محدودیت زمینهٔ امنیتی که چارت برایش می‌سازد | kubelet، cAdvisor و متریک‌های سیستم‌عامل گره |
-| `openshift-restricted` | **OpenShift**، جایی که مدیر نمی‌خواهد SCC اضافه کند | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | kubelet و cAdvisor، بدون `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform، ROSA، ARO، OKD | کالکتور گره `/var/log/pods` را از راه `hostPath` می‌خواند، زیر یک محدودیت زمینهٔ امنیتی که چارت برایش می‌سازد | متریک‌های kubelet، و cAdvisor و متریک‌های سیستم‌عامل گره اگر روشن شوند |
+| `openshift-restricted` | **OpenShift**، جایی که مدیر نمی‌خواهد SCC اضافه کند | دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند (بدون `hostPath`، بدون دسترسی به میزبان) | متریک‌های kubelet، و cAdvisor اگر روشن شود، بدون `hostPath` |
 
 اگر مطمئن نیستید، با `standard` شروع کنید. اگر نصب با یک خطای Pod Security که `hostPath` را نام می‌برد شکست خورد، دوباره با `preset=gke-autopilot` (یا `eks-fargate` روی Fargate) نصب کنید. GKE Autopilot و EKS Fargate پادهای با امتیاز ویژه را هم که eBPF و پروفایلر به آن‌ها نیاز دارند رد می‌کنند، پس این دو پیش‌تنظیم هر دو را کنار می‌گذارند. روی OpenShift از `openshift` استفاده کنید، یا اگر مدیری نمی‌خواهد SCC اضافه کند از `openshift-restricted`: ببینید [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 **اگر مدیری نمی‌خواهد SCC اضافه کند،** به‌جای آن با `--set preset=openshift-restricted` نصب کنید. آنگاه چارت هیچ SCC نمی‌سازد و هر پاد زیر `restricted-v2` اجرا می‌شود، همان‌طور که با `gke-autopilot` است. خوشه همچنان OpenShift نشان داده می‌شود. در عوض این‌ها را از دست می‌دهید:
 
 - لاگ‌های پاد از گره‌ها: دنبال‌کننده لاگ آن‌ها را از راه API در Kubernetes می‌خواند، با یک اتصال بلندمدت برای هر کانتینر.
-- متریک‌های سیستم‌عامل گره. متریک‌های گره، پاد و کانتینر می‌مانند: کالکتور گره kubelet و cAdvisor را از راه شبکه می‌خواند.
+- متریک‌های سیستم‌عامل گره. متریک‌های گره، پاد و کانتینر می‌مانند: کالکتور گره kubelet را از راه شبکه می‌خواند.
 - ترِیس‌های eBPF و پروفایلر، هر چه `ebpf.enabled` و `profiling.enabled` بگویند. برای ترِیس کردن سرویس‌هایتان، با یک OpenTelemetry SDK از آن‌ها ترِیس بفرستید.
 - لاگ‌های ممیزی، که از گره خوانده می‌شوند.
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-متریک‌های شما اثری نمی‌پذیرند: کالکتور گره برای متریک‌های kubelet، cAdvisor و میزبان همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند. هشدارهای مبتنی بر لاگ متوقف می‌شوند و هیچ چیز دیگری نه.
+متریک‌های شما اثری نمی‌پذیرند: کالکتور گره برای آن‌ها همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند. هشدارهای مبتنی بر لاگ متوقف می‌شوند و هیچ چیز دیگری نه.
 
 ### اجبار یک حالت مشخص گردآوری لاگ
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Deployment دنبال‌کننده لاگ از راه API در Kubernetes (روی هر خوشه‌ای کار می‌کند).
 - `logs.mode=disabled`: بدون لاگ پاد.
 
-حالت فقط تعیین می‌کند لاگ‌های پاد از کجا بیایند: متریک‌های گره در هر حال گردآوری می‌شوند، پس `api` و `disabled` متریک‌های kubelet، cAdvisor و میزبان شما را نگه می‌دارند. استثنا بستر است: EKS Fargate اصلاً نمی‌تواند DaemonSet زمان‌بندی کند، پس هیچ کالکتور گره و هیچ متریک گره، پاد یا کانتینری ندارد. GKE Autopilot کالکتور گره را اجرا می‌کند ولی `hostPath` را مسدود می‌کند، پس متریک‌های kubelet و cAdvisor را بدون متریک‌های `hostmetrics` (ورودی/خروجی دیسک، inodeها، خطاهای کارت شبکه) که `/proc` و `/sys` میزبان را می‌خوانند گردآوری می‌کند.
+حالت فقط تعیین می‌کند لاگ‌های پاد از کجا بیایند: متریک‌های گره در هر حال گردآوری می‌شوند، پس `api` و `disabled` متریک‌های kubelet، cAdvisor و میزبان شما را نگه می‌دارند. استثنا بستر است: EKS Fargate اصلاً نمی‌تواند DaemonSet زمان‌بندی کند، پس هیچ کالکتور گره و هیچ متریک گره، پاد یا کانتینری ندارد. GKE Autopilot کالکتور گره را اجرا می‌کند ولی `hostPath` را مسدود می‌کند، پس متریک‌های kubelet را بدون متریک‌های `hostmetrics` (ورودی/خروجی دیسک، inodeها، خطاهای کارت شبکه) که `/proc` و `/sys` میزبان را می‌خوانند گردآوری می‌کند.
 
 روی خوشه‌هایی که استخر گره Windows دارند، حالت `daemonset` فقط گره‌های Linux را پوشش می‌دهد، چون همه ایمیج‌های عامل فقط برای Linux‌اند. `--set logs.windowsPods.enabled=true` را بیفزایید تا دنبال‌کننده لاگ API کنار آن فقط برای پادهای روی گره‌های Windows اجرا شود: پادهای Linux دنبال کردن فایل روی خود گره را نگه می‌دارند و این دو هرگز یک خط را دو بار نمی‌فرستند. این کار به ایمیج `kubernetes-log-tailer` دست‌کم هم‌تازه با چارت نیاز دارد: ایمیج قدیمی‌تر این محدودیت را نادیده می‌گیرد و لاگ‌های Linux را دو بار می‌فرستد.
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (پیش‌فرض `30s`) متریک‌های گره، پاد و کانتینر (`kubeletstats`) و متریک‌های وضعیت خوشه (`k8s_cluster`) را هدایت می‌کند: بیشتر حجم متریک.
-- `hostMetrics.collectionInterval` و `cadvisor.scrapeInterval` متریک‌های سیستم‌عامل گره‌ها و شمارنده‌های محدودسازی و OOM را پوشش می‌دهند.
+- `hostMetrics.collectionInterval` و `cadvisor.scrapeInterval` متریک‌های سیستم‌عامل گره‌ها و شمارنده‌های محدودسازی و OOM را پوشش می‌دهند، که به‌طور پیش‌فرض خاموش‌اند.
 - `resourceSpecs.interval` (پیش‌فرض `300s`) تعیین می‌کند مشخصات کامل منابع (برچسب‌ها، حاشیه‌نویسی‌ها، وضعیت) هر چند وقت یک بار خوانده شوند: اگر لازم نیست تغییرات مشخصات زود دیده شوند، آن را بالا ببرید.
 - خراشگرهای اختیاری بازه‌های خودشان را دارند: `kubeStateMetrics.scrapeInterval`، `serviceMesh.*.scrapeInterval`، `coreDns.scrapeInterval`، `csi.scrapeInterval`.
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 کاردینالیتی، یعنی شمار سری‌های متمایز، به اندازه بسامد مهم است، چون هر سری جداگانه ذخیره و صورت‌حساب می‌شود.
 
-- cAdvisor عمداً فهرست مجاز دارد. گیرنده cAdvisor (به‌طور پیش‌فرض روشن) می‌تواند صدها متریک بفرستد؛ چارت فقط شمارنده‌های محدودسازی CPU و OOM kill در `cadvisor.metricsAllowlist` را می‌فرستد، برای نمودارها و مانیتورهای متریک خودتان: هیچ قالب داخلی آن‌ها را نمی‌خواند. فهرست را کوتاه نگه دارید: هر ورودی برای هر کانتینر نگه داشته می‌شود، پس یک متریک بیشتر در شمار کانتینرهای خوشه ضرب می‌شود. kube-state-metrics به‌طور پیش‌فرض خاموش است؛ اگر روشنش کنید (`kubeStateMetrics.enabled=true`)، `kubeStateMetrics.metricsAllowlist` آن به همان شیوه کار می‌کند و هر ورودی باید با نام کامل یک متریک جور باشد.
+- cAdvisor عمداً فهرست مجاز دارد. گیرنده cAdvisor (به‌طور پیش‌فرض خاموش) می‌تواند صدها متریک بفرستد؛ چارت فقط شمارنده‌های محدودسازی CPU و OOM kill در `cadvisor.metricsAllowlist` را می‌فرستد، برای نمودارها و مانیتورهای متریک خودتان: هیچ قالب داخلی آن‌ها را نمی‌خواند. فهرست را کوتاه نگه دارید: هر ورودی برای هر کانتینر نگه داشته می‌شود، پس یک متریک بیشتر در شمار کانتینرهای خوشه ضرب می‌شود. kube-state-metrics به‌طور پیش‌فرض خاموش است؛ اگر روشنش کنید (`kubeStateMetrics.enabled=true`)، `kubeStateMetrics.metricsAllowlist` آن به همان شیوه کار می‌کند و هر ورودی باید با نام کامل یک متریک جور باشد.
 - متریک‌های حجم (`kubeletstats.volumeMetrics.enabled`، به‌طور پیش‌فرض روشن) برای هر Volume از هر پاد که داده نگه می‌دارد (یک Claim، یک emptyDir، یک hostPath) پنج سری می‌فرستند و مصرف، فضای آزاد و ظرفیت در صفحه‌های Persistent Volume Claimها، Claim تقریباً پر زیر **نیاز به توجه** خوشه و قالب PVC Almost Full از آن‌ها می‌آیند. Volumeهای configMap، secret، downwardAPI و توکن service account یک پاد، که بیشتر این سری‌ها از آن‌ها بود، روی همان گره کنار گذاشته می‌شوند. روی بارهای کاری حالت‌دار (Kafka، پایگاه‌های داده) با هزاران PVC هنوز زیاد است: اگر فضای دیسک PVC را نمی‌پایید، آنجا با `--set kubeletstats.volumeMetrics.enabled=false` خاموششان کنید.
 - متریک‌های اشباع (`kubeletstats.utilizationMetrics.enabled`، به‌طور پیش‌فرض روشن) ۸ خانواده مشتق از نوع «٪ از request یا limit» می‌افزایند. برداشت اضافه‌ای ندارند، ولی اگر از مانیتورهای CPU و حافظه در برابر limit استفاده نمی‌کنید، با `--set kubeletstats.utilizationMetrics.enabled=false` کنارشان بگذارید.
 - متریک‌ها را با `filters.metrics.exclude` که همه گیرنده‌ها را دربر می‌گیرد بر پایه نام کنار بگذارید، برای هر چیزی که فهرست‌های مجاز گیرنده‌ها نمی‌توانند بیان کنند (ببینید [گنجاندن یا کنار گذاشتن متریک‌ها بر پایه نام](#گنجاندن-یا-کنار-گذاشتن-متریکها-بر-پایه-نام)):

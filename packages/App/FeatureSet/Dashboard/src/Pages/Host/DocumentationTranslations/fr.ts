@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**N'envoyer que les lignes importantes.** Écartez les lignes de journal des pods sous une gravité donnée avant qu'elles ne quittent le cluster :",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     'Accepte `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` et `FATAL` : `WARN` garde les avertissements, les erreurs et les lignes fatales. La gravité est lue dans la ligne de journal elle-même (`[ERROR]`, `level=warn`, `"level":"info"`). Les événements Kubernetes ne sont jamais écartés par ce réglage.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Couper les journaux de pods.** Les métriques ne sont pas touchées : le collecteur de nœuds continue de tourner pour les métriques kubelet et cAdvisor, il cesse seulement de lire les journaux de pods :",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Couper les journaux de pods.** Les métriques ne sont pas touchées : le collecteur de nœuds continue de tourner pour les métriques kubelet, il cesse seulement de lire les journaux de pods :",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**Changer la façon dont les journaux sont lus.** Le preset choisit pour vous ; un `logs.mode` explicite l'emporte toujours :",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":

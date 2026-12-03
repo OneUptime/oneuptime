@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Send kun vigtige linjer.** Kassér podloglinjer under en alvorlighed, før de forlader klyngen:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     'Accepterer `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` og `FATAL`: `WARN` beholder advarsler, fejl og fatale linjer. Alvorligheden læses fra selve loglinjen (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes-hændelser kasseres aldrig af dette.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Slå podlogs fra.** Metrikker påvirkes ikke: nodecollectoren kører videre for kubelet- og cAdvisor-metrikker og holder kun op med at læse podlogs:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Slå podlogs fra.** Metrikker påvirkes ikke: nodecollectoren kører videre for kubelet-metrikker og holder kun op med at læse podlogs:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**Skift, hvordan logs læses.** Presettet vælger det for dig; en udtrykkelig `logs.mode` vinder altid:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":

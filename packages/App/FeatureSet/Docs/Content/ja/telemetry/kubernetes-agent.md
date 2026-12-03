@@ -29,7 +29,7 @@ flowchart TB
 | ワークロード | 種類 | 役割 | 実行条件 |
 | --- | --- | --- | --- |
 | クラスター Collector | Deployment | Kubernetes API からのクラスターメトリクス、Kubernetes イベント、Pod・ノード・ワークロードの仕様。 | 常に |
-| ノード Collector | DaemonSet | `/var/log/pods` からの Pod のログ、kubelet と cAdvisor のメトリクス、ノードの OS メトリクス。 | EKS Fargate 以外のすべて |
+| ノード Collector | DaemonSet | `/var/log/pods` からの Pod のログ、kubelet のメトリクス、オンにした場合は cAdvisor のメトリクスとノードの OS メトリクス。 | EKS Fargate 以外のすべて |
 | eBPF インストルメンテーション (OBI) | DaemonSet | すべての Pod からの HTTP、gRPC、SQL、Redis のトレースとリクエストメトリクス、およびサービスマップ。 | デフォルトで有効 (GKE Autopilot と EKS Fargate を除く) |
 | Kubernetes AI エージェント | Deployment | OneUptime AI がインシデントやアラートを調査する際の読み取り専用の `kubectl`。 | デフォルトで有効 |
 | ログテーラー | Deployment | ノード Collector が読めない場合に、Kubernetes API 経由で Pod のログを取得。 | `gke-autopilot`、`eks-fargate`、`openshift-restricted` のプリセット |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-ノード Collector は引き続き実行され、`hostPath` なしで kubelet と cAdvisor のメトリクスを読み取ります。また、ログテーラーの Deployment が Kubernetes API 経由で Pod のログを読み取ります:
+ノード Collector は引き続き実行され、`hostPath` なしで kubelet のメトリクスを読み取ります。また、ログテーラーの Deployment が Kubernetes API 経由で Pod のログを読み取ります:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | 用途 | Pod のログ | ノードのメトリクス |
 | --- | --- | --- | --- |
-| `standard` (既定) | セルフマネージドのクラスター、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | ノード Collector が `hostPath` 経由で `/var/log/pods` を読む (オーバーヘッドが最小) | kubelet、cAdvisor、ノードの OS メトリクス |
-| `gke-autopilot` | **GKE Autopilot** | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet と cAdvisor (`hostPath` なし) |
+| `standard` (既定) | セルフマネージドのクラスター、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | ノード Collector が `hostPath` 経由で `/var/log/pods` を読む (オーバーヘッドが最小) | kubelet のメトリクス、オンにした場合は cAdvisor とノードの OS メトリクス |
+| `gke-autopilot` | **GKE Autopilot** | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet のメトリクス、オンにした場合は cAdvisor (`hostPath` なし) |
 | `eks-fargate` | **EKS Fargate** | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | なし: Fargate は DaemonSet を実行しない |
-| `openshift` | **OpenShift**: OpenShift Container Platform、ROSA、ARO、OKD | ノード Collector が、チャートが作成する Security Context Constraints のもとで `hostPath` 経由で `/var/log/pods` を読む | kubelet、cAdvisor、ノードの OS メトリクス |
-| `openshift-restricted` | **OpenShift** (管理者が SCC を追加しない場合) | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet と cAdvisor (`hostPath` なし) |
+| `openshift` | **OpenShift**: OpenShift Container Platform、ROSA、ARO、OKD | ノード Collector が、チャートが作成する Security Context Constraints のもとで `hostPath` 経由で `/var/log/pods` を読む | kubelet のメトリクス、オンにした場合は cAdvisor とノードの OS メトリクス |
+| `openshift-restricted` | **OpenShift** (管理者が SCC を追加しない場合) | ログテーラーが Kubernetes API 経由で読む (`hostPath` なし、ホストへのアクセスなし) | kubelet のメトリクス、オンにした場合は cAdvisor (`hostPath` なし) |
 
 迷ったら `standard` から始めてください。インストールが `hostPath` を挙げた Pod Security エラーで失敗する場合は、`preset=gke-autopilot` (Fargate では `eks-fargate`) で再インストールします。GKE Autopilot と EKS Fargate は、eBPF とプロファイラーが必要とする特権 Pod も拒否するため、この 2 つのプリセットではどちらも除外されます。OpenShift では `openshift` を使います。管理者が SCC を追加しない場合は `openshift-restricted` を使います。[OpenShift](#openshift) を参照してください。
 
@@ -240,7 +240,7 @@ SCC の作成には cluster-admin 権限が必要です。プリセットなし�
 **管理者が SCC を追加しない場合** は、代わりに `--set preset=openshift-restricted` でインストールします。チャートは SCC を作成せず、すべての Pod が `gke-autopilot` と同じように `restricted-v2` のもとで動作します。クラスターは引き続き OpenShift と表示されます。その代わり、次のものがなくなります。
 
 - ノードからの Pod ログ: ログテーラーが Kubernetes API 経由で読み取り、コンテナーごとに長時間の接続を 1 本使います。
-- ノードの OS メトリクス。ノード、Pod、コンテナーのメトリクスは残ります。ノード Collector が kubelet と cAdvisor をネットワーク経由で読み取ります。
+- ノードの OS メトリクス。ノード、Pod、コンテナーのメトリクスは残ります。ノード Collector が kubelet をネットワーク経由で読み取ります。
 - eBPF トレースとプロファイラー。`ebpf.enabled` と `profiling.enabled` の値にかかわらず除外されます。サービスをトレースするには、OpenTelemetry SDK からトレースを送信してください。
 - 監査ログ。ノードから読み取るものです。
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-メトリクスには影響しません。ノード Collector は kubelet、cAdvisor、ホストのメトリクスのために動き続け、Pod のログの読み取りだけをやめます。止まるのはログベースのアラートだけです。
+メトリクスには影響しません。ノード Collector は メトリクスのために動き続け、Pod のログの読み取りだけをやめます。止まるのはログベースのアラートだけです。
 
 ### 特定のログ収集モードを強制する
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Kubernetes API のログテーラーの Deployment (どのクラスターでも動作)。
 - `logs.mode=disabled`: Pod のログなし。
 
-モードが決めるのは Pod のログの取得元だけです。ノードのメトリクスはどちらの場合も収集されるため、`api` と `disabled` でも kubelet、cAdvisor、ホストのメトリクスは残ります。例外はプラットフォームです。EKS Fargate は DaemonSet をまったくスケジュールできないため、ノード Collector がなく、ノード、Pod、コンテナのメトリクスもありません。GKE Autopilot はノード Collector を実行しますが `hostPath` をブロックするため、kubelet と cAdvisor のメトリクスは収集しても、ホストの `/proc` と `/sys` を読む `hostmetrics` のメトリクス (ディスク I/O、inode、NIC のエラー) は収集しません。
+モードが決めるのは Pod のログの取得元だけです。ノードのメトリクスはどちらの場合も収集されるため、`api` と `disabled` でも kubelet、cAdvisor、ホストのメトリクスは残ります。例外はプラットフォームです。EKS Fargate は DaemonSet をまったくスケジュールできないため、ノード Collector がなく、ノード、Pod、コンテナのメトリクスもありません。GKE Autopilot はノード Collector を実行しますが `hostPath` をブロックするため、kubelet のメトリクスは収集しても、ホストの `/proc` と `/sys` を読む `hostmetrics` のメトリクス (ディスク I/O、inode、NIC のエラー) は収集しません。
 
 Windows のノードプールがあるクラスターでは、すべてのエージェントイメージが Linux 専用のため、`daemonset` モードは Linux ノードだけを対象にします。Windows ノード上の Pod だけを対象に API のログテーラーを並行して実行するには、`--set logs.windowsPods.enabled=true` を追加します。Linux の Pod はノード上でのファイル追跡を続け、両者が同じ行を二重に送ることはありません。これには、チャートと同じかそれより新しい `kubernetes-log-tailer` イメージが必要です。古いイメージはこの制限を無視し、Linux のログを二重に送信します。
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (既定 `30s`) は、ノード、Pod、コンテナのメトリクス (`kubeletstats`) とクラスターの状態のメトリクス (`k8s_cluster`) を決め、メトリクスの量の大半を占めます。
-- `hostMetrics.collectionInterval` と `cadvisor.scrapeInterval` は、ノードの OS メトリクスと、スロットリングや OOM のカウンターを対象にします。
+- `hostMetrics.collectionInterval` と `cadvisor.scrapeInterval` は、ノードの OS メトリクスと、スロットリングや OOM のカウンターを対象にします (どちらも既定で無効です)。
 - `resourceSpecs.interval` (既定 `300s`) は、リソースの完全な仕様 (ラベル、アノテーション、ステータス) を読み取る頻度を決めます。仕様の変更をすぐに表示する必要がなければ、長くしてください。
 - オプションのスクレイパーには独自の間隔があります: `kubeStateMetrics.scrapeInterval`、`serviceMesh.*.scrapeInterval`、`coreDns.scrapeInterval`、`csi.scrapeInterval`。
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 異なる系列の数であるカーディナリティは、頻度と同じくらい重要です。系列はそれぞれ個別に保存され、課金されるためです。
 
-- cAdvisor は意図的に許可リスト方式にしています。cAdvisor レシーバー (既定で有効) は数百のメトリクスを出力できますが、チャートは `cadvisor.metricsAllowlist` にある CPU スロットリングと OOM kill のカウンターだけを、独自のグラフやメトリクスモニターのために転送します。組み込みのテンプレートはこれらを読み取りません。リストは短く保ってください。各エントリはコンテナごとに保持されるため、メトリクスを 1 つ増やすと、クラスターのコンテナ数だけ倍になります。kube-state-metrics は既定でオフです。有効にした場合 (`kubeStateMetrics.enabled=true`)、その `kubeStateMetrics.metricsAllowlist` も同じように機能し、各エントリはメトリクス名全体に一致する必要があります。
+- cAdvisor は意図的に許可リスト方式にしています。cAdvisor レシーバー (既定で無効) は数百のメトリクスを出力できますが、チャートは `cadvisor.metricsAllowlist` にある CPU スロットリングと OOM kill のカウンターだけを、独自のグラフやメトリクスモニターのために転送します。組み込みのテンプレートはこれらを読み取りません。リストは短く保ってください。各エントリはコンテナごとに保持されるため、メトリクスを 1 つ増やすと、クラスターのコンテナ数だけ倍になります。kube-state-metrics は既定でオフです。有効にした場合 (`kubeStateMetrics.enabled=true`)、その `kubeStateMetrics.metricsAllowlist` も同じように機能し、各エントリはメトリクス名全体に一致する必要があります。
 - ボリュームメトリクス (`kubeletstats.volumeMetrics.enabled`、既定で有効) は、各 Pod のデータを保持するボリューム (クレーム、emptyDir、hostPath) ごとに 5 つの系列を出力し、永続ボリュームクレームのページの使用量・空き容量・容量、クラスターの「対応が必要」に表示されるほぼ満杯のクレーム、PVC Almost Full テンプレートを支えます。これらの系列の大半を占めていた Pod の configMap、secret、downwardAPI、サービスアカウントトークンのボリュームは、ノード上で破棄されます。それでも数千の PVC を持つステートフルなワークロード (Kafka、データベース) では大量になります。PVC のディスク容量を監視していない場合は、そこで `--set kubeletstats.volumeMetrics.enabled=false` によりオフにしてください。
 - 飽和度のメトリクス (`kubeletstats.utilizationMetrics.enabled`、既定で有効) は、「request または limit に対する %」の派生ファミリーを 8 つ追加します。追加のスクレイプは不要ですが、limit に対する CPU とメモリのモニターを使わない場合は、`--set kubeletstats.utilizationMetrics.enabled=false` で破棄してください。
 - レシーバーの許可リストでは表現できないものは、すべてのレシーバーに適用される `filters.metrics.exclude` で、名前によってメトリクスを破棄します ([名前によるメトリクスの包含と除外](#名前によるメトリクスの包含と除外) を参照):

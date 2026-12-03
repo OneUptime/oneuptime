@@ -568,7 +568,7 @@
     },
     "cadvisor": {
       "type": "object",
-      "description": "Scrape the kubelet's /metrics/cadvisor endpoint for CFS throttling and OOM kill counters that the kubeletstats receiver doesn't translate. Allowlist keeps only the listed metric names so collector memory stays bounded.",
+      "description": "Scrape the kubelet's /metrics/cadvisor endpoint for CFS throttling and OOM kill counters that the kubeletstats receiver doesn't translate. Allowlist keeps only the listed metric names so collector memory stays bounded. Off by default: no OneUptime page or monitor template reads them.",
       "properties": {
         "enabled": { "type": "boolean" },
         "scrapeInterval": { "type": "string" },
@@ -1110,7 +1110,7 @@
     },
     "hostMetrics": {
       "type": "object",
-      "description": "Per-node OS metrics (disk I/O, inodes, NIC errors, load average, paging) via the OTel hostmetrics receiver.",
+      "description": "Per-node OS metrics (disk I/O, inodes, NIC errors, load average, paging) via the OTel hostmetrics receiver. Off by default: no OneUptime page or monitor template reads them, and they mount the node's root filesystem, /proc and /sys.",
       "properties": {
         "enabled": { "type": "boolean" },
         "collectionInterval": { "type": "string" }

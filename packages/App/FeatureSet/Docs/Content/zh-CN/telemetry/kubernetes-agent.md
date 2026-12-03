@@ -29,7 +29,7 @@ flowchart TB
 | 工作负载 | 类型 | 作用 | 运行条件 |
 | --- | --- | --- | --- |
 | 集群 Collector | Deployment | 来自 Kubernetes API 的集群指标、Kubernetes 事件，以及 Pod、节点和工作负载的规格。 | 始终 |
-| 节点 Collector | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 和 cAdvisor 指标，以及节点的操作系统指标。 | 除 EKS Fargate 外的所有环境 |
+| 节点 Collector | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 指标，以及开启后的 cAdvisor 指标和节点的操作系统指标。 | 除 EKS Fargate 外的所有环境 |
 | eBPF 插桩（OBI） | DaemonSet | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis 追踪与请求指标，以及服务地图。 | 默认运行，GKE Autopilot 和 EKS Fargate 除外 |
 | Kubernetes AI 代理 | Deployment | OneUptime AI 调查事件或警报时使用的只读 `kubectl`。 | 默认运行 |
 | 日志尾随器 | Deployment | 在节点 Collector 无法读取时，通过 Kubernetes API 获取 Pod 日志。 | 使用 `gke-autopilot`、`eks-fargate` 和 `openshift-restricted` 预设时 |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-节点 Collector 仍会运行，在没有 `hostPath` 的情况下读取 kubelet 和 cAdvisor 指标，同时一个日志尾随器 Deployment 通过 Kubernetes API 读取 Pod 日志：
+节点 Collector 仍会运行，在没有 `hostPath` 的情况下读取 kubelet 指标，同时一个日志尾随器 Deployment 通过 Kubernetes API 读取 Pod 日志：
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | 适用于 | Pod 日志 | 节点指标 |
 | --- | --- | --- | --- |
-| `standard`（默认） | 自管理集群、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | 节点 Collector 通过 `hostPath` 读取 `/var/log/pods`（开销最低） | Kubelet、cAdvisor 和节点的操作系统指标 |
-| `gke-autopilot` | **GKE Autopilot** | 日志尾随器通过 Kubernetes API 读取（无 `hostPath`，无主机访问） | Kubelet 和 cAdvisor，不使用 `hostPath` |
+| `standard`（默认） | 自管理集群、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | 节点 Collector 通过 `hostPath` 读取 `/var/log/pods`（开销最低） | Kubelet 指标，开启后还有 cAdvisor 和节点的操作系统指标 |
+| `gke-autopilot` | **GKE Autopilot** | 日志尾随器通过 Kubernetes API 读取（无 `hostPath`，无主机访问） | Kubelet 指标，开启后还有 cAdvisor，不使用 `hostPath` |
 | `eks-fargate` | **EKS Fargate** | 日志尾随器通过 Kubernetes API 读取（无 `hostPath`，无主机访问） | 无：Fargate 不运行 DaemonSet |
-| `openshift` | **OpenShift**：OpenShift Container Platform、ROSA、ARO、OKD | 节点 Collector 在 chart 为其创建的安全上下文约束下，通过 `hostPath` 读取 `/var/log/pods` | Kubelet、cAdvisor 和节点的操作系统指标 |
-| `openshift-restricted` | **OpenShift**（管理员不愿添加 SCC 时） | 日志尾随器通过 Kubernetes API 读取（无 `hostPath`，无主机访问） | Kubelet 和 cAdvisor，不使用 `hostPath` |
+| `openshift` | **OpenShift**：OpenShift Container Platform、ROSA、ARO、OKD | 节点 Collector 在 chart 为其创建的安全上下文约束下，通过 `hostPath` 读取 `/var/log/pods` | Kubelet 指标，开启后还有 cAdvisor 和节点的操作系统指标 |
+| `openshift-restricted` | **OpenShift**（管理员不愿添加 SCC 时） | 日志尾随器通过 Kubernetes API 读取（无 `hostPath`，无主机访问） | Kubelet 指标，开启后还有 cAdvisor，不使用 `hostPath` |
 
 如果不确定，请从 `standard` 开始。如果安装因提及 `hostPath` 的 Pod Security 错误而失败，请使用 `preset=gke-autopilot`（在 Fargate 上为 `eks-fargate`）重新安装。GKE Autopilot 和 EKS Fargate 也会拒绝 eBPF 和性能剖析器所需的特权 Pod，因此这两个预设会把它们都排除在外。在 OpenShift 上，请使用 `openshift`；如果管理员不愿添加 SCC，请使用 `openshift-restricted`，详见 [OpenShift](#openshift)。
 
@@ -240,7 +240,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 **如果管理员不愿添加 SCC**，请改用 `--set preset=openshift-restricted` 安装。此时 chart 不创建任何 SCC，每个 Pod 都在 `restricted-v2` 下运行，就像 `gke-autopilot` 一样。集群仍显示为 OpenShift。相应地，你会失去：
 
 - 来自节点的 Pod 日志：日志尾随器通过 Kubernetes API 读取，每个容器占用一条长连接。
-- 节点的操作系统指标。节点、Pod 和容器指标仍然保留：节点 Collector 通过网络读取 kubelet 和 cAdvisor。
+- 节点的操作系统指标。节点、Pod 和容器指标仍然保留：节点 Collector 通过网络读取 kubelet。
 - eBPF 追踪和性能剖析器，无论 `ebpf.enabled` 和 `profiling.enabled` 如何设置。要追踪你的服务，请用 OpenTelemetry SDK 从服务发送追踪。
 - 审计日志，它们需要从节点读取。
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-你的指标不受影响：节点 Collector 会继续运行以采集 kubelet、cAdvisor 和主机指标，只是不再读取 Pod 日志。只有基于日志的警报会停止，其他一切照旧。
+你的指标不受影响：节点 Collector 会继续运行以采集指标，只是不再读取 Pod 日志。只有基于日志的警报会停止，其他一切照旧。
 
 ### 强制使用特定的日志采集模式
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`：Kubernetes API 日志尾随器 Deployment（适用于任何集群）。
 - `logs.mode=disabled`：没有 Pod 日志。
 
-模式只决定 Pod 日志从哪里来：无论哪种模式都会采集节点指标，因此 `api` 和 `disabled` 都会保留你的 kubelet、cAdvisor 和主机指标。例外取决于平台：EKS Fargate 完全无法调度 DaemonSet，因此没有节点 Collector，也没有节点、Pod 或容器指标。GKE Autopilot 会运行节点 Collector，但会阻止 `hostPath`，因此它采集 kubelet 和 cAdvisor 指标，但不采集读取主机 `/proc` 和 `/sys` 的 `hostmetrics` 指标（磁盘 I/O、inode、网卡错误）。
+模式只决定 Pod 日志从哪里来：无论哪种模式都会采集节点指标，因此 `api` 和 `disabled` 都会保留你的 kubelet、cAdvisor 和主机指标。例外取决于平台：EKS Fargate 完全无法调度 DaemonSet，因此没有节点 Collector，也没有节点、Pod 或容器指标。GKE Autopilot 会运行节点 Collector，但会阻止 `hostPath`，因此它采集 kubelet 指标，但不采集读取主机 `/proc` 和 `/sys` 的 `hostmetrics` 指标（磁盘 I/O、inode、网卡错误）。
 
 在带有 Windows 节点池的集群上，`daemonset` 模式只覆盖 Linux 节点，因为所有代理镜像都只支持 Linux。添加 `--set logs.windowsPods.enabled=true`，即可在其旁边运行 API 日志尾随器，只处理 Windows 节点上的 Pod：Linux Pod 继续在节点本地跟踪文件，两者永远不会重复发送同一行。这需要一个至少与 chart 一样新的 `kubernetes-log-tailer` 镜像：较旧的镜像会忽略这一限制，并把 Linux 日志发送两次。
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval`（默认 `30s`）驱动节点、Pod 和容器指标（`kubeletstats`）以及集群状态指标（`k8s_cluster`）：指标数据量的大部分都来自这里。
-- `hostMetrics.collectionInterval` 和 `cadvisor.scrapeInterval` 涵盖节点的操作系统指标以及限流和 OOM 计数器。
+- `hostMetrics.collectionInterval` 和 `cadvisor.scrapeInterval` 涵盖节点的操作系统指标以及限流和 OOM 计数器，二者默认关闭。
 - `resourceSpecs.interval`（默认 `300s`）设置读取完整资源规格（标签、注解、状态）的频率：如果规格变化不需要很快显示，就调大它。
 - 可选的抓取器有各自的间隔：`kubeStateMetrics.scrapeInterval`、`serviceMesh.*.scrapeInterval`、`coreDns.scrapeInterval`、`csi.scrapeInterval`。
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 基数，即不同序列的数量，与频率同样重要，因为每个序列都会单独存储和计费。
 
-- cAdvisor 有意采用允许列表。cAdvisor 接收器（默认开启）可以发出数百个指标；chart 只转发 `cadvisor.metricsAllowlist` 中的 CPU 限流和 OOM kill 计数器，供你自己的图表和指标监视器使用：没有内置模板读取它们。请保持列表简短：每个条目都按容器保存，因此多一个指标就会乘以集群的容器数量。kube-state-metrics 默认关闭；如果你开启它（`kubeStateMetrics.enabled=true`），它的 `kubeStateMetrics.metricsAllowlist` 也以同样的方式工作，并且每个条目都必须与指标的完整名称匹配。
+- cAdvisor 有意采用允许列表。cAdvisor 接收器（默认关闭）可以发出数百个指标；chart 只转发 `cadvisor.metricsAllowlist` 中的 CPU 限流和 OOM kill 计数器，供你自己的图表和指标监视器使用：没有内置模板读取它们。请保持列表简短：每个条目都按容器保存，因此多一个指标就会乘以集群的容器数量。kube-state-metrics 默认关闭；如果你开启它（`kubeStateMetrics.enabled=true`），它的 `kubeStateMetrics.metricsAllowlist` 也以同样的方式工作，并且每个条目都必须与指标的完整名称匹配。
 - 卷指标（`kubeletstats.volumeMetrics.enabled`，默认开启）会为每个 Pod 中每个存放数据的卷（声明、emptyDir、hostPath）发出五个序列，用于持久卷声明页面上的已用、可用和容量、集群“需要关注”中即将占满的声明，以及 PVC Almost Full 模板。Pod 的 configMap、secret、downwardAPI 和服务账号令牌卷曾占这些序列的大部分，它们会在节点上被丢弃。在拥有数千个 PVC 的有状态工作负载（Kafka、数据库）上仍然很多：如果你不监视 PVC 磁盘空间，请在那里用 `--set kubeletstats.volumeMetrics.enabled=false` 关闭它们。
 - 饱和度指标（`kubeletstats.utilizationMetrics.enabled`，默认开启）会增加 8 个派生的“占 request 或 limit 的 %”指标族。它们不需要额外的抓取，但如果你不使用针对 limit 的 CPU 和内存监视器，请用 `--set kubeletstats.utilizationMetrics.enabled=false` 丢弃它们。
 - 对于接收器允许列表无法表达的内容，用作用于所有接收器的 `filters.metrics.exclude` 按名称丢弃指标（见 [按名称包含或排除指标](#按名称包含或排除指标)）：

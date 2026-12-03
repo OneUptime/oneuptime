@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**중요한 줄만 보내기.** 클러스터를 떠나기 전에 일정 심각도 미만의 Pod 로그 줄을 버립니다:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '`TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, `FATAL`을 받습니다. `WARN`은 경고, 오류, 치명적인 줄을 남깁니다. 심각도는 로그 줄 자체(`[ERROR]`, `level=warn`, `"level":"info"`)에서 읽습니다. 이 설정으로 Kubernetes 이벤트가 버려지는 일은 없습니다.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Pod 로그 끄기.** 메트릭은 영향을 받지 않습니다. 노드 컬렉터는 kubelet과 cAdvisor 메트릭을 위해 계속 실행되고, Pod 로그 읽기만 멈춥니다:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Pod 로그 끄기.** 메트릭은 영향을 받지 않습니다. 노드 컬렉터는 kubelet 메트릭을 위해 계속 실행되고, Pod 로그 읽기만 멈춥니다:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**로그를 읽는 방식 바꾸기.** 프리셋이 알아서 고르지만, 명시한 `logs.mode`가 항상 우선합니다:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":

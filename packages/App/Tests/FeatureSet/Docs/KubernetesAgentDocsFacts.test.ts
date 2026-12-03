@@ -187,14 +187,15 @@ const DEFAULTS: Array<{ option: string; page: string; chart: unknown }> = [
   { option: "profiling.offCpuThreshold", page: "`0`", chart: 0 },
   { option: "profiling.tracers", page: '`""` (every runtime)', chart: "" },
   { option: "profiling.obiProcessContext", page: "`true`", chart: true },
-  { option: "hostMetrics.enabled", page: "on", chart: true },
+  // Off by default (#12452): no OneUptime page or monitor template reads them.
+  { option: "hostMetrics.enabled", page: "off", chart: false },
   {
     option: "kubeletstats.utilizationMetrics.enabled",
     page: "on",
     chart: true,
   },
   { option: "kubeletstats.volumeMetrics.enabled", page: "on", chart: true },
-  { option: "cadvisor.enabled", page: "on", chart: true },
+  { option: "cadvisor.enabled", page: "off", chart: false },
   { option: "auditLogs.enabled", page: "off", chart: false },
   { option: "csi.enabled", page: "off", chart: false },
   { option: "coreDns.enabled", page: "off", chart: false },
@@ -454,7 +455,7 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       const rows: Array<Array<string>> = tableAfter("## Pick a preset");
 
       expect(rows[4]![3]).toBe(
-        "Kubelet and cAdvisor metrics, without `hostPath`",
+        "Kubelet metrics, and cAdvisor metrics when turned on, without `hostPath`",
       );
       expect(rows[4]![1]).toBe(
         "**OpenShift**, where an admin will not add an SCC",
@@ -485,7 +486,9 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       const rows: Array<Array<string>> = tableAfter("## Pick a preset");
 
       expect(rows[3]![2]).toBe("The node collector reads `/var/log/pods`");
-      expect(rows[3]![3]).toBe("Kubelet, cAdvisor and OS metrics");
+      expect(rows[3]![3]).toBe(
+        "Kubelet metrics, and cAdvisor and OS metrics when turned on",
+      );
       expect(english).toContain(
         "On OpenShift, the default security context constraint (SCC), `restricted-v2`, refuses the node collector and the eBPF pods. The `openshift` preset creates an SCC for each, used only by its own service account, and lets OpenShift choose the user ID of every other pod:",
       );
@@ -498,9 +501,11 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
 
       const rows: Array<Array<string>> = tableAfter("## Pick a preset");
 
-      expect(rows[0]![3]).toBe("Kubelet, cAdvisor and OS metrics");
+      expect(rows[0]![3]).toBe(
+        "Kubelet metrics, and cAdvisor and OS metrics when turned on",
+      );
       expect(rows[1]![3]).toBe(
-        "Kubelet and cAdvisor metrics, without `hostPath`",
+        "Kubelet metrics, and cAdvisor metrics when turned on, without `hostPath`",
       );
       expect(rows[2]![3]).toBe("Nothing: Fargate runs no DaemonSets");
     });
@@ -752,6 +757,18 @@ describe("Kubernetes Agent (Helm install), against the chart", () => {
       );
       expect(valueAt("profiling.enabled")).toBe(false);
       expect(valueAt("kubeStateMetrics.enabled")).toBe(false);
+
+      // The node collector runs by default, but reads cAdvisor and the node's OS only when turned on (#12452).
+      const nodeCollector: Array<string> | undefined = rows.find(
+        (row: Array<string>): boolean => {
+          return row[0] === "Node collector";
+        },
+      );
+      expect(nodeCollector![2]).toBe(
+        "Pod logs from `/var/log/pods`, kubelet metrics, and cAdvisor and the node's OS metrics when you turn them on.",
+      );
+      expect(valueAt("cadvisor.enabled")).toBe(false);
+      expect(valueAt("hostMetrics.enabled")).toBe(false);
 
       for (const template of [
         "deployment.yaml",

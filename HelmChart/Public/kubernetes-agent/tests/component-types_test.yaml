@@ -40,6 +40,7 @@ set:
   logs.mode: daemonset
   auditLogs.enabled: true
   hostMetrics.enabled: true
+  cadvisor.enabled: true
 tests:
   # --- The collector the chart pins ---------------------------------------------------------------
   - it: the node collector names every renamed component by its new type

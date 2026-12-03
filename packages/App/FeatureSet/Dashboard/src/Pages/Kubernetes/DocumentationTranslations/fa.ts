@@ -44,8 +44,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**فقط خط‌های مهم را بفرستید.** خط‌های لاگ پاد زیر یک سطح شدت را پیش از خروج از خوشه دور بریزید:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '`TRACE`، `DEBUG`، `INFO`، `WARN`، `ERROR` و `FATAL` را می‌پذیرد: `WARN` هشدارها، خطاها و خط‌های مهلک را نگه می‌دارد. شدت از خود خط لاگ خوانده می‌شود (`[ERROR]`، `level=warn`، `"level":"info"`). رویدادهای Kubernetes هرگز با این تنظیم دور ریخته نمی‌شوند.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**لاگ‌های پاد را خاموش کنید.** متریک‌ها تحت تأثیر قرار نمی‌گیرند: کالکتور گره برای متریک‌های kubelet و cAdvisor همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**لاگ‌های پاد را خاموش کنید.** متریک‌ها تحت تأثیر قرار نمی‌گیرند: کالکتور گره برای متریک‌های kubelet همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**روش خواندن لاگ‌ها را تغییر دهید.** پیش‌تنظیم این را برایتان انتخاب می‌کند؛ یک `logs.mode` صریح همیشه بر آن برتری دارد:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "برای گرفتن ترِیس در اینجا، سرویس‌هایتان را با یک [SDK در OpenTelemetry](/docs/telemetry/open-telemetry) ابزارگذاری کنید و ترِیس‌ها را مستقیم به OneUptime بفرستید.",
   "| **Pod logs** | stdout/stderr of every container, read through the Kubernetes API |":
     "| **لاگ‌های پاد** | stdout/stderr هر کانتینر، خوانده‌شده از طریق API در Kubernetes |",
-  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet and cAdvisor metrics are.":
-    "Autopilot جلوی hostPath را می‌گیرد، پس متریک‌های گره که `/proc` و `/sys` میزبان را می‌خوانند (I/O دیسک، inodeها، خطاهای کارت شبکه) جمع‌آوری نمی‌شوند؛ متریک‌های kubelet و cAdvisor جمع‌آوری می‌شوند.",
+  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet metrics are.":
+    "Autopilot جلوی hostPath را می‌گیرد، پس متریک‌های گره که `/proc` و `/sys` میزبان را می‌خوانند (I/O دیسک، inodeها، خطاهای کارت شبکه) جمع‌آوری نمی‌شوند؛ متریک‌های kubelet جمع‌آوری می‌شوند.",
   "Pod logs are read through the Kubernetes API on this platform.":
     "روی این سکو لاگ‌های پاد از طریق API در Kubernetes خوانده می‌شوند.",
   "1. Check that the log reader is ready: `kubectl get pods -n oneuptime-agent -l component=log-collector`":

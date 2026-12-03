@@ -13,6 +13,10 @@ set:
 tests:
   - it: scopes DaemonSet k8s_attributes to NODE_NAME, sets 1s memory_limiter, caps batch size, and compresses exports
     template: templates/configmap-daemonset.yaml
+    # Both off by default (#12452): on, for the guardrails they carry.
+    set:
+      cadvisor.enabled: true
+      hostMetrics.enabled: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]

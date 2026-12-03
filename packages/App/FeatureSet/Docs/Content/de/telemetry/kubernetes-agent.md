@@ -29,7 +29,7 @@ flowchart TB
 | Workload | Art | Was er tut | Läuft |
 | --- | --- | --- | --- |
 | Cluster-Collector | Deployment | Cluster-Metriken, Kubernetes-Ereignisse und die Spezifikationen von Pods, Knoten und Workloads, aus der Kubernetes-API. | Immer |
-| Node-Collector | DaemonSet | Pod-Logs aus `/var/log/pods`, Kubelet- und cAdvisor-Metriken und die Betriebssystemmetriken des Knotens. | Überall außer auf EKS Fargate |
+| Node-Collector | DaemonSet | Pod-Logs aus `/var/log/pods`, Kubelet-Metriken und, wenn Sie sie einschalten, cAdvisor-Metriken und die Betriebssystemmetriken des Knotens. | Überall außer auf EKS Fargate |
 | eBPF-Instrumentierung (OBI) | DaemonSet | HTTP-, gRPC-, SQL- und Redis-Traces und Request-Metriken aller Pods sowie die Service-Map. | Standardmäßig, außer auf GKE Autopilot und EKS Fargate |
 | Kubernetes-KI-Agent | Deployment | Lesendes `kubectl` für OneUptime AI, während sie einen Vorfall oder eine Warnung untersucht. | Standardmäßig |
 | Log-Tailer | Deployment | Pod-Logs über die Kubernetes-API, wo der Node-Collector sie nicht lesen kann. | Mit den Presets `gke-autopilot`, `eks-fargate` und `openshift-restricted` |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-Der Node-Collector läuft trotzdem und liest Kubelet- und cAdvisor-Metriken ohne `hostPath`, und ein Log-Tailer-Deployment liest die Pod-Logs über die Kubernetes-API:
+Der Node-Collector läuft trotzdem und liest Kubelet-Metriken ohne `hostPath`, und ein Log-Tailer-Deployment liest die Pod-Logs über die Kubernetes-API:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ Eine Aktualisierung ersetzt die gesamte Konfiguration: Ein Wert, den Sie weglass
 
 | `preset` | Verwenden für | Pod-Logs | Knotenmetriken |
 | --- | --- | --- | --- |
-| `standard` (Standard) | Selbst verwaltete Cluster, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Der Node-Collector liest `/var/log/pods` über `hostPath` (geringster Aufwand) | Kubelet, cAdvisor und die Betriebssystemmetriken des Knotens |
-| `gke-autopilot` | **GKE Autopilot** | Der Log-Tailer liest sie über die Kubernetes-API (kein `hostPath`, kein Hostzugriff) | Kubelet und cAdvisor, ohne `hostPath` |
+| `standard` (Standard) | Selbst verwaltete Cluster, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Der Node-Collector liest `/var/log/pods` über `hostPath` (geringster Aufwand) | Kubelet-Metriken, und cAdvisor und die Betriebssystemmetriken des Knotens, wenn eingeschaltet |
+| `gke-autopilot` | **GKE Autopilot** | Der Log-Tailer liest sie über die Kubernetes-API (kein `hostPath`, kein Hostzugriff) | Kubelet-Metriken, und cAdvisor, wenn eingeschaltet, ohne `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Der Log-Tailer liest sie über die Kubernetes-API (kein `hostPath`, kein Hostzugriff) | Keine: Fargate führt keine DaemonSets aus |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Der Node-Collector liest `/var/log/pods` über `hostPath`, unter einer Security Context Constraint, die das Chart für ihn anlegt | Kubelet, cAdvisor und die Betriebssystemmetriken des Knotens |
-| `openshift-restricted` | **OpenShift**, wenn ein Admin keine SCC hinzufügen will | Der Log-Tailer liest sie über die Kubernetes-API (kein `hostPath`, kein Hostzugriff) | Kubelet und cAdvisor, ohne `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Der Node-Collector liest `/var/log/pods` über `hostPath`, unter einer Security Context Constraint, die das Chart für ihn anlegt | Kubelet-Metriken, und cAdvisor und die Betriebssystemmetriken des Knotens, wenn eingeschaltet |
+| `openshift-restricted` | **OpenShift**, wenn ein Admin keine SCC hinzufügen will | Der Log-Tailer liest sie über die Kubernetes-API (kein `hostPath`, kein Hostzugriff) | Kubelet-Metriken, und cAdvisor, wenn eingeschaltet, ohne `hostPath` |
 
 Wenn Sie unsicher sind, beginnen Sie mit `standard`. Scheitert die Installation mit einem Pod-Security-Fehler, der `hostPath` nennt, installieren Sie erneut mit `preset=gke-autopilot` (oder `eks-fargate` auf Fargate). GKE Autopilot und EKS Fargate lehnen außerdem privilegierte Pods ab, die eBPF und der Profiler brauchen; diese beiden Presets lassen daher beide weg. Auf OpenShift verwenden Sie `openshift`, oder `openshift-restricted`, wenn ein Admin keine SCC hinzufügen will: siehe [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ Zum Anlegen der SCCs sind cluster-admin-Rechte nötig. Ohne das Preset lässt si
 **Wenn ein Admin keine SCC hinzufügen will,** installieren Sie stattdessen mit `--set preset=openshift-restricted`. Das Chart legt dann keine SCC an, und jeder Pod läuft unter `restricted-v2`, so wie bei `gke-autopilot`. Der Cluster wird weiterhin als OpenShift angezeigt. Dafür entfällt Folgendes:
 
 - Pod-Logs von den Knoten: Der Log-Tailer liest sie über die Kubernetes-API, mit einer dauerhaften Verbindung pro Container.
-- Die Betriebssystemmetriken des Knotens. Node-, Pod- und Container-Metriken bleiben: Der Node-Collector liest Kubelet und cAdvisor über das Netzwerk.
+- Die Betriebssystemmetriken des Knotens. Node-, Pod- und Container-Metriken bleiben: Der Node-Collector liest das Kubelet über das Netzwerk.
 - eBPF-Traces und der Profiler, unabhängig davon, was `ebpf.enabled` und `profiling.enabled` sagen. Um Ihre Dienste zu tracen, senden Sie Traces aus ihnen mit einem OpenTelemetry SDK.
 - Audit-Logs, die vom Knoten gelesen werden.
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-Ihre Metriken sind nicht betroffen: Der Node-Collector läuft für Kubelet-, cAdvisor- und Host-Metriken weiter und hört nur auf, Pod-Logs zu lesen. Log-basierte Warnungen hören auf, sonst nichts.
+Ihre Metriken sind nicht betroffen: Der Node-Collector läuft für sie weiter und hört nur auf, Pod-Logs zu lesen. Log-basierte Warnungen hören auf, sonst nichts.
 
 ### Einen bestimmten Log-Erfassungsmodus erzwingen
 
@@ -643,7 +643,7 @@ Ihre Metriken sind nicht betroffen: Der Node-Collector läuft für Kubelet-, cAd
 - `logs.mode=api`: das Deployment des Kubernetes-API-Log-Tailers (funktioniert auf jedem Cluster).
 - `logs.mode=disabled`: keine Pod-Logs.
 
-Der Modus entscheidet nur, woher Pod-Logs kommen: Knotenmetriken werden in jedem Fall erfasst, daher behalten `api` und `disabled` Ihre Kubelet-, cAdvisor- und Host-Metriken. Die Ausnahme ist die Plattform: EKS Fargate kann überhaupt keine DaemonSets einplanen, hat also keinen Node-Collector und keine Knoten-, Pod- oder Container-Metriken. GKE Autopilot führt den Node-Collector aus, blockiert aber `hostPath`, erfasst also Kubelet- und cAdvisor-Metriken ohne die von `hostmetrics` (Datenträger-I/O, Inodes, NIC-Fehler), die `/proc` und `/sys` des Hosts lesen.
+Der Modus entscheidet nur, woher Pod-Logs kommen: Knotenmetriken werden in jedem Fall erfasst, daher behalten `api` und `disabled` Ihre Kubelet-, cAdvisor- und Host-Metriken. Die Ausnahme ist die Plattform: EKS Fargate kann überhaupt keine DaemonSets einplanen, hat also keinen Node-Collector und keine Knoten-, Pod- oder Container-Metriken. GKE Autopilot führt den Node-Collector aus, blockiert aber `hostPath`, erfasst also Kubelet-Metriken ohne die von `hostmetrics` (Datenträger-I/O, Inodes, NIC-Fehler), die `/proc` und `/sys` des Hosts lesen.
 
 Auf Clustern mit Windows-Knotenpools deckt der Modus `daemonset` nur die Linux-Knoten ab, weil jedes Agent-Image nur für Linux ist. Fügen Sie `--set logs.windowsPods.enabled=true` hinzu, um den API-Log-Tailer daneben nur für die Pods auf Windows-Knoten auszuführen: Linux-Pods behalten das lokale Verfolgen der Dateien auf dem Knoten, und die beiden senden nie dieselbe Zeile doppelt. Dafür braucht es ein Image `kubernetes-log-tailer`, das mindestens so neu ist wie das Chart: Ein älteres Image ignoriert die Einschränkung und sendet Linux-Logs doppelt.
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (Standard `30s`) steuert die Knoten-, Pod- und Container-Metriken (`kubeletstats`) und die Clusterzustandsmetriken (`k8s_cluster`): den Großteil der Metrikmenge.
-- `hostMetrics.collectionInterval` und `cadvisor.scrapeInterval` decken die Betriebssystemmetriken der Knoten und die Drosselungs- und OOM-Zähler ab.
+- `hostMetrics.collectionInterval` und `cadvisor.scrapeInterval` decken die Betriebssystemmetriken der Knoten und die Drosselungs- und OOM-Zähler ab, die standardmäßig aus sind.
 - `resourceSpecs.interval` (Standard `300s`) legt fest, wie oft vollständige Ressourcenspezifikationen (Labels, Annotationen, Status) gelesen werden: Erhöhen Sie es, wenn Spezifikationsänderungen nicht schnell sichtbar sein müssen.
 - Die optionalen Scraper haben eigene: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 Die Kardinalität, die Zahl unterschiedlicher Serien, zählt so viel wie die Häufigkeit, weil jede Serie für sich gespeichert und abgerechnet wird.
 
-- cAdvisor ist bewusst mit einer Allowlist versehen. Der Receiver cAdvisor (standardmäßig aktiv) kann Hunderte von Metriken ausgeben; das Chart leitet nur die Zähler für CPU-Drosselung und OOM-Kills in `cadvisor.metricsAllowlist` weiter, für Ihre eigenen Diagramme und Metrik-Monitore: Keine eingebaute Vorlage liest sie. Halten Sie die Liste kurz: Jeder Eintrag wird pro Container behalten, eine Metrik mehr multipliziert sich also mit der Zahl der Container im Cluster. kube-state-metrics ist standardmäßig aus; wenn Sie es einschalten (`kubeStateMetrics.enabled=true`), wirkt seine `kubeStateMetrics.metricsAllowlist` genauso, und jeder Eintrag muss den ganzen Namen einer Metrik treffen.
+- cAdvisor ist bewusst mit einer Allowlist versehen. Der Receiver cAdvisor (standardmäßig aus) kann Hunderte von Metriken ausgeben; das Chart leitet nur die Zähler für CPU-Drosselung und OOM-Kills in `cadvisor.metricsAllowlist` weiter, für Ihre eigenen Diagramme und Metrik-Monitore: Keine eingebaute Vorlage liest sie. Halten Sie die Liste kurz: Jeder Eintrag wird pro Container behalten, eine Metrik mehr multipliziert sich also mit der Zahl der Container im Cluster. kube-state-metrics ist standardmäßig aus; wenn Sie es einschalten (`kubeStateMetrics.enabled=true`), wirkt seine `kubeStateMetrics.metricsAllowlist` genauso, und jeder Eintrag muss den ganzen Namen einer Metrik treffen.
 - Volumenmetriken (`kubeletstats.volumeMetrics.enabled`, standardmäßig aktiv) geben fünf Serien für jedes Volume jedes Pods aus, das Daten enthält (ein Claim, ein emptyDir, ein hostPath), und speisen die belegten, freien und gesamten Werte auf den Seiten der Persistent Volume Claims, einen fast vollen Claim beim Cluster unter Erfordert Aufmerksamkeit und die Vorlage PVC Almost Full. Die configMap-, secret-, downwardAPI- und Service-Account-Token-Volumes eines Pods, die den Großteil dieser Serien ausmachten, werden auf dem Knoten verworfen. Bei zustandsbehafteten Workloads (Kafka, Datenbanken) mit Tausenden von PVCs ist das immer noch viel: Schalten Sie sie dort ab, wenn Sie den PVC-Speicherplatz nicht beobachten, mit `--set kubeletstats.volumeMetrics.enabled=false`.
 - Sättigungsmetriken (`kubeletstats.utilizationMetrics.enabled`, standardmäßig aktiv) fügen 8 abgeleitete Familien „% von Request oder Limit“ hinzu. Sie kosten keinen zusätzlichen Scrape, aber wenn Sie die Monitore für CPU und Speicher im Verhältnis zum Limit nicht nutzen, verwerfen Sie sie mit `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Verwerfen Sie Metriken nach Namen mit `filters.metrics.exclude`, das alle Receiver umfasst, für alles, was die Allowlists der Receiver nicht ausdrücken können (siehe [Metriken nach Namen ein- oder ausschließen](#metriken-nach-namen-ein-oder-ausschließen)):

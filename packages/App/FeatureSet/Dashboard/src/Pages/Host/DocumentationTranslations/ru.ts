@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**Отправлять только важные строки.** Отбрасывайте строки журналов подов ниже заданной важности до того, как они покинут кластер:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     'Принимает `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` и `FATAL`: `WARN` оставляет предупреждения, ошибки и фатальные строки. Важность читается из самой строки журнала (`[ERROR]`, `level=warn`, `"level":"info"`). События Kubernetes этим никогда не отбрасываются.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**Отключить журналы подов.** Метрики это не затрагивает: коллектор узлов продолжает работать для метрик kubelet и cAdvisor и лишь перестаёт читать журналы подов:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**Отключить журналы подов.** Метрики это не затрагивает: коллектор узлов продолжает работать для метрик kubelet и лишь перестаёт читать журналы подов:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**Изменить способ чтения журналов.** Preset выбирает его за вас; явный `logs.mode` всегда имеет приоритет:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":

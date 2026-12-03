@@ -32,7 +32,7 @@ flowchart LR
 | 工作负载 | 类型 | 作用 | 默认开启 |
 | --- | --- | --- | --- |
 | 集群采集器 | Deployment | 从 Kubernetes API 采集集群指标、Kubernetes 事件，以及 Pod、节点和工作负载的完整规格。 | 是 |
-| 节点采集器 | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 和 cAdvisor 指标，以及节点的操作系统指标。 | 是 |
+| 节点采集器 | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 指标，以及开启后的 cAdvisor 指标和节点的操作系统指标。 | 是 |
 | eBPF 插桩(OBI) | DaemonSet | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis 追踪与请求指标，以及服务地图。 | 否 |
 | Kubernetes AI 代理 | Deployment | 让 OneUptime AI 在调查此集群上的事件或警报时运行只读的 `kubectl`。 | 否 |
 | 成本引擎和轮询器 | Deployments | 每个命名空间和工作负载的成本：OpenCost、它所需的小型 Prometheus，以及发送它们计算结果的成本代理。 | 是，但 `gke-autopilot` 和 `eks-fargate` 预设除外 |
@@ -93,11 +93,11 @@ kubectl get pods -n oneuptime-agent
 
 | 预设 | 适用于 | Pod 日志 | 每个节点上 |
 | --- | --- | --- | --- |
-| `standard`(默认) | 自管理、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | 节点采集器读取 `/var/log/pods` | kubelet、cAdvisor 和操作系统指标 |
-| `gke-autopilot` | **GKE Autopilot** | 日志跟随器通过 Kubernetes API 读取 | kubelet 和 cAdvisor 指标，不使用 `hostPath` |
+| `standard`(默认) | 自管理、**EKS on EC2**、**GKE Standard**、**AKS**、minikube、kind、k3s | 节点采集器读取 `/var/log/pods` | kubelet 指标，开启后还有 cAdvisor 和操作系统指标 |
+| `gke-autopilot` | **GKE Autopilot** | 日志跟随器通过 Kubernetes API 读取 | kubelet 指标，开启后还有 cAdvisor 指标，不使用 `hostPath` |
 | `eks-fargate` | **EKS Fargate** | 日志跟随器通过 Kubernetes API 读取 | 无：Fargate 不运行 DaemonSet |
-| `openshift` | **OpenShift**：OpenShift Container Platform、ROSA、ARO、OKD | 节点采集器读取 `/var/log/pods` | kubelet、cAdvisor 和操作系统指标 |
-| `openshift-restricted` | **OpenShift**（管理员不愿添加 SCC 时） | 日志跟随器通过 Kubernetes API 读取 | kubelet 和 cAdvisor 指标，不使用 `hostPath` |
+| `openshift` | **OpenShift**：OpenShift Container Platform、ROSA、ARO、OKD | 节点采集器读取 `/var/log/pods` | kubelet 指标，开启后还有 cAdvisor 和操作系统指标 |
+| `openshift-restricted` | **OpenShift**（管理员不愿添加 SCC 时） | 日志跟随器通过 Kubernetes API 读取 | kubelet 指标，开启后还有 cAdvisor 指标，不使用 `hostPath` |
 
 如果不确定，请不设置 `preset`，以使用 `standard`。如果安装因提到 `hostPath` 的 Pod Security 错误而失败，请用 `gke-autopilot` 重新安装，在 EKS Fargate 上则用 `eks-fargate`。
 
@@ -356,10 +356,10 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 | 选项 | 默认值 | 添加的内容 |
 | --- | --- | --- |
-| `hostMetrics.enabled` | 开启 | 每个节点来自 `/proc` 和 `/sys` 的操作系统指标：磁盘 I/O 队列、文件系统 inode、网络接口错误、分页和平均负载。在节点采集器中运行，不需要额外的 Pod。 |
+| `hostMetrics.enabled` | 关闭 | 每个节点来自 `/proc` 和 `/sys` 的操作系统指标：磁盘 I/O 队列、文件系统 inode、网络接口错误、分页和平均负载。在节点采集器中运行，不需要额外的 Pod。OneUptime 的页面和监视器模板都不读取它们，而且节点采集器要挂载节点的根文件系统才能读取它们：需要用于自己的图表和监视器时再开启。 |
 | `kubeletstats.utilizationMetrics.enabled` | 开启 | 容器和 Pod 的 CPU 与内存占其 request 和 limit 的百分比，Pod CPU Saturating Container Limit 和 Pod Memory Saturating Container Limit 模板读取这些数据。没有 limit（或 request）的容器没有这些序列，Pod 只有在其每个容器都设置了时才有。 |
 | `kubeletstats.volumeMetrics.enabled` | 开启 | 每个 PVC 的可用空间和总空间(`k8s.volume.available`、`k8s.volume.capacity`)，按其声明命名：持久卷声明页面上的已用、可用和容量，以及 PVC Almost Full 模板读取的数据。使用率达到 80% 的声明会列在集群的“需要关注”中。仅针对存放数据的卷（声明、emptyDir、hostPath），每个卷、每个 Pod 几个序列：Pod 的 configMap、secret、downwardAPI 和服务账号令牌卷会在节点上被丢弃。 |
-| `cadvisor.enabled` | 开启 | 来自每个 kubelet 的 `/metrics/cadvisor` 的 CPU 节流和 OOM 终止：`container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total` 和 `container_oom_events_total`，没有其他内容。 |
+| `cadvisor.enabled` | 关闭 | 来自每个 kubelet 的 `/metrics/cadvisor` 的 CPU 节流和 OOM 终止：`container_cpu_cfs_throttled_seconds_total`、`container_cpu_cfs_periods_total` 和 `container_oom_events_total`，没有其他内容。OneUptime 的页面和监视器模板都不读取它们，而且每次抓取都会让 kubelet 生成其所有容器的 cAdvisor 指标：需要用于自己的图表和监视器时再开启。 |
 | `kubeStateMetrics.enabled` | 关闭 | 来自 kube-state-metrics 的 Pod 阶段(Pending、Terminating)、无法调度的 Pod、容器等待原因(CrashLoopBackOff、ImagePullBackOff)和资源配额使用情况。`kubeStateMetrics.mode: bundled`(默认)会为你运行一个小型 kube-state-metrics；`external` 则读取你已在运行的实例，位于 `kubeStateMetrics.endpoint`。 |
 | `auditLogs.enabled` | 关闭 | Kubernetes 审计日志 `/var/log/kubernetes/audit.log`：对 API 的每个请求，由谁发出、针对什么。仅限自管理集群：托管集群(EKS、GKE、AKS、DOKS)会把它发送给云服务商。 |
 | `csi.enabled` | 关闭 | 来自带有 `app=csi-driver` 或 `app.kubernetes.io/component=csi-driver` 标签的 Pod 的 CSI 存储驱动指标：卷挂接和分离时间、预配失败、IOPS。 |

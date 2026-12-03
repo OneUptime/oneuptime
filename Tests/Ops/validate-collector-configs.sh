@@ -533,6 +533,9 @@ fi
 # chart the way a user installs it. `--set logs.mode=daemonset` is what turns on
 # the filelog receiver that carries the severity chain; without it the operator
 # graph is not in the rendered output at all and this would validate nothing.
+# The cAdvisor scrape and hostmetrics are off by default (#12452) and turned on
+# here, so the receivers a user turns on, and an older release keeps, are
+# validated too.
 echo "==> rendering kubernetes-agent chart"
 helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set clusterName=validate-only \
@@ -540,6 +543,8 @@ helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set oneuptime.apiKey=validate-only \
   --set logs.enabled=true \
   --set logs.mode=daemonset \
+  --set cadvisor.enabled=true \
+  --set hostMetrics.enabled=true \
   >"${WORK_DIR}/kubernetes-agent.rendered.yaml"
 
 # js-yaml is a devDependency of this package, so the extraction runs with
@@ -1034,6 +1039,8 @@ for (const [job, namespace] of [
 # here can answer, so the Deployment config goes without that receiver (and
 # the events pipeline it alone feeds); the chart writes it the same for every
 # collector.
+# Such a release also keeps the older chart's cAdvisor scrape and hostmetrics,
+# which this chart turns off by default (#12452).
 echo "==> rendering kubernetes-agent chart for ${REUSE_VALUES_COLLECTOR_IMAGE}"
 helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set clusterName=validate-only \
@@ -1041,6 +1048,8 @@ helm template validate "${REPO_ROOT}/HelmChart/Public/kubernetes-agent" \
   --set oneuptime.apiKey=validate-only \
   --set logs.enabled=true \
   --set logs.mode=daemonset \
+  --set cadvisor.enabled=true \
+  --set hostMetrics.enabled=true \
   --set image.tag="${REUSE_VALUES_COLLECTOR_IMAGE##*:}" \
   >"${WORK_DIR}/kubernetes-agent-reuse-values.rendered.yaml"
 node -e '

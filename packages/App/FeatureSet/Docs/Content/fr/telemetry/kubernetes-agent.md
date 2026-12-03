@@ -29,7 +29,7 @@ flowchart TB
 | Charge de travail | Type | Rôle | S'exécute |
 | --- | --- | --- | --- |
 | Collecteur du cluster | Deployment | Métriques du cluster, événements Kubernetes et spécifications des pods, des nœuds et des charges de travail, depuis l'API Kubernetes. | Toujours |
-| Collecteur de nœud | DaemonSet | Journaux de pods depuis `/var/log/pods`, métriques kubelet et cAdvisor, et métriques système du nœud. | Partout sauf sur EKS Fargate |
+| Collecteur de nœud | DaemonSet | Journaux de pods depuis `/var/log/pods`, métriques kubelet et, si vous les activez, métriques cAdvisor et métriques système du nœud. | Partout sauf sur EKS Fargate |
 | Instrumentation eBPF (OBI) | DaemonSet | Traces et métriques de requêtes HTTP, gRPC, SQL et Redis de chaque pod, et la carte des services. | Par défaut, sauf sur GKE Autopilot et EKS Fargate |
 | Agent IA Kubernetes | Deployment | `kubectl` en lecture seule pour OneUptime AI pendant qu'elle enquête sur un incident ou une alerte. | Par défaut |
 | Lecteur de journaux | Deployment | Journaux de pods via l'API Kubernetes, là où le collecteur de nœud ne peut pas les lire. | Avec les presets `gke-autopilot`, `eks-fargate` et `openshift-restricted` |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-Le collecteur de nœud s'exécute toujours et lit les métriques kubelet et cAdvisor sans `hostPath`, et un Deployment lecteur de journaux lit les journaux de pods via l'API Kubernetes :
+Le collecteur de nœud s'exécute toujours et lit les métriques kubelet sans `hostPath`, et un Deployment lecteur de journaux lit les journaux de pods via l'API Kubernetes :
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ Une mise à jour remplace toute la configuration : une valeur que vous omettez r
 
 | `preset` | À utiliser pour | Journaux de pods | Métriques de nœud |
 | --- | --- | --- | --- |
-| `standard` (par défaut) | Clusters autogérés, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Le collecteur de nœud lit `/var/log/pods` via `hostPath` (la surcharge la plus faible) | Kubelet, cAdvisor et les métriques système du nœud |
-| `gke-autopilot` | **GKE Autopilot** | Le lecteur de journaux les lit via l'API Kubernetes (sans `hostPath`, sans accès à l'hôte) | Kubelet et cAdvisor, sans `hostPath` |
+| `standard` (par défaut) | Clusters autogérés, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Le collecteur de nœud lit `/var/log/pods` via `hostPath` (la surcharge la plus faible) | Métriques kubelet, et cAdvisor et les métriques système du nœud une fois activés |
+| `gke-autopilot` | **GKE Autopilot** | Le lecteur de journaux les lit via l'API Kubernetes (sans `hostPath`, sans accès à l'hôte) | Métriques kubelet, et cAdvisor une fois activé, sans `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Le lecteur de journaux les lit via l'API Kubernetes (sans `hostPath`, sans accès à l'hôte) | Aucune : Fargate n'exécute aucun DaemonSet |
-| `openshift` | **OpenShift** : OpenShift Container Platform, ROSA, ARO, OKD | Le collecteur de nœud lit `/var/log/pods` via `hostPath`, sous une contrainte de contexte de sécurité que le chart crée pour lui | Kubelet, cAdvisor et les métriques système du nœud |
-| `openshift-restricted` | **OpenShift**, si un administrateur refuse d'ajouter une SCC | Le lecteur de journaux les lit via l'API Kubernetes (sans `hostPath`, sans accès à l'hôte) | Kubelet et cAdvisor, sans `hostPath` |
+| `openshift` | **OpenShift** : OpenShift Container Platform, ROSA, ARO, OKD | Le collecteur de nœud lit `/var/log/pods` via `hostPath`, sous une contrainte de contexte de sécurité que le chart crée pour lui | Métriques kubelet, et cAdvisor et les métriques système du nœud une fois activés |
+| `openshift-restricted` | **OpenShift**, si un administrateur refuse d'ajouter une SCC | Le lecteur de journaux les lit via l'API Kubernetes (sans `hostPath`, sans accès à l'hôte) | Métriques kubelet, et cAdvisor une fois activé, sans `hostPath` |
 
 En cas de doute, commencez par `standard`. Si l'installation échoue avec une erreur Pod Security qui mentionne `hostPath`, réinstallez avec `preset=gke-autopilot` (ou `eks-fargate` sur Fargate). GKE Autopilot et EKS Fargate refusent aussi les pods privilégiés, dont eBPF et le profileur ont besoin : ces deux presets les omettent donc tous les deux. Sur OpenShift, utilisez `openshift`, ou `openshift-restricted` si un administrateur refuse d'ajouter une SCC : voir [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ Créer les SCC nécessite les droits cluster-admin. Sans le preset, la release s
 **Si un administrateur refuse d'ajouter une SCC,** installez plutôt avec `--set preset=openshift-restricted`. Le chart ne crée alors aucune SCC et chaque pod s'exécute sous `restricted-v2`, comme avec `gke-autopilot`. Le cluster reste affiché comme OpenShift. En contrepartie, vous renoncez à :
 
 - Les journaux de pods depuis les nœuds : le lecteur de journaux les lit via l'API Kubernetes, avec une connexion de longue durée par conteneur.
-- Les métriques système du nœud. Les métriques de nœud, de pod et de conteneur restent : le collecteur de nœud lit le kubelet et cAdvisor par le réseau.
+- Les métriques système du nœud. Les métriques de nœud, de pod et de conteneur restent : le collecteur de nœud lit le kubelet par le réseau.
 - Les traces eBPF et le profileur, quoi que disent `ebpf.enabled` et `profiling.enabled`. Pour tracer vos services, envoyez leurs traces avec un SDK OpenTelemetry.
 - Les journaux d'audit, qui sont lus sur le nœud.
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-Vos métriques ne sont pas affectées : le collecteur de nœud continue de tourner pour les métriques kubelet, cAdvisor et de l'hôte, et cesse seulement de lire les journaux de pods. Les alertes basées sur les journaux s'arrêtent, rien d'autre.
+Vos métriques ne sont pas affectées : le collecteur de nœud continue de tourner pour elles, et cesse seulement de lire les journaux de pods. Les alertes basées sur les journaux s'arrêtent, rien d'autre.
 
 ### Forcer un mode de collecte des journaux
 
@@ -643,7 +643,7 @@ Vos métriques ne sont pas affectées : le collecteur de nœud continue de tourn
 - `logs.mode=api` : le Deployment lecteur de journaux de l'API Kubernetes (fonctionne sur n'importe quel cluster).
 - `logs.mode=disabled` : aucun journal de pod.
 
-Le mode ne décide que de l'origine des journaux de pods : les métriques de nœud sont collectées dans tous les cas, si bien que `api` et `disabled` conservent vos métriques kubelet, cAdvisor et de l'hôte. L'exception, c'est la plateforme : EKS Fargate ne peut pas du tout planifier de DaemonSets, il n'a donc ni collecteur de nœud ni métriques de nœud, de pod ou de conteneur. GKE Autopilot exécute le collecteur de nœud mais bloque `hostPath` : il collecte donc les métriques kubelet et cAdvisor sans celles de `hostmetrics` (E/S disque, inodes, erreurs de carte réseau), qui lisent `/proc` et `/sys` de l'hôte.
+Le mode ne décide que de l'origine des journaux de pods : les métriques de nœud sont collectées dans tous les cas, si bien que `api` et `disabled` conservent vos métriques kubelet, cAdvisor et de l'hôte. L'exception, c'est la plateforme : EKS Fargate ne peut pas du tout planifier de DaemonSets, il n'a donc ni collecteur de nœud ni métriques de nœud, de pod ou de conteneur. GKE Autopilot exécute le collecteur de nœud mais bloque `hostPath` : il collecte donc les métriques kubelet sans celles de `hostmetrics` (E/S disque, inodes, erreurs de carte réseau), qui lisent `/proc` et `/sys` de l'hôte.
 
 Sur les clusters dotés de pools de nœuds Windows, le mode `daemonset` ne couvre que les nœuds Linux, car toutes les images de l'agent sont réservées à Linux. Ajoutez `--set logs.windowsPods.enabled=true` pour exécuter à côté le lecteur de journaux de l'API, uniquement pour les pods des nœuds Windows : les pods Linux gardent la lecture des fichiers locale au nœud, et les deux n'envoient jamais deux fois la même ligne. Cela nécessite une image `kubernetes-log-tailer` au moins aussi récente que le chart : une image plus ancienne ignore la restriction et envoie deux fois les journaux Linux.
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (par défaut `30s`) pilote les métriques de nœuds, de pods et de conteneurs (`kubeletstats`) et les métriques d'état du cluster (`k8s_cluster`) : l'essentiel du volume de métriques.
-- `hostMetrics.collectionInterval` et `cadvisor.scrapeInterval` couvrent les métriques système des nœuds ainsi que les compteurs de throttling et d'OOM.
+- `hostMetrics.collectionInterval` et `cadvisor.scrapeInterval` couvrent les métriques système des nœuds ainsi que les compteurs de throttling et d'OOM, désactivés par défaut.
 - `resourceSpecs.interval` (par défaut `300s`) définit la fréquence de lecture des spécifications complètes des ressources (étiquettes, annotations, état) : augmentez-le si les changements de spécification n'ont pas besoin d'apparaître rapidement.
 - Les collectes optionnelles ont les leurs : `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 La cardinalité, c'est-à-dire le nombre de séries distinctes, compte autant que la fréquence, car chaque série est stockée et facturée séparément.
 
-- cAdvisor est délibérément soumis à une liste d'autorisation. Le receiver cAdvisor (activé par défaut) peut émettre des centaines de métriques ; le chart ne transmet que les compteurs de throttling du CPU et d'OOM kills de `cadvisor.metricsAllowlist`, pour vos propres graphiques et moniteurs de métriques : aucun modèle intégré ne les lit. Gardez la liste courte : chaque entrée est conservée par conteneur, si bien qu'une métrique de plus est multipliée par le nombre de conteneurs du cluster. kube-state-metrics est désactivé par défaut ; si vous l'activez (`kubeStateMetrics.enabled=true`), sa `kubeStateMetrics.metricsAllowlist` fonctionne de la même façon, et chaque entrée doit correspondre au nom entier d'une métrique.
+- cAdvisor est délibérément soumis à une liste d'autorisation. Le receiver cAdvisor (désactivé par défaut) peut émettre des centaines de métriques ; le chart ne transmet que les compteurs de throttling du CPU et d'OOM kills de `cadvisor.metricsAllowlist`, pour vos propres graphiques et moniteurs de métriques : aucun modèle intégré ne les lit. Gardez la liste courte : chaque entrée est conservée par conteneur, si bien qu'une métrique de plus est multipliée par le nombre de conteneurs du cluster. kube-state-metrics est désactivé par défaut ; si vous l'activez (`kubeStateMetrics.enabled=true`), sa `kubeStateMetrics.metricsAllowlist` fonctionne de la même façon, et chaque entrée doit correspondre au nom entier d'une métrique.
 - Les métriques de volume (`kubeletstats.volumeMetrics.enabled`, activées par défaut) émettent cinq séries par volume de données de chaque pod (une revendication, un emptyDir, un hostPath), et alimentent l'espace utilisé, libre et la capacité sur les pages des revendications de volume persistant, une revendication presque pleine sous Attention requise du cluster ainsi que le modèle PVC Almost Full. Les volumes configMap, secret, downwardAPI et jeton de compte de service d'un pod, qui représentaient l'essentiel de ces séries, sont supprimés sur le nœud. C'est encore beaucoup pour les charges de travail avec état (Kafka, bases de données) dotées de milliers de PVC : désactivez-les-y si vous ne surveillez pas l'espace disque des PVC, avec `--set kubeletstats.volumeMetrics.enabled=false`.
 - Les métriques de saturation (`kubeletstats.utilizationMetrics.enabled`, activées par défaut) ajoutent 8 familles dérivées « % de la request ou de la limit ». Elles ne coûtent aucune collecte supplémentaire, mais si vous n'utilisez pas les moniteurs de CPU et de mémoire par rapport à la limit, supprimez-les avec `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Supprimez des métriques par nom avec `filters.metrics.exclude`, qui couvre tous les receivers, pour tout ce que les listes d'autorisation des receivers ne savent pas exprimer (voir [Inclure ou exclure des métriques par nom](#inclure-ou-exclure-des-métriques-par-nom)) :

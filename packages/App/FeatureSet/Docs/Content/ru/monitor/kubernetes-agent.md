@@ -32,7 +32,7 @@ flowchart LR
 | Рабочая нагрузка | Тип | Что делает | Включено по умолчанию |
 | --- | --- | --- | --- |
 | Сборщик кластера | Deployment | Метрики кластера, события Kubernetes и полные спецификации подов, узлов и рабочих нагрузок из Kubernetes API. | Да |
-| Сборщик узла | DaemonSet | Логи подов из `/var/log/pods`, метрики kubelet и cAdvisor и метрики ОС узла. | Да |
+| Сборщик узла | DaemonSet | Логи подов из `/var/log/pods`, метрики kubelet, а если их включить, метрики cAdvisor и метрики ОС узла. | Да |
 | eBPF-инструментирование (OBI) | DaemonSet | Трассировки HTTP, gRPC, SQL и Redis и метрики запросов от каждого пода, а также карта сервисов. | Нет |
 | ИИ-агент Kubernetes | Deployment | Позволяет OneUptime AI выполнять `kubectl` только для чтения, пока он расследует инцидент или оповещение в этом кластере. | Нет |
 | Движок затрат и опросчик | Deployments | Сколько стоит каждое пространство имён и каждая рабочая нагрузка: OpenCost, небольшой Prometheus, который ему нужен, и агент затрат, который отправляет то, что они рассчитали. | Да, кроме пресетов `gke-autopilot` и `eks-fargate` |
@@ -93,11 +93,11 @@ kubectl get pods -n oneuptime-agent
 
 | Пресет | Для чего | Логи подов | На каждом узле |
 | --- | --- | --- | --- |
-| `standard` (по умолчанию) | Самостоятельно управляемые кластеры, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Сборщик узла читает `/var/log/pods` | Метрики kubelet, cAdvisor и ОС |
-| `gke-autopilot` | **GKE Autopilot** | Считыватель логов читает их через Kubernetes API | Метрики kubelet и cAdvisor, без `hostPath` |
+| `standard` (по умолчанию) | Самостоятельно управляемые кластеры, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Сборщик узла читает `/var/log/pods` | Метрики kubelet, а если включить, метрики cAdvisor и ОС |
+| `gke-autopilot` | **GKE Autopilot** | Считыватель логов читает их через Kubernetes API | Метрики kubelet, а если включить, метрики cAdvisor, без `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Считыватель логов читает их через Kubernetes API | Ничего: Fargate не запускает DaemonSet |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Сборщик узла читает `/var/log/pods` | Метрики kubelet, cAdvisor и ОС |
-| `openshift-restricted` | **OpenShift**, если администратор не хочет добавлять SCC | Считыватель логов читает их через Kubernetes API | Метрики kubelet и cAdvisor, без `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Сборщик узла читает `/var/log/pods` | Метрики kubelet, а если включить, метрики cAdvisor и ОС |
+| `openshift-restricted` | **OpenShift**, если администратор не хочет добавлять SCC | Считыватель логов читает их через Kubernetes API | Метрики kubelet, а если включить, метрики cAdvisor, без `hostPath` |
 
 Если не уверены, оставьте `preset` пустым, чтобы получить `standard`. Если установка завершается ошибкой Pod Security с упоминанием `hostPath`, установите заново с `gke-autopilot` или с `eks-fargate` в EKS Fargate.
 
@@ -356,10 +356,10 @@ kubectl logs -n oneuptime-agent -l component=ebpf-instrument --tail=200
 
 | Параметр | По умолчанию | Что добавляет |
 | --- | --- | --- |
-| `hostMetrics.enabled` | вкл. | Метрики ОС каждого узла из `/proc` и `/sys`: очереди дискового ввода-вывода, inode файловых систем, ошибки сетевых интерфейсов, подкачка и средняя нагрузка. Работает в сборщике узла, без дополнительных подов. |
+| `hostMetrics.enabled` | выкл. | Метрики ОС каждого узла из `/proc` и `/sys`: очереди дискового ввода-вывода, inode файловых систем, ошибки сетевых интерфейсов, подкачка и средняя нагрузка. Работает в сборщике узла, без дополнительных подов. Их не читает ни одна страница и ни один шаблон мониторов OneUptime, а чтобы их читать, сборщик узла монтирует корневую файловую систему узла: включайте их для собственных графиков и мониторов. |
 | `kubeletstats.utilizationMetrics.enabled` | вкл. | CPU и память контейнеров и подов в процентах от их request и limit, которые читают шаблоны Pod CPU Saturating Container Limit и Pod Memory Saturating Container Limit. Контейнер без limit (или request) не получает ни одной из этих серий, а под — только если такой есть у каждого его контейнера. |
 | `kubeletstats.volumeMetrics.enabled` | вкл. | Свободное и общее место каждого PVC (`k8s.volume.available`, `k8s.volume.capacity`), названное по его запросу тома: занятое, свободное место и ёмкость на страницах запросов постоянных томов и то, что читает шаблон PVC Almost Full. Запрос тома, заполненный на 80 % и больше, попадает в раздел «Требует внимания» кластера. Несколько серий на том и под — для томов, в которых хранятся данные (запросы томов, emptyDir, hostPath): тома configMap, secret, downwardAPI и токенов сервисных аккаунтов пода отбрасываются на узле. |
-| `cadvisor.enabled` | вкл. | Троттлинг CPU и завершения по OOM из `/metrics/cadvisor` каждого kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` и `container_oom_events_total`, и ничего больше. |
+| `cadvisor.enabled` | выкл. | Троттлинг CPU и завершения по OOM из `/metrics/cadvisor` каждого kubelet: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` и `container_oom_events_total`, и ничего больше. Их не читает ни одна страница и ни один шаблон мониторов OneUptime, а каждый сбор заставляет kubelet формировать метрики cAdvisor всех своих контейнеров: включайте его для собственных графиков и мониторов. |
 | `kubeStateMetrics.enabled` | выкл. | Фазы подов (Pending, Terminating), поды, которые не удаётся запланировать, причины ожидания контейнеров (CrashLoopBackOff, ImagePullBackOff) и использование квот ресурсов из kube-state-metrics. `kubeStateMetrics.mode: bundled` (по умолчанию) запускает для вас небольшой kube-state-metrics; `external` читает уже работающий у вас, по адресу `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | выкл. | Журнал аудита Kubernetes, `/var/log/kubernetes/audit.log`: каждый запрос к API — кто его сделал и к чему. Только самостоятельно управляемые кластеры: управляемые (EKS, GKE, AKS, DOKS) отправляют его облачному провайдеру. |
 | `csi.enabled` | выкл. | Метрики драйверов хранилища CSI из подов с метками `app=csi-driver` или `app.kubernetes.io/component=csi-driver`: время подключения и отключения томов, ошибки выделения, IOPS. |

@@ -32,7 +32,7 @@ flowchart LR
 | वर्कलोड | प्रकार | यह क्या करता है | डिफ़ॉल्ट रूप से चालू |
 | --- | --- | --- | --- |
 | क्लस्टर कलेक्टर | Deployment | Kubernetes API से क्लस्टर मेट्रिक्स, Kubernetes इवेंट, और पॉड, नोड और वर्कलोड के पूरे स्पेसिफ़िकेशन। | हाँ |
-| नोड कलेक्टर | DaemonSet | `/var/log/pods` से पॉड लॉग, kubelet और cAdvisor मेट्रिक्स, और नोड के OS मेट्रिक्स। | हाँ |
+| नोड कलेक्टर | DaemonSet | `/var/log/pods` से पॉड लॉग, kubelet मेट्रिक्स, और चालू करने पर cAdvisor मेट्रिक्स और नोड के OS मेट्रिक्स। | हाँ |
 | eBPF इंस्ट्रूमेंटेशन (OBI) | DaemonSet | हर पॉड से HTTP, gRPC, SQL और Redis ट्रेस और अनुरोध मेट्रिक्स, और सर्विस मैप। | नहीं |
 | Kubernetes AI एजेंट | Deployment | इस क्लस्टर पर किसी घटना या अलर्ट की जाँच करते समय OneUptime AI को केवल-पढ़ने वाला `kubectl` चलाने देता है। | नहीं |
 | लागत इंजन और पोलर | Deployments | हर नेमस्पेस और वर्कलोड की लागत: OpenCost, उसके लिए ज़रूरी छोटा Prometheus, और लागत एजेंट जो उनका निकाला गया हिसाब भेजता है। | हाँ, `gke-autopilot` और `eks-fargate` प्रीसेट को छोड़कर |
@@ -93,11 +93,11 @@ kubectl get pods -n oneuptime-agent
 
 | प्रीसेट | किसके लिए | पॉड लॉग | हर नोड पर |
 | --- | --- | --- | --- |
-| `standard` (डिफ़ॉल्ट) | सेल्फ़-मैनेज्ड, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | नोड कलेक्टर `/var/log/pods` पढ़ता है | kubelet, cAdvisor और OS मेट्रिक्स |
-| `gke-autopilot` | **GKE Autopilot** | लॉग टेलर उन्हें Kubernetes API से पढ़ता है | kubelet और cAdvisor मेट्रिक्स, बिना `hostPath` के |
+| `standard` (डिफ़ॉल्ट) | सेल्फ़-मैनेज्ड, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | नोड कलेक्टर `/var/log/pods` पढ़ता है | kubelet मेट्रिक्स, और चालू करने पर cAdvisor और OS मेट्रिक्स |
+| `gke-autopilot` | **GKE Autopilot** | लॉग टेलर उन्हें Kubernetes API से पढ़ता है | kubelet मेट्रिक्स, और चालू करने पर cAdvisor मेट्रिक्स, बिना `hostPath` के |
 | `eks-fargate` | **EKS Fargate** | लॉग टेलर उन्हें Kubernetes API से पढ़ता है | कुछ नहीं: Fargate कोई DaemonSet नहीं चलाता |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | नोड कलेक्टर `/var/log/pods` पढ़ता है | kubelet, cAdvisor और OS मेट्रिक्स |
-| `openshift-restricted` | **OpenShift**, जहाँ कोई एडमिन SCC नहीं जोड़ना चाहता | लॉग टेलर उन्हें Kubernetes API से पढ़ता है | kubelet और cAdvisor मेट्रिक्स, बिना `hostPath` के |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | नोड कलेक्टर `/var/log/pods` पढ़ता है | kubelet मेट्रिक्स, और चालू करने पर cAdvisor और OS मेट्रिक्स |
+| `openshift-restricted` | **OpenShift**, जहाँ कोई एडमिन SCC नहीं जोड़ना चाहता | लॉग टेलर उन्हें Kubernetes API से पढ़ता है | kubelet मेट्रिक्स, और चालू करने पर cAdvisor मेट्रिक्स, बिना `hostPath` के |
 
 अगर पक्का न हो, तो `standard` पाने के लिए `preset` को खाली छोड़ दें। अगर इंस्टॉल `hostPath` का नाम लेने वाली Pod Security त्रुटि के साथ विफल हो, तो `gke-autopilot` के साथ फिर से इंस्टॉल करें, या EKS Fargate पर `eks-fargate` के साथ।
 
@@ -356,10 +356,10 @@ eBPF इंस्ट्रूमेंटेशन भी चालू होन
 
 | विकल्प | डिफ़ॉल्ट | यह क्या जोड़ता है |
 | --- | --- | --- |
-| `hostMetrics.enabled` | चालू | `/proc` और `/sys` से हर नोड के OS मेट्रिक्स: डिस्क I/O क्यू, फ़ाइल सिस्टम inode, नेटवर्क इंटरफ़ेस त्रुटियाँ, पेजिंग और लोड एवरेज। नोड कलेक्टर में चलता है, बिना अतिरिक्त पॉड के। |
+| `hostMetrics.enabled` | बंद | `/proc` और `/sys` से हर नोड के OS मेट्रिक्स: डिस्क I/O क्यू, फ़ाइल सिस्टम inode, नेटवर्क इंटरफ़ेस त्रुटियाँ, पेजिंग और लोड एवरेज। नोड कलेक्टर में चलता है, बिना अतिरिक्त पॉड के। OneUptime का कोई पेज या मॉनिटर टेम्पलेट इन्हें नहीं पढ़ता, और इन्हें पढ़ने के लिए नोड कलेक्टर नोड का रूट फ़ाइल सिस्टम माउंट करता है: अपने चार्ट और मॉनिटर के लिए इन्हें चालू करें। |
 | `kubeletstats.utilizationMetrics.enabled` | चालू | कंटेनर और पॉड का CPU और मेमोरी, उनके request और limit के प्रतिशत के रूप में, जिन्हें Pod CPU Saturating Container Limit और Pod Memory Saturating Container Limit टेम्पलेट पढ़ते हैं। बिना limit (या request) वाले कंटेनर को इनमें से कोई सीरीज़ नहीं मिलती, और पॉड को तभी जब उसके हर कंटेनर में यह हो। |
 | `kubeletstats.volumeMetrics.enabled` | चालू | हर PVC की खाली और कुल जगह (`k8s.volume.available`, `k8s.volume.capacity`), उसके क्लेम के नाम के साथ: Persistent Volume Claims पेजों पर उपयोग, खाली जगह और क्षमता, और PVC Almost Full टेम्पलेट जो पढ़ता है। जो क्लेम 80% भर चुका हो, वह क्लस्टर के **ध्यान देने की ज़रूरत** में दिखता है। हर वॉल्यूम और Pod के लिए कुछ सीरीज़, उन वॉल्यूम के लिए जिनमें डेटा रहता है (क्लेम, emptyDir, hostPath): Pod के configMap, secret, downwardAPI और service account token वॉल्यूम नोड पर ही छोड़ दिए जाते हैं। |
-| `cadvisor.enabled` | चालू | हर kubelet के `/metrics/cadvisor` से CPU थ्रॉटलिंग और OOM किल: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` और `container_oom_events_total`, और कुछ नहीं। |
+| `cadvisor.enabled` | बंद | हर kubelet के `/metrics/cadvisor` से CPU थ्रॉटलिंग और OOM किल: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` और `container_oom_events_total`, और कुछ नहीं। OneUptime का कोई पेज या मॉनिटर टेम्पलेट इन्हें नहीं पढ़ता, और हर स्क्रेप पर kubelet को अपने सभी कंटेनरों के cAdvisor मेट्रिक्स बनाने पड़ते हैं: अपने चार्ट और मॉनिटर के लिए इसे चालू करें। |
 | `kubeStateMetrics.enabled` | बंद | kube-state-metrics से पॉड फ़ेज़ (Pending, Terminating), शेड्यूल न हो सकने वाले पॉड, कंटेनर के प्रतीक्षा कारण (CrashLoopBackOff, ImagePullBackOff) और रिसोर्स कोटा का उपयोग। `kubeStateMetrics.mode: bundled` (डिफ़ॉल्ट) आपके लिए एक छोटा kube-state-metrics चलाता है; `external` उसे पढ़ता है जो आप पहले से चलाते हैं, `kubeStateMetrics.endpoint` पर। |
 | `auditLogs.enabled` | बंद | Kubernetes ऑडिट लॉग, `/var/log/kubernetes/audit.log`: API को हर अनुरोध, किसने, किस पर। केवल सेल्फ़-मैनेज्ड क्लस्टर: मैनेज्ड क्लस्टर (EKS, GKE, AKS, DOKS) इसे क्लाउड प्रदाता को भेजते हैं। |
 | `csi.enabled` | बंद | `app=csi-driver` या `app.kubernetes.io/component=csi-driver` लेबल वाले पॉड से CSI स्टोरेज ड्राइवर के मेट्रिक्स: वॉल्यूम अटैच और डिटैच समय, प्रोविज़निंग विफलताएँ, IOPS। |

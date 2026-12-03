@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**فقط خط‌های مهم را بفرستید.** خط‌های لاگ پاد زیر یک سطح شدت را پیش از خروج از خوشه دور بریزید:",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '`TRACE`، `DEBUG`، `INFO`، `WARN`، `ERROR` و `FATAL` را می‌پذیرد: `WARN` هشدارها، خطاها و خط‌های مهلک را نگه می‌دارد. شدت از خود خط لاگ خوانده می‌شود (`[ERROR]`، `level=warn`، `"level":"info"`). رویدادهای Kubernetes هرگز با این تنظیم دور ریخته نمی‌شوند.',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**لاگ‌های پاد را خاموش کنید.** متریک‌ها تحت تأثیر قرار نمی‌گیرند: کالکتور گره برای متریک‌های kubelet و cAdvisor همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند:",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**لاگ‌های پاد را خاموش کنید.** متریک‌ها تحت تأثیر قرار نمی‌گیرند: کالکتور گره برای متریک‌های kubelet همچنان اجرا می‌شود و فقط خواندن لاگ‌های پاد را متوقف می‌کند:",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**روش خواندن لاگ‌ها را تغییر دهید.** پیش‌تنظیم این را برایتان انتخاب می‌کند؛ یک `logs.mode` صریح همیشه بر آن برتری دارد:",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":

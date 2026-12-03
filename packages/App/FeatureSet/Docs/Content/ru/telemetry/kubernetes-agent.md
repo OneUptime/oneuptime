@@ -29,7 +29,7 @@ flowchart TB
 | Рабочая нагрузка | Вид | Что делает | Работает |
 | --- | --- | --- | --- |
 | Коллектор кластера | Deployment | Метрики кластера, события Kubernetes и спецификации подов, узлов и рабочих нагрузок из API Kubernetes. | Всегда |
-| Коллектор узла | DaemonSet | Логи подов из `/var/log/pods`, метрики kubelet и cAdvisor, а также метрики ОС узла. | Везде, кроме EKS Fargate |
+| Коллектор узла | DaemonSet | Логи подов из `/var/log/pods`, метрики kubelet, а если их включить, метрики cAdvisor и метрики ОС узла. | Везде, кроме EKS Fargate |
 | Инструментирование eBPF (OBI) | DaemonSet | Трассировки и метрики запросов HTTP, gRPC, SQL и Redis от каждого пода, а также карта сервисов. | По умолчанию, кроме GKE Autopilot и EKS Fargate |
 | ИИ-агент Kubernetes | Deployment | `kubectl` только для чтения для OneUptime AI, пока тот расследует инцидент или оповещение. | По умолчанию |
 | Сборщик логов | Deployment | Логи подов через API Kubernetes там, где коллектор узла не может их прочитать. | С пресетами `gke-autopilot`, `eks-fargate` и `openshift-restricted` |
@@ -129,7 +129,7 @@ kubernetes-agent-ebpf-xxxxx                   1/1     Running   0          1m
 kubernetes-agent-logs-xxxxx                   1/1     Running   0          1m
 ```
 @tab GKE Autopilot
-Коллектор узла по-прежнему работает и читает метрики kubelet и cAdvisor без `hostPath`, а Deployment сборщика логов читает логи подов через API Kubernetes:
+Коллектор узла по-прежнему работает и читает метрики kubelet без `hostPath`, а Deployment сборщика логов читает логи подов через API Kubernetes:
 
 ```text
 NAME                                          READY   STATUS    RESTARTS   AGE
@@ -217,11 +217,11 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 
 | `preset` | Для чего | Логи подов | Метрики узлов |
 | --- | --- | --- | --- |
-| `standard` (по умолчанию) | Самостоятельно управляемые кластеры, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Коллектор узла читает `/var/log/pods` через `hostPath` (минимальные накладные расходы) | Kubelet, cAdvisor и метрики ОС узла |
-| `gke-autopilot` | **GKE Autopilot** | Сборщик логов читает их через API Kubernetes (без `hostPath`, без доступа к хосту) | Kubelet и cAdvisor, без `hostPath` |
+| `standard` (по умолчанию) | Самостоятельно управляемые кластеры, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Коллектор узла читает `/var/log/pods` через `hostPath` (минимальные накладные расходы) | Метрики kubelet, а если включить, cAdvisor и метрики ОС узла |
+| `gke-autopilot` | **GKE Autopilot** | Сборщик логов читает их через API Kubernetes (без `hostPath`, без доступа к хосту) | Метрики kubelet, а если включить, cAdvisor, без `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Сборщик логов читает их через API Kubernetes (без `hostPath`, без доступа к хосту) | Нет: Fargate не запускает DaemonSet |
-| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Коллектор узла читает `/var/log/pods` через `hostPath` под ограничением контекста безопасности, которое для него создаёт чарт | Kubelet, cAdvisor и метрики ОС узла |
-| `openshift-restricted` | **OpenShift**, если администратор не хочет добавлять SCC | Сборщик логов читает их через API Kubernetes (без `hostPath`, без доступа к хосту) | Kubelet и cAdvisor, без `hostPath` |
+| `openshift` | **OpenShift**: OpenShift Container Platform, ROSA, ARO, OKD | Коллектор узла читает `/var/log/pods` через `hostPath` под ограничением контекста безопасности, которое для него создаёт чарт | Метрики kubelet, а если включить, cAdvisor и метрики ОС узла |
+| `openshift-restricted` | **OpenShift**, если администратор не хочет добавлять SCC | Сборщик логов читает их через API Kubernetes (без `hostPath`, без доступа к хосту) | Метрики kubelet, а если включить, cAdvisor, без `hostPath` |
 
 Если не уверены, начните со `standard`. Если установка завершается ошибкой Pod Security, в которой упоминается `hostPath`, установите заново с `preset=gke-autopilot` (или `eks-fargate` на Fargate). GKE Autopilot и EKS Fargate также отклоняют привилегированные поды, которые нужны eBPF и профилировщику, поэтому эти два пресета исключают и то и другое. В OpenShift используйте `openshift` или `openshift-restricted`, если администратор не хочет добавлять SCC: см. [OpenShift](#openshift).
 
@@ -240,7 +240,7 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 **Если администратор не хочет добавлять SCC,** устанавливайте с `--set preset=openshift-restricted`. Тогда чарт не создаёт SCC, и каждый под работает под `restricted-v2`, как при `gke-autopilot`. Кластер по-прежнему отображается как OpenShift. Взамен вы теряете:
 
 - Логи подов с узлов: сборщик логов читает их через API Kubernetes, по одному долгоживущему соединению на контейнер.
-- Метрики ОС узла. Метрики узлов, подов и контейнеров остаются: коллектор узла читает kubelet и cAdvisor по сети.
+- Метрики ОС узла. Метрики узлов, подов и контейнеров остаются: коллектор узла читает kubelet по сети.
 - Трассировки eBPF и профилировщик, что бы ни указывали `ebpf.enabled` и `profiling.enabled`. Чтобы трассировать свои сервисы, отправляйте из них трассировки через OpenTelemetry SDK.
 - Журналы аудита, которые читаются с узла.
 
@@ -633,7 +633,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
   --set logs.enabled=false
 ```
 
-Метрики это не затрагивает: коллектор узла продолжает работать ради метрик kubelet, cAdvisor и хоста и лишь перестаёт читать логи подов. Перестают работать оповещения на основе логов, и больше ничего.
+Метрики это не затрагивает: коллектор узла продолжает работать ради них и лишь перестаёт читать логи подов. Перестают работать оповещения на основе логов, и больше ничего.
 
 ### Принудительный выбор режима сбора логов
 
@@ -643,7 +643,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 - `logs.mode=api`: Deployment сборщика логов через API Kubernetes (работает в любом кластере).
 - `logs.mode=disabled`: без логов подов.
 
-Режим определяет только то, откуда берутся логи подов: метрики узлов собираются в любом случае, поэтому `api` и `disabled` сохраняют ваши метрики kubelet, cAdvisor и хоста. Исключение — платформа: EKS Fargate вообще не может планировать DaemonSet, поэтому там нет коллектора узла и нет метрик узлов, подов и контейнеров. GKE Autopilot запускает коллектор узла, но блокирует `hostPath`, поэтому собирает метрики kubelet и cAdvisor без метрик `hostmetrics` (дисковый ввод-вывод, inode, ошибки сетевых карт), которые читают `/proc` и `/sys` хоста.
+Режим определяет только то, откуда берутся логи подов: метрики узлов собираются в любом случае, поэтому `api` и `disabled` сохраняют ваши метрики kubelet, cAdvisor и хоста. Исключение — платформа: EKS Fargate вообще не может планировать DaemonSet, поэтому там нет коллектора узла и нет метрик узлов, подов и контейнеров. GKE Autopilot запускает коллектор узла, но блокирует `hostPath`, поэтому собирает метрики kubelet без метрик `hostmetrics` (дисковый ввод-вывод, inode, ошибки сетевых карт), которые читают `/proc` и `/sys` хоста.
 
 В кластерах с пулами узлов Windows режим `daemonset` охватывает только узлы Linux, потому что все образы агента работают только в Linux. Добавьте `--set logs.windowsPods.enabled=true`, чтобы рядом работал сборщик логов через API — только для подов на узлах Windows: поды Linux сохраняют чтение файлов на узле, и два способа никогда не отправляют одну и ту же строку дважды. Для этого нужен образ `kubernetes-log-tailer` не старше чарта: более старый образ игнорирует ограничение и отправляет логи Linux дважды.
 
@@ -1098,7 +1098,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 ```
 
 - `collectionInterval` (по умолчанию `30s`) управляет метриками узлов, подов и контейнеров (`kubeletstats`) и метриками состояния кластера (`k8s_cluster`): это большая часть объёма метрик.
-- `hostMetrics.collectionInterval` и `cadvisor.scrapeInterval` охватывают метрики ОС узлов и счётчики троттлинга и OOM.
+- `hostMetrics.collectionInterval` и `cadvisor.scrapeInterval` охватывают метрики ОС узлов и счётчики троттлинга и OOM, которые по умолчанию выключены.
 - `resourceSpecs.interval` (по умолчанию `300s`) задаёт, как часто читаются полные спецификации ресурсов (метки, аннотации, статус): увеличьте его, если изменения спецификаций не нужно видеть быстро.
 - У дополнительных сборщиков свои интервалы: `kubeStateMetrics.scrapeInterval`, `serviceMesh.*.scrapeInterval`, `coreDns.scrapeInterval`, `csi.scrapeInterval`.
 
@@ -1106,7 +1106,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 Кардинальность — число различных рядов — важна не меньше частоты, потому что каждый ряд хранится и тарифицируется отдельно.
 
-- Для cAdvisor намеренно используется список разрешённых. Приёмник cAdvisor (включён по умолчанию) может выдавать сотни метрик; чарт пересылает только счётчики троттлинга CPU и OOM-kill из `cadvisor.metricsAllowlist`, для ваших собственных графиков и мониторов метрик: ни один встроенный шаблон их не читает. Держите список коротким: каждая запись хранится по каждому контейнеру, поэтому одна лишняя метрика умножается на число контейнеров в кластере. kube-state-metrics по умолчанию выключен; если вы его включите (`kubeStateMetrics.enabled=true`), его `kubeStateMetrics.metricsAllowlist` работает так же, и каждая запись должна совпадать с полным именем метрики.
+- Для cAdvisor намеренно используется список разрешённых. Приёмник cAdvisor (выключен по умолчанию) может выдавать сотни метрик; чарт пересылает только счётчики троттлинга CPU и OOM-kill из `cadvisor.metricsAllowlist`, для ваших собственных графиков и мониторов метрик: ни один встроенный шаблон их не читает. Держите список коротким: каждая запись хранится по каждому контейнеру, поэтому одна лишняя метрика умножается на число контейнеров в кластере. kube-state-metrics по умолчанию выключен; если вы его включите (`kubeStateMetrics.enabled=true`), его `kubeStateMetrics.metricsAllowlist` работает так же, и каждая запись должна совпадать с полным именем метрики.
 - Метрики томов (`kubeletstats.volumeMetrics.enabled`, включены по умолчанию) дают пять рядов на каждый том с данными в каждом поде (запрос тома, emptyDir, hostPath), заполняют занятое, свободное место и ёмкость на страницах запросов постоянных томов и шаблон PVC Almost Full и выводят почти заполненный запрос тома в раздел «Требует внимания» кластера. Тома configMap, secret, downwardAPI и токенов сервисных аккаунтов пода, на которые приходилась большая часть этих рядов, отбрасываются на узле. Это всё ещё много для рабочих нагрузок с состоянием (Kafka, базы данных) с тысячами PVC: если вы не следите за местом на PVC, выключите их там с помощью `--set kubeletstats.volumeMetrics.enabled=false`.
 - Метрики насыщения (`kubeletstats.utilizationMetrics.enabled`, включены по умолчанию) добавляют 8 производных семейств вида «% от request или limit». Отдельного опроса они не требуют, но если вы не пользуетесь мониторами CPU и памяти относительно limit, отбросьте их с помощью `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Отбрасывайте метрики по имени с помощью `filters.metrics.exclude`, который действует по всем приёмникам, — для всего, что не выразить списками разрешённых в приёмниках (см. [Включение или исключение метрик по имени](#включение-или-исключение-метрик-по-имени)):

@@ -44,8 +44,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**只傳送重要的日誌行。** 在 Pod 日誌行離開叢集之前，捨棄低於某個嚴重性的行：",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '接受 `TRACE`、`DEBUG`、`INFO`、`WARN`、`ERROR` 和 `FATAL`：`WARN` 會保留警告、錯誤與嚴重錯誤的行。嚴重性從日誌行本身讀取（`[ERROR]`、`level=warn`、`"level":"info"`）。Kubernetes 事件永遠不會因此被捨棄。',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**關閉 Pod 日誌。** 指標不受影響：節點收集器會繼續執行以收集 kubelet 和 cAdvisor 指標，只是不再讀取 Pod 日誌：",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**關閉 Pod 日誌。** 指標不受影響：節點收集器會繼續執行以收集 kubelet 指標，只是不再讀取 Pod 日誌：",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**變更日誌的讀取方式。** 預設集會替你選擇；明確指定的 `logs.mode` 一律優先：",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "若要在這裡取得追蹤，請用 [OpenTelemetry SDK](/docs/telemetry/open-telemetry) 檢測你的服務，並將追蹤直接傳送到 OneUptime。",
   "| **Pod logs** | stdout/stderr of every container, read through the Kubernetes API |":
     "| **Pod 日誌** | 每個容器的 stdout/stderr，透過 Kubernetes API 讀取 |",
-  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet and cAdvisor metrics are.":
-    "Autopilot 封鎖 hostPath，因此不會收集讀取主機 `/proc` 和 `/sys` 的節點指標（磁碟 I/O、inode、網路卡錯誤）；kubelet 和 cAdvisor 指標仍會收集。",
+  "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet metrics are.":
+    "Autopilot 封鎖 hostPath，因此不會收集讀取主機 `/proc` 和 `/sys` 的節點指標（磁碟 I/O、inode、網路卡錯誤）；kubelet 指標仍會收集。",
   "Pod logs are read through the Kubernetes API on this platform.":
     "在此平台上，Pod 日誌透過 Kubernetes API 讀取。",
   "1. Check that the log reader is ready: `kubectl get pods -n oneuptime-agent -l component=log-collector`":

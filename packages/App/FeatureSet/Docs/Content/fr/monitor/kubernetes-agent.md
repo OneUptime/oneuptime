@@ -32,7 +32,7 @@ flowchart LR
 | Workload | Type | Ce qu'il fait | Actif par défaut |
 | --- | --- | --- | --- |
 | Collecteur de cluster | Deployment | Les métriques du cluster, les événements Kubernetes et les spécifications complètes des pods, nœuds et workloads, depuis l'API Kubernetes. | Oui |
-| Collecteur de nœud | DaemonSet | Les journaux de pods depuis `/var/log/pods`, les métriques kubelet et cAdvisor, et les métriques système du nœud. | Oui |
+| Collecteur de nœud | DaemonSet | Les journaux de pods depuis `/var/log/pods`, les métriques kubelet et, si vous les activez, les métriques cAdvisor et les métriques système du nœud. | Oui |
 | Instrumentation eBPF (OBI) | DaemonSet | Les traces HTTP, gRPC, SQL et Redis et les métriques de requêtes de chaque pod, et la carte des services. | Non |
 | Agent IA Kubernetes | Deployment | Permet à OneUptime AI d'exécuter `kubectl` en lecture seule pendant qu'il enquête sur un incident ou une alerte de ce cluster. | Non |
 | Moteur de coûts et collecteur de coûts | Deployments | Ce que coûte chaque namespace et chaque workload : OpenCost, le petit Prometheus dont il a besoin, et l'agent de coûts qui envoie ce qu'ils calculent. | Oui, sauf avec les presets `gke-autopilot` et `eks-fargate` |
@@ -93,11 +93,11 @@ Certaines plateformes Kubernetes ne permettent pas à un workload de monter un v
 
 | Preset | À utiliser pour | Journaux de pods | Sur chaque nœud |
 | --- | --- | --- | --- |
-| `standard` (par défaut) | Autogéré, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, cAdvisor et système |
-| `gke-autopilot` | **GKE Autopilot** | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet et cAdvisor, sans `hostPath` |
+| `standard` (par défaut) | Autogéré, **EKS on EC2**, **GKE Standard**, **AKS**, minikube, kind, k3s | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, et métriques cAdvisor et système une fois activées |
+| `gke-autopilot` | **GKE Autopilot** | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet, et métriques cAdvisor une fois activées, sans `hostPath` |
 | `eks-fargate` | **EKS Fargate** | Le lecteur de journaux les lit via l'API Kubernetes | Rien : Fargate n'exécute aucun DaemonSet |
-| `openshift` | **OpenShift** : OpenShift Container Platform, ROSA, ARO, OKD | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, cAdvisor et système |
-| `openshift-restricted` | **OpenShift**, si un administrateur refuse d'ajouter une SCC | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet et cAdvisor, sans `hostPath` |
+| `openshift` | **OpenShift** : OpenShift Container Platform, ROSA, ARO, OKD | Le collecteur de nœud lit `/var/log/pods` | Métriques kubelet, et métriques cAdvisor et système une fois activées |
+| `openshift-restricted` | **OpenShift**, si un administrateur refuse d'ajouter une SCC | Le lecteur de journaux les lit via l'API Kubernetes | Métriques kubelet, et métriques cAdvisor une fois activées, sans `hostPath` |
 
 En cas de doute, laissez `preset` vide pour obtenir `standard`. Si l'installation échoue avec une erreur Pod Security qui mentionne `hostPath`, réinstallez avec `gke-autopilot`, ou `eks-fargate` sur EKS Fargate.
 
@@ -356,10 +356,10 @@ Le profilage nécessite **Linux 5.10** ou une version ultérieure, et un pod pri
 
 | Option | Par défaut | Ce qu'elle ajoute |
 | --- | --- | --- |
-| `hostMetrics.enabled` | activé | Les métriques système de chaque nœud depuis `/proc` et `/sys` : files d'attente d'E/S disque, inodes des systèmes de fichiers, erreurs des interfaces réseau, pagination et charge moyenne. Tourne dans le collecteur de nœud, sans pod supplémentaire. |
+| `hostMetrics.enabled` | désactivé | Les métriques système de chaque nœud depuis `/proc` et `/sys` : files d'attente d'E/S disque, inodes des systèmes de fichiers, erreurs des interfaces réseau, pagination et charge moyenne. Tourne dans le collecteur de nœud, sans pod supplémentaire. Aucune page ni aucun modèle de moniteur de OneUptime ne les lit, et le collecteur de nœud monte le système de fichiers racine du nœud pour les lire : activez-les pour vos propres graphiques et moniteurs. |
 | `kubeletstats.utilizationMetrics.enabled` | activé | Le CPU et la mémoire des conteneurs et des pods en pourcentage de leur demande et de leur limite, que lisent les modèles Pod CPU Saturating Container Limit et Pod Memory Saturating Container Limit. Un conteneur sans limite (ou sans demande) n'obtient aucune de ces séries, et un pod seulement si chacun de ses conteneurs en a une. |
 | `kubeletstats.volumeMetrics.enabled` | activé | L'espace libre et total de chaque PVC (`k8s.volume.available`, `k8s.volume.capacity`), nommé par sa revendication : l'espace utilisé, libre et la capacité sur les pages des revendications de volume persistant, et ce que lit le modèle PVC Almost Full. Une revendication pleine à 80 % ou plus figure sous Attention requise du cluster. Quelques séries par volume et par pod, pour les volumes qui contiennent des données (revendications, emptyDir, hostPath) : les volumes configMap, secret, downwardAPI et jeton de compte de service d'un pod sont supprimés sur le nœud. |
-| `cadvisor.enabled` | activé | Le bridage du CPU et les arrêts OOM depuis le `/metrics/cadvisor` de chaque kubelet : `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` et `container_oom_events_total`, et rien d'autre. |
+| `cadvisor.enabled` | désactivé | Le bridage du CPU et les arrêts OOM depuis le `/metrics/cadvisor` de chaque kubelet : `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total` et `container_oom_events_total`, et rien d'autre. Aucune page ni aucun modèle de moniteur de OneUptime ne les lit, et chaque scrape fait produire au kubelet les métriques cAdvisor de tous ses conteneurs : activez-le pour vos propres graphiques et moniteurs. |
 | `kubeStateMetrics.enabled` | désactivé | Les phases des pods (Pending, Terminating), les pods qui ne peuvent pas être planifiés, les raisons d'attente des conteneurs (CrashLoopBackOff, ImagePullBackOff) et l'utilisation des quotas de ressources, depuis kube-state-metrics. `kubeStateMetrics.mode: bundled` (par défaut) exécute un petit kube-state-metrics pour vous ; `external` lit celui que vous exécutez déjà, à `kubeStateMetrics.endpoint`. |
 | `auditLogs.enabled` | désactivé | Le journal d'audit Kubernetes, `/var/log/kubernetes/audit.log` : chaque requête à l'API, par qui, sur quoi. Clusters autogérés uniquement : les clusters gérés (EKS, GKE, AKS, DOKS) l'envoient au fournisseur cloud. |
 | `csi.enabled` | désactivé | Les métriques des pilotes de stockage CSI, depuis les pods étiquetés `app=csi-driver` ou `app.kubernetes.io/component=csi-driver` : temps d'attachement et de détachement des volumes, échecs de provisionnement, IOPS. |

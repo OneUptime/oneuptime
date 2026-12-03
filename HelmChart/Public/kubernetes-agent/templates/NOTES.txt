@@ -124,6 +124,35 @@ The agent is now collecting:
   - The CIS Kubernetes Benchmark's node{{ if eq (include "kubernetes-agent.nodeBenchmarkControlPlane" .) "true" }} and control plane{{ end }} controls ({{ include "kubernetes-agent.nodeBenchmarkName" . }}), read on the nodes by kube-bench on the schedule "{{ (include "kubernetes-agent.nodeBenchmarkValues" . | fromYaml).schedule | default "37 */6 * * *" }}", for the cluster's Compliance page. Its pods run as root with the node's process namespace and read-only mounts of its Kubernetes directories; the README's "Node benchmark" section says what that costs. To run it now:
       kubectl create job --from=cronjob/{{ include "kubernetes-agent.nodeBenchmarkCronJobName" (dict "root" . "group" (first ((include "kubernetes-agent.nodeBenchmarkValues" . | fromYaml).nodeGroups | default (list (dict "name" "workers")))).name) }} kube-bench-now -n {{ .Release.Namespace }}
 {{- end }}
+{{- /*
+The cAdvisor scrape and the nodes' OS metrics are off by default, and older
+charts collected both. An upgrade that took this chart's defaults stopped
+them, so an upgrade says how to keep them; a fresh install never had them.
+Only what this release could collect: no node collector on EKS Fargate, and
+no OS metrics where the preset refuses hostPath.
+*/}}
+{{- if and .Release.IsUpgrade (eq (include "kubernetes-agent.daemonSetMetricsEnabled" .) "true") }}
+{{- $nodeScrapesOff := list }}
+{{- if empty ((.Values.cadvisor | default dict).enabled) }}
+{{- $nodeScrapesOff = append $nodeScrapesOff "cadvisor.enabled" }}
+{{- end }}
+{{- if and (empty ((.Values.hostMetrics | default dict).enabled)) (eq (include "kubernetes-agent.hostPathAvailable" .) "true") }}
+{{- $nodeScrapesOff = append $nodeScrapesOff "hostMetrics.enabled" }}
+{{- end }}
+{{- if $nodeScrapesOff }}
+
+Off by default, as no OneUptime page or monitor template reads them:
+{{- if has "cadvisor.enabled" $nodeScrapesOff }}
+  - cAdvisor: CFS throttling and OOM kill counters (cadvisor.enabled)
+{{- end }}
+{{- if has "hostMetrics.enabled" $nodeScrapesOff }}
+  - Per-node OS metrics: disk I/O, filesystem inodes, NIC errors, paging, load average (hostMetrics.enabled)
+{{- end }}
+Older charts collected them by default. To collect them for charts and
+monitors of your own:
+  helm upgrade {{ .Release.Name }} oneuptime/kubernetes-agent -n {{ .Release.Namespace }} --reset-then-reuse-values{{ range $nodeScrapesOff }} --set {{ . }}=true{{ end }}
+{{- end }}
+{{- end }}
 {{- $nodeBenchmarkLeftOut := include "kubernetes-agent.nodeBenchmarkLeftOut" . }}
 {{- if and $nodeBenchmarkLeftOut (ne $nodeBenchmarkLeftOut "off") }}
 
@@ -388,7 +417,7 @@ chartDefaultsVersion), not with those of this chart, {{ .Chart.Version }}.
 values, the old chart's defaults included. So does a values file copied from
 an older chart's values.yaml (or from `helm get values --all`). Either way, a
 default this chart added or changed never applies.
-{{- if or $defaults.ebpfImageTagStale $defaults.collectorImageTagStale $defaults.contextPropagationStale $defaults.routeHarvestStale }}
+{{- if or $defaults.ebpfImageTagStale $defaults.collectorImageTagStale $defaults.contextPropagationStale $defaults.routeHarvestStale $defaults.cadvisorStale $defaults.hostMetricsStale }}
 Stale here:
 {{- if $defaults.collectorImageTagStale }}
   - image.tag is {{ $defaults.collectorImageTag | quote }}; this chart's default is {{ include "kubernetes-agent.defaultCollectorImageTag" . | quote }}
@@ -408,6 +437,17 @@ Stale here:
   - ebpf.routes.disabledHarvesters is not set, so OBI reads each Node.js
     app's sources for route names before tracing it, up to 10s an app, one
     app at a time; this chart skips Node.js. Kept if you set it yourself.
+{{- end }}
+{{- if $defaults.cadvisorStale }}
+  - cadvisor.enabled is on; this chart turns it off by default: no OneUptime
+    page reads the throttling and OOM counters it keeps, and each scrape has
+    every kubelet render all of its containers' cAdvisor metrics. Kept if
+    you set it yourself.
+{{- end }}
+{{- if $defaults.hostMetricsStale }}
+  - hostMetrics.enabled is on; this chart turns it off by default: no
+    OneUptime page reads a node's OS metrics, and they mount the node's root
+    filesystem into the node collector. Kept if you set it yourself.
 {{- end }}
 {{- end }}
 After --reuse-values, apply this chart's defaults and keep the values you set

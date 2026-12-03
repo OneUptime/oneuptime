@@ -17,7 +17,8 @@
 #       named when it is not this chart's default, the OBI tag likewise,
 #       ebpf.contextPropagation when it is off and
 #       ebpf.routes.disabledHarvesters when it is missing (all three when eBPF
-#       is on), and
+#       is on), cadvisor.enabled and hostMetrics.enabled when the node
+#       collector runs them (on in older charts, off in this one), and
 #       gets the exact upgrade that fixes it for this release, Helm 3.14+ and
 #       older;
 #   (c) a values file that copies an older chart's defaults is named as the
@@ -218,6 +219,59 @@ tests:
           pattern: "\nWARNING: this release did not get this chart's defaults\\.\n"
       - notMatchRegexRaw:
           pattern: "disabledHarvesters"
+
+  # The node collector's cAdvisor scrape and the nodes' OS metrics (#12452):
+  # on by default in the charts before, off in this one. A stale release
+  # still collects them, and the fix turns them off unless set on purpose.
+  - it: names the cAdvisor scrape and the OS metrics a release from 14.0.10 still collects
+    release:
+      upgrade: true
+    values:
+      - values/reuse-values-14.0.10.yaml
+    asserts:
+      - matchRegexRaw:
+          pattern: "\n  - cadvisor\\.enabled is on; this chart turns it off by default: no OneUptime\n    page reads the throttling and OOM counters it keeps, and each scrape has\n    every kubelet render all of its containers' cAdvisor metrics\\. Kept if\n    you set it yourself\\.\n  - hostMetrics\\.enabled is on; this chart turns it off by default: no\n    OneUptime page reads a node's OS metrics, and they mount the node's root\n    filesystem into the node collector\\. Kept if you set it yourself\\.\nAfter --reuse-values"
+
+  - it: names neither when a stale release has them off
+    release:
+      upgrade: true
+    set:
+      chartDefaultsVersion: "14.0.13"
+      cadvisor.enabled: false
+      hostMetrics.enabled: false
+    asserts:
+      - matchRegexRaw:
+          pattern: "\nWARNING: this release did not get this chart's defaults\\.\n"
+      - notMatchRegexRaw:
+          pattern: "cadvisor\\.enabled is on|hostMetrics\\.enabled is on"
+
+  - it: names no OS metrics where the preset refuses hostPath, as hostmetrics does not run there
+    release:
+      upgrade: true
+    set:
+      chartDefaultsVersion: "14.0.13"
+      preset: gke-autopilot
+      cadvisor.enabled: true
+      hostMetrics.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "\n  - cadvisor\\.enabled is on; this chart turns it off by default"
+      - notMatchRegexRaw:
+          pattern: "hostMetrics\\.enabled"
+
+  - it: names neither on EKS Fargate, which runs no node collector
+    release:
+      upgrade: true
+    set:
+      chartDefaultsVersion: "14.0.13"
+      preset: eks-fargate
+      cadvisor.enabled: true
+      hostMetrics.enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "\nWARNING: this release did not get this chart's defaults\\.\n"
+      - notMatchRegexRaw:
+          pattern: "cadvisor\\.enabled|hostMetrics\\.enabled"
 
   - it: names no OBI tag when eBPF is off, but still warns and names the collector tag
     release:

@@ -580,7 +580,7 @@ ${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set filters.logs.minSev
 
 Accepts \`TRACE\`, \`DEBUG\`, \`INFO\`, \`WARN\`, \`ERROR\` and \`FATAL\`: \`WARN\` keeps warnings, errors and fatal lines. The severity is read from the log line itself (\`[ERROR]\`, \`level=warn\`, \`"level":"info"\`). Kubernetes events are never dropped by this.
 
-**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:
+**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:
 
 ${codeBlock("bash", getKubernetesAgentUpgradeCommand(["--set logs.enabled=false"]))}
 
@@ -790,7 +790,7 @@ function getCollectedDataMarkdown(platform: KubernetesPlatform): string {
     );
   } else if (platform === "gke-autopilot") {
     notes.push(
-      "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet and cAdvisor metrics are.",
+      "Autopilot blocks hostPath, so node metrics that read the host's `/proc` and `/sys` (disk I/O, inodes, NIC errors) are not collected; kubelet metrics are.",
     );
   }
 

@@ -207,8 +207,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "**只发送重要的日志行。** 在 Pod 日志行离开集群之前，丢弃低于某个严重级别的行：",
   'Accepts `TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR` and `FATAL`: `WARN` keeps warnings, errors and fatal lines. The severity is read from the log line itself (`[ERROR]`, `level=warn`, `"level":"info"`). Kubernetes events are never dropped by this.':
     '接受 `TRACE`、`DEBUG`、`INFO`、`WARN`、`ERROR` 和 `FATAL`：`WARN` 保留警告、错误和致命行。严重级别从日志行本身读取（`[ERROR]`、`level=warn`、`"level":"info"`）。Kubernetes 事件永远不会因此被丢弃。',
-  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet and cAdvisor metrics, it just stops reading pod logs:":
-    "**关闭 Pod 日志。** 指标不受影响：节点收集器会继续运行以采集 kubelet 和 cAdvisor 指标，只是不再读取 Pod 日志：",
+  "**Turn pod logs off.** Metrics are not affected — the node collector keeps running for kubelet metrics, it just stops reading pod logs:":
+    "**关闭 Pod 日志。** 指标不受影响：节点收集器会继续运行以采集 kubelet 指标，只是不再读取 Pod 日志：",
   "**Change how logs are read.** The preset picks this for you; an explicit `logs.mode` always wins over it:":
     "**更改日志的读取方式。** 预设会为你选择；显式设置的 `logs.mode` 总是优先：",
   "- `logs.mode=daemonset` — reads `/var/log/pods` on every node through hostPath (lowest overhead; needs hostPath).":
