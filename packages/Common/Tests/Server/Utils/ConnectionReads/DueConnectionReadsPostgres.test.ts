@@ -40,6 +40,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import { DataSource, EntityMetadata } from "typeorm";
 import { ColumnMetadata } from "typeorm/metadata/ColumnMetadata";
 
@@ -133,7 +134,7 @@ describePostgres("claiming the connections due for a read, on Postgres", () => {
   // The Worker queue's jobs waiting before the tick: what it adds is on top.
   let waitingBefore: number;
   let isWorkerQueueDraining: boolean;
-  let addJobs: jest.SpiedFunction<typeof Queue.addJobs>;
+  let addJobs: SpyInstance<typeof Queue.addJobs>;
 
   function tableOf(model: ConnectionModel): string {
     return `"${SCHEMA}"."${database.getMetadata(model).tableName}"`;
