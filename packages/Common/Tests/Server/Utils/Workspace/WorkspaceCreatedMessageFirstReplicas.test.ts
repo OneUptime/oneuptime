@@ -44,9 +44,11 @@ import getTestRedisConnectionOptions from "../../TestingUtils/Redis/TestRedisOpt
  * role, rule matching and posting, against its own copy of the database. The
  * hold they share is the real one, in a real Valkey: the one the Common
  * suites run against (CI's test-setup.sh starts it on localhost:6310), or
- * another named by VALKEY_HOST and VALKEY_PORT. Slack is this test: each
- * server tells it of every post as the post goes out, and waits for it to
- * have it, so it hears the posts of both servers in the order Slack would.
+ * another named by VALKEY_HOST and VALKEY_PORT. With none there, the file
+ * fails within seconds, saying what to start, rather than waiting on it
+ * hook after hook (#12503). Slack is this test: each server tells it of
+ * every post as the post goes out, and waits for it to have it, so it hears
+ * the posts of both servers in the order Slack would.
  *
  * The messages themselves were in the memory of the server that made them,
  * so a server killed outright - an OOM kill, a lost node, SIGKILL - lost
@@ -537,8 +539,56 @@ function connection(): RedisClient {
   });
 }
 
+// How long the Valkey the servers share has to answer before the file fails.
+const VALKEY_ANSWERS_WITHIN_MS: number = 5_000;
+
+/*
+ * The Valkey the servers share, asked once before anything waits on it
+ * (#12503). The connections the file and its servers keep retry as App
+ * servers do, so with no Valkey there every hook and test waited on them for
+ * its full five minutes, and a run looked hung for tens of minutes. This one
+ * gives up at once (as connectTestRedis does), and the file fails saying
+ * what to start.
+ */
+async function failUnlessValkeyAnswers(): Promise<void> {
+  const options: ReturnType<typeof getTestRedisConnectionOptions> = {
+    ...getTestRedisConnectionOptions(),
+    ...(process.env["VALKEY_HOST"] ? { host: process.env["VALKEY_HOST"] } : {}),
+    ...(process.env["VALKEY_PORT"]
+      ? { port: Number(process.env["VALKEY_PORT"]) }
+      : {}),
+  };
+
+  const probe: RedisClient = new RedisClient({
+    ...options,
+    lazyConnect: true,
+    connectTimeout: VALKEY_ANSWERS_WITHIN_MS,
+    maxRetriesPerRequest: 0,
+    retryStrategy: (): null => {
+      return null;
+    },
+  });
+
+  // Its errors are this function's to report: none is left unhandled.
+  probe.on("error", (): void => {});
+
+  try {
+    await probe.connect();
+    await probe.ping();
+  } catch (error) {
+    throw new Error(
+      `WorkspaceCreatedMessageFirstReplicas needs the Valkey its servers share, at ${options.host}:${options.port} with the password the Common suites use (CI's test-setup.sh starts it), and none answered (${(error as Error).message || error}). Start one - docker run -d --rm -p 6310:6379 valkey/valkey:9.1-alpine valkey-server --requirepass password - or name another with VALKEY_HOST and VALKEY_PORT.`,
+    );
+  } finally {
+    probe.disconnect();
+  }
+}
+
 const slack: Slack = new Slack();
 let inspector: RedisClient;
+
+// The Valkey answered (beforeAll): until it has, nothing asks it.
+let isValkeyAnswering: boolean = false;
 
 // The App servers by name, each kept from one test to the next while it is as it started.
 const servers: Map<string, Replica> = new Map<string, Replica>();
@@ -645,6 +695,11 @@ async function putServersBackOrStopThem(): Promise<Record<string, string>> {
 }
 
 async function deleteTheLines(): Promise<void> {
+  // No Valkey answered: there is nothing to delete, and no one to ask.
+  if (!isValkeyAnswering) {
+    return;
+  }
+
   const keys: Array<string> = await inspector.keys(`${KEY_PREFIX}*`);
 
   if (keys.length > 0) {
@@ -697,11 +752,14 @@ async function waitUntil(
 }
 
 beforeAll(async () => {
+  await failUnlessValkeyAnswers();
+
   transformCache = fs.mkdtempSync(
     path.join(os.tmpdir(), "workspace-replica-transforms-"),
   );
   inspector = connection();
   await inspector.connect();
+  isValkeyAnswering = true;
 });
 
 // A test fails on a post made for an earlier one that it heard (Slack's strays).
@@ -733,8 +791,14 @@ afterAll(async () => {
 
   servers.clear();
   await deleteTheLines();
-  inspector.disconnect();
-  fs.rmSync(transformCache, { recursive: true, force: true });
+
+  if (isValkeyAnswering) {
+    inspector.disconnect();
+  }
+
+  if (transformCache) {
+    fs.rmSync(transformCache, { recursive: true, force: true });
+  }
 });
 
 describe("an incident created on one server, while another speaks of it", () => {

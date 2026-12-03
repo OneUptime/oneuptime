@@ -76,7 +76,7 @@ Ogni istanza di OneUptime serve i propri programmi di installazione, quindi un'i
 
 ### Attendi l'host
 
-L'ultimo passaggio della finestra di dialogo indica quando l'host si connette, con un link all'host. Nell'elenco appare come **In avvio** finché non arrivano le sue prime metriche, di solito entro un minuto, poi con la sua integrità, **Integro** quando nulla va controllato, e il collector **In esecuzione**. La pagina **Topologia** dell'host disegna su un'unica mappa ciò che gira su di esso, ciò che lo chiama e ciò che chiama: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
+L'ultimo passaggio della finestra di dialogo segue l'host: indica quando l'host si connette e quando arrivano i suoi primi dati, di solito entro un minuto, con un link all'host. Se il collector dell'host segnala un problema, come una configurazione che non si è avviata, il passaggio dice qual è, con un link alla pagina **Collector** dell'host. Se dopo qualche minuto l'host non si è connesso o non ha inviato dati, il passaggio indica cosa controllare, con il comando che legge il log del collector sull'host. Nell'elenco appare come **In avvio** finché non arrivano le sue prime metriche, poi con la sua integrità, **Integro** quando nulla va controllato, e il collector **In esecuzione**. La pagina **Topologia** dell'host disegna su un'unica mappa ciò che gira su di esso, ciò che lo chiama e ciò che chiama: vedi [Topologia](/docs/telemetry/topology#aprire-la-mappa-di-una-risorsa).
 :::
 
 ## Cosa conta come host
@@ -255,6 +255,10 @@ HTTP `404`: l'indirizzo a cui il collector chiede la sua configurazione, il tuo 
 
 :::details L'host non compare
 Controlla che l'host raggiunga il tuo URL di OneUptime tramite HTTPS, poi leggi il log del collector con il comando per il suo sistema in [Controllare il collector di un host](#controllare-il-collector-di-un-host).
+:::
+
+:::details L'host si connette, ma non arrivano dati
+Il collector si connette al tuo URL di OneUptime seguito da `/telemetry/opamp/v1`, ma invia i suoi dati al tuo URL di OneUptime seguito da `/otlp`. Se tra l'host e OneUptime c'è un proxy, un firewall o un load balancer, deve lasciar passare anche `/otlp`. Il log del collector dice cosa non è riuscito a inviare: vedi [Controllare il collector di un host](#controllare-il-collector-di-un-host).
 :::
 
 :::details L'host dice che la sua configurazione non è riuscita

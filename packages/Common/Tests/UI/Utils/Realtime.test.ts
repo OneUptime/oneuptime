@@ -1,6 +1,7 @@
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseType from "../../../Types/BaseDatabase/DatabaseType";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import EventName from "../../../Types/Realtime/EventName";
 import ListenToModelEventJSON from "../../../Types/Realtime/ListenToModelEventJSON";
@@ -204,12 +205,15 @@ class FakeSocket {
 
 let mockSocket: FakeSocket = new FakeSocket();
 let mockSocketsCreated: number = 0;
+// What each socket was opened with: its URL, then its options.
+let mockSocketArguments: Array<Array<unknown>> = [];
 
 jest.mock("socket.io-client", () => {
   return {
     __esModule: true,
-    default: (): FakeSocket => {
+    default: (...args: Array<unknown>): FakeSocket => {
       mockSocketsCreated++;
+      mockSocketArguments.push(args);
       return mockSocket;
     },
   };
@@ -318,6 +322,7 @@ describe("Realtime (UI) subscriptions", () => {
     jest.resetModules();
     mockSocket = new FakeSocket();
     mockSocketsCreated = 0;
+    mockSocketArguments = [];
 
     const loaded: LoadedModules = await loadModules();
     Realtime = loaded.Realtime;
@@ -2000,6 +2005,54 @@ describe("Realtime (UI) subscriptions", () => {
       );
 
       expect(getOpenLiveConnection()).toBe(Realtime);
+    });
+  });
+
+  /*
+   * How the connection opens (#12173): straight over a WebSocket - one
+   * request, after which the connection stays with the App server that
+   * answered it - and over long-polling, tried at once, only where a
+   * WebSocket cannot open. RealtimeConnectionAcrossAppServers.test.ts opens
+   * real connections with these options across three App servers.
+   */
+  describe("how the connection opens (#12173)", () => {
+    const OPENS_WITH: JSONObject = {
+      path: "/realtime/socket",
+      transports: ["websocket", "polling"],
+      tryAllTransports: true,
+    };
+
+    test("on the realtime route, a WebSocket first, long-polling only when a WebSocket cannot open", () => {
+      Realtime.init();
+
+      expect(mockSocketArguments).toHaveLength(1);
+      expect(mockSocketArguments[0]![1]).toEqual(OPENS_WITH);
+    });
+
+    test("a subscription that opens the connection opens it the same way", () => {
+      Realtime.listenToModelEvent(
+        {
+          modelType: Incident,
+          eventType: ModelEventType.Create,
+          tenantId: TENANT_ID,
+        },
+        () => {},
+      );
+
+      expect(mockSocketArguments).toHaveLength(1);
+      expect(mockSocketArguments[0]![1]).toEqual(OPENS_WITH);
+    });
+
+    test("each connection gets options of its own, as socket.io writes into those it is given", async () => {
+      const { getRealtimeConnectionOptions } = await import(
+        "../../../UI/Utils/RealtimeConnectionOptions"
+      );
+
+      const first: JSONObject = getRealtimeConnectionOptions() as JSONObject;
+      first["path"] = "/socket.io";
+      (first["transports"] as Array<string>).push("webtransport");
+
+      expect(getRealtimeConnectionOptions()).toEqual(OPENS_WITH);
     });
   });
 });

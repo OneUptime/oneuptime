@@ -1,4 +1,5 @@
 import AggregateModel from "Common/Types/BaseDatabase/AggregatedModel";
+import OneUptimeDate from "Common/Types/Date";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import NetworkPathTrace, {
   TraceRouteHop,
@@ -21,8 +22,9 @@ import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 
 /*
  * The pure half of the on-demand device diagnostics (issue #3745): the
- * polling constants, who may run one, and how a ping / traceroute result
- * reads once the probe has answered.
+ * polling constants, who may run one, how a ping / traceroute result
+ * reads once the probe has answered, and how far back the Overview looks
+ * for the latest one (issue #12546).
  *
  * Imports ONLY Common/Types, plus the metric descriptions, which are plain
  * data with no imports of their own. RouteMap, PageMap, Navigation and ModelAPI all
@@ -324,6 +326,103 @@ export function diagnosticTimeoutMessage(
       ? "This device's probe did not report a traceroute result within two minutes. Check that the probe is online and running a version that supports on-demand diagnostics."
       : "This device's probe did not report a ping result within two minutes. Check that the probe is online and running a version that supports on-demand diagnostics.",
   );
+}
+
+/*
+ * How far back the device Overview looks for its latest ping or traceroute
+ * (issue #12546): the hour its round-trip chart covers. Rows are kept for
+ * two days, and a check from yesterday says nothing about whether the
+ * device answers now.
+ */
+export const LATEST_CHECK_WINDOW_IN_MINUTES: number = 60;
+
+/*
+ * The runs the latest check is one of. An SNMP walk is a diagnostic row
+ * too, but it lists OIDs on a page of its own and says nothing about
+ * whether the device is reachable.
+ */
+export const LATEST_CHECK_TYPES: ReadonlyArray<NetworkDeviceDiagnosticType> = [
+  NetworkDeviceDiagnosticType.Ping,
+  NetworkDeviceDiagnosticType.Traceroute,
+];
+
+/*
+ * Where a run still waiting for its probe picks its polling up again when
+ * the page is opened mid-run: the attempt its next read counts as, so it
+ * gives up two minutes after it was asked for, as it would have on the page
+ * it was asked from. Null once those two minutes have passed: the probe did
+ * not answer in time, and the run is reported as timed out without another
+ * read. A run asked for "in the future" (the browser's clock behind the
+ * server's) has just started.
+ */
+export function getResumedPollAttempt(ageInMs: number): number | null {
+  if (ageInMs >= DIAGNOSTIC_TIMEOUT_IN_MS) {
+    return null;
+  }
+
+  const elapsedPolls: number = Number.isFinite(ageInMs)
+    ? Math.floor(Math.max(0, ageInMs) / DIAGNOSTIC_POLL_INTERVAL_IN_MS)
+    : 0;
+
+  return Math.min(DIAGNOSTIC_MAX_POLL_ATTEMPTS, elapsedPolls + 1);
+}
+
+/*
+ * What the latest check says while there is none to show, to someone who
+ * may run one: where Ping and Traceroute start from, and the address they
+ * reach. The probe by name when the device's read could name it, as the
+ * timeout message does.
+ */
+export function describeWhereDiagnosticsRun(data: {
+  probeName?: string | undefined;
+  hostname?: string | undefined;
+}): string {
+  if (!data.hostname) {
+    return translateTemplate(
+      "Ping and Traceroute run from this device's probe.",
+    );
+  }
+
+  if (data.probeName) {
+    return translateTemplate(
+      'Ping and Traceroute run from the probe "{{probe}}" to {{host}}.',
+      { probe: data.probeName, host: data.hostname },
+    );
+  }
+
+  return translateTemplate(
+    "Ping and Traceroute run from this device's probe to {{host}}.",
+    { host: data.hostname },
+  );
+}
+
+/*
+ * The line over the latest check (issue #12546): which check it was, how
+ * long ago it ran, and who ran it when that is known. A run started on the
+ * page names nobody - it was the reader's own. Each fact in the reader's
+ * words, for the page to set apart with the reader's separator.
+ */
+export function describeLatestCheckFacts(data: {
+  type: NetworkDeviceDiagnosticType;
+  at?: Date | undefined;
+  byName?: string | undefined;
+  now?: Date | undefined;
+}): Array<string> {
+  const facts: Array<string> = [
+    data.type === NetworkDeviceDiagnosticType.Traceroute
+      ? translateTemplate("Traceroute")
+      : translateTemplate("Ping"),
+  ];
+
+  if (data.at) {
+    facts.push(OneUptimeDate.fromNow(data.at, data.now));
+  }
+
+  if (data.byName) {
+    facts.push(translateTemplate("Run by {{name}}", { name: data.byName }));
+  }
+
+  return facts;
 }
 
 export interface LatencyPoint {

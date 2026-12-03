@@ -6,6 +6,7 @@ import {
   SQL,
   Statement,
 } from "Common/Server/Utils/AnalyticsDatabase/Statement";
+import { getQuerySettings } from "Common/Server/Utils/AnalyticsDatabase/QuerySettingsHelper";
 import { isSessionErased } from "Common/Server/Utils/SessionReplay/SessionReplayErasureTombstone";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
@@ -800,6 +801,43 @@ export async function removeActivityMembersIfNotNewer(
   return removed;
 }
 
+/*
+ * How long one of the finalizer's or the sweep's reads may run (#12250).
+ *
+ * 50 s, under the App pool's 58 s socket-idle request_timeout
+ * (ClickhouseConfig), so ClickHouse stops a read, and says so, before the
+ * client gives up on it. Before, the client dropped the request while the
+ * query ran on to its end on the server, and a grouped read sends nothing
+ * until it finishes. 'throw', because 'break' answers a grouped read with
+ * an empty body (INTERACTIVE_READ_TIME_LIMIT), which the sweep would take
+ * for "nothing to recover". getQuerySettings adds the per-query memory
+ * ceiling and the spill thresholds every guarded read carries.
+ *
+ * No guardrail tier: its read caps are sized for reads a person starts.
+ * The sweep reads its whole window by design, and the time limit already
+ * bounds it. The erasure job's and the pin materializer's statements are
+ * built in their own files and keep their own settings: a timed-out
+ * erasure read counts toward MAX_ERASURE_ATTEMPTS, and an unmaterialized
+ * pin protects nothing.
+ */
+export const FINALIZER_READ_TIME_LIMIT_SECONDS: number = 50;
+
+function withFinalizerReadLimits(
+  statement: Statement,
+  options?: {
+    // For a read that visits every row of a wide window: the sweep's.
+    boundScanMemory?: boolean;
+  },
+): Statement {
+  return statement.append(
+    getQuerySettings({
+      maxExecutionTimeInSeconds: FINALIZER_READ_TIME_LIMIT_SECONDS,
+      timeoutOverflowMode: "throw",
+      boundScanMemory: options?.boundScanMemory,
+    }),
+  );
+}
+
 /* The React Native recorder's chunks; see hasFootage below. */
 const REACT_NATIVE_RECORDER_KIND: SessionReplayRecorderKind = "rn-view-tree";
 
@@ -834,7 +872,7 @@ export function buildTabAggregateStatement(data: {
    * with ILLEGAL_AGGREGATION. Any other column read inside a later
    * aggregate needs the same treatment.
    */
-  return SQL`
+  return withFinalizerReadLimits(SQL`
     SELECT
       tabId AS tabId,
       rumApplicationId AS rumApplicationId,
@@ -1032,7 +1070,56 @@ export function buildTabAggregateStatement(data: {
       ORDER BY version DESC
       LIMIT 1 BY rumApplicationId, tabId, chunkIndex
     )
-    GROUP BY rumApplicationId, tabId`;
+    GROUP BY rumApplicationId, tabId`);
+}
+
+/*
+ * The starts a session's header versions can have, as far as the caller
+ * knows them (#12249): from the chunks, the earliest session start any of
+ * them carries and the latest chunk end up to now; from the
+ * never-finalized sweep, the start it found.
+ * buildProvisionalHeaderStatement widens them by
+ * SESSION_REPLAY_MAX_SESSION_MS on each side.
+ */
+export interface HeaderStartTimeBounds {
+  earliestUnixMs: number;
+  latestUnixMs: number;
+}
+
+/*
+ * What the chunks say about the starts of the session's header versions,
+ * or nothing when they carry no start.
+ *
+ * Every provisional version is written with the start its own upload's
+ * chunk carries, and every later version takes a start from an existing
+ * version (or from the chunks when there is none). A chunk's start is no
+ * later than its own end, so the versions start between the chunks'
+ * earliest start and their last end. The margin the statement adds covers
+ * a version whose own chunk is gone, and a last end moved back to the
+ * footage (resolveTabRecordingEndUnixMs).
+ *
+ * The last end counts only up to now. Ingest clamps every start to its
+ * own clock, so no version starts after it arrived. A chunk's end is its
+ * start plus an offset the recorder chose, though, and a chunk can end
+ * within hours of the last instant DateTime64(9) holds (2262-04-11). The
+ * margin would carry the bound past it, and ClickHouse refuses such a
+ * query parameter (DECIMAL_OVERFLOW): the session would never finalize.
+ */
+export function headerStartTimeBoundsOf(
+  aggregate: SessionChunkAggregate,
+  nowUnixMs: number,
+): HeaderStartTimeBounds | undefined {
+  if (aggregate.sessionStartUnixMs <= 0) {
+    return undefined;
+  }
+
+  return {
+    earliestUnixMs: aggregate.sessionStartUnixMs,
+    latestUnixMs: Math.max(
+      aggregate.sessionStartUnixMs,
+      Math.min(aggregate.lastChunkEndUnixMs, nowUnixMs),
+    ),
+  };
 }
 
 export function buildProvisionalHeaderStatement(data: {
@@ -1040,6 +1127,7 @@ export function buildProvisionalHeaderStatement(data: {
   projectId: ObjectID;
   rumApplicationId: string;
   sessionId: string;
+  startTimeBounds?: HeaderStartTimeBounds | undefined;
 }): Statement {
   /*
    * rumApplicationId is in the WHERE clause purely for key-range pruning
@@ -1063,8 +1151,18 @@ export function buildProvisionalHeaderStatement(data: {
    * at the earliest, the row there is replaced, and every other version
    * starts at or after the newest. A window aggregate, like the identity
    * below, so it reads every version of the session.
+   *
+   * With startTimeBounds, only the starts the versions can have are read
+   * (#12249). The table is sorted (projectId, rumApplicationId,
+   * startTime, sessionId) and partitioned by day, so without them each
+   * lookup probes the sessionId index of every granule of the application
+   * in its whole retention. The bounds are widened by the longest a
+   * session records on each side, and they must hold every version, not
+   * only the newest: the earliest start and the identity are read across
+   * versions. readProvisionalHeaderRow reads the whole retention when
+   * nothing is found within them.
    */
-  return SQL`
+  const statement: Statement = SQL`
     SELECT
       toString(min(startTime) OVER ()) AS startTimeText,
       toUnixTimestamp64Milli(min(startTime) OVER ()) AS startTimeUnixMs,
@@ -1158,9 +1256,63 @@ export function buildProvisionalHeaderStatement(data: {
     }} AND sessionId = ${{
       type: TableColumnType.Text,
       value: data.sessionId,
-    }}
+    }}`;
+
+  if (data.startTimeBounds) {
+    statement.append(SQL`
+      AND startTime >= ${{
+        type: TableColumnType.DateTime64,
+        value: new Date(
+          data.startTimeBounds.earliestUnixMs - SESSION_REPLAY_MAX_SESSION_MS,
+        ),
+      }}
+      AND startTime <= ${{
+        type: TableColumnType.DateTime64,
+        value: new Date(
+          data.startTimeBounds.latestUnixMs + SESSION_REPLAY_MAX_SESSION_MS,
+        ),
+      }}`);
+  }
+
+  statement.append(`
     ORDER BY version DESC
-    LIMIT 1`;
+    LIMIT 1`);
+
+  return withFinalizerReadLimits(statement);
+}
+
+/*
+ * The newest provisional header of one application's share of a session,
+ * read within the starts its versions can have, and across the
+ * application's whole retention only when nothing is there: a header
+ * whose start no chunk vouches for (a lost chunk 0, an ingest that
+ * clamped against a far later instant) is still found.
+ */
+async function readProvisionalHeaderRow(data: {
+  databaseName: string;
+  projectId: ObjectID;
+  rumApplicationId: string;
+  sessionId: string;
+  startTimeBounds?: HeaderStartTimeBounds | undefined;
+}): Promise<JSONObject | undefined> {
+  if (data.startTimeBounds) {
+    const bounded: Array<JSONObject> = await readRows(
+      buildProvisionalHeaderStatement(data),
+    );
+
+    if (bounded[0]) {
+      return bounded[0];
+    }
+  }
+
+  const unbounded: Array<JSONObject> = await readRows(
+    buildProvisionalHeaderStatement({
+      ...data,
+      startTimeBounds: undefined,
+    }),
+  );
+
+  return unbounded[0];
 }
 
 /*
@@ -1232,7 +1384,7 @@ export function buildSessionExceptionFingerprintStatement(data: {
   statement.append(` AND ${EXCEPTION_ORIGINALS_SQL}`);
   statement.append(SQL` GROUP BY sessionId`);
 
-  return statement;
+  return withFinalizerReadLimits(statement);
 }
 
 export function buildSessionTraceIdStatement(data: {
@@ -1266,7 +1418,7 @@ export function buildSessionTraceIdStatement(data: {
     }} AND traceId != ''
     GROUP BY sessionId`);
 
-  return statement;
+  return withFinalizerReadLimits(statement);
 }
 
 /*
@@ -2504,16 +2656,16 @@ export async function finalizeSessionWithTabs(data: {
     let header: ProvisionalSessionHeader | null = null;
 
     if (aggregate.rumApplicationId) {
-      const headerRows: Array<JSONObject> = await readRows(
-        buildProvisionalHeaderStatement({
-          databaseName: data.databaseName,
-          projectId: data.projectId,
-          rumApplicationId: aggregate.rumApplicationId,
-          sessionId: data.sessionId,
-        }),
-      );
-
-      const headerRow: JSONObject | undefined = headerRows[0];
+      const headerRow: JSONObject | undefined = await readProvisionalHeaderRow({
+        databaseName: data.databaseName,
+        projectId: data.projectId,
+        rumApplicationId: aggregate.rumApplicationId,
+        sessionId: data.sessionId,
+        startTimeBounds: headerStartTimeBoundsOf(
+          aggregate,
+          writtenAt.getTime(),
+        ),
+      });
 
       if (headerRow) {
         header = parseProvisionalHeaderRow(headerRow);
@@ -3692,6 +3844,28 @@ export interface NeverFinalizedSessionRef {
  * session still has its old provisional row visible, and a bare
  * `WHERE isFinalized = 0` would re-finalize every recently-finalized
  * session in the window on every run.
+ *
+ * Only sessions with a provisional row in the window are grouped (#12250).
+ * The GROUP BY used to hold every session of every project in the window,
+ * a few million an hour at the default retention, to find the few never
+ * finalized. The pre-filter reads provisional rows only, and
+ * idx_is_finalized lets it skip every block of four granules that holds
+ * none, which is most of every merged day. The groups are then the
+ * candidates, not every session.
+ *
+ * The pre-filter names a session by its project, application and id, not
+ * by its start. A session's finalized row can sit at another start than a
+ * provisional row: the finalized row is written at the earliest start its
+ * versions have (#12524), and a provisional row at a later start is never
+ * replaced. Named by its start, the re-check would see the provisional row
+ * alone and re-finalize the session every hour. GLOBAL, because RumSession
+ * is a Distributed table in a cluster: the subquery runs once, and every
+ * shard gets its result.
+ *
+ * The re-check reads from a session length before the floor, for the same
+ * reason. A session whose finalized row has slipped below the floor while
+ * a provisional row at a later start has not still has its finalized row
+ * seen.
  */
 export function buildNeverFinalizedStatement(data: {
   databaseName: string;
@@ -3700,8 +3874,12 @@ export function buildNeverFinalizedStatement(data: {
 }): Statement {
   const cutoff: Date = new Date(data.nowUnixMs - SWEEP_MIN_SESSION_AGE_MS);
   const floor: Date = new Date(data.nowUnixMs - SWEEP_LOOKBACK_MS);
+  const recheckFloor: Date = new Date(
+    floor.getTime() - SESSION_REPLAY_MAX_SESSION_MS,
+  );
 
-  return SQL`
+  return withFinalizerReadLimits(
+    SQL`
     SELECT
       toString(projectId) AS projectId,
       toString(rumApplicationId) AS rumApplicationId,
@@ -3710,20 +3888,36 @@ export function buildNeverFinalizedStatement(data: {
     FROM ${data.databaseName}.${AnalyticsTableName.RumSession}
     WHERE startTime >= ${{
       type: TableColumnType.DateTime64,
-      value: floor,
+      value: recheckFloor,
     }}
       AND startTime < ${{
         type: TableColumnType.DateTime64,
         value: cutoff,
       }}
       AND retentionDate >= now()
+      AND (projectId, rumApplicationId, sessionId) GLOBAL IN (
+        SELECT projectId, rumApplicationId, sessionId
+        FROM ${data.databaseName}.${AnalyticsTableName.RumSession}
+        WHERE startTime >= ${{
+          type: TableColumnType.DateTime64,
+          value: floor,
+        }}
+          AND startTime < ${{
+            type: TableColumnType.DateTime64,
+            value: cutoff,
+          }}
+          AND retentionDate >= now()
+          AND isFinalized = false
+      )
     GROUP BY projectId, rumApplicationId, sessionId
     HAVING argMax(toUInt8(isFinalized), version) = 0
     ORDER BY max(startTime) DESC
     LIMIT ${{
       type: TableColumnType.Number,
       value: data.limit,
-    }}`;
+    }}`,
+    { boundScanMemory: true },
+  );
 }
 
 /*
@@ -3736,17 +3930,25 @@ async function sealLostSession(data: {
   projectId: ObjectID;
   rumApplicationId: string;
   sessionId: string;
+  /*
+   * The start the sweep found for the session, 0 when it could not parse
+   * one. Its chunks are gone, so it is the only start the seal knows.
+   */
+  startTimeUnixMs: number;
 }): Promise<boolean> {
-  const headerRows: Array<JSONObject> = await readRows(
-    buildProvisionalHeaderStatement({
-      databaseName: data.databaseName,
-      projectId: data.projectId,
-      rumApplicationId: data.rumApplicationId,
-      sessionId: data.sessionId,
-    }),
-  );
-
-  const headerRow: JSONObject | undefined = headerRows[0];
+  const headerRow: JSONObject | undefined = await readProvisionalHeaderRow({
+    databaseName: data.databaseName,
+    projectId: data.projectId,
+    rumApplicationId: data.rumApplicationId,
+    sessionId: data.sessionId,
+    startTimeBounds:
+      data.startTimeUnixMs > 0
+        ? {
+            earliestUnixMs: data.startTimeUnixMs,
+            latestUnixMs: data.startTimeUnixMs,
+          }
+        : undefined,
+  });
 
   if (!headerRow) {
     return false;
@@ -3987,6 +4189,7 @@ export async function sweepNeverFinalizedSessions(
             projectId: new ObjectID(ref.projectId),
             rumApplicationId: ref.rumApplicationId,
             sessionId: ref.sessionId,
+            startTimeUnixMs: ref.startTimeUnixMs,
           });
 
           if (sealed) {

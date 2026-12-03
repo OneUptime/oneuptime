@@ -23,6 +23,7 @@ import {
   HostAddOption,
   getHostAddGuide,
   getHostAddOptionForOsType,
+  getHostAddOptionOsType,
   getHostAddOptions,
   resolveHostAddOption,
 } from "./HostCollectorGuide";
@@ -66,7 +67,10 @@ export interface ComponentProps {
    * the guide gives only that system's command, without asking.
    */
   osType?: HostCollectorOsType | null | undefined;
+  // The host's collector registered: it is in the project from now on.
   onHostConnected?: ((host: Host) => void) | undefined;
+  // Its first data arrived: it reports (the last step turns green).
+  onHostReporting?: ((host: Host) => void) | undefined;
   /*
    * The host already reports through a collector installed by hand: the
    * command stops that one (its Collector page hands it over to OneUptime).
@@ -176,7 +180,9 @@ const AddHostGuide: FunctionComponent<ComponentProps> = (
           <HostConnectionWatch
             since={since}
             hostId={props.hostId}
+            osType={getHostAddOptionOsType(selectedOption)}
             onHostConnected={props.onHostConnected}
+            onHostReporting={props.onHostReporting}
           />
         ),
       }}

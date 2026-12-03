@@ -1,7 +1,7 @@
 import HostService from "../../../../Server/Services/HostService";
 import ServiceService from "../../../../Server/Services/ServiceService";
 import TelemetryUsageResourceNames, {
-  TELEMETRY_USAGE_RESOURCE_NAME_SOURCES,
+  getTelemetryUsageResourceNameSources,
 } from "../../../../Server/Utils/TelemetryUsage/TelemetryUsageResourceNames";
 import { TELEMETRY_BILLING_EXCLUDED_ENTITY_TYPES } from "../../../../Server/Services/TelemetryUsageBillingService";
 import Host from "../../../../Models/DatabaseModels/Host";
@@ -170,13 +170,13 @@ describe("naming usage's resources", () => {
     for (const type of counted) {
       expect({
         type,
-        named: Boolean(TELEMETRY_USAGE_RESOURCE_NAME_SOURCES[type]),
+        named: Boolean(getTelemetryUsageResourceNameSources()[type]),
       }).toEqual({ type, named: true });
 
       // The same columns the Dashboard's telemetry explorers name it by.
       expect({
         type,
-        fields: TELEMETRY_USAGE_RESOURCE_NAME_SOURCES[type]!.nameFields,
+        fields: getTelemetryUsageResourceNameSources()[type]!.nameFields,
       }).toEqual({ type, fields: TELEMETRY_ENTITY_TYPES[type].nameFields });
     }
   });

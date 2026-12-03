@@ -63,55 +63,71 @@ const asSource: (
   };
 };
 
-export const TELEMETRY_USAGE_RESOURCE_NAME_SOURCES: Partial<
-  Record<ServiceType, ResourceNameSource>
-> = {
-  [ServiceType.OpenTelemetry]: asSource(ServiceService, ["name"]),
-  [ServiceType.RealUserMonitor]: asSource(RumApplicationService, [
-    "name",
-    "appIdentifier",
-  ]),
-  [ServiceType.Host]: asSource(HostService, ["name", "hostIdentifier"]),
-  [ServiceType.DockerHost]: asSource(DockerHostService, [
-    "name",
-    "hostIdentifier",
-  ]),
-  [ServiceType.PodmanHost]: asSource(PodmanHostService, [
-    "name",
-    "hostIdentifier",
-  ]),
-  [ServiceType.KubernetesCluster]: asSource(KubernetesClusterService, [
-    "name",
-    "clusterIdentifier",
-  ]),
-  [ServiceType.ProxmoxCluster]: asSource(ProxmoxClusterService, ["name"]),
-  [ServiceType.OpenStackCloud]: asSource(OpenStackCloudService, ["name"]),
-  [ServiceType.CephCluster]: asSource(CephClusterService, ["name"]),
-  [ServiceType.StorageArray]: asSource(StorageArrayService, ["name"]),
-  [ServiceType.DockerSwarmCluster]: asSource(DockerSwarmClusterService, [
-    "name",
-  ]),
-  [ServiceType.VMwareVCenter]: asSource(VMwareVCenterService, ["name"]),
-  [ServiceType.XcpNgPool]: asSource(XcpNgPoolService, ["name"]),
-  // An IoTDevice row carries its fleet's id (OtelIngestBaseService).
-  [ServiceType.IoTDevice]: asSource(IoTFleetService, ["name"]),
-  [ServiceType.ServerlessFunction]: asSource(ServerlessFunctionService, [
-    "name",
-    "functionIdentifier",
-  ]),
-  [ServiceType.CloudResource]: asSource(CloudResourceService, [
-    "name",
-    "resourceIdentifier",
-  ]),
-  [ServiceType.DatabaseServer]: asSource(DatabaseServerService, ["name"]),
-  [ServiceType.NetworkDevice]: asSource(NetworkDeviceService, [
-    "name",
-    "hostname",
-  ]),
-  [ServiceType.ScheduledMaintenance]: asSource(ScheduledMaintenanceService, [
-    "title",
-  ]),
-};
+type ResourceNameSources = Partial<Record<ServiceType, ResourceNameSource>>;
+
+let resourceNameSources: ResourceNameSources | null = null;
+
+/*
+ * Built on first use, not as the module loads: the services it names import
+ * the monitor utilities, and one of those (ExceptionMonitorTemplateExceptions,
+ * #12583) imports this file, so a table built at load reads services of its
+ * own import cycle before they exist (ModuleLoadReadsGuard).
+ */
+export const getTelemetryUsageResourceNameSources: () => ResourceNameSources =
+  (): ResourceNameSources => {
+    if (!resourceNameSources) {
+      resourceNameSources = {
+        [ServiceType.OpenTelemetry]: asSource(ServiceService, ["name"]),
+        [ServiceType.RealUserMonitor]: asSource(RumApplicationService, [
+          "name",
+          "appIdentifier",
+        ]),
+        [ServiceType.Host]: asSource(HostService, ["name", "hostIdentifier"]),
+        [ServiceType.DockerHost]: asSource(DockerHostService, [
+          "name",
+          "hostIdentifier",
+        ]),
+        [ServiceType.PodmanHost]: asSource(PodmanHostService, [
+          "name",
+          "hostIdentifier",
+        ]),
+        [ServiceType.KubernetesCluster]: asSource(KubernetesClusterService, [
+          "name",
+          "clusterIdentifier",
+        ]),
+        [ServiceType.ProxmoxCluster]: asSource(ProxmoxClusterService, ["name"]),
+        [ServiceType.OpenStackCloud]: asSource(OpenStackCloudService, ["name"]),
+        [ServiceType.CephCluster]: asSource(CephClusterService, ["name"]),
+        [ServiceType.StorageArray]: asSource(StorageArrayService, ["name"]),
+        [ServiceType.DockerSwarmCluster]: asSource(DockerSwarmClusterService, [
+          "name",
+        ]),
+        [ServiceType.VMwareVCenter]: asSource(VMwareVCenterService, ["name"]),
+        [ServiceType.XcpNgPool]: asSource(XcpNgPoolService, ["name"]),
+        // An IoTDevice row carries its fleet's id (OtelIngestBaseService).
+        [ServiceType.IoTDevice]: asSource(IoTFleetService, ["name"]),
+        [ServiceType.ServerlessFunction]: asSource(ServerlessFunctionService, [
+          "name",
+          "functionIdentifier",
+        ]),
+        [ServiceType.CloudResource]: asSource(CloudResourceService, [
+          "name",
+          "resourceIdentifier",
+        ]),
+        [ServiceType.DatabaseServer]: asSource(DatabaseServerService, ["name"]),
+        [ServiceType.NetworkDevice]: asSource(NetworkDeviceService, [
+          "name",
+          "hostname",
+        ]),
+        [ServiceType.ScheduledMaintenance]: asSource(
+          ScheduledMaintenanceService,
+          ["title"],
+        ),
+      };
+    }
+
+    return resourceNameSources;
+  };
 
 export interface TelemetryUsageResourceRef {
   primaryEntityId: string;
@@ -154,7 +170,7 @@ export default class TelemetryUsageResourceNames {
         resource.primaryEntityType || ServiceType.OpenTelemetry;
 
       if (
-        !TELEMETRY_USAGE_RESOURCE_NAME_SOURCES[type] ||
+        !getTelemetryUsageResourceNameSources()[type] ||
         !ObjectID.isValidUUID(resource.primaryEntityId) ||
         resource.primaryEntityId === data.projectId.toString()
       ) {
@@ -172,7 +188,7 @@ export default class TelemetryUsageResourceNames {
       Array.from(idsByType.entries()).map(
         async ([type, ids]: [ServiceType, Set<string>]): Promise<void> => {
           const source: ResourceNameSource =
-            TELEMETRY_USAGE_RESOURCE_NAME_SOURCES[type]!;
+            getTelemetryUsageResourceNameSources()[type]!;
           const select: JSONObject = { _id: true };
 
           for (const field of source.nameFields) {

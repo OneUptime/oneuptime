@@ -76,7 +76,7 @@ Every OneUptime serves its own installers, so a self-hosted OneUptime hands out 
 
 ### Wait for the host
 
-The dialog's last step says when the host connects, with a link to it. In the list it shows as **Starting** until its first metrics arrive, usually within a minute, then with its health, **Healthy** when nothing on it needs a look, and its collector **Running**. The host's **Topology** page draws what runs on it, what calls it and what it calls as one map: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
+The dialog's last step follows the host: it says when the host connects and when its first data arrives, usually within a minute, with a link to the host. If the host's collector reports a problem, such as a config that did not start, the step says what it is, with a link to the host's **Collector** page. If the host has not connected or sent data after a few minutes, the step says what to check, with the command that reads the collector's log on the host. In the list it shows as **Starting** until its first metrics arrive, then with its health, **Healthy** when nothing on it needs a look, and its collector **Running**. The host's **Topology** page draws what runs on it, what calls it and what it calls as one map: see [Topology](/docs/telemetry/topology#open-a-resources-own-map).
 :::
 
 ## What counts as a host
@@ -255,6 +255,10 @@ HTTP `404`: the address the collector asks for its config, your OneUptime URL fo
 
 :::details The host does not appear
 Check that the host can reach your OneUptime URL over HTTPS, then read the collector's log with the command for its system in [Check on a host's collector](#check-on-a-hosts-collector).
+:::
+
+:::details The host connects, but no data arrives
+The collector connects at your OneUptime URL followed by `/telemetry/opamp/v1`, but sends its data to your OneUptime URL followed by `/otlp`. If a proxy, firewall or load balancer sits between the host and OneUptime, have it let `/otlp` through too. The collector's log says what it could not send: see [Check on a host's collector](#check-on-a-hosts-collector).
 :::
 
 :::details The host says its config failed

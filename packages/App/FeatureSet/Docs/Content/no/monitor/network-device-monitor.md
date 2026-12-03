@@ -1182,7 +1182,7 @@ Et klikk på en administrert enhet på kartet åpner skuffen dens, og skuffens s
 
 Begge kjører fra enhetens tildelte sonde, ikke fra OneUptime-serveren, så svaret er utsikten fra der enheten faktisk overvåkes. Sonden henter forespørselen innen omtrent ti sekunder, og resultatet vises så snart den rapporterer tilbake. Hvis sonden ikke har svart innen to minutter, sier skuffen det og foreslår å kontrollere at sonden er online og kjører en versjon som støtter diagnostikk. En enhet uten sonde viser en merknad som peker på siden **Innstillinger** i stedet for knappene. Å kjøre en diagnostikk krever tillatelsen **Create Network Device Diagnostic**, som Prosjektmedlemmer har; uten den er knappene skjult, men svartidsdiagrammet vises fortsatt.
 
-Resultatene beholdes i to dager og slettes deretter. De samme verktøyene finnes på enhetens oversikt, på kortet **Connectivity tools**, for når du kommer til enheten i stedet for til kartet.
+Resultatene beholdes i to dager og slettes deretter. De samme verktøyene finnes på enhetens oversikt, på kortet **Tilkobling** rett under statusen og de åpne hendelsene og varslene, for når du kommer til enheten i stedet for til kartet. **Ping** og **Traceroute** står i kortets overskrift, og ved siden av svartidsdiagrammet viser **Siste sjekk** enhetens siste ping eller traceroute den siste timen, din eller en kollegas: hvor lenge siden den kjørte, hvem som kjørte den og hva den fant. En sjekk som fortsatt venter på sonden sin, plukkes opp når siden åpnes, og resultatet vises så snart sonden rapporterer tilbake. Uten tillatelsen er knappene skjult, men den siste sjekken vises fortsatt.
 
 ### Enheter med bare ping og svitsjporten deres
 

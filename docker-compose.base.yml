@@ -707,6 +707,11 @@ services:
       # AI investigations this container runs at once — see config.example.env.
       # Empty falls back to the code default (10).
       AI_INVESTIGATION_CONCURRENCY: ${AI_INVESTIGATION_CONCURRENCY:-}
+      # New incidents' and alerts' follow-up jobs this container runs at
+      # once, and whether they are used at all — see config.example.env.
+      # Empty falls back to the code defaults (20, used).
+      RECORD_CREATED_FOLLOW_UP_CONCURRENCY: ${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-}
+      RECORD_CREATED_FOLLOW_UP_IN_QUEUE: ${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
       # What a grouped Incoming Request monitor keeps waiting to be

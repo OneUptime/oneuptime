@@ -392,6 +392,19 @@ export const sanitizeAttributeFilters: SanitizeAttributeFiltersFunction = (
   return Object.keys(result).length > 0 ? result : undefined;
 };
 
+/*
+ * The entity scope a metrics list is pinned to (contract C4). The server
+ * reads it as `hasAny(entityKeys, [...]) OR attributes[attributeKey] =
+ * attributeValue`, so rows from before the entity keys still match. A
+ * host's, a cluster's or a container's scope is read from its per-entity
+ * rollup.
+ */
+export interface SparklineEntityScope {
+  entityKeys: Array<string>;
+  attributeKey: string;
+  attributeValue: string;
+}
+
 export default class MetricUtil {
   /*
    * How a chart's formulas read a query with no point in a step
@@ -764,6 +777,10 @@ export default class MetricUtil {
    *
    * Each name is read with Avg unless `getAggregationType` names another
    * for it (a row whose series add up to its number, MetricRowScope).
+   *
+   * A list pinned to an entity (a host's, a cluster's, a database's Metrics
+   * tab) passes the entity's scope, which goes on every request (#12432).
+   * Its page used to be read one aggregate request a row.
    */
   public static async fetchSparklineAggregates(data: {
     metricNames: Array<string>;
@@ -772,6 +789,10 @@ export default class MetricUtil {
     getAggregationType?:
       | ((metricName: string) => MetricsAggregationType)
       | undefined;
+    // The rows carrying any of these entity keys: `hasAny(entityKeys, [...])`.
+    entityKeys?: Array<string> | undefined;
+    // An entity's keys, or its resource attribute for rows from before them.
+    entityScope?: SparklineEntityScope | undefined;
   }): Promise<Map<string, AggregatedResult>> {
     const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
     if (!projectId || data.metricNames.length === 0) {
@@ -781,8 +802,32 @@ export default class MetricUtil {
     const startTimestamp: Date = data.startAndEndDate.startValue as Date;
     const endTimestamp: Date = data.startAndEndDate.endValue as Date;
 
-    const sanitizedAttributes: Dictionary<DictionaryEntryValue> | undefined =
-      sanitizeAttributeFilters(data.attributes);
+    const entityKeys: Array<string> = data.entityKeys || [];
+    const isEntityScoped: boolean =
+      entityKeys.length > 0 || Boolean(data.entityScope);
+
+    /*
+     * A list pinned to an entity reads the reader's filters as they are, as
+     * its name match does (MetricsViewer) and as its rows' own reads did
+     * before they were batched. sanitizeAttributeFilters would drop two
+     * operators on one key (`@k:a* @k:*b`, an array) and a value typed as
+     * `""`. The project-wide list's filters are tidied, as before.
+     */
+    const attributes: Dictionary<DictionaryEntryValue> | undefined =
+      isEntityScoped
+        ? data.attributes && Object.keys(data.attributes).length > 0
+          ? data.attributes
+          : undefined
+        : sanitizeAttributeFilters(data.attributes);
+
+    // What every request filters by besides the metric's name and the time.
+    const scope: Record<string, unknown> = {
+      ...(attributes ? { attributes } : {}),
+      ...(entityKeys.length > 0
+        ? { entityKeys: new Includes(entityKeys) }
+        : {}),
+      ...(data.entityScope ? { entityScope: data.entityScope } : {}),
+    };
 
     /*
      * Group unique metric names by their aggregation type so a page of 25-100
@@ -849,9 +894,7 @@ export default class MetricUtil {
                     projectId,
                     time: data.startAndEndDate,
                     name: singleName,
-                    ...(sanitizedAttributes
-                      ? { attributes: sanitizedAttributes as any }
-                      : {}),
+                    ...scope,
                   },
                   aggregationType,
                   aggregateColumnName: "value",
@@ -874,9 +917,7 @@ export default class MetricUtil {
                   projectId,
                   time: data.startAndEndDate,
                   name: new Includes(chunk),
-                  ...(sanitizedAttributes
-                    ? { attributes: sanitizedAttributes as any }
-                    : {}),
+                  ...scope,
                 },
                 groupBy: {
                   name: true,

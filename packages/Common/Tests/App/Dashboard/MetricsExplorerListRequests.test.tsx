@@ -393,12 +393,24 @@ describe("an embedded explorer reads once, and only on a real change of its scop
     );
   }
 
-  test("one name match, one list read, one aggregate per row", async () => {
+  /*
+   * The rows' sparklines are one aggregate, read under the host's scope, as
+   * the project-wide list's are. They were an aggregate a row (#12432).
+   */
+  test("one name match, one list read, one aggregate for the rows' sparklines", async () => {
     await mount(hostMetrics("web-01"));
 
     expect(nameMatchReads()).toBe(1);
     expect(listReads()).toHaveLength(1);
-    expect(sparklineReads()).toBe(METRIC_NAMES.length);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
+    const query: Record<string, unknown> = (
+      aggregateMock.mock.calls[0]![0] as {
+        aggregateBy: { query: Record<string, unknown> };
+      }
+    ).aggregateBy.query;
+    expect(query["entityKeys"]).toEqual(new Includes(["host:web-01"]));
+    expect(query["attributes"]).toEqual({ "resource.host.name": "web-01" });
     // A scoped view never loads the project's services.
     expect(serviceListReads()).toBe(0);
   });
@@ -452,8 +464,9 @@ describe("an embedded explorer reads once, and only on a real change of its scop
      * host's names and then again.
      */
     expect(listReads()).toHaveLength(2);
-    // The rows' sparklines, for the new host.
-    expect(sparklineReads()).toBe(2 * METRIC_NAMES.length);
+    // The rows' sparklines, for the new host: one aggregate each time.
+    expect(sparklineReads()).toBe(2);
+    expect(sparklineMetricReads()).toBe(2 * METRIC_NAMES.length);
   });
 });
 

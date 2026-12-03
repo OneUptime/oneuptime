@@ -1,9 +1,9 @@
 import { HOST, HTTP_PROTOCOL } from "../Config";
 import API from "./API/API";
 import { setOpenLiveConnection } from "./LiveConnection";
+import { getRealtimeConnectionOptions } from "./RealtimeConnectionOptions";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
-import { RealtimeRoute } from "../../ServiceRoute";
 import URL from "../../Types/API/URL";
 import DatabaseType from "../../Types/BaseDatabase/DatabaseType";
 import { JSONObject } from "../../Types/JSON";
@@ -210,9 +210,11 @@ export default abstract class Realtime {
   }
 
   public static init(): void {
-    const socket: Socket = SocketIO(new URL(HTTP_PROTOCOL, HOST).toString(), {
-      path: RealtimeRoute.toString(),
-    });
+    // Straight over a WebSocket, long-polling only where one cannot open (#12173).
+    const socket: Socket = SocketIO(
+      new URL(HTTP_PROTOCOL, HOST).toString(),
+      getRealtimeConnectionOptions(),
+    );
 
     // Initial connect and every reconnect: the new connection is in no rooms.
     socket.on("connect", (): void => {

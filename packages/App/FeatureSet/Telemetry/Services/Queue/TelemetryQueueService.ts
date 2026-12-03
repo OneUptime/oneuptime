@@ -44,6 +44,8 @@ import TelemetryIngestionBudget, {
 import {
   measureParsedTelemetryIngestBody,
   measureRawTelemetryIngestBody,
+  readGzipDeclaredSize,
+  readZstdDeclaredSize,
   TelemetryIngestBodySize,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestBodySize";
 import {
@@ -550,6 +552,18 @@ export interface TelemetryIngestJobData {
    * job to it before the body is read.
    */
   stagedBodyBytes?: number;
+  /*
+   * The size an OTel job's body says it decodes to, read off it here
+   * without decompressing anything (readDecodeSizeHint, #12284): its own
+   * length when it is not coded, gzip's ISIZE, or a zstd frame's content
+   * size. Absent when the body declares none (deflate, a zstd frame
+   * without one). The worker reserves its decode bytes from it, in place of
+   * the 64 MiB ceiling, and inflates the body no further. Not a promise: a
+   * gzip body of several members declares only its last, and a hostile one
+   * whatever it likes, so the worker reads a body that inflates past it
+   * again under the ceiling. Not the size a budget counts (ingestBytes).
+   */
+  decodeSizeHint?: number;
   productType?: ProductType;
   requestHeaders?: Record<string, string>;
   /*
@@ -936,6 +950,30 @@ export function pickWorkerConsumedRequestHeaders(
  */
 export { binaryToBase64Replacer };
 
+/*
+ * The size a raw OTel body declares it decodes to, read without
+ * decompressing anything (#12284): its own length when it is not coded,
+ * gzip's ISIZE (its last four bytes), or the content size a zstd frame's
+ * header gives. null when it declares none - deflate never does, nor does
+ * a zstd frame a streaming encoder wrote - or the bytes are not what their
+ * coding says. The worker holds the job to it (decodeSizeHint).
+ */
+export function readDecodeSizeHint(
+  body: Buffer,
+  encoding: OtelPayloadEncoding,
+): number | null {
+  switch (encoding) {
+    case "none":
+      return body.length;
+    case "gzip":
+      return readGzipDeclaredSize(body);
+    case "zstd":
+      return readZstdDeclaredSize(body);
+    default:
+      return null;
+  }
+}
+
 // A decoded body as JSON, and whether a Buffer or a Uint8Array in it was written as base64.
 interface DecodedBodyJson {
   json: string;
@@ -1274,6 +1312,22 @@ export default class TelemetryQueueService {
           ? OtelPayloadFormat.Protobuf
           : OtelPayloadFormat.Json;
         jobData.bodyEncoding = bodyEncoding ?? "none";
+
+        /*
+         * The size the body declares it decodes to (#12284): the worker
+         * reserves its decode bytes from it instead of the 64 MiB ceiling
+         * every gzipped export used to hold while it was read.
+         */
+        if (isOtelType) {
+          const decodeSizeHint: number | null = readDecodeSizeHint(
+            buffer,
+            jobData.bodyEncoding,
+          );
+
+          if (decodeSizeHint !== null) {
+            jobData.decodeSizeHint = decodeSizeHint;
+          }
+        }
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else if (isOtelType) {
@@ -1314,6 +1368,8 @@ export default class TelemetryQueueService {
         jobData.bodyKey = await TelemetryBodyStore.storeBody(buffer);
         jobData.bodyFormat = OtelPayloadFormat.Json;
         jobData.bodyEncoding = "none";
+        // Stored as it is: the worker reserves its length (#12284).
+        jobData.decodeSizeHint = buffer.length;
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else {

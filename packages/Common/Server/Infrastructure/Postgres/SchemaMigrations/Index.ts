@@ -1274,6 +1274,9 @@ import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-A
 import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
 import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
 import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
+import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
+import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
+import { DropMonitorProbeMonitorProjectIndex1809188600000 } from "./1809188600000-DropMonitorProbeMonitorProjectIndex";
 
 export default [
   InitialMigration,
@@ -2552,4 +2555,7 @@ export default [
   AddTwoFactorAndForeignKeyIndexes1809188550000,
   AddCoveredAlertsToInvestigations1809188560000,
   AddIncidentPostmortemDocumentEditLog1809188570000,
+  MakeSparseLogKeyIndexesPartial1809188580000,
+  AddOnCallPoliciesStartedAt1809188590000,
+  DropMonitorProbeMonitorProjectIndex1809188600000,
 ];
