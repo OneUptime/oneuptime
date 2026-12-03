@@ -106,6 +106,8 @@ The moment an alert is created, OneUptime works through these steps, in this ord
 
 A background job tells the alert's owners about a minute after it is created, every owner it has by then, and the **On Create Alert** workflow trigger starts any workflow built on it.
 
+Steps 1 to 6 run right away, in the server that received the create. Steps 7 and 8 run in a background job, and each worker runs a set number of these jobs at a time (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 by default). In an alert storm, they wait their turn in the queue, and a project with fewer new alerts goes first. An alert resolved before its job runs gets no channel of its own; its **Alert Created** post still goes to the channels your rules name. If that server stops before the pages are done, the job takes over about a minute later. It runs every step that was not finished, and nothing runs twice: a policy that already paged is not paged again.
+
 To make people and teams the alert's owners as it is created, so that this notification reaches them and not the Project Owners, hand them over with the create: over the API, send their ids in `miscDataProps`, as `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, with `POST /api/alert`; in a workflow, pick them under **Owner Users** and **Owner Teams** of **Create One Alert**; over MCP, pass `ownerUsers` and `ownerTeams` to `create_alert`. A request whose caller may not add those owners is refused before anything is saved. Owners that a separate request adds after the create hear of it only if they are in within that minute.
 
 ### Created already acknowledged or resolved
