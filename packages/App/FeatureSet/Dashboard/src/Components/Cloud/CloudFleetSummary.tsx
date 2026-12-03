@@ -6,21 +6,21 @@ import React, {
   useState,
 } from "react";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import CloudApp from "Common/Models/DatabaseModels/CloudApp";
-import CloudAppRevision from "Common/Models/DatabaseModels/CloudAppRevision";
+import API from "Common/UI/Utils/API/API";
+import { APP_API_URL } from "Common/UI/Config";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
-import CloudResourceInstance from "Common/Models/DatabaseModels/CloudResourceInstance";
-import GreaterThan from "Common/Types/BaseDatabase/GreaterThan";
-import Includes from "Common/Types/BaseDatabase/Includes";
-import NotNull from "Common/Types/BaseDatabase/NotNull";
-import ListResult from "Common/Types/BaseDatabase/ListResult";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import ObjectID from "Common/Types/ObjectID";
-import OneUptimeDate from "Common/Types/Date";
+import AnswerReader from "Common/Types/API/AnswerReader";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
+import HTTPResponse from "Common/Types/API/HTTPResponse";
+import URL from "Common/Types/API/URL";
+import {
+  APP_PLATFORMS_SUMMARY_ROUTE,
+  AppPlatformsSummary,
+  readAppPlatformsSummary,
+} from "Common/Types/Cloud/AppPlatformsSummary";
+import { JSONObject } from "Common/Types/JSON";
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
-import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import {
   CLOUD_FLEET_DEPLOYS_WINDOW_HOURS,
   CloudFleetCounts,
@@ -37,10 +37,7 @@ import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Link from "Common/UI/Components/Link/Link";
-import {
-  CloudEnvironmentStatus,
-  buildCloudEnvironmentStatusQuery,
-} from "../AppPlatforms/AppPlatformsEnvironmentStatus";
+import { CloudEnvironmentStatus } from "../AppPlatforms/AppPlatformsEnvironmentStatus";
 import { getAppPlatformsEnvironmentsRoute } from "../AppPlatforms/AppPlatformsListRoutes";
 
 /*
@@ -112,156 +109,60 @@ const FALLBACK_TILE_STYLE: TileStyle = {
 };
 
 /*
- * The strip summarises the environments list; the Cloud Resources discovered
- * from cloud monitoring share the table, and are counted on their own list.
- */
-const ENVIRONMENT: CloudResourceKind = CloudResourceKind.Environment;
-
-/*
- * The ids of the environments the strip summarises, for the counts of their
- * apps: an archived environment's apps are hidden as All Apps hides them.
- */
-async function fetchEnvironmentIds(): Promise<Array<ObjectID>> {
-  const result: ListResult<CloudResource> =
-    await ModelAPI.getList<CloudResource>({
-      modelType: CloudResource,
-      query: { isArchived: false, cloudResourceKind: ENVIRONMENT },
-      select: { _id: true },
-      sort: {},
-      skip: 0,
-      limit: LIMIT_PER_PROJECT,
-    });
-
-  return result.data
-    .map((environment: CloudResource): ObjectID | null => {
-      return environment._id ? new ObjectID(environment._id.toString()) : null;
-    })
-    .filter((id: ObjectID | null): id is ObjectID => {
-      return id !== null;
-    });
-}
-
-/*
- * The environments' counts and their ids, issued together, then the counts
- * of their apps, running apps and deploys. Providers are enumerated from
- * the shared CloudProvider enum so a new provider shows up here without a
- * dashboard change; the total stays bounded because that enum is short.
+ * The strip's numbers, in one request (POST
+ * /cloud-resource/app-platforms-summary, #12437): the server counts the
+ * project's environments - by whether they report, and by cloud - the
+ * instances live now, and the environments' apps, running apps and deploys,
+ * each as the reader may read them, in the windows the strip names.
+ *
+ * It used to ask eleven: four counts of the environments, one a cloud, one
+ * of the instances, and the ids of every environment, the first 10,000,
+ * posted back three times as an IN list to count their apps - hundreds of
+ * KB of ids a view, and an environment past those never counted.
  */
 export async function fetchCloudFleetCounts(): Promise<CloudFleetCounts> {
-  const providers: Array<CloudProvider> = Object.values(CloudProvider);
-  const liveSince: Date = OneUptimeDate.getSomeMinutesAgo(
-    CLOUD_INSTANCE_LIVE_WINDOW_MINUTES,
-  );
-  const deploysSince: Date = OneUptimeDate.addRemoveHours(
-    OneUptimeDate.getCurrentDate(),
-    -CLOUD_FLEET_DEPLOYS_WINDOW_HOURS,
-  );
+  const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+    await API.post<JSONObject>({
+      url: URL.fromURL(APP_API_URL)
+        .addRoute(new CloudResource().getCrudApiPath()!)
+        .addRoute(APP_PLATFORMS_SUMMARY_ROUTE),
+      data: {
+        liveWindowMinutes: CLOUD_INSTANCE_LIVE_WINDOW_MINUTES,
+        deploysWindowHours: CLOUD_FLEET_DEPLOYS_WINDOW_HOURS,
+      },
+      headers: ModelAPI.getCommonHeaders(),
+    });
 
-  const [environmentIds, environmentCounts]: [Array<ObjectID>, Array<number>] =
-    await Promise.all([
-      fetchEnvironmentIds(),
-      Promise.all([
-        ModelAPI.count({
-          modelType: CloudResource,
-          query: { isArchived: false, cloudResourceKind: ENVIRONMENT },
-        }),
-        ModelAPI.count({
-          modelType: CloudResource,
-          query: {
-            isArchived: false,
-            cloudResourceKind: ENVIRONMENT,
-            otelCollectorStatus: "connected",
-          },
-        }),
-        ModelAPI.count({
-          modelType: CloudResourceInstance,
-          query: { lastSeenAt: new GreaterThan<Date>(liveSince) },
-        }),
-        /*
-         * Never heard from: waiting for their first data, not disconnected
-         * - by the rule All Environments' Status column and chip use.
-         */
-        ModelAPI.count({
-          modelType: CloudResource,
-          query: {
-            isArchived: false,
-            cloudResourceKind: ENVIRONMENT,
-            ...buildCloudEnvironmentStatusQuery(CloudEnvironmentStatus.Waiting),
-          },
-        }),
-        ...providers.map((provider: CloudProvider): Promise<number> => {
-          return ModelAPI.count({
-            modelType: CloudResource,
-            query: {
-              isArchived: false,
-              cloudResourceKind: ENVIRONMENT,
-              cloudProvider: provider,
-            },
-          });
-        }),
-      ]),
-    ]);
+  if (response instanceof HTTPErrorResponse) {
+    throw response;
+  }
 
-  const [
-    total,
-    connected,
-    liveInstances,
-    neverSeen,
-    ...providerCounts
-  ]: Array<number> = environmentCounts;
+  // The counts, or an answer the strip could not read: it draws nothing then.
+  const summary: AppPlatformsSummary = AnswerReader.read(
+    response,
+    (): AppPlatformsSummary => {
+      const read: AppPlatformsSummary | null = readAppPlatformsSummary(
+        response.isText ? null : response.data,
+      );
 
-  /*
-   * No environment, no app to count: the strip is not drawn then, and an
-   * empty Includes would match nothing anyway.
-   */
-  const [apps, runningApps, deploys]: Array<number> =
-    environmentIds.length > 0
-      ? await Promise.all([
-          ModelAPI.count({
-            modelType: CloudApp,
-            query: { cloudResourceId: new Includes(environmentIds) },
-          }),
-          ModelAPI.count({
-            modelType: CloudApp,
-            query: {
-              cloudResourceId: new Includes(environmentIds),
-              lastSeenAt: new GreaterThan<Date>(liveSince),
-            },
-          }),
-          // A deploy names the revision it replaced; an app's first does not.
-          ModelAPI.count({
-            modelType: CloudAppRevision,
-            query: {
-              cloudResourceId: new Includes(environmentIds),
-              firstSeenAt: new GreaterThan<Date>(deploysSince),
-              previousRevision: new NotNull(),
-            },
-          }),
-        ])
-      : [0, 0, 0];
+      if (!read) {
+        throw new Error("The answer held no App Platforms summary.");
+      }
 
-  const byProvider: Record<string, number> = {};
-  providers.forEach((provider: CloudProvider, index: number): void => {
-    byProvider[provider] = providerCounts[index] || 0;
-  });
-
-  const safeTotal: number = total || 0;
-  const safeConnected: number = Math.min(safeTotal, connected || 0);
-  const safeWaiting: number = Math.min(
-    safeTotal - safeConnected,
-    neverSeen || 0,
+      return read;
+    },
   );
 
   return {
-    total: safeTotal,
-    connected: safeConnected,
-    waiting: safeWaiting,
-    disconnected: safeTotal - safeConnected - safeWaiting,
-    byProvider,
-    liveInstances: liveInstances || 0,
-    apps: apps || 0,
-    runningApps: runningApps || 0,
-    deploys: deploys || 0,
+    total: summary.environments,
+    connected: summary.connectedEnvironments,
+    waiting: summary.waitingEnvironments,
+    disconnected: summary.disconnectedEnvironments,
+    byProvider: summary.environmentsByProvider,
+    liveInstances: summary.liveInstances,
+    apps: summary.apps,
+    runningApps: summary.runningApps,
+    deploys: summary.deploys,
   };
 }
 

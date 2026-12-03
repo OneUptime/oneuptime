@@ -28,6 +28,10 @@ import {
   CloudSavingKind,
 } from "../../../Types/Cloud/CloudCost";
 import { CloudResourceKind } from "../../../Types/Cloud/CloudResourceKind";
+import {
+  CountByGroupResult,
+  CountByGroupRow,
+} from "../../../Types/Database/CountByGroup";
 import ObjectID from "../../../Types/ObjectID";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -197,9 +201,12 @@ function recommendation(): CloudCostRecommendation {
 
 let accountsForTest: Array<CloudAccount> | Error = [];
 let attentionForTest: Array<CloudResource> | Error = [];
+// App Platforms' environments, which the App Platforms card counts.
+let environmentsForTest: Array<CloudResource> = [];
 let createGate: PermissionGateResult = { isAllowed: true };
 let listSpy: jest.SpyInstance<any, any>;
 let countSpy: jest.SpyInstance<any, any>;
+let countByGroupSpy: jest.SpyInstance<any, any>;
 let navigateSpy: jest.SpyInstance<any, any>;
 
 const pageProps: PageComponentProps = {
@@ -222,6 +229,11 @@ beforeEach(() => {
 
   accountsForTest = [webAccount(), dataAccount()];
   attentionForTest = [failingInstance()];
+  // One environment in a connected account, one in another account.
+  environmentsForTest = [
+    environment(ENVIRONMENT_ROW, "123456789012"),
+    environment(OTHER_ENVIRONMENT_ROW, "999999999999"),
+  ];
   createGate = { isAllowed: true };
 
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
@@ -252,15 +264,12 @@ beforeEach(() => {
         return list([recommendation()]);
       }
 
+      // The App Platforms card counts the environments; it lists none (#12437).
       if (
         request.modelType === CloudResource &&
         request.query["cloudResourceKind"] === CloudResourceKind.Environment
       ) {
-        // One environment in a connected account, one in another account.
-        return list([
-          environment(ENVIRONMENT_ROW, "123456789012"),
-          environment(OTHER_ENVIRONMENT_ROW, "999999999999"),
-        ]);
+        throw new Error("The environments are counted, never listed.");
       }
 
       if (request.modelType === CloudResource) {
@@ -275,6 +284,33 @@ beforeEach(() => {
   );
 
   countSpy = getJestSpyOn(ModelAPI, "count").mockResolvedValue(3);
+
+  // The environments by cloud and account, as the server groups them.
+  countByGroupSpy = getJestSpyOn(ModelAPI, "countByGroup").mockImplementation(
+    async (): Promise<CountByGroupResult> => {
+      const groups: Array<CountByGroupRow> = [];
+
+      for (const resource of environmentsForTest) {
+        const values: CountByGroupRow["values"] = {
+          cloudProvider: resource.cloudProvider || null,
+          cloudAccountId: resource.cloudAccountId || null,
+        };
+        const group: CountByGroupRow | undefined = groups.find(
+          (each: CountByGroupRow): boolean => {
+            return JSON.stringify(each.values) === JSON.stringify(values);
+          },
+        );
+
+        if (group) {
+          group.count += 1;
+        } else {
+          groups.push({ values, count: 1 });
+        }
+      }
+
+      return { groups, hasMore: false };
+    },
+  );
 });
 
 afterEach(() => {
@@ -592,18 +628,41 @@ describe("with accounts connected", () => {
       screen.queryByTestId("cloud-app-platforms-other-environments"),
     ).toBeNull();
 
-    const request: { modelType: unknown; query: Record<string, unknown> } =
-      countSpy.mock.calls[0]![0];
-    expect(request.modelType).toBe(CloudApp);
-    expect(JSON.stringify(request.query["cloudResourceId"])).toContain(
-      ENVIRONMENT_ROW,
-    );
-    expect(JSON.stringify(request.query["cloudResourceId"])).not.toContain(
-      OTHER_ENVIRONMENT_ROW,
-    );
+    // The environments counted by cloud and account in one read, never listed.
+    expect(countByGroupSpy).toHaveBeenCalledTimes(1);
+    expect(countByGroupSpy.mock.calls[0]![0]).toEqual({
+      modelType: CloudResource,
+      query: {
+        isArchived: false,
+        cloudResourceKind: CloudResourceKind.Environment,
+      },
+      groupBy: ["cloudProvider", "cloudAccountId"],
+    });
+
+    // The apps of the connected account's environments alone, through them.
+    const appCounts: Array<{
+      modelType: unknown;
+      query: Record<string, unknown>;
+    }> = countSpy.mock.calls
+      .map((call: Array<any>): any => {
+        return call[0];
+      })
+      .filter((request: { modelType: unknown }): boolean => {
+        return request.modelType === CloudApp;
+      });
+    expect(appCounts).toHaveLength(1);
+    expect(appCounts[0]!.query).toEqual({
+      cloudResource: {
+        isArchived: false,
+        cloudResourceKind: CloudResourceKind.Environment,
+        cloudProvider: "aws",
+        cloudAccountId: "123456789012",
+      },
+    });
   });
 
   test("no environment in these accounts: no App Platforms card", async () => {
+    environmentsForTest = [];
     listSpy.mockImplementation(
       async (request: {
         modelType: unknown;

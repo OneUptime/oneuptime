@@ -7,14 +7,11 @@ import React, {
 import TableSkeleton from "Common/UI/Components/Skeleton/TableSkeleton";
 import CloudAppRevision from "Common/Models/DatabaseModels/CloudAppRevision";
 import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
-import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import Route from "Common/Types/API/Route";
-import Includes from "Common/Types/BaseDatabase/Includes";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import NotNull from "Common/Types/BaseDatabase/NotNull";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import {
   getCloudProviderForPlatform,
   getManagedCloudPlatformLabel,
@@ -59,42 +56,22 @@ export const RECENT_DEPLOYS_SHOWN: number = 6;
 
 /*
  * The newest deploys of the apps of the project's unarchived environments:
- * an archived environment's apps are hidden as All Apps hides them.
- * Exported for tests.
+ * an archived environment's apps are hidden as All Apps hides them. One
+ * read, through the environment each deploy ran in, which the database
+ * joins (#12437): it read every environment's id first, the first 10,000,
+ * and posted them back as an IN list, so a deploy in an environment past
+ * those was never listed. Exported for tests.
  */
 export async function fetchRecentDeploys(): Promise<Array<CloudAppRevision>> {
-  const environments: ListResult<CloudResource> =
-    await ModelAPI.getList<CloudResource>({
-      modelType: CloudResource,
-      query: {
-        isArchived: false,
-        cloudResourceKind: CloudResourceKind.Environment,
-      },
-      select: { _id: true },
-      sort: {},
-      skip: 0,
-      limit: LIMIT_PER_PROJECT,
-    });
-
-  const environmentIds: Array<ObjectID> = environments.data
-    .map((environment: CloudResource): string => {
-      return environment._id?.toString() || "";
-    })
-    .filter(Boolean)
-    .map((id: string): ObjectID => {
-      return new ObjectID(id);
-    });
-
-  if (environmentIds.length === 0) {
-    return [];
-  }
-
   const result: ListResult<CloudAppRevision> =
     await ModelAPI.getList<CloudAppRevision>({
       modelType: CloudAppRevision,
       // A deploy names the revision it replaced; an app's first does not.
       query: {
-        cloudResourceId: new Includes(environmentIds),
+        cloudResource: {
+          isArchived: false,
+          cloudResourceKind: CloudResourceKind.Environment,
+        },
         previousRevision: new NotNull(),
       },
       select: {

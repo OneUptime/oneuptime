@@ -2,13 +2,16 @@ import CloudApp from "Common/Models/DatabaseModels/CloudApp";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import Route from "Common/Types/API/Route";
 import Includes from "Common/Types/BaseDatabase/Includes";
+import Query from "Common/Types/BaseDatabase/Query";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
-import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
+import {
+  CountByGroupResult,
+  CountByGroupValue,
+} from "Common/Types/Database/CountByGroup";
 import IconProp from "Common/Types/Icon/IconProp";
-import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import Icon from "Common/UI/Components/Icon/Icon";
-import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
+import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import {
   PluralTemplate,
   Translator,
@@ -26,6 +29,7 @@ import {
   getAppPlatformsEnvironmentsRoute,
 } from "../AppPlatforms/AppPlatformsListRoutes";
 import AppLink from "../AppLink/AppLink";
+import { getCloudAccountIdSpellings } from "./CloudAccountScope";
 
 /*
  * The apps in the connected accounts: what runs on their managed app and
@@ -74,10 +78,72 @@ function toAccountKey(provider: string, accountId: string): string {
   return `${(provider || "").toLowerCase()}:${(accountId || "").trim().toLowerCase()}`;
 }
 
+// A cloud of the accounts, as its environments store its name and theirs.
+interface MatchedCloud {
+  spellings: Set<string>;
+  accountIds: Set<string>;
+}
+
+// The environments the card counts: App Platforms', archived ones left out.
+function environmentsQuery(): Query<CloudResource> {
+  return {
+    isArchived: false,
+    cloudResourceKind: CloudResourceKind.Environment,
+  };
+}
+
+// One value, or any of several, as a filter on a column.
+function oneOf(values: Array<string>): string | Includes {
+  return values.length === 1 ? values[0]! : new Includes(values);
+}
+
+/*
+ * The ids an environment of the accounts may store, each in the spellings
+ * an account's resources are matched by (CloudAccountScope) - for a
+ * grouped count narrowed to them.
+ */
+function accountIdSpellings(
+  accounts: Array<{ provider: string; accountId: string }>,
+): Array<string> {
+  return Array.from(
+    new Set<string>(
+      accounts.flatMap(
+        (account: { provider: string; accountId: string }): Array<string> => {
+          return getCloudAccountIdSpellings(account.accountId || "");
+        },
+      ),
+    ),
+  ).sort();
+}
+
+// The environments by cloud and account, as their telemetry names them.
+async function countEnvironmentsByAccount(
+  query: Query<CloudResource>,
+): Promise<CountByGroupResult> {
+  return await ModelAPI.countByGroup<CloudResource>({
+    modelType: CloudResource,
+    query,
+    groupBy: ["cloudProvider", "cloudAccountId"],
+  });
+}
+
 /*
  * The environments of the connected accounts - an environment is one per
  * platform, account and Region, named by its own telemetry - and how many
  * apps they run.
+ *
+ * Counted, never listed (#12437): the environments by cloud and account in
+ * one grouped count, and their apps through the environment each runs in,
+ * one count a cloud. It read every environment, the first 10,000, to match
+ * them here and post their ids back as an IN list to count their apps - an
+ * environment past those was never counted. An account matches as before:
+ * its cloud and its id, in any case, around any spaces; the counts then
+ * name each matched account as its environments store it, so the apps are
+ * counted on exactly those.
+ *
+ * A grouped count answers the 1,000 largest groups. Past that many
+ * accounts' environments, it is asked again for the accounts' own ids in
+ * the spellings they may be stored in (accountIdSpellings), which are few.
  */
 export async function fetchCloudAppPlatformsCounts(
   accounts: Array<{ provider: string; accountId: string }>,
@@ -92,56 +158,94 @@ export async function fetchCloudAppPlatformsCounts(
     return { environments: 0, apps: 0, accountIds: [] };
   }
 
-  const environments: ListResult<CloudResource> =
-    await ModelAPI.getList<CloudResource>({
-      modelType: CloudResource,
-      query: {
-        isArchived: false,
-        cloudResourceKind: CloudResourceKind.Environment,
-      },
-      select: { _id: true, cloudProvider: true, cloudAccountId: true },
-      sort: {},
-      skip: 0,
-      limit: LIMIT_PER_PROJECT,
+  let grouped: CountByGroupResult =
+    await countEnvironmentsByAccount(environmentsQuery());
+
+  if (grouped.hasMore) {
+    grouped = await countEnvironmentsByAccount({
+      ...environmentsQuery(),
+      cloudAccountId: new Includes(accountIdSpellings(accounts)),
     });
+  }
 
-  const inAccounts: Array<CloudResource> = environments.data.filter(
-    (environment: CloudResource): boolean => {
-      return (
-        Boolean(environment._id) &&
-        keys.has(
-          toAccountKey(
-            (environment.cloudProvider as string) || "",
-            (environment.cloudAccountId as string) || "",
-          ),
-        )
-      );
-    },
-  );
-  const ids: Array<ObjectID> = inAccounts.map(
-    (environment: CloudResource): ObjectID => {
-      return new ObjectID(environment._id!.toString());
-    },
-  );
-  // As each environment stores it, so the lists' chip matches them exactly.
-  const accountIds: Array<string> = Array.from(
-    new Set(
-      inAccounts.map((environment: CloudResource): string => {
-        return ((environment.cloudAccountId as string) || "").trim();
-      }),
-    ),
-  ).sort();
+  let environments: number = 0;
+  // Each matched cloud, by its name in lower case.
+  const byProvider: Map<string, MatchedCloud> = new Map<string, MatchedCloud>();
 
-  if (ids.length === 0) {
+  for (const group of grouped.groups) {
+    const provider: CountByGroupValue | undefined =
+      group.values["cloudProvider"];
+    const accountId: CountByGroupValue | undefined =
+      group.values["cloudAccountId"];
+
+    // An environment that names no cloud or no account is in no account.
+    if (
+      typeof provider !== "string" ||
+      typeof accountId !== "string" ||
+      !provider.trim() ||
+      !accountId.trim() ||
+      !keys.has(toAccountKey(provider, accountId))
+    ) {
+      continue;
+    }
+
+    environments += group.count;
+
+    const cloud: string = provider.toLowerCase();
+    const matched: MatchedCloud = byProvider.get(cloud) || {
+      spellings: new Set<string>(),
+      accountIds: new Set<string>(),
+    };
+
+    matched.spellings.add(provider);
+    matched.accountIds.add(accountId);
+    byProvider.set(cloud, matched);
+  }
+
+  if (environments === 0) {
     return { environments: 0, apps: 0, accountIds: [] };
   }
 
-  const apps: number = await ModelAPI.count({
-    modelType: CloudApp,
-    query: { cloudResourceId: new Includes(ids) },
-  });
+  // As each environment stores it, so the lists' chip matches them exactly.
+  const accountIds: Array<string> = Array.from(
+    new Set(
+      Array.from(byProvider.values()).flatMap(
+        (matched: MatchedCloud): Array<string> => {
+          return Array.from(matched.accountIds).map(
+            (accountId: string): string => {
+              return accountId.trim();
+            },
+          );
+        },
+      ),
+    ),
+  ).sort();
 
-  return { environments: ids.length, apps: apps || 0, accountIds };
+  const appCounts: Array<number> = await Promise.all(
+    Array.from(byProvider.values()).map(
+      (matched: MatchedCloud): Promise<number> => {
+        return ModelAPI.count<CloudApp>({
+          modelType: CloudApp,
+          query: {
+            cloudResource: {
+              ...environmentsQuery(),
+              cloudProvider: oneOf(Array.from(matched.spellings).sort()),
+              cloudAccountId: oneOf(Array.from(matched.accountIds).sort()),
+            },
+          } as Query<CloudApp>,
+        });
+      },
+    ),
+  );
+
+  const apps: number = appCounts.reduce(
+    (sum: number, count: number): number => {
+      return sum + (count || 0);
+    },
+    0,
+  );
+
+  return { environments, apps, accountIds };
 }
 
 const CountLink: FunctionComponent<{
