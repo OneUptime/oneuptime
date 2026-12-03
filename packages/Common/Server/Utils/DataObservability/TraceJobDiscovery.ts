@@ -8,10 +8,12 @@ import ObjectID from "../../../Types/ObjectID";
 import SpanService from "../../Services/SpanService";
 import { Results } from "../../Services/AnalyticsDatabaseService";
 import { SQL, Statement } from "../AnalyticsDatabase/Statement";
+import { granulesWithAnyAttributeKey } from "../AnalyticsDatabase/AttributeKeyPrefilter";
 import {
   getQuerySettings,
   INTERACTIVE_READ_TIME_LIMIT,
 } from "../AnalyticsDatabase/QuerySettingsHelper";
+import { DATABASE_SYSTEM_ATTRIBUTES } from "../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 import { getClickhouseDatabaseName } from "../AnalyticsDatabase/ClusterConfig";
 import logger from "../Logger";
 import { OpenLineageRunEvent, OpenLineageRunState } from "./OpenLineageEvent";
@@ -43,9 +45,27 @@ import { ResponseJSON } from "@clickhouse/client";
  *
  * The window overlaps the last one, so a run seen again is the same run. A
  * run is only called over once nothing has come from it for a few minutes.
+ *
+ * Only the granules holding a span that names a job are read
+ * (TRACE_JOB_ATTRIBUTES): the index over the spans' attribute keys skips
+ * the rest, whose attribute maps are never decoded (#12348).
  */
 
 export const TRACE_JOB_WINDOW_IN_MINUTES: number = 30;
+
+/*
+ * The attributes that name a span's job (jobColumns): a span with none of
+ * them is part of no job. A read names them (granulesWithAnyAttributeKey),
+ * so the bloom filter over the spans' attribute keys (idx_attribute_keys)
+ * skips every granule that holds none, instead of every span of the
+ * project having its whole attribute map decoded - on a project with no
+ * Kubernetes Jobs and no functions, every granule.
+ */
+export const TRACE_JOB_ATTRIBUTES: ReadonlyArray<string> = [
+  "resource.k8s.cronjob.name",
+  "resource.k8s.job.name",
+  "resource.faas.name",
+];
 
 // A run still sending spans this recently has not ended, whatever it says so far.
 const RUN_QUIET_IN_MILLISECONDS: number = 3 * 60 * 1000;
@@ -96,6 +116,7 @@ function jobColumns(): Statement {
   return SQL`multiIf(attributes['resource.k8s.cronjob.name'] != '', attributes['resource.k8s.cronjob.name'], attributes['resource.k8s.job.name'] != '', attributes['resource.k8s.job.name'], attributes['resource.faas.name'] != '' AND attributes['faas.trigger'] IN ('timer', 'datasource'), attributes['resource.faas.name'], '') AS jobName, multiIf(attributes['resource.k8s.cronjob.name'] != '' OR attributes['resource.k8s.job.name'] != '', concat('kubernetes://', attributes['resource.k8s.cluster.name'], '/', attributes['resource.k8s.namespace.name']), concat('function://', attributes['resource.cloud.provider'])) AS jobNamespace, multiIf(attributes['resource.k8s.job.name'] != '', attributes['resource.k8s.job.name'], attributes['faas.invocation_id'] != '', attributes['faas.invocation_id'], traceId) AS runKey`;
 }
 
+// The project's spans of the window, from the granules holding a span that names a job.
 function appendWindow(
   statement: Statement,
   data: { projectId: ObjectID; since: Date; until: Date },
@@ -111,8 +132,9 @@ function appendWindow(
     }} AND startTime < ${{
       type: TableColumnType.Date,
       value: data.until,
-    }}`,
+    }} AND `,
   );
+  statement.append(granulesWithAnyAttributeKey(TRACE_JOB_ATTRIBUTES));
 }
 
 export function buildTraceJobRunsStatement(data: {
@@ -148,6 +170,9 @@ export function buildTraceJobTablesStatement(data: {
   statement.append(usageColumns());
   statement.append(` FROM `);
   appendWindow(statement, data);
+  statement.append(` AND `);
+  // A call that names no database system has no table to tie to the job.
+  statement.append(granulesWithAnyAttributeKey(DATABASE_SYSTEM_ATTRIBUTES));
   statement.append(
     SQL` AND kind = ${{
       type: TableColumnType.Text,
