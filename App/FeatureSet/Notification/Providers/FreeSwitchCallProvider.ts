@@ -584,11 +584,13 @@ export default class FreeSwitchCallProvider implements ICallProvider {
     let originateCmd: string;
 
     if (gatherInput) {
-      // Use inline dialplan for gather flow
+      // Pass args via channel variables — &lua(script args) does NOT forward args in inline originate
       const mainFile: string = audioPath || "";
       const gatherFile: string = gatherAudioPath || "";
-      // Execute via ESL: originate, answer, playback, read, then post result
-      originateCmd = `originate {origination_caller_id_number=${callerId},originate_timeout=${timeout},ignore_early_media=true}sofia/gateway/${gatewayName}/${destination} &lua(outbound_gather.lua ${mainFile} ${gatherFile} ${gatherInput.numDigits} ${gatherInput.timeoutInSeconds || 10} ${gatherInput.responseUrl ? gatherInput.responseUrl.toString() : ""})`;
+      const callbackUrl: string = gatherInput.responseUrl ? gatherInput.responseUrl.toString() : "";
+      const numDigits: number = gatherInput.numDigits;
+      const timeoutSec: number = gatherInput.timeoutInSeconds || 10;
+      originateCmd = `originate {origination_caller_id_number=${callerId},originate_timeout=${timeout},ignore_early_media=true,og_main_audio=${mainFile},og_gather_audio=${gatherFile},og_num_digits=${numDigits},og_timeout_sec=${timeoutSec},og_callback_url=${callbackUrl}}sofia/gateway/${gatewayName}/${destination} &lua(outbound_gather.lua)`;
     } else {
       originateCmd = `originate {origination_caller_id_number=${callerId},originate_timeout=${timeout},ignore_early_media=true}sofia/gateway/${gatewayName}/${destination} ${appString}`;
     }

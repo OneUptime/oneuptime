@@ -2,11 +2,12 @@
 -- Called as: lua outbound_gather.lua main_audio gather_audio num_digits timeout_seconds callback_url
 -- In FreeSwitch, args come via the global 'argv' table
 
-local main_audio = argv[1] or ""
-local gather_audio = argv[2] or ""
-local num_digits = tonumber(argv[3]) or 1
-local timeout_sec = tonumber(argv[4]) or 10
-local callback_url = argv[5] or ""
+-- Args passed via channel variables (argv does not work in inline originate &lua())
+local main_audio = session:getVariable("og_main_audio") or ""
+local gather_audio = session:getVariable("og_gather_audio") or ""
+local num_digits = tonumber(session:getVariable("og_num_digits")) or 1
+local timeout_sec = tonumber(session:getVariable("og_timeout_sec")) or 10
+local callback_url = session:getVariable("og_callback_url") or ""
 
 -- Answer
 session:answer()
