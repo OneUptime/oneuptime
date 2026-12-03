@@ -71376,6 +71376,7 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker होस्ट {{host}} OneUptime को रिपोर्ट करता है, पर कोई मॉनिटर उस पर अलर्ट नहीं करता।",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "होस्ट {{host}} OneUptime को रिपोर्ट करता है, पर कोई मॉनिटर उस पर अलर्ट नहीं करता।",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes क्लस्टर {{cluster}} OneUptime को रिपोर्ट करता है, पर कोई मॉनिटर उस पर अलर्ट नहीं करता।",
+  "Payment Provider Active Monitors Count": "पेमेंट प्रदाता के पास सक्रिय मॉनिटर की संख्या",
   "A call message holds up to {{count}} characters. Make it shorter.": "कॉल के संदेश में अधिकतम {{count}} अक्षर हो सकते हैं। इसे छोटा करें।",
   "A call message is text. Write it as text, or leave it empty.": "कॉल का संदेश टेक्स्ट होता है। इसे टेक्स्ट के रूप में लिखें, या खाली छोड़ दें।",
   "A page's call in English, for an example incident:": "एक उदाहरण घटना के लिए, अंग्रेज़ी में पेज की कॉल:",

@@ -71376,6 +71376,7 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker-värden {{host}} rapporterar till OneUptime, men ingen övervakning larmar på den.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "Värden {{host}} rapporterar till OneUptime, men ingen övervakning larmar på den.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes-klustret {{cluster}} rapporterar till OneUptime, men ingen övervakning larmar på det.",
+  "Payment Provider Active Monitors Count": "Antal aktiva monitorer hos betalningsleverantören",
   "A call message holds up to {{count}} characters. Make it shorter.": "Ett meddelande för samtal rymmer upp till {{count}} tecken. Gör det kortare.",
   "A call message is text. Write it as text, or leave it empty.": "Ett meddelande för samtal är text. Skriv det som text, eller lämna det tomt.",
   "A page's call in English, for an example incident:": "Ett larmsamtal på engelska, för en exempelincident:",

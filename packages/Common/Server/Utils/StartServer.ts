@@ -57,6 +57,10 @@ import {
   UnitOfWork,
 } from "../../Types/Telemetry/UnitOfWork";
 import mountVendorAssets from "./VendorAssets";
+import {
+  createFrontendEntryScriptLocator,
+  FrontendEntryScriptLocator,
+} from "./FrontendEntryScript";
 import RequestTransport from "./RequestTransport";
 import StartupGate from "./StartupGate";
 import StatusCode from "../../Types/API/StatusCode";
@@ -435,6 +439,13 @@ const init: InitFunction = async (
   }
 
   if (isFrontendApp) {
+    // The entry script its page loads, as its build named it (FrontendEntryScript.ts).
+    const getEntryScriptSrc: FrontendEntryScriptLocator =
+      createFrontendEntryScriptLocator({
+        distDirectory: path.resolve(process.cwd(), "public", "dist"),
+        srcPrefix: `/${appName}/dist/`,
+      });
+
     app.use(ExpressStatic("/usr/src/app/public"));
 
     app.get(
@@ -520,6 +531,7 @@ const init: InitFunction = async (
 
           return res.render(path.resolve(process.cwd(), "views/index.ejs"), {
             enableGoogleTagManager: GoogleTagManagerEnabled,
+            entryScriptSrc: getEntryScriptSrc(),
             ...variables,
           });
         } catch (err) {

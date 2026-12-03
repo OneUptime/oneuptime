@@ -53,6 +53,14 @@ import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
  *
  * A pass Valkey lost (a restart) starts again from the first project. Nothing
  * is billed twice for it, for the same reasons.
+ *
+ * Only the projects with something to report are visited (#12340). Most
+ * have nothing on a given day: no telemetry in the week staging looks back
+ * over, no active monitors, no usage left to report. Each page is asked
+ * first which of its projects have something (selectProjectsToVisit,
+ * MeteredReportVisits), and the others are passed over: done, as a project
+ * is once reported, without a payment provider or ClickHouse read of their
+ * own. A page the question fails for is visited whole, as every page was.
  */
 
 // The job this pass is the work of.
@@ -137,6 +145,11 @@ export interface MeteredReportPassRunSummary {
   startedNewPass: boolean;
   // Projects this run reported every plan of.
   projectsReported: number;
+  /*
+   * Projects this run moved the pass past without visiting them: nothing to
+   * report (selectProjectsToVisit).
+   */
+  projectsPassedOver: number;
 }
 
 export interface MeteredReportPassRunOptions {
@@ -154,6 +167,15 @@ export interface MeteredReportPassRunOptions {
     projectId: ObjectID;
     shouldStop: () => boolean;
   }) => Promise<boolean>;
+  /*
+   * Of a page, the projects with something to report, as their ids in lower
+   * case (MeteredReportVisits). Every other project of the page is passed
+   * over: done, as a project is once reported, but never visited. Without
+   * it, or when it throws, every project of the page is visited.
+   */
+  selectProjectsToVisit?:
+    | ((page: Array<ObjectID>) => Promise<ReadonlySet<string>>)
+    | undefined;
   // How many projects are left after `afterProjectId`, for the gauge.
   countProjectsLeft?:
     | ((afterProjectId: string | null) => Promise<number>)
@@ -587,6 +609,16 @@ class PassProgress {
   }
 }
 
+// How one page went.
+interface PageResult {
+  // Projects of the page, from its first, the pass moved past.
+  reportedInOrder: number;
+  // Projects of the page reported every plan of, in order or not.
+  reported: number;
+  // Projects of the page the pass moved past without visiting them.
+  passedOver: number;
+}
+
 export default class MeteredReportPass {
   public static async run(
     options: MeteredReportPassRunOptions,
@@ -623,6 +655,7 @@ export default class MeteredReportPass {
         passStartedAt: null,
         startedNewPass: false,
         projectsReported: 0,
+        projectsPassedOver: 0,
       };
     }
 
@@ -644,6 +677,7 @@ export default class MeteredReportPass {
           passStartedAt: state.startedAt,
           startedNewPass: false,
           projectsReported: 0,
+          projectsPassedOver: 0,
         };
       }
 
@@ -674,6 +708,7 @@ export default class MeteredReportPass {
     };
 
     let projectsReported: number = 0;
+    let projectsPassedOver: number = 0;
     let isPassFinished: boolean = false;
 
     try {
@@ -696,15 +731,15 @@ export default class MeteredReportPass {
           break;
         }
 
-        const pageResult: { reportedInOrder: number; reported: number } =
-          await MeteredReportPass.reportPage({
-            page: page,
-            options: options,
-            mayStartProject: mayStartProject,
-            progress: progress,
-          });
+        const pageResult: PageResult = await MeteredReportPass.reportPage({
+          page: page,
+          options: options,
+          mayStartProject: mayStartProject,
+          progress: progress,
+        });
 
         projectsReported += pageResult.reported;
+        projectsPassedOver += pageResult.passedOver;
 
         if (pageResult.reportedInOrder < page.length) {
           break;
@@ -731,7 +766,7 @@ export default class MeteredReportPass {
     });
 
     logger.debug(
-      `${METERED_REPORT_JOB_NAME}: ${projectsReported} project(s) reported this run, ${state.projectsReported} in the pass started ${state.startedAt.toISOString()}${
+      `${METERED_REPORT_JOB_NAME}: ${projectsReported} project(s) reported this run and ${projectsPassedOver} passed over with nothing to report, ${state.projectsReported} reported in the pass started ${state.startedAt.toISOString()}${
         isPassFinished
           ? ", which is done"
           : `; the next run carries on after project ${state.afterProjectId || "(none yet)"}`
@@ -743,34 +778,78 @@ export default class MeteredReportPass {
       passStartedAt: state.startedAt,
       startedNewPass: startedNewPass,
       projectsReported: projectsReported,
+      projectsPassedOver: projectsPassedOver,
     };
   }
 
   /*
-   * Reports the projects of one page, `options.concurrency` at a time, and
-   * moves the pass past each project once it and every project before it in
-   * the page are done. No project starts once the run may start no more;
-   * the ones in flight finish, unless the run is made to stop.
+   * Reports the projects of one page that have something to report,
+   * `options.concurrency` at a time, and moves the pass past each project
+   * once it and every project before it in the page are done. A project
+   * passed over is done from the start. No project starts once the run may
+   * start no more; the ones in flight finish, unless the run is made to
+   * stop.
    */
   private static async reportPage(data: {
     page: Array<ObjectID>;
     options: MeteredReportPassRunOptions;
     mayStartProject: () => boolean;
     progress: PassProgress;
-  }): Promise<{ reportedInOrder: number; reported: number }> {
+  }): Promise<PageResult> {
     const page: Array<ObjectID> = data.page;
-    const isDone: Array<boolean> = page.map((): boolean => {
-      return false;
-    });
+    const toVisit: ReadonlySet<string> | null =
+      await MeteredReportPass.selectProjectsToVisit({
+        page: page,
+        options: data.options,
+      });
+    const isPassedOver: Array<boolean> = page.map(
+      (projectId: ObjectID): boolean => {
+        return (
+          toVisit !== null && !toVisit.has(projectId.toString().toLowerCase())
+        );
+      },
+    );
+    const isDone: Array<boolean> = [...isPassedOver];
+    const toReport: Array<number> = [];
+
+    for (let index: number = 0; index < page.length; index++) {
+      if (!isPassedOver[index]) {
+        toReport.push(index);
+      }
+    }
 
     let next: number = 0;
     let reportedInOrder: number = 0;
     let reported: number = 0;
     let wasStopped: boolean = false;
 
+    /*
+     * Moves the pass past every project done in order, counting the ones it
+     * reported: a project passed over was not.
+     */
+    const moveOn: () => void = (): void => {
+      const reportedBefore: number = reportedInOrder;
+      let reportedPassed: number = 0;
+
+      while (reportedInOrder < page.length && isDone[reportedInOrder]) {
+        if (!isPassedOver[reportedInOrder]) {
+          reportedPassed++;
+        }
+
+        reportedInOrder++;
+      }
+
+      if (reportedInOrder > reportedBefore) {
+        data.progress.reached(page[reportedInOrder - 1]!, reportedPassed);
+      }
+    };
+
+    // The projects passed over at the head of the page.
+    moveOn();
+
     const worker: () => Promise<void> = async (): Promise<void> => {
-      while (!wasStopped && next < page.length && data.mayStartProject()) {
-        const index: number = next++;
+      while (!wasStopped && next < toReport.length && data.mayStartProject()) {
+        const index: number = toReport[next++]!;
         const projectId: ObjectID = page[index]!;
 
         let isFinished: boolean;
@@ -799,26 +878,14 @@ export default class MeteredReportPass {
 
         isDone[index] = true;
         reported++;
-
-        const reportedBefore: number = reportedInOrder;
-
-        while (reportedInOrder < page.length && isDone[reportedInOrder]) {
-          reportedInOrder++;
-        }
-
-        if (reportedInOrder > reportedBefore) {
-          data.progress.reached(
-            page[reportedInOrder - 1]!,
-            reportedInOrder - reportedBefore,
-          );
-        }
+        moveOn();
       }
     };
 
     const workers: Array<Promise<void>> = [];
     const workerCount: number = Math.min(
       Math.max(1, Math.floor(data.options.concurrency)),
-      page.length,
+      toReport.length,
     );
 
     for (let count: number = 0; count < workerCount; count++) {
@@ -827,7 +894,52 @@ export default class MeteredReportPass {
 
     await Promise.all(workers);
 
-    return { reportedInOrder: reportedInOrder, reported: reported };
+    // Only those the pass moved past: the rest are read again next run.
+    let passedOver: number = 0;
+
+    for (let index: number = 0; index < reportedInOrder; index++) {
+      if (isPassedOver[index]) {
+        passedOver++;
+      }
+    }
+
+    return {
+      reportedInOrder: reportedInOrder,
+      reported: reported,
+      passedOver: passedOver,
+    };
+  }
+
+  /*
+   * Which projects of a page to visit, or null to visit them all: when the
+   * run has no selection, or it could not be read.
+   */
+  private static async selectProjectsToVisit(data: {
+    page: Array<ObjectID>;
+    options: MeteredReportPassRunOptions;
+  }): Promise<ReadonlySet<string> | null> {
+    if (!data.options.selectProjectsToVisit) {
+      return null;
+    }
+
+    try {
+      const selected: ReadonlySet<string> =
+        await data.options.selectProjectsToVisit(data.page);
+
+      // In lower case, as the page's ids are looked up in it.
+      return new Set(
+        Array.from(selected, (projectId: string): string => {
+          return projectId.toLowerCase();
+        }),
+      );
+    } catch (err) {
+      logger.warn(
+        `${METERED_REPORT_JOB_NAME}: could not read which projects of the page have something to report, so every one of them is visited.`,
+      );
+      logger.warn(err);
+
+      return null;
+    }
   }
 
   private static async measureProjectsLeft(data: {

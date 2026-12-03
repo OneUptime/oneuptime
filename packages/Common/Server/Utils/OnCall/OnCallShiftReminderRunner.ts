@@ -29,6 +29,7 @@ import UserOnCallShiftReminder from "../../../Models/DatabaseModels/UserOnCallSh
 import UserOnCallShiftReminderLog, {
   UserOnCallShiftReminderLogKind,
 } from "../../../Models/DatabaseModels/UserOnCallShiftReminderLog";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { CallRequestMessage } from "../../../Types/Call/CallRequest";
 import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../Types/Date";
@@ -348,6 +349,11 @@ export default class OnCallShiftReminderRunner {
       stoppedAtDeadline: false,
     };
 
+    /*
+     * Every reminder on the server, in the order of its key: so read past
+     * the last of each 10,000, not past an OFFSET that reads them all again
+     * (#12192). The order is only that projects are swept in.
+     */
     const reminders: Array<UserOnCallShiftReminder> =
       await UserOnCallShiftReminderService.findAllBy({
         query: {},
@@ -356,6 +362,9 @@ export default class OnCallShiftReminderRunner {
           projectId: true,
           userId: true,
           minutesBeforeShift: true,
+        },
+        sort: {
+          _id: SortOrder.Ascending,
         },
         props: {
           isRoot: true,

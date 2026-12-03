@@ -1303,8 +1303,12 @@ jobs:
           AUDIT_LOG_EXPORT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           BACKUP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           BACKUP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          METERED_REPORT_VISITS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          METERED_REPORT_VISITS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          METERED_REPORT_VISITS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_AUDIT_LOG_EXPORT_TESTS: "true"
           RUN_POSTGRES_BACKUP_TESTS: "true"
+          RUN_POSTGRES_METERED_REPORT_VISITS_TESTS: "true"
           RUN_POSTGRES_SCIM_TOKEN_AT_REST_TESTS: "true"
           RUN_POSTGRES_TEAM_COMPLIANCE_TESTS: "true"
           SCIM_TOKEN_AT_REST_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
@@ -1319,6 +1323,7 @@ jobs:
           Tests/Server/Identity/SCIMBearerTokensAtRestPostgres.test.ts
           Tests/Server/AuditLogExport/AuditLogExporterPostgres.test.ts
           Tests/Server/Backup/PostgresBackupEnginePostgres.test.ts
+          Tests/Server/Billing/MeteredReportVisitsPostgres.test.ts
           --forceExit
 
       # ─── Shard 4 ────────────────────────────────────────────────────────
@@ -1933,6 +1938,9 @@ jobs:
           PROBE_DISPATCH_SCALE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_DISPATCH_SCALE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_DISPATCH_SCALE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          PROBE_MONITOR_STEPS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PROBE_TABLE_HOT_UPDATE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1954,6 +1962,7 @@ jobs:
           RUN_POSTGRES_PROBE_CLAIM_NEXT_DUE_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_PLAN_TESTS: "true"
           RUN_POSTGRES_PROBE_DISPATCH_SCALE_TESTS: "true"
+          RUN_POSTGRES_PROBE_MONITOR_STEPS_TESTS: "true"
           RUN_POSTGRES_PROBE_TABLE_HOT_UPDATE_TESTS: "true"
           RUN_POSTGRES_RESOURCE_AI_INVESTIGATION_TESTS: "true"
           RUN_POSTGRES_SCHEMA_MIGRATION_LOCK_TESTS: "true"
@@ -1981,6 +1990,7 @@ jobs:
           Tests/Server/Services/MonitorProbeClaimPostgres.test.ts
           Tests/Server/Services/MonitorProbeClaimOrderPostgres.test.ts
           Tests/Server/Services/ProbeClaimNextDuePostgres.test.ts
+          Tests/Server/Services/ProbeMonitorStepsPostgres.test.ts
           Tests/Server/Services/ProbeDispatchQueryPlansPostgres.test.ts
           Tests/Server/Services/ProbeDispatchTwoProbesAtScalePostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ProbeTablesHotUpdatesPostgres.test.ts
@@ -2036,6 +2046,9 @@ jobs:
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           DATA_SECURITY_DISCOVERY_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2052,6 +2065,7 @@ jobs:
           RELATED_IDS_READ_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RELATED_IDS_READ_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
+          RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
           RUN_POSTGRES_ON_CALL_POLICIES_START_TESTS: "true"
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
@@ -2074,6 +2088,7 @@ jobs:
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/RelatedIdsReadPostgres.test.ts
+          Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts
           --forceExit

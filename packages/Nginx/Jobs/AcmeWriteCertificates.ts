@@ -16,6 +16,12 @@ type DomainRow = {
   fullDomain?: string | undefined;
 };
 
+/*
+ * The certificates read at once: each row is a certificate chain and its
+ * key, a few kilobytes.
+ */
+export const ACME_CERTIFICATES_PER_BATCH: number = 500;
+
 export default class Jobs {
   /*
    * The custom domains whose owner uploaded a certificate, lower-cased.
@@ -129,129 +135,132 @@ export default class Jobs {
    * Copies every custom domain's Let's Encrypt certificate to disk. Throws
    * when the certificates cannot be read; one domain whose files cannot be
    * written is logged and skipped.
+   *
+   * The certificates are read a batch at a time, in the order of their
+   * primary key (forEachBatchByKeyset, #12192): each row carries a
+   * certificate chain and its decrypted key, and every domain's at once
+   * came to megabytes, every 15 minutes.
    */
   public static async writeAllCertificates(): Promise<boolean> {
-    // Fetch all ACME certificates and domains with uploaded certificates in parallel.
-    const [certs, domainsWithUploadedCertificates]: [
-      Array<AcmeCertificate>,
-      Set<string> | null,
-    ] = await Promise.all([
-      AcmeCertificateService.findAllBy({
-        query: {},
-        select: {
-          domain: true,
-          certificate: true,
-          certificateKey: true,
-        },
-        skip: 0,
-        props: {
-          isRoot: true,
-        },
-      }),
-      Jobs.getDomainsWithUploadedCertificates(),
-    ]);
+    const domainsWithUploadedCertificates: Set<string> | null =
+      await Jobs.getDomainsWithUploadedCertificates();
 
     let ensuredDirectory: boolean = false;
 
-    for (const cert of certs) {
-      const domain: string =
-        cert.domain?.toString().trim().toLocaleLowerCase() || "";
+    await AcmeCertificateService.forEachBatchByKeyset({
+      query: {},
+      select: {
+        domain: true,
+        certificate: true,
+        certificateKey: true,
+      },
+      props: {
+        isRoot: true,
+      },
+      batchSize: ACME_CERTIFICATES_PER_BATCH,
+      onBatch: async (certs: Array<AcmeCertificate>): Promise<void> => {
+        for (const cert of certs) {
+          const domain: string =
+            cert.domain?.toString().trim().toLocaleLowerCase() || "";
 
-      if (!domain || AcmeCertificate.isInternalRecordDomain(domain)) {
-        continue;
-      }
+          if (!domain || AcmeCertificate.isInternalRecordDomain(domain)) {
+            continue;
+          }
 
-      if (domainsWithUploadedCertificates?.has(domain)) {
-        logger.debug(
-          `Not writing the Let's Encrypt certificate of ${domain}: it is served with the certificate its owner uploaded`,
-          {
-            service: "ingress",
-            job: "AcmeWriteCertificates",
-            domain: domain,
-          },
-        );
-        continue;
-      }
+          if (domainsWithUploadedCertificates?.has(domain)) {
+            logger.debug(
+              `Not writing the Let's Encrypt certificate of ${domain}: it is served with the certificate its owner uploaded`,
+              {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+                domain: domain,
+              },
+            );
+            continue;
+          }
 
-      const certificatePem: string = cert.certificate?.toString() || "";
-      const certificateKeyPem: string = cert.certificateKey?.toString() || "";
+          const certificatePem: string = cert.certificate?.toString() || "";
+          const certificateKeyPem: string =
+            cert.certificateKey?.toString() || "";
 
-      /*
-       * The key is kept encrypted at rest, and one encrypted under
-       * another ENCRYPTION_SECRET reads back empty. Written, it would
-       * take the domain off HTTPS: the files on disk keep the last
-       * certificate and key written, which still serve it. Neither is
-       * logged.
-       */
-      if (!certificatePem || !certificateKeyPem) {
-        logger.error(
-          `Not writing the Let's Encrypt certificate of ${domain}: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with.`,
-          {
-            service: "ingress",
-            job: "AcmeWriteCertificates",
-            domain: domain,
-          },
-        );
-        continue;
-      }
+          /*
+           * The key is kept encrypted at rest, and one encrypted under
+           * another ENCRYPTION_SECRET reads back empty. Written, it would
+           * take the domain off HTTPS: the files on disk keep the last
+           * certificate and key written, which still serve it. Neither is
+           * logged.
+           */
+          if (!certificatePem || !certificateKeyPem) {
+            logger.error(
+              `Not writing the Let's Encrypt certificate of ${domain}: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with.`,
+              {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+                domain: domain,
+              },
+            );
+            continue;
+          }
 
-      if (!ensuredDirectory) {
-        ensuredDirectory = true;
-        try {
-          await LocalFile.makeDirectory("/etc/nginx/certs/StatusPageCerts");
-        } catch (err) {
-          // directory already exists, ignore.
-          logger.error("Create directory err", {
-            service: "ingress",
-            job: "AcmeWriteCertificates",
-          });
-          logger.error(err, {
-            service: "ingress",
-            job: "AcmeWriteCertificates",
-          });
+          if (!ensuredDirectory) {
+            ensuredDirectory = true;
+            try {
+              await LocalFile.makeDirectory("/etc/nginx/certs/StatusPageCerts");
+            } catch (err) {
+              // directory already exists, ignore.
+              logger.error("Create directory err", {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+              });
+              logger.error(err, {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+              });
+            }
+          }
+
+          try {
+            // Write atomically to disk only when the on-disk PEM bytes changed.
+            const wroteCert: boolean =
+              await AtomicCertificateWriter.writeFileIfChanged({
+                filePath: `/etc/nginx/certs/StatusPageCerts/${domain}.crt`,
+                content: certificatePem,
+                isPrivateKey: false,
+              });
+
+            const wroteKey: boolean =
+              await AtomicCertificateWriter.writeFileIfChanged({
+                filePath: `/etc/nginx/certs/StatusPageCerts/${domain}.key`,
+                content: certificateKeyPem,
+                isPrivateKey: true,
+              });
+
+            if (wroteCert || wroteKey) {
+              logger.debug(`Wrote custom certs to disk for domain: ${domain}`, {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+                domain: domain,
+              });
+            }
+          } catch (err) {
+            // one domain that cannot be written must not keep the rest off disk.
+            logger.error(
+              `Could not write the Let's Encrypt certificate of ${domain}`,
+              {
+                service: "ingress",
+                job: "AcmeWriteCertificates",
+                domain: domain,
+              },
+            );
+            logger.error(err, {
+              service: "ingress",
+              job: "AcmeWriteCertificates",
+              domain: domain,
+            });
+          }
         }
-      }
-
-      try {
-        // Write atomically to disk only when the on-disk PEM bytes changed.
-        const wroteCert: boolean =
-          await AtomicCertificateWriter.writeFileIfChanged({
-            filePath: `/etc/nginx/certs/StatusPageCerts/${domain}.crt`,
-            content: certificatePem,
-            isPrivateKey: false,
-          });
-
-        const wroteKey: boolean =
-          await AtomicCertificateWriter.writeFileIfChanged({
-            filePath: `/etc/nginx/certs/StatusPageCerts/${domain}.key`,
-            content: certificateKeyPem,
-            isPrivateKey: true,
-          });
-
-        if (wroteCert || wroteKey) {
-          logger.debug(`Wrote custom certs to disk for domain: ${domain}`, {
-            service: "ingress",
-            job: "AcmeWriteCertificates",
-            domain: domain,
-          });
-        }
-      } catch (err) {
-        // one domain that cannot be written must not keep the rest off disk.
-        logger.error(
-          `Could not write the Let's Encrypt certificate of ${domain}`,
-          {
-            service: "ingress",
-            job: "AcmeWriteCertificates",
-            domain: domain,
-          },
-        );
-        logger.error(err, {
-          service: "ingress",
-          job: "AcmeWriteCertificates",
-          domain: domain,
-        });
-      }
-    }
+      },
+    });
 
     return true;
   }

@@ -11,6 +11,7 @@ import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import CronTab from "../../../Server/Utils/CronTab";
 import logger from "../../../Server/Utils/Logger";
 import { SET_ASIDE_FOR_MINUTES } from "../../../Server/Utils/Probe/ClaimSetAside";
+import ClaimedMonitor from "../../../Server/Utils/Probe/ClaimedMonitor";
 import { SubscriptionStatusUtil } from "../../../Types/Billing/SubscriptionStatus";
 import MonitorSteps from "../../../Types/Monitor/MonitorSteps";
 import MonitorType from "../../../Types/Monitor/MonitorType";
@@ -185,9 +186,14 @@ function indexesOf(plan: ExplainedPlan): Array<string> {
 
 /*
  * A monitor as the probe is sent it, in a few bytes: two reads that send
- * the probe the same JSON have the same digest.
+ * the probe the same JSON have the same digest. Taken once the route has
+ * taken the criteria out of its steps, as it does before it answers
+ * (ClaimedMonitor.stripCriteriaForProbe): the claim hands most steps out
+ * without them already, kept so on the monitor (#12302).
  */
 function digestOf(monitor: Monitor): string {
+  ClaimedMonitor.stripCriteriaForProbe(monitor);
+
   return createHash("sha1")
     .update(JSON.stringify(BaseModel.toJSON(monitor, Monitor)))
     .digest("hex");

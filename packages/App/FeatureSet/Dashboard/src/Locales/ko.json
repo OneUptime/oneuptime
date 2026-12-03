@@ -71376,6 +71376,7 @@
   "Docker host {{host}} reports to OneUptime, but no monitor alerts on it.": "Docker 호스트 {{host}}이(가) OneUptime으로 보고하고 있지만, 이를 경고하는 모니터가 없습니다.",
   "Host {{host}} reports to OneUptime, but no monitor alerts on it.": "호스트 {{host}}이(가) OneUptime으로 보고하고 있지만, 이를 경고하는 모니터가 없습니다.",
   "Kubernetes cluster {{cluster}} reports to OneUptime, but no monitor alerts on it.": "Kubernetes 클러스터 {{cluster}}이(가) OneUptime으로 보고하고 있지만, 이를 경고하는 모니터가 없습니다.",
+  "Payment Provider Active Monitors Count": "결제 제공업체의 활성 모니터 수",
   "A call message holds up to {{count}} characters. Make it shorter.": "통화 메시지는 최대 {{count}}자까지 쓸 수 있습니다. 더 짧게 줄이세요.",
   "A call message is text. Write it as text, or leave it empty.": "통화 메시지는 텍스트입니다. 텍스트로 쓰거나 비워 두세요.",
   "A page's call in English, for an example incident:": "예시 인시던트에 대한 영어 호출 전화:",
