@@ -648,6 +648,66 @@ describe("Realtime (server) ListenToModelEvent", () => {
       expect(socket.joinedRooms).toEqual([ROOM_ID]);
       expect(socket.emitted).toEqual([]);
     });
+
+    /*
+     * The page asks for a room once while the answer is Joined (#12589), so
+     * every outcome is answered: anything but Joined is asked for again by
+     * the page's next listener there.
+     */
+    test("a join is answered with its outcome when the page asks for an answer", async () => {
+      memberOf([TENANT_ID]);
+      const answers: Array<unknown> = [];
+      const answer: (reply: unknown) => void = (reply: unknown): void => {
+        answers.push(reply);
+      };
+
+      listenerFor(new FakeServerSocket(cookieWith(validToken())))(
+        REQUEST,
+        answer,
+      );
+      listenerFor(new FakeServerSocket(cookieWith(validToken())))(
+        { ...REQUEST, tenantId: OTHER_TENANT_ID },
+        answer,
+      );
+      listenerFor(new FakeServerSocket(cookieWith(expiredToken())))(
+        REQUEST,
+        answer,
+      );
+      listenerFor(new FakeServerSocket(cookieWith(validToken())))(
+        { ...REQUEST, eventType: 42 },
+        answer,
+      );
+
+      await flush();
+
+      expect(answers).toEqual(
+        expect.arrayContaining([
+          { outcome: ListenToModelEventOutcome.Joined },
+          { outcome: ListenToModelEventOutcome.NotAuthorized },
+          { outcome: ListenToModelEventOutcome.AuthenticationRequired },
+          { outcome: ListenToModelEventOutcome.InvalidRequest },
+        ]),
+      );
+      expect(answers.length).toBe(4);
+    });
+
+    test("a join the server could not decide is answered Failed", async () => {
+      tenantPermissionLookup.mockRejectedValue(
+        new Error("The permission cache is down."),
+      );
+      const answers: Array<unknown> = [];
+      const socket: FakeServerSocket = new FakeServerSocket(
+        cookieWith(validToken()),
+      );
+
+      listenerFor(socket)(REQUEST, (reply: unknown): void => {
+        answers.push(reply);
+      });
+      await flush();
+
+      expect(answers).toEqual([{ outcome: ListenToModelEventOutcome.Failed }]);
+      expect(socket.joinedRooms).toEqual([]);
+    });
   });
 
   describe("a socket with a valid session", () => {
@@ -1376,6 +1436,10 @@ describe("Realtime (server) ListenToModelEvent", () => {
 
       expect(socket.subscribedRooms()).toEqual([OTHER_ROOM_ID]);
       expect(socket.ssoRequiredEvents()).toEqual([{ tenantId: TENANT_ID }]);
+      // The page forgets it is in the project's rooms, and asks again (#12589).
+      expect(socket.eventsNamed(EventName.ProjectRoomsLeft)).toEqual([
+        { tenantId: TENANT_ID },
+      ]);
       // Its session goes on, for the project that still lets it in.
       expect(RealtimeSessions.getSession(socket)).not.toBeNull();
       expect(socket.authenticationRequiredEvents()).toEqual([]);

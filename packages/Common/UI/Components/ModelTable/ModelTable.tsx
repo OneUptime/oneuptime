@@ -66,7 +66,6 @@ import {
   BULK_ACTION_CONCURRENCY,
   runBulkAction,
 } from "../BulkUpdate/BulkActionRunner";
-import ImportModelsModal from "../ImportExport/ImportModelsModal";
 import ActionButtonSchema from "../ActionButton/ActionButtonSchema";
 import { ActionMenuGroup } from "../ActionButton/ActionMenuGroup";
 import {
@@ -90,7 +89,25 @@ import {
   Translator,
 } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
-import React, { ReactElement, useEffect, useState } from "react";
+import React, {
+  lazy,
+  ReactElement,
+  Suspense,
+  useEffect,
+  useState,
+} from "react";
+
+/*
+ * Import JSON's dialog downloads when it is opened (#12634). Imported with
+ * the table, its code editor and the YAML reader the editor checks with
+ * (js-yaml) came with every page that draws a table: some 82 KB before
+ * compression of a project's monitors list, for a dialog few open.
+ */
+const ImportModelsModal: React.LazyExoticComponent<
+  typeof import("../ImportExport/ImportModelsModal").default
+> = lazy(() => {
+  return import("../ImportExport/ImportModelsModal");
+});
 
 /*
  * The create dialog's title. A table's own verb ("Add", "Invite") gets its
@@ -704,20 +721,28 @@ const ModelTable: <TBaseModel extends BaseModel>(
   return (
     <>
       {showImportModal && (
-        <ImportModelsModal<TBaseModel>
-          modelType={props.modelType as { new (): TBaseModel }}
-          modelAPI={modelAPI}
-          onClose={() => {
-            setShowImportModal(false);
-          }}
-          onImportComplete={(result: ImportResult) => {
-            if (result.successCount > 0) {
-              setImportRefreshCounter((counter: number) => {
-                return counter + 1;
-              });
-            }
-          }}
-        />
+        /*
+         * Nothing shows while the dialog's code downloads, as nothing does
+         * before it opens; a download that fails reaches the page's error
+         * boundary, which moves a tab a deploy left behind onto the new
+         * version (ChunkLoadRecovery).
+         */
+        <Suspense fallback={<></>}>
+          <ImportModelsModal
+            modelType={props.modelType as { new (): TBaseModel }}
+            modelAPI={modelAPI}
+            onClose={() => {
+              setShowImportModal(false);
+            }}
+            onImportComplete={(result: ImportResult) => {
+              if (result.successCount > 0) {
+                setImportRefreshCounter((counter: number) => {
+                  return counter + 1;
+                });
+              }
+            }}
+          />
+        </Suspense>
       )}
       <BaseModelTable
         {...props}

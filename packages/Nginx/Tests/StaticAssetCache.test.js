@@ -12,6 +12,11 @@
  * OneUptime's host and on a status page's own domain, while the App is up or
  * not.
  *
+ * Inter, which every page of the product draws from the same files at
+ * /oneuptime-assets/fonts/inter on every host (#12399), is kept the same way,
+ * one copy for all of them, and so is Vazirmatn, Inter's face for Arabic and
+ * Persian letters, one file at /oneuptime-assets/fonts/vazirmatn (#12653).
+ *
  * Through a real nginx on the shipped config (RealNginx.js), in front of a
  * stand-in for the App that answers these files as it does: the year-long
  * Cache-Control, the brotli or gzip a browser takes with Vary:
@@ -42,6 +47,10 @@ const SCRIPT = Buffer.from(
   "export const statusPage = () => { return 'operational'; };\n".repeat(200),
 );
 const FONT = Buffer.from("wOF2 a font's bytes".repeat(100));
+const INTER_SUBSET = Buffer.from("wOF2 Inter's latin letters".repeat(100));
+const ARABIC_SCRIPT_FONT = Buffer.from(
+  "wOF2 Vazirmatn's Arabic letters".repeat(100),
+);
 
 // A stock install's container environment, IPv4 only.
 function containerEnvironment(appPort) {
@@ -103,6 +112,34 @@ async function startApp() {
         "Cache-Control": IMMUTABLE,
       });
       response.end(FONT);
+      return;
+    }
+
+    // Inter's subsets, as the vendored-asset mount answers them on every host.
+    if (
+      /^\/oneuptime-assets\/fonts\/inter\/inter-[a-z-]+\.[0-9a-f]{10}\.woff2$/.test(
+        url,
+      )
+    ) {
+      response.writeHead(200, {
+        "Content-Type": "font/woff2",
+        "Cache-Control": IMMUTABLE,
+      });
+      response.end(INTER_SUBSET);
+      return;
+    }
+
+    // Vazirmatn, the same way.
+    if (
+      /^\/oneuptime-assets\/fonts\/vazirmatn\/vazirmatn-arabic\.[0-9a-f]{10}\.woff2$/.test(
+        url,
+      )
+    ) {
+      response.writeHead(200, {
+        "Content-Type": "font/woff2",
+        "Cache-Control": IMMUTABLE,
+      });
+      response.end(ARABIC_SCRIPT_FONT);
       return;
     }
 
@@ -408,6 +445,101 @@ test(
 );
 
 test(
+  "Inter's subsets: nginx keeps one copy for OneUptime's host and every status page's domain, a year and immutable (#12399)",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    const address =
+      "/oneuptime-assets/fonts/inter/inter-latin.0123456789.woff2";
+
+    const visitors = [
+      await fetchFile(nginx.port, ONEUPTIME_HOST, address),
+      await fetchFile(nginx.port, ONEUPTIME_HOST, address),
+      // A status page on its own domain: the same file, from the same copy.
+      await fetchFile(nginx.port, CUSTOM_DOMAIN, address),
+      await fetchFile(nginx.port, "status.another.example", address),
+    ];
+
+    assert.deepEqual(
+      visitors.map((visitor) => {
+        return {
+          status: visitor.status,
+          cacheStatus: visitor.cacheStatus,
+          cacheControl: visitor.cacheControl,
+          sameFile: visitor.body.equals(INTER_SUBSET),
+        };
+      }),
+      ["MISS", "HIT", "HIT", "HIT"].map((cacheStatus) => {
+        return {
+          status: 200,
+          cacheStatus,
+          cacheControl: IMMUTABLE,
+          sameFile: true,
+        };
+      }),
+    );
+    assert.equal(app.reached(address).length, 1);
+  },
+);
+
+test(
+  "Vazirmatn: nginx keeps one copy for OneUptime's host and every status page's domain, a year and immutable (#12653)",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    const address =
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.0123456789.woff2";
+
+    const visitors = [
+      // A reader of an Arabic status page on its own domain, then OneUptime's
+      // sign-in page and Dashboard: one file, one copy.
+      await fetchFile(nginx.port, CUSTOM_DOMAIN, address),
+      await fetchFile(nginx.port, ONEUPTIME_HOST, address),
+      await fetchFile(nginx.port, ONEUPTIME_HOST, address),
+      await fetchFile(nginx.port, "status.another.example", address),
+    ];
+
+    assert.deepEqual(
+      visitors.map((visitor) => {
+        return {
+          status: visitor.status,
+          cacheStatus: visitor.cacheStatus,
+          cacheControl: visitor.cacheControl,
+          sameFile: visitor.body.equals(ARABIC_SCRIPT_FONT),
+        };
+      }),
+      ["MISS", "HIT", "HIT", "HIT"].map((cacheStatus) => {
+        return {
+          status: 200,
+          cacheStatus,
+          cacheControl: IMMUTABLE,
+          sameFile: true,
+        };
+      }),
+    );
+    assert.equal(app.reached(address).length, 1);
+  },
+);
+
+test(
+  "a name that is not a subset's is not kept: the source and a name without its hash reach the App every time",
+  { skip: nginxSkipReason, timeout: 30000 },
+  async () => {
+    for (const address of [
+      "/oneuptime-assets/fonts/InterVariable.woff2",
+      "/oneuptime-assets/fonts/inter/inter-latin.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.woff2",
+    ]) {
+      for (let visit = 0; visit < 2; visit++) {
+        const visitor = await fetchFile(nginx.port, ONEUPTIME_HOST, address);
+
+        assert.equal(visitor.cacheStatus, undefined, address);
+      }
+
+      assert.equal(app.reached(address).length, 2, address);
+    }
+  },
+);
+
+test(
   "a chunk the App does not have is never kept: its 404 reaches every visitor from the App",
   { skip: nginxSkipReason, timeout: 30000 },
   async () => {
@@ -454,6 +586,10 @@ test(
         ["/status-page/dist/chunk-WHILEDOWN.js", SCRIPT],
         ["/status-page/assets/js/tailwind-3.4.5.js", SCRIPT],
         ["/status-page/assets/fonts/inter-latin-400.woff2", FONT],
+        [
+          "/oneuptime-assets/fonts/inter/inter-latin.9876543210.woff2",
+          INTER_SUBSET,
+        ],
       ];
 
       for (const [address] of kept) {

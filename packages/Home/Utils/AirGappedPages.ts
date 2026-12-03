@@ -1957,7 +1957,7 @@ export const AirGappedTopicPages: Array<AirGappedTopicPage> = [
           key: "signals",
           title: "Metrics, events, logs and traces",
           description:
-            "The agent collects cluster metrics, events, pod logs, application traces through eBPF, and OS-level node metrics.",
+            "The agent collects cluster metrics, events and pod logs. Application traces through eBPF and OS-level node metrics are one setting each to turn on.",
           icon: "chart",
           link: {
             label: "Install the Kubernetes agent",

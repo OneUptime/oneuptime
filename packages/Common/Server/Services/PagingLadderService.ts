@@ -1,6 +1,7 @@
 import AlertSeverityService from "./AlertSeverityService";
 import BaseService from "./BaseService";
 import DatabaseService from "./DatabaseService";
+import GlobalConfigService from "./GlobalConfigService";
 import IncidentSeverityService from "./IncidentSeverityService";
 import ProjectService from "./ProjectService";
 import UserCallService from "./UserCallService";
@@ -66,6 +67,7 @@ import {
 import ObjectID from "../../Types/ObjectID";
 import { OnCallPageChannel } from "../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import Permission from "../../Types/Permission";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 
 /*
  * SAVING A PAGING LADDER (#6820, Types/NotificationRule/PagingLadder).
@@ -92,8 +94,9 @@ import Permission from "../../Types/Permission";
  *   - R1: the person is a member of the project
  *     (UserNotificationRuleAdminService.assertTargetUserIsProjectMember);
  *   - R3: every method is the person's own, in this project, verified
- *     (webhooks have no verification), or a custom channel that may be used
- *     (assertNotificationMethodsBelongToUser);
+ *     (webhooks have no verification) - or a number an administrator added
+ *     that this server pages before it is verified (#12627) - or a custom
+ *     channel that may be used (assertNotificationMethodsBelongToUser);
  *   - archived severities are never written: the plan leaves them out.
  */
 
@@ -134,6 +137,18 @@ interface OwnedMethodTable {
   service: DatabaseService<DatabaseBaseModel>;
   // Webhooks have no verification step, so every one of them is usable.
   hasVerification: boolean;
+  /*
+   * SMS and calls: a number an administrator added (Users > a member >
+   * Notification Methods) is paged before its owner verifies it when this
+   * self-hosted server allows it (#11265, AdminPhoneVerificationPolicy).
+   */
+  isPagedUnverifiedWhenAdminAdded?: boolean | undefined;
+}
+
+// What a phone table's row says of itself, read whole (getUsableMethods).
+interface PhoneMethodFlags {
+  isVerified?: boolean | undefined;
+  isAddedByAdmin?: boolean | undefined;
 }
 
 /*
@@ -167,6 +182,7 @@ const OWNED_METHOD_TABLES: ReadonlyArray<OwnedMethodTable> = [
       return UserSmsService as unknown as DatabaseService<DatabaseBaseModel>;
     },
     hasVerification: true,
+    isPagedUnverifiedWhenAdminAdded: true,
   },
   {
     column: "userCallId",
@@ -174,6 +190,7 @@ const OWNED_METHOD_TABLES: ReadonlyArray<OwnedMethodTable> = [
       return UserCallService as unknown as DatabaseService<DatabaseBaseModel>;
     },
     hasVerification: true,
+    isPagedUnverifiedWhenAdminAdded: true,
   },
   {
     column: "userPushId",
@@ -355,8 +372,7 @@ export class PagingLadderService extends BaseService {
 
   /*
    * The person's methods a rule may name, as "column:id": each one theirs,
-   * in this project, and verified (every webhook, which has no
-   * verification).
+   * in this project, and one a page reaches (getUsableMethods).
    */
   @CaptureSpan()
   public async getUsableMethodKeys(data: {
@@ -374,27 +390,56 @@ export class PagingLadderService extends BaseService {
 
   /*
    * The person's methods a rule may name, by column and id, in the order
-   * the tables are read: each one theirs, in this project, and verified
-   * (every webhook, which has no verification).
+   * the tables are read: each one theirs, in this project, and one a page
+   * reaches - verified (every webhook, which has no verification), or a
+   * number an administrator added that this server pages before it is
+   * verified (#11265).
+   *
+   * That second kind is what a page itself sends to
+   * (UserNotificationRuleService, isPhoneNotificationMethodUsableForDelivery),
+   * so a ladder may name it (#12627): an admin could add a number for a
+   * member who cannot verify it, the server would page it, and How to
+   * Reach Me refused to put it on a step. A number a page would not reach
+   * is still refused - the policy off (always, on OneUptime Cloud), or the
+   * number added by its owner: a step naming it would never be sent. When
+   * its owner verifies it later, it is the same row, so every step naming
+   * it stays as it is.
    */
   @CaptureSpan()
   public async getUsableMethods(data: {
     projectId: ObjectID;
     userId: ObjectID;
   }): Promise<Array<PagingLadderMethodReference>> {
+    const allowUnverifiedAdminPhoneNotifications: boolean =
+      await this.readAllowUnverifiedAdminPhoneNotifications();
+
     const byTable: Array<Array<PagingLadderMethodReference>> =
       await Promise.all(
         OWNED_METHOD_TABLES.map(
           async (
             table: OwnedMethodTable,
           ): Promise<Array<PagingLadderMethodReference>> => {
+            /*
+             * With the policy on, a phone table is read whole and each row
+             * asked what a page asks of it; otherwise only verified rows are
+             * read, as every other table's are.
+             */
+            const isReadWhole: boolean = Boolean(
+              table.isPagedUnverifiedWhenAdminAdded &&
+                allowUnverifiedAdminPhoneNotifications,
+            );
+
             const rows: Array<DatabaseBaseModel> = await table.service.findBy({
               query: {
                 projectId: data.projectId,
                 userId: data.userId,
-                ...(table.hasVerification ? { isVerified: true } : {}),
+                ...(table.hasVerification && !isReadWhole
+                  ? { isVerified: true }
+                  : {}),
               } as never,
-              select: { _id: true } as never,
+              select: (isReadWhole
+                ? { _id: true, isVerified: true, isAddedByAdmin: true }
+                : { _id: true }) as never,
               limit: LIMIT_PER_PROJECT,
               skip: 0,
               props: { isRoot: true },
@@ -403,6 +448,20 @@ export class PagingLadderService extends BaseService {
             const methods: Array<PagingLadderMethodReference> = [];
 
             for (const row of rows) {
+              const phone: PhoneMethodFlags =
+                row as unknown as PhoneMethodFlags;
+
+              if (
+                isReadWhole &&
+                !isPhoneNotificationMethodUsableForDelivery({
+                  isVerified: phone.isVerified === true,
+                  isAddedByAdmin: phone.isAddedByAdmin === true,
+                  allowUnverifiedAdminPhoneNotifications: true,
+                })
+              ) {
+                continue;
+              }
+
               const id: string = readPagingId(row.id);
 
               if (id) {
@@ -419,8 +478,23 @@ export class PagingLadderService extends BaseService {
   }
 
   /*
+   * Whether this server pages numbers administrators added before they are
+   * verified. A read that fails is a no: a step on a number that might not
+   * be called is refused rather than saved.
+   */
+  private async readAllowUnverifiedAdminPhoneNotifications(): Promise<boolean> {
+    try {
+      return await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch (err) {
+      logger.error(err);
+      return false;
+    }
+  }
+
+  /*
    * Refused unless every step's method may be named on this person's rule:
-   * theirs, in the project, verified - or a custom channel that may be used.
+   * theirs, in the project, and one a page reaches (getUsableMethods) - or
+   * a custom channel that may be used.
    */
   @CaptureSpan()
   public async assertMethodsAreUsable(data: {

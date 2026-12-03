@@ -402,6 +402,331 @@ describe("ScanProgressReporter", () => {
       expect(fetchSpy).not.toHaveBeenCalled();
     });
   });
+
+  /*
+   * A report carries the hosts only when the server does not have them yet
+   * (OneUptime issue #12375).
+   *
+   * Each report used to carry every host the sweep had found so far, and the
+   * server wrote that list over the scan's own and sent the scan back to auto
+   * import. A sweep of a sparse range finds its hosts in a few reports and
+   * nothing in the rest, so most reports re-sent, re-wrote and re-evaluated
+   * a list nothing had changed. A report without the list is progress alone,
+   * which the server has always taken as leaving its hosts where they are.
+   */
+  describe("hosts go only when the server does not have them yet (#12375)", () => {
+    async function reportAndSettle(
+      reporter: ScanProgressReporter,
+      progress: SubnetScanProgress,
+    ): Promise<void> {
+      reporter.report(progress);
+      await reporter.settle();
+    }
+
+    function bodyAt(index: number): JSONObject {
+      return postedBodies(fetchSpy)[index]!;
+    }
+
+    const grownHosts: SubnetScanProgress["discoveredHosts"] = [
+      { ipAddress: "10.0.0.5", sysName: "sw1", snmpReachable: true },
+      { ipAddress: "10.0.0.7", snmpReachable: false },
+      { ipAddress: "10.0.0.9", snmpReachable: false },
+    ];
+
+    test("a report that found nothing new since the last list is progress alone", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 512 }));
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 1024 }));
+
+      // Still sent: it is how the scan shows it is moving, and alive.
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(bodyAt(0)["discoveredDevices"]).toHaveLength(2);
+
+      const progressAlone: JSONObject = bodyAt(1);
+
+      /*
+       * No key at all, not an empty list: the server stores an empty list
+       * over the hosts it holds.
+       */
+      expect(progressAlone).not.toHaveProperty("discoveredDevices");
+      expect(progressAlone["isPartial"]).toBe(true);
+      expect(progressAlone["success"]).toBe(true);
+      expect(progressAlone["scanId"]).toBe(scanId.toString());
+      expect(progressAlone["scannedHostCount"]).toBe(1024);
+      expect(String(progressAlone["statusMessage"])).toContain(
+        "1,024 of 15,360 addresses swept so far",
+      );
+    });
+
+    test("a new host sends the whole list, which the server writes over the one it holds", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(reporter, makeProgress());
+      await reportAndSettle(
+        reporter,
+        makeProgress({ sweptHostCount: 1024, discoveredHosts: grownHosts }),
+      );
+
+      expect(bodyAt(1)["discoveredDevices"]).toEqual(grownHosts);
+    });
+
+    test("a known host the sweep has learned more about sends the list again", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+      const learned: SubnetScanProgress["discoveredHosts"] = [
+        {
+          ipAddress: "10.0.0.5",
+          sysName: "sw1",
+          snmpReachable: true,
+          scannedMacAddress: "00:1b:21:3a:4f:9c",
+        },
+        { ipAddress: "10.0.0.9", snmpReachable: false },
+      ];
+
+      await reportAndSettle(reporter, makeProgress());
+      await reportAndSettle(
+        reporter,
+        makeProgress({ sweptHostCount: 1024, discoveredHosts: learned }),
+      );
+
+      expect(bodyAt(1)["discoveredDevices"]).toEqual(learned);
+    });
+
+    test("a host gone from the list sends the list again", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+      const fewer: SubnetScanProgress["discoveredHosts"] = [
+        { ipAddress: "10.0.0.5", sysName: "sw1", snmpReachable: true },
+      ];
+
+      await reportAndSettle(reporter, makeProgress());
+      await reportAndSettle(
+        reporter,
+        makeProgress({ sweptHostCount: 1024, discoveredHosts: fewer }),
+      );
+
+      expect(bodyAt(1)["discoveredDevices"]).toEqual(fewer);
+    });
+
+    // Each snapshot is a copy (SubnetScanProgress), never the last one's array.
+    test("the same hosts in a fresh snapshot are the list the server has", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(reporter, makeProgress());
+      await reportAndSettle(
+        reporter,
+        makeProgress({
+          sweptHostCount: 1024,
+          discoveredHosts: JSON.parse(
+            JSON.stringify(makeProgress().discoveredHosts),
+          ),
+        }),
+      );
+
+      expect(bodyAt(1)).not.toHaveProperty("discoveredDevices");
+    });
+
+    /*
+     * A sweep's first word on hosts, even "none so far", is what replaces
+     * the previous run's on the row.
+     */
+    test("a sweep's first report carries its list even when it has found nothing", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+      const nothingYet: Partial<SubnetScanProgress> = {
+        discoveredHosts: [],
+        snmpResponderCount: 0,
+        respondedToPingCount: 0,
+      };
+
+      await reportAndSettle(reporter, makeProgress(nothingYet));
+      await reportAndSettle(
+        reporter,
+        makeProgress({ ...nothingYet, sweptHostCount: 1024 }),
+      );
+
+      expect(bodyAt(0)["discoveredDevices"]).toEqual([]);
+      expect(bodyAt(1)).not.toHaveProperty("discoveredDevices");
+    });
+
+    test("each run of a scan starts over, so its first report carries the list", async () => {
+      const firstRun: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(firstRun, makeProgress());
+      await firstRun.close();
+
+      const secondRun: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(secondRun, makeProgress());
+
+      expect(bodyAt(1)["discoveredDevices"]).toHaveLength(2);
+    });
+
+    test("a list the server refused goes again with the next report", async () => {
+      fetchSpy.mockResolvedValueOnce(
+        new HTTPErrorResponse(500, { message: "Server error" }, {}) as never,
+      );
+
+      const reporter: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(reporter, makeProgress());
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 1024 }));
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 1536 }));
+
+      expect(bodyAt(0)["discoveredDevices"]).toHaveLength(2);
+      expect(bodyAt(1)["discoveredDevices"]).toHaveLength(2);
+      expect(bodyAt(2)).not.toHaveProperty("discoveredDevices");
+    });
+
+    test("a list that never reached the server goes again with the next report", async () => {
+      fetchSpy.mockRejectedValueOnce(new Error("socket hang up") as never);
+
+      const reporter: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(reporter, makeProgress());
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 1024 }));
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 1536 }));
+
+      expect(bodyAt(0)["discoveredDevices"]).toHaveLength(2);
+      expect(bodyAt(1)["discoveredDevices"]).toHaveLength(2);
+      expect(bodyAt(2)).not.toHaveProperty("discoveredDevices");
+    });
+
+    test("a refused report of progress alone leaves the list the server took standing", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+
+      await reportAndSettle(reporter, makeProgress());
+
+      fetchSpy.mockResolvedValueOnce(
+        new HTTPErrorResponse(500, { message: "Server error" }, {}) as never,
+      );
+
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 1024 }));
+      await reportAndSettle(reporter, makeProgress({ sweptHostCount: 1536 }));
+
+      expect(bodyAt(1)).not.toHaveProperty("discoveredDevices");
+      expect(bodyAt(2)).not.toHaveProperty("discoveredDevices");
+      expect(bodyAt(2)["scannedHostCount"]).toBe(1536);
+    });
+
+    /*
+     * A report that arrives while an upload is in flight waits for it, and
+     * is held to what the server answered for when it goes.
+     */
+    test("a report held behind an upload in flight is compared with what that upload delivered", async () => {
+      let releaseUpload: (value: unknown) => void = () => {};
+
+      fetchSpy.mockImplementationOnce((): never => {
+        return new Promise((resolve: (value: unknown) => void) => {
+          releaseUpload = resolve;
+        }) as never;
+      });
+
+      const reporter: ScanProgressReporter = makeReporter();
+
+      reporter.report(makeProgress());
+      reporter.report(
+        makeProgress({ sweptHostCount: 1024, discoveredHosts: grownHosts }),
+      );
+
+      releaseUpload({ data: [] });
+      await reporter.settle();
+      await reporter.close(true);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(bodyAt(0)["discoveredDevices"]).toHaveLength(2);
+      expect(bodyAt(1)["discoveredDevices"]).toEqual(grownHosts);
+    });
+
+    /*
+     * The case the issue is about: a sweep of a sparse /20 that reports
+     * every 30 seconds for 15 minutes and finds hosts in 3 of its 30
+     * reports, 40 at a time.
+     */
+    test("a sparse sweep sends its hosts with the 3 reports that found some, not with all 30", async () => {
+      const reporter: ScanProgressReporter = makeReporter();
+      const found: SubnetScanProgress["discoveredHosts"] = [];
+      const reportsThatFindHosts: Array<number> = [0, 11, 23];
+      let hostsBefore: number = 0;
+      let bytesBefore: number = 0;
+
+      for (let report: number = 0; report < 30; report++) {
+        if (reportsThatFindHosts.includes(report)) {
+          // In address order, as the sweep goes: 10.0.0.x, 10.0.5.x, 10.0.11.x.
+          const thirdOctet: number = Math.floor(report / 2);
+
+          for (let lastOctet: number = 1; lastOctet <= 40; lastOctet++) {
+            found.push(
+              lastOctet % 4 === 0
+                ? {
+                    ipAddress: `10.0.${thirdOctet}.${lastOctet}`,
+                    sysName: `edge-sw-${thirdOctet}-${lastOctet}`,
+                    sysDescr:
+                      "Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), Version 15.2(7)E8",
+                    snmpReachable: true,
+                  }
+                : {
+                    ipAddress: `10.0.${thirdOctet}.${lastOctet}`,
+                    snmpReachable: false,
+                  },
+            );
+          }
+        }
+
+        const progress: SubnetScanProgress = makeProgress({
+          sweptHostCount: Math.min(4096, (report + 1) * 137),
+          totalHostCount: 4096,
+          discoveredHosts: found.map(
+            (host: SubnetScanProgress["discoveredHosts"][number]) => {
+              return { ...host };
+            },
+          ),
+        });
+
+        // What the report carried before: every host found so far.
+        hostsBefore += progress.discoveredHosts.length;
+        bytesBefore += JSON.stringify(progress.discoveredHosts).length;
+
+        await reportAndSettle(reporter, progress);
+      }
+
+      const bodies: Array<JSONObject> = postedBodies(fetchSpy);
+
+      // Every report still lands, with how far the sweep has got.
+      expect(bodies).toHaveLength(30);
+      expect(bodies[29]!["scannedHostCount"]).toBe(4096);
+
+      const lists: Array<Array<JSONObject>> = bodies
+        .filter((body: JSONObject) => {
+          return body["discoveredDevices"] !== undefined;
+        })
+        .map((body: JSONObject) => {
+          return body["discoveredDevices"] as Array<JSONObject>;
+        });
+
+      expect(
+        lists.map((list: Array<JSONObject>) => {
+          return list.length;
+        }),
+      ).toEqual([40, 80, 120]);
+
+      const hostsAfter: number = lists.reduce(
+        (sum: number, list: Array<JSONObject>) => {
+          return sum + list.length;
+        },
+        0,
+      );
+      const bytesAfter: number = lists.reduce(
+        (sum: number, list: Array<JSONObject>) => {
+          return sum + JSON.stringify(list).length;
+        },
+        0,
+      );
+
+      // 11 reports of 40, 12 of 80 and 7 of 120, against 40 + 80 + 120.
+      expect(hostsBefore).toBe(2240);
+      expect(hostsAfter).toBe(240);
+      expect(bytesAfter).toBeLessThan(bytesBefore / 9);
+    });
+  });
 });
 
 describe("runScan — the sweep reports progress and then its result", () => {

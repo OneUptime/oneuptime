@@ -161,8 +161,9 @@ auto_envsubst() {
       sed -i '/^[[:space:]]*server_names_hash_max_size[[:space:]]/d' "$tmpfile"
     fi
 
-    # Upstream keepalive is off (docker-compose default): strip the upstream{}
-    # pool blocks so nginx uses the resolver + per-request $backend_app path.
+    # Upstream keepalive is off (Docker Compose and the Helm chart turn it on
+    # unless told otherwise): strip the upstream{} pool blocks so nginx uses
+    # the resolver + per-request $backend_app path.
     if [ "${NGINX_UPSTREAM_KEEPALIVE}" != "true" ]; then
       sed -i '/# BEGIN upstream-keepalive/,/# END upstream-keepalive/d' "$tmpfile"
     fi
@@ -242,13 +243,15 @@ esac
 export SERVER_INGEST_HOSTNAME="${SERVER_INGEST_HOSTNAME:-${SERVER_APP_HOSTNAME}}"
 export INGEST_PORT="${INGEST_PORT:-${APP_PORT}}"
 
-# Upstream connection pooling (keepalive). When enabled, proxy_pass targets the
+# Upstream connection pooling (keepalive), on in Docker Compose and the Helm
+# chart unless told otherwise (#12139). When enabled, proxy_pass targets the
 # named upstream{} pools (kept in the template above) with nginx 1.27.3+ native
 # `zone` + `resolve` so DNS changes re-resolve automatically without pinning a
-# stale container/pod IP. Set NGINX_UPSTREAM_RESOLVE=false to omit `resolve` if
-# a deployment runs behind a static IP without DNS. When keepalive is disabled,
-# we fall back to the resolver + per-request $backend_app / $backend_ingest
-# variables already baked into the template.
+# stale container/pod IP: nginx starts while the name does not resolve yet, and
+# looks it up again every 30 seconds. Set NGINX_UPSTREAM_RESOLVE=false to omit
+# `resolve` if a deployment runs behind a static IP without DNS. When keepalive
+# is disabled, we fall back to the resolver + per-request $backend_app /
+# $backend_ingest variables already baked into the template.
 if [ "${NGINX_UPSTREAM_KEEPALIVE}" = "true" ]; then
   export BACKEND_APP_TARGET="http://backend_app"
   export BACKEND_APP_GRPC_TARGET="grpc://backend_app_grpc"

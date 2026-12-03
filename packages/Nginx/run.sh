@@ -201,37 +201,105 @@ else
   unset PROVISION_SSL
 fi
 
-# Start the first process
-nginx -c "$NGINX_CONF_PATH" -g "daemon off;" &
-NGINX_PID=$!
+# nginx, and the certificate sidecar beside it (Index.ts), which copies the
+# certificates from the database to disk for nginx and answers the status
+# checks on PORT.
+#
+# The container lives as long as nginx does: when nginx exits, the container
+# exits with nginx's status, and Docker or Kubernetes starts it again. When
+# the sidecar exits (PostgreSQL does not answer as it starts, or the kernel
+# kills it for memory), nginx keeps serving with the certificates it has on
+# disk, and the sidecar starts again: 5 seconds later, then 10, 20, 40, and
+# every 60 after that, and 5 again once a run has lasted five minutes
+# (NGINX_SIDECAR_STEADY_SECONDS, for the tests). Its exit used to end the
+# container, and nginx and all traffic with it: with PostgreSQL down, every
+# 50 seconds (#12140).
 
 # Start the certificate sidecar directly through package.json's start script
 # (which sizes V8's heap to the container's cgroup memory limit and execs node),
 # avoiding an intermediate npm process so SIGTERM reaches node directly.
-SIDECAR_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')
-sh -c "$SIDECAR_START_CMD" &
-NODE_PID=$!
+start_sidecar() {
+  sh -c "$SIDECAR_START_CMD" &
+  SIDECAR_PID=$!
+  SIDECAR_STARTED_AT=$SECONDS
+}
 
 # Forward container termination to both children. Without this trap, SIGTERM
 # stops at this wrapper (it is PID 1) and neither child is ever notified: nginx
 # drops in-flight requests and the Node sidecar is SIGKILLed at the end of the
-# grace period with its Postgres pool still open.
+# grace period with its Postgres pool still open. A sidecar waiting to start
+# again does not start.
 #
 # nginx needs SIGQUIT, not SIGTERM: SIGTERM is nginx's *fast* shutdown, which
 # closes connections immediately. SIGQUIT is the graceful one -- it finishes
 # in-flight requests and then exits.
 term_handler() {
   kill -QUIT "$NGINX_PID" 2>/dev/null
-  kill -TERM "$NODE_PID" 2>/dev/null
+  if [ -n "$SIDECAR_PID" ]; then
+    kill -TERM "$SIDECAR_PID" 2>/dev/null
+  fi
+  if [ -n "$SIDECAR_RESTART_TIMER_PID" ]; then
+    kill "$SIDECAR_RESTART_TIMER_PID" 2>/dev/null
+  fi
   wait "$NGINX_PID" 2>/dev/null
-  wait "$NODE_PID" 2>/dev/null
+  if [ -n "$SIDECAR_PID" ]; then
+    wait "$SIDECAR_PID" 2>/dev/null
+  fi
   exit 0
 }
-trap term_handler TERM INT
 
-# Wait for any process to exit. On SIGTERM this `wait -n` is interrupted and
-# term_handler runs instead, draining both children before exiting.
-wait -n
+run_nginx_and_sidecar() {
+  local delay=5
+  local ended=""
+  local status=0
+  local ran=0
 
-# Exit with status of process that exited first
-exit $?
+  SIDECAR_PID=""
+  SIDECAR_STARTED_AT=0
+  SIDECAR_RESTART_TIMER_PID=""
+
+  nginx -c "$NGINX_CONF_PATH" -g "daemon off;" &
+  NGINX_PID=$!
+  trap term_handler TERM INT
+  start_sidecar
+
+  while true; do
+    # Whichever child exits first: nginx, the sidecar, or the wait before the
+    # sidecar starts again. On SIGTERM, term_handler runs instead.
+    ended=""
+    wait -n -p ended
+    status=$?
+
+    if [ -z "$ended" ] || [ "$ended" = "$NGINX_PID" ]; then
+      # As PID 1 exits, the kernel ends what is left in the container.
+      echo "run.sh: nginx exited with status $status, and the container exits with it." >&2
+      if [ -n "$SIDECAR_PID" ]; then
+        kill -TERM "$SIDECAR_PID" 2>/dev/null
+      fi
+      if [ -n "$SIDECAR_RESTART_TIMER_PID" ]; then
+        kill "$SIDECAR_RESTART_TIMER_PID" 2>/dev/null
+      fi
+      exit "$status"
+    elif [ "$ended" = "$SIDECAR_PID" ]; then
+      ran=$((SECONDS - SIDECAR_STARTED_AT))
+      SIDECAR_PID=""
+      if [ "$ran" -ge "${NGINX_SIDECAR_STEADY_SECONDS:-300}" ]; then
+        delay=5
+      fi
+      echo "run.sh: the certificate sidecar exited with status $status after ${ran}s. nginx keeps serving with the certificates on disk, and the sidecar starts again in ${delay}s." >&2
+      sleep "$delay" &
+      SIDECAR_RESTART_TIMER_PID=$!
+      delay=$((delay * 2))
+      if [ "$delay" -gt 60 ]; then
+        delay=60
+      fi
+    elif [ "$ended" = "$SIDECAR_RESTART_TIMER_PID" ]; then
+      SIDECAR_RESTART_TIMER_PID=""
+      start_sidecar
+    fi
+  done
+}
+
+SIDECAR_START_CMD=$(node -e 'process.stdout.write(require("./package.json").scripts.start)')
+
+run_nginx_and_sidecar

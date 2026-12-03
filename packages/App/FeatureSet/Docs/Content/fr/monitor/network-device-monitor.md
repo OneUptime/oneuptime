@@ -164,6 +164,8 @@ Les autres actions groupées sont décrites là où elles ont leur place : **Set
 
 Chaque interrogation d'un équipement interrogé par sonde est un ping. Quand l'équipement a des identifiants SNMP utilisables, la sonde exécute aussi un parcours SNMP complet. Les deux s'exécutent côte à côte et le parcours n'attend jamais le ping, si bien qu'un matériel SNMP derrière une ACL qui rejette l'ICMP indique quand même **En service**.
 
+La sonde envoie ses pings aux équipements IPv4 dont les interrogations commencent ensemble depuis un seul processus `fping`, avec les deux échos à une seconde d'intervalle que `ping` enverrait à chacun. Un équipement qui ne répond à aucun reçoit un nouveau ping du `ping` du système d'exploitation, qui en indique la raison. Les équipements désignés par un nom d'hôte ou une adresse IPv6, et tous les équipements d'une sonde sans `fping`, reçoivent leurs pings de `ping`, ce qui coûte plus de CPU à la sonde.
+
 | Résultat | Équipement seulement pingué | Équipement avec identifiants SNMP |
 | --- | --- | --- |
 | Statut (Up ou Hors service) | Du ping | Du ping ou du parcours : il suffit que l'un réponde |
@@ -778,7 +780,7 @@ Utilisez-en une quand :
 
 Deux choses à savoir avant d'en lancer une :
 
-- La sonde a besoin d'un environnement d'exécution qui autorise l'ICMP. Le balayage exécute le `ping` du système d'exploitation, le conteneur de la sonde a donc besoin de la capacité `NET_RAW` et du binaire. Les déploiements de OneUptime ont les deux : `docker-compose.base.yml` et le `probeContainerSecurityContext` du chart Helm ajoutent `NET_RAW`, et l'image de la sonde installe `iputils-ping`. Un échec ici signifie en général qu'un `securityContext` Kubernetes durci a retiré `NET_RAW`, ou qu'une image de sonde personnalisée a omis `ping`. Une analyse ICMP n'a alors plus rien à essayer : elle échoue avec un message qui le dit, plutôt que de rapporter une plage vide. Si le ping cesse de fonctionner en cours de route, l'analyse garde les hôtes déjà confirmés et indique que la plage n'a pas été entièrement vérifiée.
+- La sonde a besoin d'un environnement d'exécution qui autorise l'ICMP. Le balayage envoie ses pings avec `fping`, un seul processus pour des milliers d'adresses, et donne à chaque adresse les deux échos à une seconde d'intervalle que lui donnerait `ping`. Quand `fping` manque ou échoue, il exécute à la place le `ping` du système d'exploitation une fois par adresse, ce qui coûte plus de CPU à la sonde. Dans les deux cas, le conteneur de la sonde a besoin de la capacité `NET_RAW`. Les déploiements de OneUptime l'ont : `docker-compose.base.yml` et le `probeContainerSecurityContext` du chart Helm ajoutent `NET_RAW`, et l'image de la sonde installe `fping` et `iputils-ping`. Un échec ici signifie en général qu'un `securityContext` Kubernetes durci a retiré `NET_RAW`, ou qu'une image de sonde personnalisée a omis à la fois `fping` et `ping`. Une analyse ICMP n'a alors plus rien à essayer : elle échoue avec un message qui le dit, plutôt que de rapporter une plage vide. Si le ping cesse de fonctionner en cours de route, l'analyse garde les hôtes déjà confirmés et indique que la plage n'a pas été entièrement vérifiée.
 - Tout ce qu'elle trouve est importé comme équipement interrogé par sonde sans identifiants, pingué par la sonde de l'analyse dès sa première interrogation. Ajoutez des identifiants, sur l'équipement ou comme profil sur lui ou sur son site, dès que vous les avez, et la sonde commence aussi à interroger l'équipement.
 
 Une analyse ICMP ne trouve que les hôtes qui répondent à l'écho ICMP. Les hôtes qui rejettent le ping (les hôtes Windows par défaut, et souvent les VLAN de gestion) lui restent invisibles même quand ils répondent au SNMP. Une analyse SNMP couvre ce cas : quand sa passe de ping ne trouve aucun répondant SNMP, elle revient interroger les adresses silencieuses par SNMP aussi. Si vous attendez des équipements gérés dans une plage et qu'une analyse ICMP revient vide, passez sa **Méthode d'analyse** à **SNMP**.
@@ -1046,7 +1048,7 @@ Dans l'historique des traps, un trap SNMPv3 dit ce qui est arrivé, à côté de
 
 Les traps sont associés via l'inventaire des équipements :
 
-1. Un trap arrive au récepteur d'une sonde et est transmis à OneUptime.
+1. Un trap arrive au récepteur d'une sonde, qui attend jusqu'à une seconde d'autres traps et les transmet ensemble à OneUptime, dans l'ordre où il les a reçus.
 2. OneUptime cherche les équipements réseau assignés à cette sonde dont le nom d'hôte, ou l'une des **Autres adresses**, est l'adresse IP source du trap, ou dont le nom DNS se résout en cette adresse.
 3. Le trap est journalisé dans l'historique des traps de l'équipement, et chaque moniteur Équipement réseau d'un équipement correspondant l'évalue au regard de ses critères, généralement un filtre **Trap SNMP reçu (OID du trap)**. Sur un serveur auto-hébergé où l'ingestion de télémétrie est désactivée (`DISABLE_TELEMETRY_INGESTION=true`), les traps ne sont pas journalisés, mais les moniteurs les évaluent toujours et déclenchent des incidents et des alertes.
 

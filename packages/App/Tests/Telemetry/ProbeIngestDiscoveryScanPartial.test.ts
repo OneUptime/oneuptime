@@ -151,13 +151,18 @@ function makeFoundScan(overrides: JSONObject = {}): NetworkDeviceDiscoveryScan {
 }
 
 // The partial write goes through the hook-free single-statement path.
-function partialWrite(): { data: JSONObject; expectedData: JSONObject } {
+function partialWrite(): {
+  data: JSONObject;
+  expectedData: JSONObject;
+  moveVersionOn: unknown;
+} {
   const call: JSONObject = scanService.updateColumnsByIdWithoutHooks.mock
     .calls[0]![0] as JSONObject;
 
   return {
     data: call["data"] as JSONObject,
     expectedData: call["expectedData"] as JSONObject,
+    moveVersionOn: call["moveVersionOn"],
   };
 }
 
@@ -231,6 +236,17 @@ describe("POST /probe/discovery-scan/result — a partial result", () => {
     await callResultEndpoint(partialBody());
 
     expect(partialWrite().data["autoImportProcessedAt"]).toBeNull();
+  });
+
+  /*
+   * The auto-import pass holds its "processed" stamp to the version it read
+   * (stampScan in the rule engine), so hosts landing while it evaluates the
+   * ones before make the stamp miss, and the next pass takes them (#12375).
+   */
+  test("moves the row's version on, which the auto-import pass holds its stamp to", async () => {
+    await callResultEndpoint(partialBody());
+
+    expect(partialWrite().moveVersionOn).toBe(true);
   });
 
   test("counts SNMP responders as the responded-host count on an SNMP scan", async () => {
@@ -349,6 +365,103 @@ describe("POST /probe/discovery-scan/result — a partial result", () => {
     await callResultEndpoint(partialBody({ scannedHostCount: undefined }));
 
     expect(Object.keys(partialWrite().data)).not.toContain("scannedHostCount");
+  });
+});
+
+/*
+ * A report of progress alone (OneUptime issue #12375).
+ *
+ * A probe sends the hosts it has found only when they are not the list it
+ * last sent; a report in between, most of a sparse sweep's, carries the count
+ * and the sentence and no list. It changes no result, so it must not send the
+ * scan back to auto import: clearing the marker for it re-evaluated every
+ * host the scan had found every 30 seconds.
+ */
+describe("POST /probe/discovery-scan/result — a report of progress alone (#12375)", () => {
+  const PROGRESS_ALONE: JSONObject = {
+    scanId: scanId.toString(),
+    isPartial: true,
+    success: true,
+    statusMessage:
+      "Scan in progress: 2,048 of 15,360 addresses swept so far, 3 answered ICMP ping, 2 answered SNMP. These results update as the sweep continues.",
+    scannedHostCount: 2048,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    scanService.findOneBy.mockResolvedValue(makeFoundScan() as never);
+    scanService.updateColumnsByIdWithoutHooks.mockResolvedValue(
+      undefined as never,
+    );
+    scanService.updateOneById.mockResolvedValue(undefined as never);
+  });
+
+  test("stores the count and the sentence, and nothing about hosts", async () => {
+    const { next } = await callResultEndpoint(PROGRESS_ALONE);
+
+    expect(next).not.toHaveBeenCalled();
+
+    const { data } = partialWrite();
+
+    expect(Object.keys(data).sort()).toEqual([
+      "scannedHostCount",
+      "statusMessage",
+    ]);
+    expect(data["scannedHostCount"]).toBe(2048);
+  });
+
+  test("leaves the auto-import marker as it is", async () => {
+    await callResultEndpoint(PROGRESS_ALONE);
+
+    expect(Object.keys(partialWrite().data)).not.toContain(
+      "autoImportProcessedAt",
+    );
+  });
+
+  test("does not move the row's version on", async () => {
+    await callResultEndpoint(PROGRESS_ALONE);
+
+    expect(partialWrite().moveVersionOn).toBe(false);
+  });
+
+  /*
+   * Still written, and so still moves updatedAt: the reaper of silent scans
+   * (RequeueRecurringScans) takes a scan whose updatedAt has not moved for
+   * hours as one whose probe went away.
+   */
+  test("is still written, through the guarded hook-free write", async () => {
+    await callResultEndpoint(PROGRESS_ALONE);
+
+    expect(scanService.updateColumnsByIdWithoutHooks).toHaveBeenCalledTimes(1);
+    expect(scanService.updateOneById).not.toHaveBeenCalled();
+
+    const call: JSONObject = scanService.updateColumnsByIdWithoutHooks.mock
+      .calls[0]![0] as JSONObject;
+
+    expect(call["skipUpdateDateColumn"]).toBeUndefined();
+    expect(partialWrite().expectedData).toEqual({ status: "In Progress" });
+  });
+
+  test("answers 'partial', as a report with hosts does", async () => {
+    await callResultEndpoint(PROGRESS_ALONE);
+
+    expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
+      expect.anything(),
+      mockResponse,
+      { result: "partial" },
+    );
+  });
+
+  // "None so far" is a finding about hosts, not their absence.
+  test("an empty list is a report of hosts: it clears the marker and moves the version on", async () => {
+    await callResultEndpoint({ ...PROGRESS_ALONE, discoveredDevices: [] });
+
+    const { data, moveVersionOn } = partialWrite();
+
+    expect(data["discoveredDevices"]).toEqual([]);
+    expect(data["respondedHostCount"]).toBe(0);
+    expect(data["autoImportProcessedAt"]).toBeNull();
+    expect(moveVersionOn).toBe(true);
   });
 });
 
@@ -559,7 +672,8 @@ describe("POST /probe/discovery-scan/result — live progress across a run", () 
 
     /*
      * Each request reads a snapshot. Writes merge into the stored row just as
-     * the database does, including the partial result's conditional update.
+     * the database does, including the partial result's conditional update
+     * and the version it moves on when asked to.
      */
     scanService.findOneBy.mockImplementation(async () => {
       return Object.assign(new NetworkDeviceDiscoveryScan(), storedScan);
@@ -581,6 +695,10 @@ describe("POST /probe/discovery-scan/result — live progress across a run", () 
           )
         ) {
           Object.assign(storedScan, input["data"]);
+
+          if (input["moveVersionOn"] === true) {
+            storedScan.version = (storedScan.version ?? 0) + 1;
+          }
         }
       },
     );
@@ -892,5 +1010,190 @@ describe("POST /probe/discovery-scan/result — live progress across a run", () 
     expect(storedScan.scannedHostCount).toBe(254);
     expect(storedScan.discoveredDevices?.[0]?.sysName).toBe("core-switch");
     expect(storedScan.completedAt).toBeInstanceOf(Date);
+  });
+
+  /*
+   * The auto-import pass and the reports of a running sweep (#12375).
+   *
+   * The pass stamps the scan processed behind a compare-and-set on what it
+   * read, the version among it (stampScan in the rule engine): this is that
+   * stamp, as the pass that read `versionRead` writes it.
+   */
+  function stampAsProcessed(versionRead: number | undefined): Promise<void> {
+    return scanService.updateColumnsByIdWithoutHooks({
+      id: scanId,
+      data: { autoImportProcessedAt: new Date() },
+      expectedData: {
+        status: "In Progress",
+        completedAt: null,
+        version: versionRead ?? null,
+      },
+    }) as Promise<void>;
+  }
+
+  function progressAlone(scannedHostCount: number): JSONObject {
+    return {
+      scanId: scanId.toString(),
+      isPartial: true,
+      success: true,
+      statusMessage: `Scan in progress: ${scannedHostCount} of 4,096 addresses swept so far. These results update as the sweep continues.`,
+      scannedHostCount: scannedHostCount,
+    };
+  }
+
+  const FIRST_HOST: JSONObject = { ipAddress: "10.0.0.5", snmpReachable: true };
+  const SECOND_HOST: JSONObject = {
+    ipAddress: "10.0.0.6",
+    snmpReachable: false,
+  };
+
+  test("a report of progress alone after a pass leaves the scan processed", async () => {
+    await callResultEndpoint(
+      partialBody({ scannedHostCount: 64, discoveredDevices: [FIRST_HOST] }),
+    );
+    expect(storedScan.autoImportProcessedAt).toBeNull();
+    await stampAsProcessed(storedScan.version);
+    const stampedAt: Date | undefined = storedScan.autoImportProcessedAt;
+    expect(stampedAt).toBeInstanceOf(Date);
+
+    await callResultEndpoint(progressAlone(128));
+
+    expect(storedScan.autoImportProcessedAt).toBe(stampedAt);
+    expect(storedScan.scannedHostCount).toBe(128);
+    expect(storedScan.discoveredDevices).toEqual([FIRST_HOST]);
+    expect(storedScan.respondedHostCount).toBe(1);
+  });
+
+  test("a report of progress alone landing during a pass leaves its stamp standing", async () => {
+    await callResultEndpoint(
+      partialBody({ scannedHostCount: 64, discoveredDevices: [FIRST_HOST] }),
+    );
+    // The pass reads the row, and evaluates its hosts while this lands.
+    const versionRead: number | undefined = storedScan.version;
+    await callResultEndpoint(progressAlone(128));
+    await stampAsProcessed(versionRead);
+
+    expect(storedScan.autoImportProcessedAt).toBeInstanceOf(Date);
+    expect(storedScan.scannedHostCount).toBe(128);
+  });
+
+  test("new hosts landing during a pass make its stamp miss, so the next pass takes them", async () => {
+    await callResultEndpoint(
+      partialBody({ scannedHostCount: 64, discoveredDevices: [FIRST_HOST] }),
+    );
+    const versionRead: number | undefined = storedScan.version;
+    await callResultEndpoint(
+      partialBody({
+        scannedHostCount: 128,
+        discoveredDevices: [FIRST_HOST, SECOND_HOST],
+      }),
+    );
+    await stampAsProcessed(versionRead);
+
+    expect(storedScan.autoImportProcessedAt).toBeNull();
+
+    await stampAsProcessed(storedScan.version);
+
+    expect(storedScan.autoImportProcessedAt).toBeInstanceOf(Date);
+  });
+
+  /*
+   * And the case the counts it used to be held to let through: hosts that
+   * changed without either count moving.
+   */
+  test("new hosts with the same counts as the ones before still make the stamp miss", async () => {
+    await callResultEndpoint(
+      partialBody({ scannedHostCount: 128, discoveredDevices: [FIRST_HOST] }),
+    );
+    const versionRead: number | undefined = storedScan.version;
+    await callResultEndpoint(
+      partialBody({
+        scannedHostCount: 128,
+        discoveredDevices: [{ ...FIRST_HOST, sysName: "core-switch" }],
+      }),
+    );
+    await stampAsProcessed(versionRead);
+
+    expect(storedScan.autoImportProcessedAt).toBeNull();
+  });
+
+  /*
+   * The case the issue is about, end to end on the row: a sparse /20 swept
+   * for 15 minutes, reporting every 30 seconds, with hosts found in 3 of the
+   * 30 reports. The auto-import pass is run whenever a report leaves the
+   * scan unprocessed, as the worker would within the minute.
+   */
+  async function sweepSparseRange(
+    sendEveryList: boolean,
+  ): Promise<{ passes: number; listsWritten: number }> {
+    const found: Array<JSONObject> = [];
+    let lastListSent: string | null = null;
+    let passes: number = 0;
+    let listsWritten: number = 0;
+
+    for (let report: number = 0; report < 30; report++) {
+      if ([0, 11, 23].includes(report)) {
+        for (let lastOctet: number = 1; lastOctet <= 40; lastOctet++) {
+          found.push({
+            ipAddress: `10.0.${Math.floor(report / 2)}.${lastOctet}`,
+            snmpReachable: lastOctet % 4 === 0,
+          });
+        }
+      }
+
+      const scannedHostCount: number = Math.min(4096, (report + 1) * 137);
+      const list: string = JSON.stringify(found);
+      const isListNew: boolean = sendEveryList || list !== lastListSent;
+
+      await callResultEndpoint(
+        isListNew
+          ? {
+              ...progressAlone(scannedHostCount),
+              discoveredDevices: JSON.parse(list),
+            }
+          : progressAlone(scannedHostCount),
+      );
+      lastListSent = list;
+
+      if (isListNew) {
+        listsWritten++;
+      }
+
+      // The worker's next tick, for a scan a report left unprocessed.
+      if (storedScan.autoImportProcessedAt === null) {
+        passes++;
+        await stampAsProcessed(storedScan.version);
+      }
+    }
+
+    return { passes: passes, listsWritten: listsWritten };
+  }
+
+  test("a sparse sweep's 30 reports, hosts in 3, send the scan to auto import 3 times", async () => {
+    const sweep: { passes: number; listsWritten: number } =
+      await sweepSparseRange(false);
+
+    expect(sweep.listsWritten).toBe(3);
+    expect(sweep.passes).toBe(3);
+    expect(storedScan.version).toBe(3);
+    // Every report landed, so the row shows how far the sweep got.
+    expect(storedScan.scannedHostCount).toBe(4096);
+    expect(storedScan.discoveredDevices).toHaveLength(120);
+    expect(storedScan.respondedHostCount).toBe(30);
+    expect(storedScan.autoImportProcessedAt).toBeInstanceOf(Date);
+  });
+
+  /*
+   * A probe from before #12375 sends every host with every report, and is
+   * served as it always was: the server takes each list as news.
+   */
+  test("an older probe that sends every list still has every one of them taken", async () => {
+    const sweep: { passes: number; listsWritten: number } =
+      await sweepSparseRange(true);
+
+    expect(sweep.listsWritten).toBe(30);
+    expect(sweep.passes).toBe(30);
+    expect(storedScan.version).toBe(30);
+    expect(storedScan.discoveredDevices).toHaveLength(120);
   });
 });

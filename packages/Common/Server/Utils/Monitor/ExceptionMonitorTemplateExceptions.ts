@@ -32,6 +32,10 @@ import Sort from "../../Types/Database/Sort";
 import logger, { LogAttributes } from "../Logger";
 import TelemetryUsageResourceNames from "../TelemetryUsage/TelemetryUsageResourceNames";
 import DataToProcess from "./DataToProcess";
+import {
+  ExcludedExceptions,
+  NO_EXCLUDED_EXCEPTIONS,
+} from "./ExceptionMonitorExclusion";
 import ExceptionMonitorMeasureReader from "./ExceptionMonitorMeasures";
 
 /*
@@ -77,6 +81,14 @@ export interface ExceptionMonitorCheck {
    * exceptions left out: what its exceptionCount counted.
    */
   countQuery: AnalyticsQuery<ExceptionInstance>;
+  /*
+   * The resolved and archived exceptions it left out, and the window's
+   * occurrences per fingerprint its count read (ExceptionMonitorExclusion,
+   * #12264): the entity filter's new and regressed exceptions are the
+   * groups of those it counted, with no read of the window again.
+   */
+  excluded?: ExcludedExceptions | undefined;
+  windowCounts?: ReadonlyMap<string, number> | undefined;
   // When its window ended (MonitorTelemetryMonitor.monitorException).
   evaluateUntil: Date;
 }
@@ -224,17 +236,41 @@ export default class ExceptionMonitorTemplateExceptions {
   /*
    * The exceptions the monitor counted the most occurrences of: the
    * fingerprints its count query finds most often, each as the exception
-   * its occurrences count for, in the monitor's project.
+   * its occurrences count for, in the monitor's project. With the window's
+   * occurrences per fingerprint its count read, the most frequent of those
+   * it counted are named and read alone (#12264), so one it leaves out
+   * never takes a place, however many the window holds.
    */
   private static async readCountedExceptions(
     check: ExceptionMonitorCheck,
   ): Promise<Array<TelemetryException>> {
-    const counts: Array<ExceptionFingerprintCount> =
+    const leftOut: ExcludedExceptions =
+      check.excluded || NO_EXCLUDED_EXCEPTIONS;
+    let query: AnalyticsQuery<ExceptionInstance> = check.countQuery;
+
+    if (check.windowCounts) {
+      const mostFrequent: Array<string> =
+        ExceptionMonitorTemplateExceptions.getMostFrequent(
+          check.windowCounts,
+          leftOut,
+        );
+
+      if (mostFrequent.length === 0) {
+        return [];
+      }
+
+      query = { ...check.countQuery, fingerprint: new Includes(mostFrequent) };
+    }
+
+    const counts: Array<ExceptionFingerprintCount> = (
       await ExceptionInstanceService.countPerFingerprint({
-        query: check.countQuery,
+        query,
         limit: TEMPLATE_EXCEPTION_CANDIDATE_LIMIT,
         props: { isRoot: true },
-      });
+      })
+    ).filter((count: ExceptionFingerprintCount): boolean => {
+      return !leftOut.has(count.fingerprint);
+    });
 
     if (counts.length === 0) {
       return [];
@@ -285,6 +321,32 @@ export default class ExceptionMonitorTemplateExceptions {
   }
 
   /*
+   * The fingerprints of the window's occurrences the monitor counted, the
+   * most first - ties by fingerprint, as countPerFingerprint orders them -
+   * at most TEMPLATE_EXCEPTION_CANDIDATE_LIMIT.
+   */
+  public static getMostFrequent(
+    counts: ReadonlyMap<string, number>,
+    leftOut: ExcludedExceptions,
+  ): Array<string> {
+    return Array.from(counts.entries())
+      .filter(([fingerprint, count]: [string, number]): boolean => {
+        return Boolean(fingerprint) && count > 0 && !leftOut.has(fingerprint);
+      })
+      .sort((a: [string, number], b: [string, number]): number => {
+        if (a[1] !== b[1]) {
+          return b[1] - a[1];
+        }
+
+        return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0;
+      })
+      .slice(0, TEMPLATE_EXCEPTION_CANDIDATE_LIMIT)
+      .map(([fingerprint]: [string, number]): string => {
+        return fingerprint;
+      });
+  }
+
+  /*
    * The new or regressed exceptions the criteria judged: the exception
    * groups the measures counted (ExceptionMonitorMeasureReader) - the
    * monitor's filters, first seen or back in its window, only those of the
@@ -307,10 +369,14 @@ export default class ExceptionMonitorTemplateExceptions {
 
     const fingerprints: Array<string> | undefined =
       MonitorStepExceptionMonitorUtil.hasEntityFilter(check.config)
-        ? await ExceptionMonitorMeasureReader.readOccurrenceFingerprints({
-            countQuery: check.countQuery,
-            window,
-          })
+        ? ExceptionMonitorMeasureReader.toGroupFingerprints(
+            check.windowCounts ||
+              (await ExceptionInstanceService.countByFingerprint({
+                query: { ...check.countQuery, time: window },
+                props: { isRoot: true },
+              })),
+            check.excluded || NO_EXCLUDED_EXCEPTIONS,
+          )
         : undefined;
 
     // No matching occurrence in the window: no group to list.
@@ -415,15 +481,17 @@ export default class ExceptionMonitorTemplateExceptions {
       }),
     });
 
-    const leftOut: Set<string> = new Set(
-      check.countQuery.fingerprint instanceof IncludesNone
+    // What the monitor leaves out, and what its window query left out of it.
+    const leftOut: Set<string> = new Set<string>([
+      ...(check.excluded ? check.excluded.values() : []),
+      ...(check.countQuery.fingerprint instanceof IncludesNone
         ? (check.countQuery.fingerprint.values as Array<unknown>).map(
             (fingerprint: unknown): string => {
               return String(fingerprint);
             },
           )
-        : [],
-    );
+        : []),
+    ]);
 
     const fingerprintsOf: (exception: TelemetryException) => Array<string> = (
       exception: TelemetryException,

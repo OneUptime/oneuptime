@@ -13,6 +13,9 @@ const {
   dashboardLocalesPlugin,
 } = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
+const {
+  ARABIC_SCRIPT_FONT_FILE,
+} = require("../../SuiteHelpers/InterSubsets.js");
 const repository = path.resolve(__dirname, "../../../..");
 /*
  * READING_DIRECTION_FIXTURE_OUTPUT lets a second copy (a "before" build of
@@ -64,10 +67,7 @@ const font = path.join(
  * Arabic and Persian letters, which Inter does not have, in Vazirmatn: the
  * same family, for those letters only, as every index.ejs has them.
  */
-const arabicScriptFont = path.join(
-  repository,
-  "packages/Common/Server/Static/Vendor/fonts/VazirmatnArabicVariable.woff2",
-);
+const arabicScriptFont = ARABIC_SCRIPT_FONT_FILE;
 /*
  * The head the Dashboard's views/index.ejs writes: the Tailwind runtime and
  * the reading-direction config after it, the same tailwind.config (class-based

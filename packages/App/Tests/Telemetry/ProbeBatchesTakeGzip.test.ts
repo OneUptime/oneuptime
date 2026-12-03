@@ -38,10 +38,11 @@ jest.mock("Common/Server/Utils/Logger", () => {
 /*
  * A PROBE'S BATCHES, GZIP-COMPRESSED OR NOT (#12304).
  *
- * A probe sends its check results, device polls, syslog and flows
- * gzip-compressed once a batch's JSON reaches 8 KB. StartServer inflates a
- * gzip body - held to the route's limit, its values counted - and hands it
- * on as its bytes: each of the four routes reads them as JSON
+ * A probe sends its check results, device polls, syslog, flows and SNMP
+ * traps (#12315) gzip-compressed once a batch's JSON reaches 8 KB.
+ * StartServer inflates a gzip body - held to the route's limit, its values
+ * counted - and hands it on as its bytes: each of these routes reads them
+ * as JSON
  * (readProbeBatchBody) before the probe's key is read from them. Here:
  * each route runs it, before the key check; and through StartServer's own
  * reader (AppBodyParsers.read, at the route's limit) a batch reaches the
@@ -66,6 +67,10 @@ const BATCH_ROUTES: Array<{ file: string; route: string }> = [
   {
     file: "FeatureSet/Telemetry/API/ProbeIngest/NetworkFlow.ts",
     route: "/probe/network-flow",
+  },
+  {
+    file: "FeatureSet/Telemetry/API/ProbeIngest/Probe.ts",
+    route: "/probe/snmp-trap/batch",
   },
 ];
 

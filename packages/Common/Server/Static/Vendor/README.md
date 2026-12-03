@@ -21,12 +21,31 @@ or `packages/Home/Views`.
 
 ## Contents
 
-| Path                                  | Source                                                                                                                                                                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tailwind/tailwind-3.4.5.js`          | Tailwind Play CDN build 3.4.5                                                                                                                                                                                                                    |
-| `highlight/`                          | highlight.js 11.11.1, from cdnjs                                                                                                                                                                                                                 |
-| `fonts/InterVariable.woff2`           | Inter variable font, byte-identical to the copies under `packages/App/FeatureSet/{Docs,APIReference}/Static/fonts/`                                                                                                                              |
-| `fonts/VazirmatnArabicVariable.woff2` | Vazirmatn variable font (Google Fonts v16), Arabic subset (`vazirmatn-arabic-wght-normal.woff2` of `@fontsource-variable/vazirmatn` 5.3.0, SIL Open Font License 1.1), byte-identical to the copies under each frontend's `public/assets/fonts/` |
+| Path                                            | Source                                                                                                                                                                                                                  |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tailwind/tailwind-3.4.5.js`                    | Tailwind Play CDN build 3.4.5                                                                                                                                                                                           |
+| `highlight/`                                    | highlight.js 11.11.1, from cdnjs                                                                                                                                                                                        |
+| `fonts/InterVariable.woff2`                     | Inter variable font (rsms/inter), the only copy in the tree: the source of `fonts/inter/`                                                                                                                               |
+| `fonts/inter/`                                  | Inter split by script, written from `fonts/InterVariable.woff2` by `Scripts/Fonts/subset-inter.py`                                                                                                                      |
+| `fonts/vazirmatn/vazirmatn-arabic.<hash>.woff2` | Vazirmatn variable font (Google Fonts v16), Arabic subset (`vazirmatn-arabic-wght-normal.woff2` of `@fontsource-variable/vazirmatn` 5.3.0, SIL Open Font License 1.1), named for its content: the only copy in the tree |
+
+Every page draws Inter from `fonts/inter/`, never from `InterVariable.woff2`
+itself (#12399). `Scripts/Fonts/subset-inter.py` splits the font as Google
+Fonts splits it - latin, latin-ext, cyrillic, cyrillic-ext, greek, greek-ext,
+vietnamese - plus `symbols`, every other character it draws but its private
+use area. latin also holds the few other characters OneUptime's English
+pages write (arrows, the keys its shortcuts name, comparisons, a check mark,
+the Greek mu and sigma). Each subset keeps both axes and every OpenType
+feature and is named for its content (`inter-<subset>.<hash>.woff2`, kept a
+year, immutable). The script also writes the two partials every page
+includes, `Views/Partials/InterFontFaces.ejs` (one `@font-face` per subset,
+with the characters it draws as its `unicode-range`) and
+`Views/Partials/InterFontPreload.ejs` (the preload of latin). A page that
+draws only English downloads latin alone, under a third of the font, and
+every part of the product - the frontends, the docs, the API reference, the
+server's own pages - names the same files at `/oneuptime-assets`, so a
+browser downloads each once. Run the script again when
+`InterVariable.woff2` changes; its own header says how.
 
 Vazirmatn draws the Arabic and Persian letters Inter does not have: every page
 declares it as a second `Inter` face with an Arabic `unicode-range`, so a font
@@ -34,7 +53,13 @@ list that names Inter draws Arabic script in it, and only a page that shows an
 Arabic letter downloads it (46 KB). Copyright 2015 The Vazirmatn Project Authors
 (https://github.com/rastikerdar/vazirmatn), under the SIL Open Font License 1.1
 (https://openfontlicense.org); the file carries that notice and the licence's
-address in its own name table, as Inter's does.
+address in its own name table, as Inter's does. Every page includes the one
+`@font-face` in `Views/Partials/ArabicScriptFontFace.ejs`, after Inter's, and
+it names the one file, at `/oneuptime-assets` on every host (#12653): a reader
+who goes from a status page to the sign-in page to the Dashboard downloads it
+once. The file is named for the first ten hex digits of its SHA-256 and kept a
+year, immutable, so a new Vazirmatn goes in `fonts/vazirmatn/` under its own
+name, and the partial names it; `ArabicScriptFont.test.ts` checks both.
 
 The Tailwind file is the **only** copy in the tree. The five frontends used to
 commit one each; `packages/Common/UI/esbuild-config.js` now copies this one into each

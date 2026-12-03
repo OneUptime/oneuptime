@@ -76,6 +76,8 @@ const VALUE_VIEW: string = `${WIDGETS}/ValueWidgetView.tsx`;
 const APP_ROOT: string = `${DASHBOARD_SRC}/App.tsx`;
 const AI_COPILOT_PAGE: string = `${DASHBOARD_SRC}/Pages/AICopilot/AICopilot.tsx`;
 const AI_CHAT_PANEL: string = `${DASHBOARD_SRC}/Components/AIChat/AskAiPanel.tsx`;
+// What App.tsx mounts in the panel's place until it is loaded (#12412).
+const AI_CHAT_STAND_IN: string = `${DASHBOARD_SRC}/Components/AIChat/LazyAskAiPanel.tsx`;
 const AI_CHAT_CONVERSATION: string = `${DASHBOARD_SRC}/Components/AIChat/AskAiConversation.tsx`;
 const CHAT_MESSAGE_LIST: string = `${DASHBOARD_SRC}/Components/AIChat/ChatMessageList.tsx`;
 const WIDGET_RENDERER: string = `${DASHBOARD_SRC}/Components/AIChat/Widgets/WidgetRenderer.tsx`;
@@ -318,13 +320,17 @@ describe("the Component Settings preview zooms itself, never the board", () => {
 describe("AI chat charts zoom on their own and never retime the page behind them", () => {
   test("Ask AI is mounted at the app root with no zoom around it", () => {
     const appRoot: string = readCode(APP_ROOT);
+    const standIn: string = readCode(AI_CHAT_STAND_IN);
 
-    expect(appRoot).toContain("<AskAiPanel />");
+    // Through what stands in for it until it is loaded, which draws it bare.
+    expect(appRoot).toContain("<LazyAskAiPanel />");
+    expect(standIn).toContain("return <Panel />;");
     /*
      * A scope at this level would make every time-series chart in the chat
      * retime whatever page happens to be open beside the panel.
      */
     expect(appRoot).not.toContain("TimeRangeZoom");
+    expect(standIn).not.toContain("TimeRangeZoom");
   });
 
   test.each([

@@ -124,7 +124,8 @@ jobs:
       RUN_POSTGRES_JIT_TESTS: "true"
       # A sign-in still gets a connection while queue jobs and probe
       # scheduling saturate a pool of 10 (ConnectionSharesUnderLoadPostgres,
-      # #7920). Creates nothing.
+      # #7920), and queue jobs wait their turn for theirs rather than fail
+      # (QueueJobConnectionsWaitPostgres, #12158). Creates nothing.
       RUN_POSTGRES_CONNECTION_SHARE_TESTS: "true"
       # Every comparison QueryUtil writes for a Date, and the stale-run
       # sweeps' and cloud-savings cleanup's real queries, tell rows minutes

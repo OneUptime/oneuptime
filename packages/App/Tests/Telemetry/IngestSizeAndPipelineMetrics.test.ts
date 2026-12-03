@@ -284,10 +284,10 @@ describe("Telemetry Ingest Size & Pipeline Self-Observability", () => {
     ]);
   });
 
-  test("bodyBytesOf computes byte length for Buffer, string, JSON objects, and ignores empty objects", () => {
+  test("bodyBytesOf computes byte length for Buffer and string, and serializes no parsed body (#12290)", () => {
     expect(bodyBytesOf(Buffer.from("hello"))).toBe(5);
     expect(bodyBytesOf("café")).toBe(Buffer.byteLength("café"));
-    expect(bodyBytesOf({ a: 1 })).toBe(Buffer.byteLength('{"a":1}'));
+    expect(bodyBytesOf({ a: 1 })).toBe(0);
     expect(bodyBytesOf({})).toBe(0);
     expect(bodyBytesOf(undefined)).toBe(0);
   });

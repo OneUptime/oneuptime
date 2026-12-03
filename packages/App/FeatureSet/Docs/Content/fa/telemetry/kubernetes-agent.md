@@ -732,7 +732,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --set serviceMesh.provider=istio
 ```
 
-برای Istio آمار Envoy هر sidecar از نوع `istio-proxy` (پورت `15090`) را می‌خواند؛ برای Linkerd، پورت مدیریت هر `linkerd-proxy` را. صفحه کنترل هیچ‌کدام از meshها برداشت نمی‌شود: istiod (کارت **Pilot**) و مؤلفه‌های identity، destination و proxy-injector در Linkerd (کارت **صفحه کنترل**) متریک‌هایشان را روی پورت‌های مدیریتی خودشان ارائه می‌کنند، پس آن کارت‌ها به‌جای نمودارهایشان همین را می‌گویند.
+برای Istio آمار Envoy هر sidecar از نوع `istio-proxy` (پورت `15090`) را می‌خواند؛ برای Linkerd، پورت مدیریت هر `linkerd-proxy` را. صفحه کنترل هیچ‌کدام از meshها برداشت نمی‌شود: istiod (کارت **Pilot**) و مؤلفه‌های identity، destination و proxy-injector در Linkerd (کارت **صفحه کنترل**) متریک‌هایشان را روی پورت‌های مدیریتی خودشان ارائه می‌کنند، پس آن کارت‌ها به‌جای نمودارهایشان همین را می‌گویند. از هر sidecar فقط متریک‌هایی را که آن صفحه نمودارشان را رسم می‌کند، و bucketهای تأخیر درخواست را برای صدک‌ها، هر ۳۰ ثانیه نگه می‌دارد: هر sidecar صدها سری ارائه می‌دهد و هر پاد در mesh یکی دارد. برای نگه داشتن موارد بیشتر، نام آن‌ها را به `serviceMesh.istio.metricsAllowlist` یا `serviceMesh.linkerd.metricsAllowlist` اضافه کنید، یا برای نگه داشتن همه، فهرست را `[]` قرار دهید.
 
 ### متریک‌هایی که عامل گردآوری نمی‌کند
 

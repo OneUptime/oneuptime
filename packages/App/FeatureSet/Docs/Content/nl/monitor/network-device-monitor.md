@@ -164,6 +164,8 @@ De andere bulkacties komen aan bod waar ze thuishoren: **Set OID Collection Temp
 
 Elke poll van een door een sonde gepold apparaat is een ping. Als het apparaat bruikbare SNMP-inloggegevens heeft, voert de sonde ook een volledige SNMP-walk uit. De twee lopen naast elkaar en de walk wacht nooit op de ping, dus SNMP-apparatuur achter een ACL die ICMP laat vallen, meldt nog steeds **Online**.
 
+De sonde pingt de IPv4-apparaten waarvan de polls tegelijk beginnen vanuit één `fping`-proces, met de twee echo's met een seconde ertussen die `ping` elk zou sturen. Een apparaat dat op geen van beide antwoordt, wordt nog een keer gepingd met de `ping` van het besturingssysteem, die meldt waarom. Apparaten die met een hostnaam of een IPv6-adres zijn opgegeven, en alle apparaten op een sonde zonder `fping`, worden gepingd met `ping`, wat de sonde meer CPU kost.
+
 | Resultaat | Apparaat met alleen ping | Apparaat met SNMP-inloggegevens |
 | --- | --- | --- |
 | Status (Up of Down) | Uit de ping | Uit de ping of de walk: één van beide die antwoordt is genoeg |
@@ -778,7 +780,7 @@ Grijp naar zo'n scan als:
 
 Twee dingen om te weten voordat je er een uitvoert:
 
-- De sonde heeft een runtime nodig die ICMP toestaat. De scan voert de `ping` van het besturingssysteem uit, dus de container van de sonde heeft de capability `NET_RAW` en het programma nodig. De eigen deployments van OneUptime hebben beide: `docker-compose.base.yml` en de `probeContainerSecurityContext` van de Helm-chart voegen `NET_RAW` toe, en het sonde-image installeert `iputils-ping`. Een fout hier betekent meestal dat een geharde Kubernetes-`securityContext` `NET_RAW` heeft laten vallen, of dat een eigen sonde-image `ping` heeft weggelaten. Een ICMP-scan heeft dan niets meer om te proberen, dus hij mislukt met een melding die dat zegt, in plaats van een leeg bereik te melden. Als ping halverwege stopt met werken, houdt de scan de hosts die hij al heeft bevestigd en zegt hij dat het bereik niet volledig is gecontroleerd.
+- De sonde heeft een runtime nodig die ICMP toestaat. De scan pingt met `fping`, één proces voor duizenden adressen, en geeft elk adres de twee echo's met een seconde ertussen die `ping` het zou geven. Als `fping` ontbreekt of faalt, voert de scan in plaats daarvan de `ping` van het besturingssysteem één keer per adres uit, wat de sonde meer CPU kost. Hoe dan ook heeft de container van de sonde de capability `NET_RAW` nodig. De eigen deployments van OneUptime hebben die: `docker-compose.base.yml` en de `probeContainerSecurityContext` van de Helm-chart voegen `NET_RAW` toe, en het sonde-image installeert `fping` en `iputils-ping`. Een fout hier betekent meestal dat een geharde Kubernetes-`securityContext` `NET_RAW` heeft laten vallen, of dat een eigen sonde-image zowel `fping` als `ping` heeft weggelaten. Een ICMP-scan heeft dan niets meer om te proberen, dus hij mislukt met een melding die dat zegt, in plaats van een leeg bereik te melden. Als ping halverwege stopt met werken, houdt de scan de hosts die hij al heeft bevestigd en zegt hij dat het bereik niet volledig is gecontroleerd.
 - Alles wat hij vindt, wordt geïmporteerd als door een sonde gepold apparaat zonder inloggegevens, dat vanaf zijn eerste poll door de sonde van de scan wordt gepingd. Voeg inloggegevens toe, op het apparaat of als profiel erop of op zijn locatie, wanneer je ze hebt, en de sonde begint het apparaat ook te walken.
 
 Een ICMP-scan vindt alleen hosts die op ICMP-echo antwoorden. Hosts die ping laten vallen (Windows-hosts standaard, en vaak beheer-VLAN's) blijven er onzichtbaar voor, ook als ze op SNMP antwoorden. Een SNMP-scan dekt dat geval: als zijn pingronde helemaal geen SNMP-responder vindt, gaat hij terug en vraagt hij ook de stille adressen via SNMP. Dus als je beheerde apparaten in een bereik verwacht en een ICMP-scan leeg terugkomt, zet de **Scanmethode** dan op **SNMP**.
@@ -1046,7 +1048,7 @@ In de trapgeschiedenis zegt een SNMPv3-trap wat er binnenkwam, naast zijn OID en
 
 Traps worden gekoppeld via de apparaatinventaris:
 
-1. Een trap komt aan bij de ontvanger van een sonde en wordt doorgestuurd naar OneUptime.
+1. Een trap komt aan bij de ontvanger van een sonde, die tot een seconde op andere wacht en ze samen doorstuurt naar OneUptime, in de volgorde waarin hij ze ontving.
 2. OneUptime zoekt de netwerkapparaten die aan die sonde zijn toegewezen en waarvan de hostnaam, of een van de **Overige adressen**, het bron-IP-adres van de trap is, of waarvan de DNS-naam naar dat adres wordt omgezet.
 3. De trap wordt vastgelegd in de trapgeschiedenis van het apparaat, en elke netwerkapparaat-monitor op een passend apparaat beoordeelt hem tegen zijn criteria, meestal een filter **SNMP-trap ontvangen (trap-OID)**. Op een zelf gehoste server met telemetrie-inname uitgeschakeld (`DISABLE_TELEMETRY_INGESTION=true`) worden traps niet vastgelegd, maar de monitors beoordelen ze nog steeds en openen incidenten en waarschuwingen.
 

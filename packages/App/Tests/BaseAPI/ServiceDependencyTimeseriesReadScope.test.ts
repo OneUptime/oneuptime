@@ -291,9 +291,21 @@ describe("POST /telemetry/service-dependency-timeseries follows the caller's tra
       expect(sql).toContain("preferred_block_size_bytes = 1048576");
       expect(sql).toContain("max_threads = 4");
       expect(sql).toContain("max_bytes_to_read =");
-      expect(sql).toContain("max_rows_to_read =");
+      expect(sql).toContain("max_result_rows =");
       expect(sql).toContain("timeout_overflow_mode = 'throw'");
     }
+
+    /*
+     * The count reads every span of the pair in the range, so it keeps the
+     * tier's row cap. The series' two sides each stop at their newest
+     * 500,000 spans, so it has none (#12263): ClickHouse checks a row cap
+     * against every row of the window both sides open.
+     */
+    expect(countSql).toContain("max_rows_to_read =");
+    expect(joinSql).not.toContain("max_rows_to_read");
+    expect(joinSql).toContain(
+      "ORDER BY startTime DESC\n              LIMIT 500000",
+    );
 
     expect(joinSql).toContain("GLOBAL INNER JOIN");
     expect(joinSql).not.toMatch(/(?<!GLOBAL )INNER JOIN/);

@@ -1406,8 +1406,9 @@ export default class AIRun extends BaseModel {
   public carriedAlertIds?: Array<string> = undefined;
 
   /*
-   * The alerts an alert's investigation covers (#12350): alerts of the
-   * same signal as its own - the same monitor, criteria and series -
+   * The alerts an alert's investigation covers: alerts of the same
+   * signal as its own - the same monitor, criteria and series (#12350) -
+   * of another series of its criteria, or of its alert episode (#12573),
    * created while it was queued or running, which joined it instead of
    * starting an investigation each (Server/Utils/AI/SRE/
    * InvestigationCoverage). Its report is posted on each of their
@@ -1428,7 +1429,7 @@ export default class AIRun extends BaseModel {
     required: false,
     title: "Covered Alert IDs",
     description:
-      "Internal: the alerts of the same signal that joined this alert investigation while it was queued or running, instead of starting one each.",
+      "Internal: the alerts that joined this alert investigation while it was queued or running, instead of starting one each.",
   })
   @Column({
     type: ColumnType.JSON,

@@ -7,6 +7,7 @@ import {
   DEFAULT_DOCKER_INSTALL_METHOD,
   DOCKER_AGENT_CONTAINER_NAME,
   DOCKER_AGENT_IMAGE,
+  DOCKER_AGENT_MEMORY_LIMIT,
   DOCKER_AI_AGENT_CONTAINER_NAME,
   DOCKER_AI_AGENT_IMAGE,
   DOCKER_DEFAULT_API_VERSION,
@@ -803,6 +804,18 @@ describe("the guide matches agents/DockerAgent", () => {
     );
   });
 
+  /*
+   * The collector's container memory limit, the same however it is started
+   * (#12618): the compose file's mem_limit, and install.sh's --memory.
+   */
+  test("the docker run command limits the collector's memory as the compose file and installer do", () => {
+    expect(repoCollector["mem_limit"]).toBe(DOCKER_AGENT_MEMORY_LIMIT);
+    expect(installScript).toContain(`--memory ${DOCKER_AGENT_MEMORY_LIMIT} \\`);
+    expect(runCommandFor(cliMarkdown, DOCKER_AGENT_CONTAINER_NAME)).toContain(
+      `--memory ${DOCKER_AGENT_MEMORY_LIMIT} \\`,
+    );
+  });
+
   test("the docker run command matches the README's quick start", () => {
     const quickStart: string = readme.match(
       /## Quick Start — `docker run`\n\n```bash\n([\s\S]*?)```/,
@@ -825,6 +838,7 @@ describe("the guide matches agents/DockerAgent", () => {
       "image",
       "container_name",
       "user",
+      "mem_limit",
       "restart",
       "volumes",
       "logging",

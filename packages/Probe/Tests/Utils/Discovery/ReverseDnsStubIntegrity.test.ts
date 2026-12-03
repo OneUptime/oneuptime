@@ -54,6 +54,14 @@ import path from "path";
  * would send real datagrams to its fixtures' addresses. installNetbiosStub
  * installs its stub too, so the two rules above cover it, and the last two
  * tests below pin that.
+ *
+ * The ICMP pass's fping (OneUptime issue #12314). The pass pings a batch of
+ * addresses with fping when the machine has it, and asks isHostAliveByPing,
+ * which every suite stubs, only when fping cannot answer. On a machine with
+ * fping, a suite would ping its fixtures' real addresses, and its stub would
+ * never be asked. installNetbiosStub installs the batch ping stub too, which
+ * answers as a probe without fping does, and the two tests after the
+ * hardware identity ones pin that.
  */
 
 const DISCOVERY_TEST_DIRECTORIES: Array<string> = [
@@ -67,6 +75,7 @@ const NETBIOS_STUB_INSTALLER: string = "stubNetbiosAsResolvingNothing";
 const NETBIOS_STUB_REINSTALLER: string = "installNetbiosStub";
 const HARDWARE_IDENTITY_STUB_REINSTALLER: string =
   "installHardwareIdentityStub";
+const BATCH_PING_STUB_REINSTALLER: string = "installBatchPingStub";
 const RESTORE_CALL: string = "jest.restoreAllMocks()";
 
 /*
@@ -499,6 +508,57 @@ describe("no discovery unit test can send a real reverse-DNS query", () => {
       });
 
     expect(offenders).toEqual([]);
+  });
+
+  it("the NetBIOS re-installer also installs the batch ping stub", () => {
+    const helperCode: string = stripComments(
+      fs.readFileSync(
+        path.join(__dirname, "..", "..", "TestingUtils", "StubNetbios.ts"),
+        "utf8",
+      ),
+    );
+
+    const bodyStart: number = helperCode.indexOf(
+      `export function ${NETBIOS_STUB_REINSTALLER}(`,
+    );
+    const bodyEnd: number = helperCode.indexOf(
+      "export function",
+      bodyStart + 1,
+    );
+
+    expect(bodyStart).toBeGreaterThanOrEqual(0);
+    expect(
+      helperCode.substring(bodyStart, bodyEnd === -1 ? undefined : bodyEnd),
+    ).toContain(`${BATCH_PING_STUB_REINSTALLER}()`);
+  });
+
+  it("every suite that says which addresses answer ping keeps fping off the wire", () => {
+    /*
+     * A suite that stubs isHostAliveByPing drives the ICMP pass, which asks
+     * fping first. It is covered by either hook, both of which install the
+     * batch ping stub, or by spying on pingHostsInBatch itself, as the suite
+     * about the batch pinger does.
+     */
+    const stubsPing: Array<TestFile> = readDiscoveryTestFiles().filter(
+      (file: TestFile) => {
+        return file.code.includes('"isHostAliveByPing"');
+      },
+    );
+    const offenders: Array<string> = stubsPing
+      .filter((file: TestFile) => {
+        return (
+          !file.code.includes(`${STUB_INSTALLER}(`) &&
+          !file.code.includes(`${NETBIOS_STUB_INSTALLER}(`) &&
+          !file.code.includes('"pingHostsInBatch"')
+        );
+      })
+      .map((file: TestFile) => {
+        return file.name;
+      });
+
+    expect(offenders).toEqual([]);
+    // A guard on the guard: the sweep suites do stub the per-address ping.
+    expect(stubsPing.length).toBeGreaterThanOrEqual(10);
   });
 
   it("the reverse-DNS re-installer also installs the NetBIOS stub", () => {

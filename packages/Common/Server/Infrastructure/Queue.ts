@@ -82,6 +82,13 @@ export enum QueueName {
    * per worker and never holds up another queue's jobs.
    */
   RecordCreatedFollowUp = "RecordCreatedFollowUp",
+  /*
+   * Audit log entries (AuditLogWriteQueue, #12230): each job carries the
+   * entries an audited change recorded, for a worker to store, so the change
+   * no longer waits for ClickHouse to write them. Data-carrying, and the only
+   * copy of its entries until a worker has stored them.
+   */
+  AuditLogWrite = "AuditLogWrite",
 }
 
 export type QueueJob = Job;
@@ -119,6 +126,13 @@ export interface QueueBulkJobInput {
     deduplication?:
       | { id: string; keepLastIfActive?: boolean | undefined }
       | undefined;
+    /*
+     * Put at the head of the queue, to run before the jobs already waiting:
+     * for a job queued by one that waited its turn in the queue already (the
+     * owner notification jobs' dispatcher, #12153), which would otherwise
+     * wait a second time.
+     */
+    lifo?: boolean | undefined;
   };
 }
 
@@ -433,7 +447,10 @@ export default class Queue {
    * nothing), or null and how many schedules were removed.
    *
    * Call it only for a name this process has no job for: a worker that can
-   * run the job keeps its schedule whoever claims it.
+   * run the job keeps its schedule whoever claims it. Or for a job this
+   * process runs only when a dispatcher queues it, with no schedule of its
+   * own (the Workers' JobDictionary.isDispatched): no process of this
+   * release schedules it, so the schedule is an earlier release's.
    */
   @CaptureSpan()
   public static async retireUnclaimedSchedule(
@@ -608,6 +625,12 @@ export default class Queue {
    *     refuses every write once it is full. A day of failures is what the
    *     startup sweep keeps of every queue's
    *     (FAILED_JOB_STARTUP_CLEANUP_GRACE_MS).
+   *   - The audit log's queue (AuditLogWrite, #12230) keeps no completed job:
+   *     its entries are in ClickHouse, and a copy of who changed what has no
+   *     business staying in Valkey. It keeps 10,000 failed jobs: one that
+   *     failed every try (AuditLogWriteQueue.JOB_ATTEMPTS, about a day)
+   *     holds entries ClickHouse never stored, and can be retried from the
+   *     queue dashboard.
    *   - Every other queue keeps 500 completed and 100 failed.
    *
    * Read when the queue is made, so a test that renames a queue gets that
@@ -633,6 +656,13 @@ export default class Queue {
       return {
         removeOnComplete: { age: 60 * 60, count: 100 },
         removeOnFail: { age: 24 * 60 * 60, count: 100 },
+      };
+    }
+
+    if (queueName === QueueName.AuditLogWrite) {
+      return {
+        removeOnComplete: { count: 0 },
+        removeOnFail: { count: 10_000 },
       };
     }
 
@@ -976,6 +1006,7 @@ export default class Queue {
       deduplication?:
         | { id: string; keepLastIfActive?: boolean | undefined }
         | undefined;
+      lifo?: boolean | undefined;
     },
   ): JobsOptions {
     const optionsObject: JobsOptions = {
@@ -1017,6 +1048,10 @@ export default class Queue {
         id: this.sanitizeJobId(options.deduplication.id),
         keepLastIfActive: options.deduplication.keepLastIfActive ?? false,
       };
+    }
+
+    if (options?.lifo) {
+      optionsObject.lifo = true;
     }
 
     return optionsObject;

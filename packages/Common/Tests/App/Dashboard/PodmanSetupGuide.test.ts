@@ -7,6 +7,7 @@ import {
   DEFAULT_PODMAN_INSTALL_METHOD,
   PODMAN_AGENT_CONTAINER_NAME,
   PODMAN_AGENT_IMAGE,
+  PODMAN_AGENT_MEMORY_LIMIT,
   PODMAN_AI_AGENT_CONTAINER_NAME,
   PODMAN_AI_AGENT_IMAGE,
   PODMAN_DEFAULT_API_VERSION,
@@ -857,6 +858,18 @@ describe("the guide matches agents/PodmanAgent", () => {
     );
   });
 
+  /*
+   * The collector's container memory limit, the same however it is started
+   * (#12618): the compose file's mem_limit, and install.sh's --memory.
+   */
+  test("the podman run command limits the collector's memory as the compose file and installer do", () => {
+    expect(repoCollector["mem_limit"]).toBe(PODMAN_AGENT_MEMORY_LIMIT);
+    expect(installScript).toContain(`--memory ${PODMAN_AGENT_MEMORY_LIMIT} \\`);
+    expect(runCommandFor(cliMarkdown, PODMAN_AGENT_CONTAINER_NAME)).toContain(
+      `--memory ${PODMAN_AGENT_MEMORY_LIMIT} \\`,
+    );
+  });
+
   test("the podman run command matches the README's quick start", () => {
     const quickStart: string = readme.match(
       /## Quick Start — `podman run`\n\n```bash\n([\s\S]*?)```/,
@@ -877,6 +890,7 @@ describe("the guide matches agents/PodmanAgent", () => {
       "image",
       "container_name",
       "user",
+      "mem_limit",
       "restart",
       "volumes",
       "logging",

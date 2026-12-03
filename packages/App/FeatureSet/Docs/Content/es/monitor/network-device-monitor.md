@@ -164,6 +164,8 @@ Las demás acciones masivas se describen donde corresponden: **Definir plantilla
 
 Cada sondeo de un dispositivo sondeado por una sonda es un ping. Cuando el dispositivo tiene credenciales SNMP utilizables, la sonda también ejecuta un recorrido SNMP completo. Los dos se ejecutan a la vez y el recorrido nunca espera al ping, así que el equipo SNMP detrás de una ACL que descarta ICMP sigue informando **Activo**.
 
+La sonda hace ping a los dispositivos IPv4 cuyos sondeos empiezan a la vez desde un solo proceso de `fping`, con los dos ecos separados por un segundo que `ping` enviaría a cada uno. A un dispositivo que no responde a ninguno se le vuelve a hacer ping con el `ping` del sistema operativo, que indica el motivo. A los dispositivos indicados con un nombre de host o una dirección IPv6, y a todos los dispositivos de una sonda sin `fping`, se les hace ping con `ping`, lo que cuesta más CPU a la sonda.
+
 | Resultado | Dispositivo solo con ping | Dispositivo con credenciales SNMP |
 | --- | --- | --- |
 | Estado (Activo o Caído) | Del ping | Del ping o del recorrido: basta con que responda uno |
@@ -778,7 +780,7 @@ Recurre a uno cuando:
 
 Dos cosas que conviene saber antes de ejecutar uno:
 
-- La sonda necesita un entorno de ejecución que permita ICMP. El recorrido ejecuta el `ping` del sistema operativo, así que el contenedor de la sonda necesita la capacidad `NET_RAW` y el binario. Los despliegues de OneUptime tienen ambos: `docker-compose.base.yml` y el `probeContainerSecurityContext` del chart de Helm añaden `NET_RAW`, y la imagen de la sonda instala `iputils-ping`. Un fallo aquí suele significar que un `securityContext` de Kubernetes endurecido quitó `NET_RAW`, o que una imagen de sonda personalizada omitió `ping`. Un escaneo ICMP no tiene entonces nada más que probar, así que falla con un mensaje que lo dice, en lugar de informar de un rango vacío. Si el ping deja de funcionar a mitad, el escaneo conserva los hosts que ya confirmó e indica que el rango no se comprobó entero.
+- La sonda necesita un entorno de ejecución que permita ICMP. El recorrido hace ping con `fping`, un solo proceso para miles de direcciones, y da a cada dirección los dos ecos separados por un segundo que le daría `ping`. Cuando `fping` falta o falla, ejecuta en su lugar el `ping` del sistema operativo una vez por dirección, lo que le cuesta a la sonda más CPU. En ambos casos, el contenedor de la sonda necesita la capacidad `NET_RAW`. Los despliegues de OneUptime la tienen: `docker-compose.base.yml` y el `probeContainerSecurityContext` del chart de Helm añaden `NET_RAW`, y la imagen de la sonda instala `fping` e `iputils-ping`. Un fallo aquí suele significar que un `securityContext` de Kubernetes endurecido quitó `NET_RAW`, o que una imagen de sonda personalizada omitió tanto `fping` como `ping`. Un escaneo ICMP no tiene entonces nada más que probar, así que falla con un mensaje que lo dice, en lugar de informar de un rango vacío. Si el ping deja de funcionar a mitad, el escaneo conserva los hosts que ya confirmó e indica que el rango no se comprobó entero.
 - Todo lo que encuentra se importa como dispositivo sondeado por sonda sin credenciales, al que la sonda del escaneo hace ping desde su primer sondeo. Añade credenciales, en el dispositivo o como perfil en él o en su sitio, cuando las tengas, y la sonda empieza también a recorrer el dispositivo.
 
 Un escaneo ICMP solo encuentra hosts que responden al eco ICMP. Los hosts que descartan el ping (los hosts Windows por defecto, y a menudo las VLAN de gestión) le resultan invisibles aunque respondan a SNMP. Un escaneo SNMP cubre ese caso: cuando su pasada de ping no encuentra ningún equipo que responda a SNMP, vuelve atrás y pregunta también por SNMP a las direcciones silenciosas. Así que, si esperas dispositivos gestionados en un rango y un escaneo ICMP vuelve vacío, cambia su **Método de escaneo** a **SNMP**.
@@ -1046,7 +1048,7 @@ En el historial de traps, un trap SNMPv3 indica lo que llegó, junto a su OID y 
 
 Los traps se asocian a través del inventario de dispositivos:
 
-1. Un trap llega al receptor de una sonda y se reenvía a OneUptime.
+1. Un trap llega al receptor de una sonda, que espera hasta un segundo a otros y los reenvía juntos a OneUptime, en el orden en que los recibió.
 2. OneUptime busca los dispositivos de red asignados a esa sonda cuyo nombre de host, o una de cuyas **Otras direcciones**, es la dirección IP de origen del trap, o cuyo nombre DNS se resuelve a ella.
 3. El trap se registra en el historial de traps del dispositivo, y cada monitor de dispositivo de red de un dispositivo que coincide lo evalúa frente a sus criterios, normalmente un filtro **Trap SNMP recibido (OID del trap)**. En un servidor autoalojado con la ingesta de telemetría desactivada (`DISABLE_TELEMETRY_INGESTION=true`), los traps no se registran, pero los monitores siguen evaluándolos y generando incidentes y alertas.
 

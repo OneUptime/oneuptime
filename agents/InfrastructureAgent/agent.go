@@ -397,17 +397,19 @@ func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneupti
 		return
 	}
 
-	hostMetrics := utils.GetHostMetrics()
-	if hostMetrics == nil {
-		slog.Warn("Failed to get host metrics")
+	servProcesses, processCount := utils.CollectServerProcesses()
+	if servProcesses == nil {
+		slog.Warn("Failed to get server processes; the report has no process list")
 	}
 	if agentStopped(ctx) {
 		return
 	}
 
-	servProcesses := utils.GetServerProcesses()
-	if servProcesses == nil {
-		slog.Warn("Failed to get server processes; the report has no process list")
+	// The host's facts, read at most once an hour, with the uptime and the
+	// process count the collection above made (#12465).
+	hostMetrics := utils.GetHostMetrics(processCount)
+	if hostMetrics == nil {
+		slog.Warn("Failed to get host metrics")
 	}
 
 	agentVer := currentAgentVersion()

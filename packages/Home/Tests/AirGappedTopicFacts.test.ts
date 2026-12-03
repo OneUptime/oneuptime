@@ -1797,9 +1797,19 @@ const EVIDENCE: Record<string, Array<Evidence>> = {
   ],
   "kubernetes/capability/signals": [
     fact(
-      "cluster metrics, events, pod logs, application traces through eBPF, and OS-level node metrics",
+      "The agent collects cluster metrics, events and pod logs.",
       AGENT_README,
-      "Collects cluster metrics, events, pod logs, **application traces (HTTP/gRPC via eBPF)**, and **OS-level node metrics**",
+      "Collects cluster metrics, events and pod logs from your Kubernetes cluster",
+    ),
+    fact(
+      "Application traces through eBPF and OS-level node metrics are one setting each to turn on.",
+      AGENT_README,
+      "More is off until you turn it on, each with one value: **application traces (HTTP/gRPC via eBPF)**",
+    ),
+    fact(
+      "OS-level node metrics are one setting each to turn on",
+      AGENT_README,
+      "**OS-level node metrics** (`--set hostMetrics.enabled=true`)",
     ),
   ],
   "kubernetes/capability/your-url": [

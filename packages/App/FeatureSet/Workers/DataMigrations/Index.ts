@@ -247,6 +247,7 @@ import RoundTtlToDayOnNetworkTrafficTables from "./RoundTtlToDayOnNetworkTraffic
 import MaterializeSecurityScanArrivalIndexes from "./MaterializeSecurityScanArrivalIndexes";
 import DefaultAttributeKeysToMapKeys from "./DefaultAttributeKeysToMapKeys";
 import AddIconsToNetworkDeviceRoles from "./AddIconsToNetworkDeviceRoles";
+import DropTraceByIdAndExceptionGroupProjections from "./DropTraceByIdAndExceptionGroupProjections";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1957,6 +1958,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * and idempotent. Before the two slots kept last.
    */
   new AddIconsToNetworkDeviceRoles(),
+  /*
+   * Drops proj_trace_by_id from SpanItemV3Local and proj_exception_group
+   * from ExceptionItemV3Local (#12231): no read can use either, and every
+   * insert, merge and delete built them. Metadata at once; ClickHouse
+   * takes their files out of each part in the background, rewriting no
+   * data. Idempotent. Before the two slots kept last.
+   */
+  new DropTraceByIdAndExceptionGroupProjections(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

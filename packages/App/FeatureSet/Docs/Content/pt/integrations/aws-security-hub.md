@@ -5,7 +5,7 @@ Importe as descobertas do [AWS Security Hub](https://aws.amazon.com/security-hub
 :::cards
 - [Configurar a conexão](#configurar-a-conexão): Uma política do IAM, uma chave de acesso e o formulário da conexão.
 - [O que é importado](#o-que-é-importado): Como cada descoberta vira um evento de segurança.
-- [Como a consulta funciona](#como-a-consulta-funciona): A janela que cada consulta lê, e por que ela se sobrepõe 30 minutos à anterior.
+- [Como a consulta funciona](#como-a-consulta-funciona): A janela que cada consulta lê, e por que ela se sobrepõe 10 minutos à anterior.
 - [Solução de problemas](#solução-de-problemas): O que cada erro significa e o que mudar.
 :::
 
@@ -113,7 +113,7 @@ POST https://securityhub.{region}.amazonaws.com/findings
 
 - **O horário de criação é o cursor.** As descobertas são listadas por `CreatedAt`, nunca por `FirstObservedAt`. O GuardDuty cria uma descoberta quando já viu atividade suficiente, e uma verificação de controle quando o Security Hub verifica o recurso pela primeira vez, horas ou dias depois de a atividade começar. Um cursor pelo horário de observação as pularia.
 - **A primeira consulta olha 24 horas para trás**, para que uma nova conexão mostre logo as descobertas recentes dela.
-- **Cada consulta seguinte começa 30 minutos antes do cursor salvo.** O `CreatedAt` é definido pelo serviço que encontrou o problema, e a descoberta chega ao Security Hub depois: o GuardDuty envia novas descobertas em até cinco minutos, e uma entrega pelo EventBridge que falhou é repetida por até 24 horas. A sobreposição lê essas descobertas na consulta seguinte. Uma que chega mais de 30 minutos depois do seu `CreatedAt` pode ficar para trás do cursor: importe o intervalo de tempo dela para recuperá-la.
+- **Cada consulta seguinte começa 10 minutos antes do cursor salvo.** O `CreatedAt` é definido pelo serviço que encontrou o problema, e a descoberta chega ao Security Hub depois: o GuardDuty envia novas descobertas em até cinco minutos, e uma entrega pelo EventBridge que falhou é repetida por até 24 horas. A sobreposição lê essas descobertas na consulta seguinte. Uma vez por hora, uma consulta também relê as 3 horas antes do cursor, e a verificação **Read late records** dela diz o que encontrou, então uma descoberta que chega ao Security Hub com até 2 horas de atraso é lida em cerca de uma hora. Uma que chega mais de 2 horas depois do seu `CreatedAt` pode ficar para trás do cursor: importe o intervalo de tempo dela para recuperá-la.
 - **Uma consulta lê no máximo 24 horas além do cursor.** Uma conexão cujo cursor ficou para trás se atualiza em uma série de janelas de 24 horas, e a **Integridade** dela mostra **Recuperando o atraso**.
 - **As duplicatas são descartadas pelo `Id` da descoberta** dentro do projeto, para que a sobreposição, uma janela repetida e uma importação nunca salvem uma descoberta duas vezes.
 
@@ -125,9 +125,9 @@ Uma consulta envia no máximo 20 requisições de 100 descobertas: 2.000 descobe
 Stopped after 20 findings requests (the per-run request limit) before the window was fully read. The last finding read was created at 2026-09-14T08:12:44.000Z.
 ```
 
-As descobertas são lidas da mais antiga para a mais nova, então o OneUptime move o cursor para o horário de criação da última descoberta lida, e a consulta seguinte começa ali, sem a sobreposição de 30 minutos, com o mesmo tamanho de janela. Uma conta movimentada se atualiza cerca de 2.000 descobertas por consulta, em vez de reler as mesmas. A sobreposição volta quando o cursor já avançou 30 minutos além desse ponto.
+As descobertas são lidas da mais antiga para a mais nova, então o OneUptime move o cursor para o horário de criação da última descoberta lida, e a consulta seguinte começa ali, sem a sobreposição de 10 minutos, com o mesmo tamanho de janela. Uma conta movimentada se atualiza cerca de 2.000 descobertas por consulta, em vez de reler as mesmas. A sobreposição volta quando o cursor já avançou 10 minutos além desse ponto.
 
-Quando uma execução não consegue passar do cursor salvo de jeito nenhum, por exemplo porque só os 30 minutos de sobreposição já contêm mais de 2.000 descobertas, o OneUptime encurta a janela em vez disso:
+Quando uma execução não consegue passar do cursor salvo de jeito nenhum, por exemplo porque só os 10 minutos de sobreposição já contêm mais de 2.000 descobertas, o OneUptime encurta a janela em vez disso:
 
 1. **Reduzir.** A consulta seguinte lê uma janela com a metade do tamanho, a partir do mesmo ponto de partida, e continua dividindo pela metade até que uma janela seja lida por inteiro, até um minuto. O aviso da execução diz isso: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Voltar a crescer.** Depois que uma janela é lida por inteiro, a seguinte volta a ter o dobro do tamanho, até 24 horas.
@@ -201,7 +201,7 @@ Leia **Findings available to import** no relatório do teste. `0` nos últimos 7
 :::
 
 :::details Uma descoberta do console do Security Hub nunca chegou
-Compare o `CreatedAt` dela com o `ProcessedAt`, quando o Security Hub a recebeu. Uma descoberta que chegou mais de 30 minutos depois do seu `CreatedAt` pode ficar para trás do cursor: importe o `CreatedAt` dela com **Importar este intervalo de tempo**.
+Compare o `CreatedAt` dela com o `ProcessedAt`, quando o Security Hub a recebeu. Uma descoberta que chegou mais de 2 horas depois do seu `CreatedAt` pode ficar para trás do cursor: importe o `CreatedAt` dela com **Importar este intervalo de tempo**.
 :::
 
 ## O que você ganha

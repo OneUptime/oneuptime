@@ -18,6 +18,8 @@ const KEYS: Array<string> = [
   "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
   // Issue #10819: the Test Monitor lane's slots, beside the work lane's.
   "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
+  // Issue #12158: how long a queue job waits for one of its connections.
+  "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
 ];
 
 // AdminHealth's defence-in-depth pattern, as in the other bundle tests.
@@ -72,6 +74,14 @@ describe("support bundle: how the Postgres pool is shared", () => {
     expect(
       "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS" in config,
     ).toBe(false);
+  });
+
+  test("an override of the queue jobs' wait for a connection reaches the bundle", () => {
+    process.env["DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS"] = "60000";
+
+    const config: JSONObject = getRedactedConfig();
+
+    expect(config["DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS"]).toBe("60000");
   });
 
   test("an override of the Test Monitor lane reaches the bundle", () => {

@@ -164,6 +164,8 @@ De övriga massåtgärderna beskrivs där de hör hemma: **Set OID Collection Te
 
 Varje avsökning av en sondavsökt enhet är en ping. När enheten har användbara SNMP-autentiseringsuppgifter kör sonden också en fullständig SNMP-walk. De två körs sida vid sida och walken väntar aldrig på pingen, så SNMP-utrustning bakom en ACL som kastar ICMP rapporterar ändå **Uppe**.
 
+Sonden pingar de IPv4-enheter vars avsökningar startar samtidigt från en enda `fping`-process, med de två ekona med en sekunds mellanrum som `ping` skulle skicka till var och en. En enhet som inte svarar på något av dem pingas en gång till med operativsystemets `ping`, som rapporterar varför. Enheter som anges med ett värdnamn eller en IPv6-adress, och alla enheter på en sond utan `fping`, pingas med `ping`, vilket kostar sonden mer CPU.
+
 | Resultat | Enhet med bara ping | Enhet med SNMP-autentiseringsuppgifter |
 | --- | --- | --- |
 | Status (Up eller Down) | Från pingen | Från pingen eller walken: det räcker att någon av dem svarar |
@@ -778,7 +780,7 @@ Ta till en när:
 
 Två saker att veta innan du kör en:
 
-- Sonden behöver en körmiljö som tillåter ICMP. Skanningen kör operativsystemets `ping`, så sondens container behöver kapabiliteten `NET_RAW` och programmet. OneUptimes egna driftsättningar har båda: `docker-compose.base.yml` och Helm-diagrammets `probeContainerSecurityContext` lägger till `NET_RAW`, och sondens avbildning installerar `iputils-ping`. Ett fel här betyder oftast att en härdad Kubernetes-`securityContext` har tagit bort `NET_RAW`, eller att en anpassad sondavbildning har utelämnat `ping`. En ICMP-skanning har då inget mer att prova, så den misslyckas med ett meddelande som säger det, i stället för att rapportera ett tomt intervall. Om ping slutar fungera halvvägs behåller skanningen de värdar den redan har bekräftat och säger att intervallet inte kontrollerades helt.
+- Sonden behöver en körmiljö som tillåter ICMP. Skanningen pingar med `fping`, en process för tusentals adresser, och ger varje adress de två ekona med en sekunds mellanrum som `ping` skulle ge den. När `fping` saknas eller misslyckas kör den i stället operativsystemets `ping` en gång per adress, vilket kostar sonden mer CPU. Hur som helst behöver sondens container kapabiliteten `NET_RAW`. OneUptimes egna driftsättningar har den: `docker-compose.base.yml` och Helm-diagrammets `probeContainerSecurityContext` lägger till `NET_RAW`, och sondens avbildning installerar `fping` och `iputils-ping`. Ett fel här betyder oftast att en härdad Kubernetes-`securityContext` har tagit bort `NET_RAW`, eller att en anpassad sondavbildning har utelämnat både `fping` och `ping`. En ICMP-skanning har då inget mer att prova, så den misslyckas med ett meddelande som säger det, i stället för att rapportera ett tomt intervall. Om ping slutar fungera halvvägs behåller skanningen de värdar den redan har bekräftat och säger att intervallet inte kontrollerades helt.
 - Allt den hittar importeras som en sondavsökt enhet utan autentiseringsuppgifter, som pingas av skanningens sond från sin första avsökning. Lägg till autentiseringsuppgifter, på enheten eller som en profil på den eller dess plats, när du har dem, så börjar sonden också walka enheten.
 
 En ICMP-skanning hittar bara värdar som svarar på ICMP-eko. Värdar som kastar ping (Windows-värdar som standard, och ofta hanterings-VLAN:er) förblir osynliga för den även när de svarar på SNMP. En SNMP-skanning täcker det fallet: när dess pingomgång inte hittar någon SNMP-svarare alls går den tillbaka och frågar även de tysta adresserna via SNMP. Så om du förväntar dig hanterade enheter i ett intervall och en ICMP-skanning kommer tillbaka tom, byter du dess **Skanningsmetod** till **SNMP**.
@@ -1046,7 +1048,7 @@ I trap-historiken säger en SNMPv3-trap vad som kom, bredvid dess OID och varbin
 
 Traps matchas via enhetsinventariet:
 
-1. En trap kommer in till en sonds mottagare och vidarebefordras till OneUptime.
+1. En trap kommer in till en sonds mottagare, som väntar upp till en sekund på fler och vidarebefordrar dem tillsammans till OneUptime, i den ordning den tog emot dem.
 2. OneUptime letar efter de nätverksenheter som är tilldelade den sonden vars värdnamn, eller någon av vars **Övriga adresser**, är trapens käll-IP-adress, eller vars DNS-namn slås upp till den.
 3. Trapen loggas i enhetens traphistorik, och varje nätverksenhetsmonitor på en matchande enhet utvärderar den mot sina kriterier, oftast ett filter **SNMP-trap mottagen (trap-OID)**. På en egen server med telemetriinsamling avstängd (`DISABLE_TELEMETRY_INGESTION=true`) loggas inte traps, men monitorerna utvärderar dem fortfarande och skapar incidenter och larm.
 

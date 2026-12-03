@@ -56,12 +56,12 @@ Anropet som verifiserer telefonnummeret ditt, er også på språket ditt: det si
 
 ## Én rekkefølge for alt
 
-**Brukerinnstillinger → Slik når man meg** åpner med rekkefølgen din: nummererte trinn som hvert oppkall prøver etter tur, for hendelser, varsler og episoder av enhver alvorlighetsgrad. Hvert trinn er et tidspunkt, for eksempel med en gang eller etter 5 minutter, med de verifiserte metodene som sendes samtidig da. Et senere trinn sendes bare hvis ingen har bekreftet oppkallet innen da.
+**Brukerinnstillinger → Slik når man meg** åpner med rekkefølgen din: nummererte trinn som hvert oppkall prøver etter tur, for hendelser, varsler og episoder av enhver alvorlighetsgrad. Hvert trinn er et tidspunkt, for eksempel med en gang eller etter 5 minutter, med metodene som sendes samtidig da. Et senere trinn sendes bare hvis ingen har bekreftet oppkallet innen da.
 
 :::steps
 ### Legg til en måte å nå deg på
 
-Klikk på **Legg til** ved et trinn for å sende en av de verifiserte metodene dine på trinnets tidspunkt, eller på **Legg til trinn** for å starte et nytt trinn etter det siste. Et nummer eller en adresse som fortsatt venter på koden, står under **Ikke verifisert ennå**, med **Verifiser**. Uten å forlate siden sender **Legg til telefonen din** under trinnene en kode til nummeret ditt, og når det er verifisert, tilkaller nummeret deg via SMS og telefonsamtale; **Bruk denne nettleseren** og **Hent appen** legger til push på samme måte.
+Klikk på **Legg til** ved et trinn for å sende en av de verifiserte metodene dine på trinnets tidspunkt, eller på **Legg til trinn** for å starte et nytt trinn etter det siste. Et nummer eller en adresse som fortsatt venter på koden, står under **Ikke verifisert ennå**, med **Verifiser**. Et nummer for SMS eller telefonsamtaler som en administrator har lagt til for deg, kan komme på et trinn før du verifiserer det, merket **Ikke bekreftet**, hvis serveren din tillater det: se [Reglene til en kollega](#reglene-til-en-kollega). Uten å forlate siden sender **Legg til telefonen din** under trinnene en kode til nummeret ditt, og når det er verifisert, tilkaller nummeret deg via SMS og telefonsamtale; **Bruk denne nettleseren** og **Hent appen** legger til push på samme måte.
 
 ### Velg når den brukes
 
@@ -117,9 +117,9 @@ Med en standardrekkefølge får en metode du verifiserer, en regel ved hvert av 
 
 For å gi den til medlemmer som allerede har regler, bruker en administrator **Bruk standardrekkefølge** på siden Beredskap: se [Bruk standardrekkefølgen](/docs/on-call/readiness#bruk-standardrekkefølgen). Hver av dem får én e-post.
 
-For å følge den selv klikker du på **Start fra prosjektets standardrekkefølge**, ved siden av **Annerledes for noen alvorlighetsgrader**. Trinnene dine blir standardens, med dine egne verifiserte metoder: en måte du ikke har verifisert, utelates og nevnes, og du beholder dine egne trinn i stedet. Ingenting endres før du klikker på **Lagre endringer**.
+For å følge den selv klikker du på **Start fra prosjektets standardrekkefølge**, ved siden av **Annerledes for noen alvorlighetsgrader**. Trinnene dine blir standardens, med dine egne verifiserte metoder, eller et nummer merket **Ikke bekreftet** hvis serveren din tillater det: en måte som ennå ikke kan nå deg, utelates og nevnes, og du beholder dine egne trinn i stedet. Ingenting endres før du klikker på **Lagre endringer**.
 
-**Telefon for folk på vakt**, ved siden av, ber alle på vakt om å ha et verifisert nummer for SMS, telefonsamtaler eller WhatsApp. Så lenge du ikke har noe, sier denne siden det over **Legg til telefonen din**, og Beredskap og Oppsettets helse nevner deg. Ingen blir låst ute.
+**Telefon for folk på vakt**, ved siden av, ber alle på vakt om å ha et verifisert nummer for SMS, telefonsamtaler eller WhatsApp, eller et nummer for SMS eller telefonsamtaler merket **Ikke bekreftet** hvis serveren din tillater det. Så lenge du ikke har noe, sier denne siden det over **Legg til telefonen din**, og Beredskap og Oppsettets helse nevner deg. Ingen blir låst ute.
 
 ## Legg til en regel
 
@@ -130,7 +130,7 @@ Gå til **Brukerinnstillinger → Slik når man meg**, åpne fanen for typen til
 
 ### Velg metoden
 
-Klikk **Legg til varslingsregel**. Velg en av de verifiserte metodene dine under **Varslingsmetode**; en metode du ikke har verifisert, blir ikke tilbudt.
+Klikk **Legg til varslingsregel**. Velg en av de verifiserte metodene dine under **Varslingsmetode**; en metode du ikke har verifisert, blir ikke tilbudt, bortsett fra et nummer for SMS eller telefonsamtaler som en administrator har lagt til, hvis serveren din tillater det: under navnet står det **Lagt til av administrator · Aktiv (Ikke bekreftet)**.
 
 ### Velg hvordan en push høres ut
 
@@ -177,6 +177,8 @@ En Prosjekteier, eller noen med **Manage Billing**, kan sette prosjektets `disab
 ## Reglene til en kollega
 
 Prosjekteiere og Prosjektadministratorer kan se og endre den samme siden for alle i prosjektet: Under **Brukere** åpner de personen, og deretter **Slik når man meg** i seksjonen **Vakt**. **Beredskap**, rett ved siden av, viser om hver alvorlighetsgrad når personen. Når noen andre legger til, endrer eller sletter reglene dine, får du en e-post om det, og hver endring står i prosjektets revisjonslogg.
+
+De kan også legge til et nummer for SMS eller telefonsamtaler for noen, under **Varslingsmetoder** rett ved siden av. Bare eieren kan verifisere det, men administratoren av en selvdriftet server kan la et oppkall nå det før det: se [Bekreft teammedlemmenes telefonnumre](/docs/self-hosted/twilio-integration#5-bekreft-teammedlemmenes-telefonnumre). Nummeret kan da komme på et trinn uten å vente, merket **Ikke bekreftet** der det velges og i trinnet sitt, og så snart eieren verifiserer det, forsvinner merket, og trinnene som nevner det, blir som de er. Med den innstillingen slått av, slik den alltid er på OneUptime Cloud, når et oppkall et nummer først når det er verifisert, og et trinn som fortsatt nevner et uverifisert nummer, er også merket **Ikke bekreftet**, med grunnen til at det ikke sendes.
 
 ## Feilsøking
 

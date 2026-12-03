@@ -5,7 +5,7 @@ Importa gli accessi, le modifiche alla directory e i rilevamenti di rischio di [
 :::cards
 - [Configurare la connessione](#configurare-la-connessione): Una registrazione dell'app, le sue autorizzazioni e il modulo della connessione.
 - [Cosa viene importato](#cosa-viene-importato): Quali record, e come ognuno diventa un evento di sicurezza.
-- [Come funziona il polling](#come-funziona-il-polling): La finestra che legge ogni interrogazione, e perché si sovrappone di 30 minuti alla precedente.
+- [Come funziona il polling](#come-funziona-il-polling): La finestra che legge ogni interrogazione, e perché si sovrappone di 10 minuti alla precedente.
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Cosa significa ogni errore e cosa cambiare.
 :::
 
@@ -105,7 +105,7 @@ Gli stessi accessi, modifiche alla directory e rilevamenti di rischio possono ar
 
 - **I record vengono letti in base a quando Entra ID li ha registrati**, `activityDateTime` per una modifica, `createdDateTime` per un accesso e `detectedDateTime` per un rilevamento di rischio.
 - **La prima interrogazione guarda indietro di 24 ore**, così una nuova connessione mostra subito i suoi record recenti.
-- **Ogni interrogazione successiva parte 30 minuti prima del cursore salvato.** Microsoft documenta che entrambi i log arrivano con minuti di ritardo, quindi la sovrapposizione legge un record in ritardo all'interrogazione successiva, e i duplicati vengono scartati in base all'ID del record all'interno del progetto.
+- **Ogni interrogazione successiva parte 10 minuti prima del cursore salvato.** Microsoft documenta che entrambi i log arrivano con minuti di ritardo, quindi la sovrapposizione legge un record in ritardo all'interrogazione successiva, e i duplicati vengono scartati in base all'ID del record all'interno del progetto. Una volta all'ora, un'interrogazione rilegge anche le 3 ore prima del cursore, e il suo controllo **Read late records** dice cosa ha trovato, così un record che Microsoft rende leggibile fino a 2 ore in ritardo viene letto entro circa un'ora.
 - **Un'interrogazione legge al massimo 24 ore oltre il cursore.** Una connessione il cui cursore è rimasto indietro recupera in una serie di finestre di 24 ore.
 - **Un tenant senza Microsoft Entra ID P1 o P2** importa le sue modifiche alla directory, e il controllo **Read sign-ins** di ogni esecuzione avvisa che gli accessi non sono stati letti.
 - **Un'esecuzione fallita non cambia nulla.** Dopo un errore di rete, o uno stato di errore di Graph, il cursore e la lunghezza della finestra restano com'erano, e l'interrogazione successiva rilegge la stessa finestra. L'unica eccezione è una richiesta scaduta: il cursore resta, ma la finestra successiva è lunga la metà, perché una finestra troppo pesante per ricevere risposta in tempo scadrebbe a ogni tentativo.

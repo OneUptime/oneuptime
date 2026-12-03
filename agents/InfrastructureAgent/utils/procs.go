@@ -219,11 +219,21 @@ func reportedProcess(ranked rankedProcess, totalMemory uint64) *model.ServerProc
 // server always runs some, so an empty list would only say that every process
 // had stopped, and every "Is Not Executing" criteria would fire.
 func GetServerProcesses() []*model.ServerProcess {
+	processes, _ := CollectServerProcesses()
+	return processes
+}
+
+// CollectServerProcesses is GetServerProcesses, and the number of processes it
+// listed: the host's process count, which its host metrics report rather than
+// listing the processes a second time (#12465). The count is 0 when the
+// processes could not be listed.
+func CollectServerProcesses() ([]*model.ServerProcess, uint64) {
 	processList, err := listProcesses()
 	if err != nil {
 		slog.Error("Failed to fetch process list", "error", err)
-		return nil
+		return nil, 0
 	}
+	listed := uint64(len(processList))
 
 	processCPUReadingsMu.Lock()
 	defer processCPUReadingsMu.Unlock()
@@ -277,8 +287,8 @@ func GetServerProcesses() []*model.ServerProcess {
 
 	if len(serverProcesses) == 0 {
 		slog.Error("No process could be read; the report will have no process list", "processesListed", len(processList))
-		return nil
+		return nil, listed
 	}
 
-	return serverProcesses
+	return serverProcesses, listed
 }

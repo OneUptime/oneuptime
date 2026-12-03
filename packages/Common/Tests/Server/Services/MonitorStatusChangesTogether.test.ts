@@ -3,9 +3,15 @@ import MonitorStatusTimeline from "../../../Models/DatabaseModels/MonitorStatusT
 import ScheduledMaintenance from "../../../Models/DatabaseModels/ScheduledMaintenance";
 import WorkspaceNotificationLog from "../../../Models/DatabaseModels/WorkspaceNotificationLog";
 import IncidentService from "../../../Server/Services/IncidentService";
-import MonitorService from "../../../Server/Services/MonitorService";
-import MonitorStatusTimelineService from "../../../Server/Services/MonitorStatusTimelineService";
-import ScheduledMaintenanceStateTimelineService from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
+import MonitorService, {
+  MONITOR_STATUS_CHANGES_AT_ONCE,
+} from "../../../Server/Services/MonitorService";
+import MonitorStatusTimelineService, {
+  MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
+} from "../../../Server/Services/MonitorStatusTimelineService";
+import ScheduledMaintenanceStateTimelineService, {
+  MONITORS_RELEASED_AT_ONCE,
+} from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
 import WorkspaceProjectAuthTokenService from "../../../Server/Services/WorkspaceProjectAuthTokenService";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import MonitorIncidentPause from "../../../Server/Utils/Monitor/MonitorIncidentPause";
@@ -13,7 +19,9 @@ import MonitorStatusChangeMessage, {
   MonitorStatusChangeText,
 } from "../../../Server/Utils/Monitor/MonitorStatusChangeMessage";
 import WorkspaceUtil from "../../../Server/Utils/Workspace/Workspace";
+import ServerException from "../../../Types/Exception/ServerException";
 import ObjectID from "../../../Types/ObjectID";
+import Sleep from "../../../Types/Sleep";
 import {
   ConditionType,
   NotificationRuleConditionCheckOn,
@@ -279,10 +287,24 @@ describe("A maintenance event starting on 1,000 monitors", () => {
       expect(item.moreInformation).toContain(CAUSE);
     });
 
-    // Each filed as its status changed, not once they all had.
+    /*
+     * Each filed as its status changed, not once they all had: the first
+     * monitor's before more than MONITOR_STATUS_CHANGES_AT_ONCE status
+     * changes were started (#12189).
+     */
+    for (const n of range(1, 1000)) {
+      expect(world.events.indexOf(`feed:${n}`)).toBeGreaterThan(
+        world.events.indexOf(`create:${n}`),
+      );
+    }
+
     expect(world.events.indexOf("feed:1")).toBeLessThan(
-      world.events.indexOf("create:2"),
+      world.events.indexOf(`create:${MONITOR_STATUS_CHANGES_AT_ONCE + 1}`),
     );
+  });
+
+  test("the monitors' statuses are read once for all of them, not once a monitor (#12189)", () => {
+    expect(world.currentStatusReads).toEqual([1000]);
   });
 
   test("each monitor's Notification Logs list the message that told each of its channels", () => {
@@ -480,7 +502,7 @@ describe("What the change made, said together", () => {
     expect(world.postsTo("ops")[0]!.text).toContain("**3 Monitors**");
   });
 
-  test("when a monitor cannot be changed, the ones changed before it are still followed up, then the error is passed on", async () => {
+  test("when a monitor cannot be changed, the ones changed are still followed up, then the error is passed on", async () => {
     const ids: Array<ObjectID> = addOperationalMonitors(4);
 
     const createTimeline: (
@@ -504,13 +526,59 @@ describe("What the change made, said together", () => {
       "the database went away",
     );
 
+    /*
+     * The four were started together (MONITOR_STATUS_CHANGES_AT_ONCE,
+     * #12189): the fourth was changed too, and is followed up with the
+     * first two, in the order given.
+     */
+    expect(world.currentStatusOf(ids[2]!)).toBe(OPERATIONAL.toString());
+    expect(world.currentStatusOf(ids[3]!)).toBe(UNDER_MAINTENANCE.toString());
     expect(world.postsTo("ops")[0]!.text).toBe(
       MonitorStatusChangeMessage.ofMany([
         textOf(1, UNDER_MAINTENANCE),
         textOf(2, UNDER_MAINTENANCE),
+        textOf(4, UNDER_MAINTENANCE),
       ]),
     );
-    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([1, 2]);
+    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([1, 2, 4]);
+  });
+
+  test("when a monitor cannot be changed, the monitors not yet started are left as they are (#12189)", async () => {
+    const count: number = MONITOR_STATUS_CHANGES_AT_ONCE * 3;
+    const ids: Array<ObjectID> = addOperationalMonitors(count);
+
+    const createTimeline: (
+      createBy: CreateBy<MonitorStatusTimeline>,
+    ) => MonitorStatusTimeline = world.createTimeline.bind(world);
+
+    // The first monitor's status change cannot be written.
+    jest
+      .spyOn(world, "createTimeline")
+      .mockImplementation(
+        (createBy: CreateBy<MonitorStatusTimeline>): MonitorStatusTimeline => {
+          if (createBy.data.monitorId?.toString() === ids[0]!.toString()) {
+            throw new Error("the database went away");
+          }
+
+          return createTimeline(createBy);
+        },
+      );
+
+    await expect(changeStatus(ids, UNDER_MAINTENANCE)).rejects.toThrow(
+      "the database went away",
+    );
+
+    // Those started with it were changed; no other was started after it failed.
+    const changed: Array<number> = range(1, count).filter(
+      (n: number): boolean => {
+        return (
+          world.currentStatusOf(ids[n - 1]!) === UNDER_MAINTENANCE.toString()
+        );
+      },
+    );
+
+    expect(changed).toEqual(range(2, MONITOR_STATUS_CHANGES_AT_ONCE));
+    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual(changed);
   });
 
   test("a monitor whose feed item cannot be filed still has its devices moved with the others, and nothing is posted about it", async () => {
@@ -534,16 +602,24 @@ describe("What the change made, said together", () => {
       "could not read the monitor's name",
     );
 
-    // Its status changed, and its devices are moved with the first's.
+    /*
+     * Its status changed, and its devices are moved with the others' - the
+     * third was started with it (MONITOR_STATUS_CHANGES_AT_ONCE, #12189).
+     */
     expect(world.currentStatusOf(ids[1]!)).toBe(UNDER_MAINTENANCE.toString());
-    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([1, 2]);
+    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([1, 2, 3]);
 
-    // Nothing is said of it: the first is told alone, as its own message.
+    // Nothing is said of it: the channel is told of the other two.
     expect(
       world.postsTo("ops").map((post: { text: string }) => {
         return post.text;
       }),
-    ).toEqual([asBefore(1, UNDER_MAINTENANCE)]);
+    ).toEqual([
+      MonitorStatusChangeMessage.ofMany([
+        textOf(1, UNDER_MAINTENANCE),
+        textOf(3, UNDER_MAINTENANCE),
+      ]),
+    ]);
   });
 
   test("a project with no workspace connected files every feed item and moves every device, and posts nothing", async () => {
@@ -573,6 +649,235 @@ describe("What the change made, said together", () => {
     ).toEqual([1000, 1000, 500]);
     expect(world.postsByChannel()).toEqual({ ops: 1 });
     expect(world.postsTo("ops")[0]!.text).toContain("**2500 Monitors**");
+
+    // Their statuses read a thousand monitors at a time (#12189).
+    expect(world.currentStatusReads).toEqual([1000, 1000, 500]);
+  });
+});
+
+/*
+ * A CHANGE OF MANY MONITORS MAKES THEIR STATUS CHANGES A FEW AT A TIME
+ * (#12189).
+ *
+ * Each monitor's status change is written under its own monitor's lock, so
+ * a change of many no longer waits for each before it starts the next: at
+ * most MONITOR_STATUS_CHANGES_AT_ONCE are made at once. What follows them -
+ * the bridge, each channel's message - reads as it did one at a time.
+ */
+describe("Many monitors' status changes made a few at a time", () => {
+  // Counts the status changes being made at once, while `work` runs.
+  async function countingAtOnce(work: () => Promise<void>): Promise<{
+    mostAtOnce: number;
+    made: number;
+  }> {
+    const create: typeof MonitorStatusTimelineService.create =
+      MonitorStatusTimelineService.create.bind(MonitorStatusTimelineService);
+    const counts: { running: number; mostAtOnce: number; made: number } = {
+      running: 0,
+      mostAtOnce: 0,
+      made: 0,
+    };
+
+    jest
+      .spyOn(MonitorStatusTimelineService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<MonitorStatusTimeline>,
+        ): Promise<MonitorStatusTimeline> => {
+          counts.running++;
+          counts.made++;
+          counts.mostAtOnce = Math.max(counts.mostAtOnce, counts.running);
+
+          try {
+            return await create(createBy);
+          } finally {
+            counts.running--;
+          }
+        },
+      );
+
+    await work();
+
+    expect(counts.running).toBe(0);
+
+    return { mostAtOnce: counts.mostAtOnce, made: counts.made };
+  }
+
+  test("never more than MONITOR_STATUS_CHANGES_AT_ONCE at once, and every monitor's is made", async () => {
+    const ids: Array<ObjectID> = addOperationalMonitors(1000);
+
+    const counted: { mostAtOnce: number; made: number } = await countingAtOnce(
+      async (): Promise<void> => {
+        await changeStatus(ids, UNDER_MAINTENANCE);
+      },
+    );
+
+    expect(MONITOR_STATUS_CHANGES_AT_ONCE).toBeGreaterThan(1);
+    expect(counted.mostAtOnce).toBe(MONITOR_STATUS_CHANGES_AT_ONCE);
+    expect(counted.made).toBe(1000);
+
+    for (const id of ids) {
+      expect(world.currentStatusOf(id)).toBe(UNDER_MAINTENANCE.toString());
+    }
+  });
+
+  test("a monitor already in the status is neither locked nor written: its status change is not started", async () => {
+    const ids: Array<ObjectID> = addOperationalMonitors(6);
+
+    for (const n of [1, 2, 5]) {
+      world.putInStatus(ids[n - 1]!, UNDER_MAINTENANCE);
+    }
+
+    const counted: { mostAtOnce: number; made: number } = await countingAtOnce(
+      async (): Promise<void> => {
+        await changeStatus(ids, UNDER_MAINTENANCE);
+      },
+    );
+
+    expect(counted.made).toBe(3);
+    expect(world.currentStatusReads).toEqual([6]);
+    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([3, 4, 6]);
+  });
+
+  test("a monitor listed twice is changed once", async () => {
+    const ids: Array<ObjectID> = addOperationalMonitors(3);
+
+    await changeStatus(
+      [ids[0]!, ids[1]!, ids[0]!, ids[2]!, ids[1]!],
+      UNDER_MAINTENANCE,
+    );
+
+    for (const id of ids) {
+      const rows: Array<MonitorStatusTimeline> = world.timelines.filter(
+        (row: MonitorStatusTimeline): boolean => {
+          return (
+            row.monitorId?.toString() === id.toString() &&
+            row.monitorStatusId?.toString() === UNDER_MAINTENANCE.toString()
+          );
+        },
+      );
+
+      expect(rows).toHaveLength(1);
+    }
+
+    expect(world.currentStatusReads).toEqual([3]);
+    expect(world.feedItems).toHaveLength(3);
+    expect(world.postsTo("ops")[0]!.text).toBe(
+      MonitorStatusChangeMessage.ofMany([
+        textOf(1, UNDER_MAINTENANCE),
+        textOf(2, UNDER_MAINTENANCE),
+        textOf(3, UNDER_MAINTENANCE),
+      ]),
+    );
+  });
+
+  test("what follows them reads in the order given, whichever monitor's status change is made first", async () => {
+    const ids: Array<ObjectID> = addOperationalMonitors(5);
+
+    // The first monitor's status change waits on a slow lock: made last.
+    const create: typeof MonitorStatusTimelineService.create =
+      MonitorStatusTimelineService.create.bind(MonitorStatusTimelineService);
+
+    jest
+      .spyOn(MonitorStatusTimelineService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<MonitorStatusTimeline>,
+        ): Promise<MonitorStatusTimeline> => {
+          if (createBy.data.monitorId?.toString() === ids[0]!.toString()) {
+            await new Promise((resolve: (value: unknown) => void) => {
+              setTimeout(resolve, 20);
+            });
+          }
+
+          return await create(createBy);
+        },
+      );
+
+    await changeStatus(ids, UNDER_MAINTENANCE);
+
+    // Made in another order: the first monitor's last.
+    expect(
+      world.events
+        .filter((event: string): boolean => {
+          return event.startsWith("create:");
+        })
+        .pop(),
+    ).toBe("create:1");
+
+    // Followed up in the order given.
+    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([
+      1, 2, 3, 4, 5,
+    ]);
+    expect(world.postsTo("ops")[0]!.text).toBe(
+      MonitorStatusChangeMessage.ofMany(
+        range(1, 5).map((n: number): MonitorStatusChangeText => {
+          return textOf(n, UNDER_MAINTENANCE);
+        }),
+      ),
+    );
+  });
+
+  test("a monitor whose lock is busy is retried without holding up the others", async () => {
+    const ids: Array<ObjectID> = addOperationalMonitors(4);
+
+    const create: typeof MonitorStatusTimelineService.create =
+      MonitorStatusTimelineService.create.bind(MonitorStatusTimelineService);
+    let refused: boolean = false;
+
+    // The second monitor's lock is busy the first time.
+    jest
+      .spyOn(MonitorStatusTimelineService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<MonitorStatusTimeline>,
+        ): Promise<MonitorStatusTimeline> => {
+          if (
+            !refused &&
+            createBy.data.monitorId?.toString() === ids[1]!.toString()
+          ) {
+            refused = true;
+            throw new ServerException(
+              MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
+            );
+          }
+
+          return await create(createBy);
+        },
+      );
+
+    const sleeps: Array<number> = [];
+    // The others' statuses once the busy one had waited a while.
+    const othersWhileWaiting: Array<string | null> = [];
+
+    jest
+      .spyOn(Sleep, "sleep")
+      .mockImplementation(async (ms: number): Promise<void> => {
+        sleeps.push(ms);
+
+        await new Promise((resolve: (value: unknown) => void) => {
+          setTimeout(resolve, 20);
+        });
+
+        for (const n of [1, 3, 4]) {
+          othersWhileWaiting.push(world.currentStatusOf(ids[n - 1]!));
+        }
+      });
+
+    await changeStatus(ids, UNDER_MAINTENANCE);
+
+    expect(sleeps).toEqual([2000]);
+    expect(othersWhileWaiting).toEqual([
+      UNDER_MAINTENANCE.toString(),
+      UNDER_MAINTENANCE.toString(),
+      UNDER_MAINTENANCE.toString(),
+    ]);
+
+    for (const id of ids) {
+      expect(world.currentStatusOf(id)).toBe(UNDER_MAINTENANCE.toString());
+    }
+
+    expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([1, 2, 3, 4]);
   });
 });
 
@@ -762,5 +1067,139 @@ describe("The ends that give many monitors back", () => {
     expect(world.bridgeCalls).toHaveLength(1);
     expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual(range(1, 8));
     expect(world.feedItems).toHaveLength(8);
+  });
+
+  describe("a maintenance event ending gives its monitors back a few at a time (#12190)", () => {
+    // The event that ends, over the monitors, nothing else holding them.
+    function endingEvent(ids: Array<ObjectID>): ScheduledMaintenance {
+      jest
+        .spyOn(
+          ScheduledMaintenanceStateTimelineService,
+          "isMonitorHeldInMaintenanceByAnyEvent",
+        )
+        .mockResolvedValue(false);
+      jest
+        .spyOn(MonitorService, "updateOneById")
+        .mockResolvedValue(undefined as never);
+      jest.spyOn(MonitorIncidentPause, "syncPause").mockResolvedValue(null);
+
+      const event: ScheduledMaintenance = new ScheduledMaintenance();
+      event._id = "12190000-0000-4000-8000-0000000000e1";
+      event.projectId = PROJECT_ID;
+      event.monitors = ids.map((id: ObjectID): Monitor => {
+        const monitor: Monitor = new Monitor();
+        monitor._id = id.toString();
+        return monitor;
+      });
+      return event;
+    }
+
+    test("never more than MONITORS_RELEASED_AT_ONCE at once; every monitor back in operational, each channel told once", async () => {
+      const ids: Array<ObjectID> = addOperationalMonitors(40);
+
+      for (const id of ids) {
+        world.putInStatus(id, UNDER_MAINTENANCE);
+      }
+
+      const event: ScheduledMaintenance = endingEvent(ids);
+
+      const create: typeof MonitorStatusTimelineService.create =
+        MonitorStatusTimelineService.create.bind(MonitorStatusTimelineService);
+      const counts: { running: number; mostAtOnce: number; made: number } = {
+        running: 0,
+        mostAtOnce: 0,
+        made: 0,
+      };
+
+      jest
+        .spyOn(MonitorStatusTimelineService, "create")
+        .mockImplementation(
+          async (
+            createBy: CreateBy<MonitorStatusTimeline>,
+          ): Promise<MonitorStatusTimeline> => {
+            counts.running++;
+            counts.made++;
+            counts.mostAtOnce = Math.max(counts.mostAtOnce, counts.running);
+
+            try {
+              await Sleep.sleep(2);
+              return await create(createBy);
+            } finally {
+              counts.running--;
+            }
+          },
+        );
+
+      await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+        event,
+      );
+
+      expect(MONITORS_RELEASED_AT_ONCE).toBeGreaterThan(1);
+      expect(counts.mostAtOnce).toBe(MONITORS_RELEASED_AT_ONCE);
+      expect(counts.made).toBe(40);
+      expect(counts.running).toBe(0);
+
+      for (const id of ids) {
+        expect(world.currentStatusOf(id)).toBe(OPERATIONAL.toString());
+      }
+
+      expect(world.postsByChannel()).toEqual({ ops: 1 });
+      expect(world.bridgeCalls).toHaveLength(1);
+      expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual(range(1, 40));
+      expect(world.feedItems).toHaveLength(40);
+    });
+
+    test("each channel reads them in the event's order, whichever is given back first", async () => {
+      const ids: Array<ObjectID> = addOperationalMonitors(5);
+
+      for (const id of ids) {
+        world.putInStatus(id, UNDER_MAINTENANCE);
+      }
+
+      const event: ScheduledMaintenance = endingEvent(ids);
+
+      // The first monitor's status change waits on a slow lock: made last.
+      const create: typeof MonitorStatusTimelineService.create =
+        MonitorStatusTimelineService.create.bind(MonitorStatusTimelineService);
+
+      jest
+        .spyOn(MonitorStatusTimelineService, "create")
+        .mockImplementation(
+          async (
+            createBy: CreateBy<MonitorStatusTimeline>,
+          ): Promise<MonitorStatusTimeline> => {
+            if (createBy.data.monitorId?.toString() === ids[0]!.toString()) {
+              await Sleep.sleep(20);
+            }
+
+            return await create(createBy);
+          },
+        );
+
+      await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+        event,
+      );
+
+      // Made in another order: the first monitor's last.
+      expect(
+        world.events
+          .filter((worldEvent: string): boolean => {
+            return worldEvent.startsWith("create:");
+          })
+          .pop(),
+      ).toBe("create:1");
+
+      // Followed up in the event's order.
+      expect(numbersOf(world.bridgeCalls[0]!.monitorIds)).toEqual([
+        1, 2, 3, 4, 5,
+      ]);
+      expect(world.postsTo("ops")[0]!.text).toBe(
+        MonitorStatusChangeMessage.ofMany(
+          range(1, 5).map((n: number): MonitorStatusChangeText => {
+            return textOf(n, OPERATIONAL);
+          }),
+        ),
+      );
+    });
   });
 });

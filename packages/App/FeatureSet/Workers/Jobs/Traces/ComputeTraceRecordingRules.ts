@@ -14,12 +14,17 @@ import TraceRecordingRuleDefinition, {
   TraceRecordingRuleSource,
 } from "Common/Types/Trace/TraceRecordingRuleDefinition";
 import TraceAggregationType from "Common/Types/Trace/TraceAggregationType";
+import AnalyticsTableName from "Common/Types/AnalyticsDatabase/AnalyticsTableName";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
 import { MetricPointType } from "Common/Models/AnalyticsModels/Metric";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
 import { JSONObject } from "Common/Types/JSON";
+import LogRecordingRuleWindowUtil, {
+  LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES,
+  LogRecordingRuleWindow,
+} from "Common/Utils/Telemetry/LogRecordingRuleWindow";
 import {
   evaluate,
   parse as parseExpression,
@@ -34,17 +39,43 @@ import {
  * count, duration percentiles), and the output is still a Metric row so the
  * rest of the system (dashboards, alerts) can use derived values like any
  * other metric.
+ *
+ * Which minutes a run computes is the metric job's (#12159): each rule
+ * computes the 1-minute buckets since the last one it wrote
+ * (TraceRecordingRule.computedUntil) up to the newest that has fully
+ * elapsed, with the log recording rules' bounds (Common/Utils/Telemetry/
+ * LogRecordingRuleWindow), so a run that does not happen is caught up by
+ * the next one; it claims the window with a compare-and-set on the
+ * watermark before it queries anything, and hands it back when the query
+ * or the write fails. Each source is read once for the whole window,
+ * grouped by minute, from the table named without a database (the one the
+ * connection uses, CLICKHOUSE_DATABASE). A minute a rule with no group-by
+ * has no row for had no spans (#12648). A count or an error count of no
+ * spans is 0, so the minute is bound to 0. A duration of no spans (an
+ * average, a percentile, a minimum, a maximum) has no value, so the minute
+ * is left unbound and nothing is written for it, as for a grouped rule.
  */
 
-type PerGroupBindings = Map<string, Record<string, number>>;
+// What a source's query answers for one minute bucket and group.
+interface SourcePoint {
+  // The bucket's start, in milliseconds.
+  bucketStart: number;
+  group: string;
+  // Null when ClickHouse answered something that is not a number.
+  value: number | null;
+}
+
+// Per minute bucket (its start, in milliseconds): per group, alias -> value.
+type PerBucketBindings = Map<number, Map<string, Record<string, number>>>;
 
 interface EvaluatedTraceRuleBatch {
   rule: TraceRecordingRule;
+  // The watermark the run found, to hand the window back to.
+  computedUntil: Date | null;
+  window: LogRecordingRuleWindow;
   outRows: Array<JSONObject>;
 }
 
-// Match the metrics worker: 30s lag lets late-arriving spans land in-bucket.
-const EVALUATION_LAG_SECONDS: number = 30;
 const DEFAULT_RECORDING_RULE_CONCURRENCY: number = 8;
 const RECORDING_RULE_WRITE_BATCH_ROWS: number = 5_000;
 
@@ -66,11 +97,6 @@ RunCron(
   async (deadline: JobDeadline = JobDeadline.none()) => {
     try {
       const now: Date = OneUptimeDate.getCurrentDate();
-      const endTime: Date = startOfMinute(
-        OneUptimeDate.addRemoveSeconds(now, -EVALUATION_LAG_SECONDS),
-      );
-      const startTime: Date = OneUptimeDate.addRemoveMinutes(endTime, -1);
-
       const concurrency: number = getRuleConcurrency();
       let skip: number = 0;
 
@@ -87,6 +113,7 @@ RunCron(
               description: true,
               outputMetricName: true,
               definition: true,
+              computedUntil: true,
             },
             props: { isRoot: true },
           });
@@ -101,8 +128,7 @@ RunCron(
 
         await evaluateAndFlushRules({
           rules,
-          startTime,
-          endTime,
+          now,
           concurrency,
           deadline,
         });
@@ -123,12 +149,11 @@ RunCron(
 
 async function evaluateAndFlushRules(args: {
   rules: Array<TraceRecordingRule>;
-  startTime: Date;
-  endTime: Date;
+  now: Date;
   concurrency: number;
   deadline: JobDeadline;
 }): Promise<void> {
-  const { rules, startTime, endTime, concurrency, deadline } = args;
+  const { rules, now, concurrency, deadline } = args;
   let pendingBatches: Array<EvaluatedTraceRuleBatch> = [];
   let pendingRowCount: number = 0;
 
@@ -151,7 +176,7 @@ async function evaluateAndFlushRules(args: {
           rule: TraceRecordingRule,
         ): Promise<EvaluatedTraceRuleBatch | null> => {
           try {
-            return await evaluateRuleForBucket({ rule, startTime, endTime });
+            return await computeRule({ rule, now });
           } catch (err) {
             logger.error(
               `Trace recording rule ${rule._id} for project ${rule.projectId?.toString() ?? "?"} failed: ${
@@ -172,7 +197,7 @@ async function evaluateAndFlushRules(args: {
       pendingRowCount += item.outRows.length;
 
       if (pendingRowCount >= RECORDING_RULE_WRITE_BATCH_ROWS) {
-        await flushEvaluatedBatches(pendingBatches, startTime);
+        await flushEvaluatedBatches(pendingBatches);
         pendingBatches = [];
         pendingRowCount = 0;
       }
@@ -180,13 +205,12 @@ async function evaluateAndFlushRules(args: {
   }
 
   if (pendingBatches.length > 0) {
-    await flushEvaluatedBatches(pendingBatches, startTime);
+    await flushEvaluatedBatches(pendingBatches);
   }
 }
 
 async function flushEvaluatedBatches(
   batches: Array<EvaluatedTraceRuleBatch>,
-  startTime: Date,
 ): Promise<void> {
   const combinedRows: Array<JSONObject> = [];
   for (const batch of batches) {
@@ -204,6 +228,11 @@ async function flushEvaluatedBatches(
   } catch (err) {
     const message: string = err instanceof Error ? err.message : String(err);
     for (const batch of batches) {
+      await releaseWindow({
+        ruleId: batch.rule.id!,
+        computedUntil: batch.computedUntil,
+        window: batch.window,
+      });
       logger.error(
         `Trace recording rule ${batch.rule._id} for project ${batch.rule.projectId?.toString() ?? "?"} failed: ${message}`,
       );
@@ -217,7 +246,7 @@ async function flushEvaluatedBatches(
    * rows). Fire-and-forget, like the other derived-metric writers: the
    * catalogue is fenced by a cache and reconciles on the next run, so a slow
    * or failed index write must not hold up the rules after this one, nor
-   * fail a bucket already written.
+   * fail - and so hand back - a window already written.
    */
   for (const batch of batches) {
     const rule: TraceRecordingRule = batch.rule;
@@ -235,22 +264,30 @@ async function flushEvaluatedBatches(
     });
 
     logger.debug(
-      `Trace recording rule ${rule._id?.toString() ?? "?"} wrote ${batch.outRows.length} derived row(s) for bucket ${startTime.toISOString()}`,
+      `Trace recording rule ${rule._id?.toString() ?? "?"} wrote ${batch.outRows.length} derived row(s) for ${batch.window.startTime.toISOString()} - ${batch.window.endTime.toISOString()}`,
     );
   }
 }
 
-async function evaluateRuleForBucket(args: {
+async function computeRule(args: {
   rule: TraceRecordingRule;
-  startTime: Date;
-  endTime: Date;
+  now: Date;
 }): Promise<EvaluatedTraceRuleBatch | null> {
-  const { rule, startTime, endTime } = args;
+  const { rule, now } = args;
 
-  if (!rule.projectId || !rule.outputMetricName || !rule.definition) {
+  if (
+    !rule.id ||
+    !rule.projectId ||
+    !rule.outputMetricName ||
+    !rule.definition
+  ) {
     return null;
   }
 
+  /*
+   * A rule that cannot be evaluated is skipped, not claimed: once it is
+   * fixed, its missed minutes are still within reach of the catch-up.
+   */
   let def: TraceRecordingRuleDefinition;
   const raw: unknown = rule.definition as unknown;
   if (typeof raw === "string") {
@@ -278,75 +315,217 @@ async function evaluateRuleForBucket(args: {
     );
     return null;
   }
-  const ast: ExpressionNode = parsed.ast;
 
-  const bindingsByGroup: PerGroupBindings = new Map();
+  const computedUntil: Date | null = rule.computedUntil || null;
 
-  for (const source of def.sources) {
-    const rows: Array<{ group: string; value: number }> = await runSourceQuery({
-      projectId: rule.projectId,
+  const window: LogRecordingRuleWindow | null =
+    LogRecordingRuleWindowUtil.getWindow({ now, computedUntil });
+
+  if (!window) {
+    return null;
+  }
+
+  if (window.skippedMinutes > 0) {
+    logger.warn(
+      `Trace recording rule ${rule.id.toString()} last ran more than ${LOG_RECORDING_RULE_MAX_CATCH_UP_IN_MINUTES} minutes ago: ${window.skippedMinutes} minute(s) before ${window.startTime.toISOString()} were not computed.`,
+    );
+  }
+
+  /*
+   * Claim the window: the watermark moves only if it still holds what this
+   * run read. Another run that got there first wins, and this one leaves
+   * the window to it.
+   */
+  const claimed: boolean =
+    await TraceRecordingRuleService.compareAndSetColumnsByIdWithoutHooks({
+      id: rule.id,
+      data: { computedUntil: window.endTime },
+      expectedData: { computedUntil: computedUntil },
+      skipUpdateDateColumn: true,
+    });
+
+  if (!claimed) {
+    logger.debug(
+      `Trace recording rule ${rule.id.toString()}: another run claimed the window ending ${window.endTime.toISOString()}.`,
+    );
+    return null;
+  }
+
+  try {
+    return await computeWindow({
+      rule,
+      definition: def,
+      ast: parsed.ast,
+      computedUntil,
+      window,
+    });
+  } catch (err) {
+    await releaseWindow({ ruleId: rule.id, computedUntil, window });
+    throw err;
+  }
+}
+
+async function computeWindow(args: {
+  rule: TraceRecordingRule;
+  definition: TraceRecordingRuleDefinition;
+  ast: ExpressionNode;
+  computedUntil: Date | null;
+  window: LogRecordingRuleWindow;
+}): Promise<EvaluatedTraceRuleBatch | null> {
+  const { rule, definition, ast, computedUntil, window } = args;
+
+  const bindings: PerBucketBindings = new Map();
+
+  for (const source of definition.sources) {
+    const points: Array<SourcePoint> = await runSourceQuery({
+      projectId: rule.projectId!,
       source,
-      startTime,
-      endTime,
-      ...(def.groupByAttribute
-        ? { groupByAttribute: def.groupByAttribute }
+      window,
+      ...(definition.groupByAttribute
+        ? { groupByAttribute: definition.groupByAttribute }
         : {}),
     });
 
-    for (const row of rows) {
-      let bucket: Record<string, number> | undefined = bindingsByGroup.get(
-        row.group,
-      );
-      if (!bucket) {
-        bucket = {};
-        bindingsByGroup.set(row.group, bucket);
+    const answeredBuckets: Set<number> = new Set();
+
+    for (const point of points) {
+      answeredBuckets.add(point.bucketStart);
+
+      if (point.value === null) {
+        continue;
       }
-      bucket[source.alias] = row.value;
+
+      bind(bindings, point.bucketStart, point.group, source.alias, point.value);
+    }
+
+    // Ungrouped, a minute with no spans counts 0; it has no duration.
+    if (
+      !definition.groupByAttribute &&
+      isZeroOverNoSpans(source.aggregationType)
+    ) {
+      for (const bucketStart of LogRecordingRuleWindowUtil.getBucketStarts(
+        window,
+      )) {
+        if (!answeredBuckets.has(bucketStart.getTime())) {
+          bind(bindings, bucketStart.getTime(), "", source.alias, 0);
+        }
+      }
     }
   }
 
-  if (bindingsByGroup.size === 0) {
+  if (bindings.size === 0) {
     return null;
   }
 
   const outRows: Array<JSONObject> = [];
-  for (const [groupValue, bindings] of bindingsByGroup.entries()) {
-    const result: number | null = evaluate(ast, bindings);
-    if (result === null) {
-      continue;
+  const bucketStarts: Array<number> = Array.from(bindings.keys()).sort(
+    (a: number, b: number): number => {
+      return a - b;
+    },
+  );
+
+  for (const bucketStart of bucketStarts) {
+    for (const [groupValue, groupBindings] of bindings
+      .get(bucketStart)!
+      .entries()) {
+      const result: number | null = evaluate(ast, groupBindings);
+      if (result === null) {
+        continue;
+      }
+      outRows.push(
+        buildDerivedMetricRow({
+          rule,
+          groupAttribute: definition.groupByAttribute,
+          groupValue,
+          value: result,
+          bucketStart: new Date(bucketStart),
+        }),
+      );
     }
-    outRows.push(
-      buildDerivedMetricRow({
-        rule,
-        groupAttribute: def.groupByAttribute,
-        groupValue,
-        value: result,
-        bucketStart: startTime,
-      }),
-    );
   }
 
   if (outRows.length === 0) {
     return null;
   }
 
-  return { rule, outRows };
+  return { rule, computedUntil, window, outRows };
+}
+
+/*
+ * Whether an aggregation over no spans is 0: a count or an error count. A
+ * duration of no spans has no value (#12648).
+ */
+function isZeroOverNoSpans(type: TraceAggregationType): boolean {
+  return (
+    type === TraceAggregationType.Count ||
+    type === TraceAggregationType.ErrorCount
+  );
+}
+
+function bind(
+  bindings: PerBucketBindings,
+  bucketStart: number,
+  group: string,
+  alias: string,
+  value: number,
+): void {
+  let groups: Map<string, Record<string, number>> | undefined =
+    bindings.get(bucketStart);
+  if (!groups) {
+    groups = new Map();
+    bindings.set(bucketStart, groups);
+  }
+
+  let groupBindings: Record<string, number> | undefined = groups.get(group);
+  if (!groupBindings) {
+    groupBindings = {};
+    groups.set(group, groupBindings);
+  }
+
+  groupBindings[alias] = value;
+}
+
+/*
+ * Moves the watermark back to where this run found it, if it is still where
+ * this run put it, so the next run computes the window again instead of
+ * leaving a gap. Best effort: if it fails too, the window is lost - logged.
+ */
+async function releaseWindow(args: {
+  ruleId: ObjectID;
+  computedUntil: Date | null;
+  window: LogRecordingRuleWindow;
+}): Promise<void> {
+  try {
+    await TraceRecordingRuleService.compareAndSetColumnsByIdWithoutHooks({
+      id: args.ruleId,
+      data: { computedUntil: args.computedUntil },
+      expectedData: { computedUntil: args.window.endTime },
+      skipUpdateDateColumn: true,
+    });
+  } catch (err) {
+    logger.error(
+      `Trace recording rule ${args.ruleId.toString()} could not hand back the window ${args.window.startTime.toISOString()} - ${args.window.endTime.toISOString()}; those minutes will not be computed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
 }
 
 async function runSourceQuery(args: {
   projectId: ObjectID;
   source: TraceRecordingRuleSource;
-  startTime: Date;
-  endTime: Date;
+  window: LogRecordingRuleWindow;
   groupByAttribute?: string;
-}): Promise<Array<{ group: string; value: number }>> {
-  const { projectId, source, startTime, endTime, groupByAttribute } = args;
+}): Promise<Array<SourcePoint>> {
+  const { projectId, source, window, groupByAttribute } = args;
 
   const aggregateSql: string = toSpanAggregateSql(source.aggregationType);
 
   const projectIdStr: string = projectId.toString();
-  const startIso: string = OneUptimeDate.toClickhouseDateTime64(startTime);
-  const endIso: string = OneUptimeDate.toClickhouseDateTime64(endTime);
+  const startIso: string = OneUptimeDate.toClickhouseDateTime64(
+    window.startTime,
+  );
+  const endIso: string = OneUptimeDate.toClickhouseDateTime64(window.endTime);
 
   const esc: (s: string) => string = (s: string): string => {
     return s.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
@@ -399,15 +578,15 @@ async function runSourceQuery(args: {
     filters.length > 0 ? `AND ${filters.join(" AND ")}` : "";
 
   let groupSqlSelect: string = "'' AS groupKey";
-  let groupSqlGroupBy: string = "";
+  let groupSqlGroupBy: string = "GROUP BY bucket";
   if (groupByAttribute) {
     groupSqlSelect = `attributes['${esc(groupByAttribute)}'] AS groupKey`;
-    groupSqlGroupBy = "GROUP BY groupKey";
+    groupSqlGroupBy = "GROUP BY bucket, groupKey";
   }
 
   const sql: string = `
-    SELECT ${groupSqlSelect}, ${aggregateSql} AS value
-    FROM oneuptime.SpanItemV3
+    SELECT toUnixTimestamp(toStartOfMinute(startTime)) AS bucket, ${groupSqlSelect}, ${aggregateSql} AS value
+    FROM ${AnalyticsTableName.Span}
     WHERE projectId = '${esc(projectIdStr)}'
       AND startTime >= toDateTime64('${startIso}', 9)
       AND startTime < toDateTime64('${endIso}', 9)
@@ -418,28 +597,63 @@ async function runSourceQuery(args: {
 
   const resultSet: {
     json: () => Promise<{
-      data: Array<{ groupKey: string; value: number | string }>;
+      data: Array<SourceRow>;
     }>;
   } = (await MetricService.executeQuery(sql)) as unknown as {
     json: () => Promise<{
-      data: Array<{ groupKey: string; value: number | string }>;
+      data: Array<SourceRow>;
     }>;
   };
 
   const parsedResult: {
-    data: Array<{ groupKey: string; value: number | string }>;
+    data: Array<SourceRow>;
   } = await resultSet.json();
 
-  const out: Array<{ group: string; value: number }> = [];
-  for (const row of parsedResult.data) {
-    const n: number =
-      typeof row.value === "number" ? row.value : Number(row.value);
-    if (!Number.isFinite(n)) {
+  return readSourcePoints(parsedResult.data, window);
+}
+
+interface SourceRow {
+  bucket: number | string;
+  groupKey: string;
+  value: number | string | null;
+}
+
+/*
+ * A row per minute and group, as the query answers it. A value that is not
+ * a number is kept as null, to be left unbound: null itself (an aggregation
+ * ClickHouse could not work out, which its JSON writes as null) is no
+ * value, never 0 (#12648).
+ */
+function readSourcePoints(
+  rows: Array<SourceRow>,
+  window: LogRecordingRuleWindow,
+): Array<SourcePoint> {
+  const out: Array<SourcePoint> = [];
+  for (const row of rows) {
+    const bucketStart: number = Number(row.bucket) * 1000;
+    if (
+      !Number.isFinite(bucketStart) ||
+      bucketStart < window.startTime.getTime() ||
+      bucketStart >= window.endTime.getTime()
+    ) {
       continue;
     }
-    out.push({ group: row.groupKey ?? "", value: n });
+    out.push({
+      bucketStart,
+      group: row.groupKey ?? "",
+      value: readValue(row.value),
+    });
   }
   return out;
+}
+
+// A row's value, or null when ClickHouse answered something that is not a number.
+function readValue(value: number | string | null | undefined): number | null {
+  if (value === null || value === undefined || value === "") {
+    return null;
+  }
+  const n: number = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : null;
 }
 
 function toSpanAggregateSql(type: TraceAggregationType): string {
@@ -523,10 +737,4 @@ function buildOutputMetricType(args: {
     `Written every minute by the trace recording rule "${ruleName}".`;
 
   return metricType;
-}
-
-function startOfMinute(d: Date): Date {
-  const r: Date = new Date(d.getTime());
-  r.setSeconds(0, 0);
-  return r;
 }

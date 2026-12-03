@@ -5,7 +5,7 @@ Importeer de aanmeldingen, directorywijzigingen en risicodetecties van [Microsof
 :::cards
 - [De verbinding instellen](#de-verbinding-instellen): Een app-registratie, haar machtigingen en het formulier van de verbinding.
 - [Wat er wordt geïmporteerd](#wat-er-wordt-geïmporteerd): Welke records, en hoe elk record een beveiligingsgebeurtenis wordt.
-- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 30 minuten met het vorige overlapt.
+- [Hoe pollen werkt](#hoe-pollen-werkt): Het venster dat elke poll leest, en waarom het 10 minuten met het vorige overlapt.
 - [Problemen oplossen](#problemen-oplossen): Wat elke fout betekent en wat je moet wijzigen.
 :::
 
@@ -105,7 +105,7 @@ Dezelfde aanmeldingen, directorywijzigingen en risicodetecties kunnen OneUptime 
 
 - **Records worden gelezen op het moment waarop Entra ID ze vastlegde**, `activityDateTime` voor een wijziging, `createdDateTime` voor een aanmelding en `detectedDateTime` voor een risicodetectie.
 - **De eerste poll kijkt 24 uur terug**, zodat een nieuwe verbinding meteen haar recente records toont.
-- **Elke volgende poll begint 30 minuten voor de opgeslagen cursor.** Microsoft documenteert dat beide logboeken minuten te laat binnenkomen, dus de overlap leest een laat record bij de volgende poll, en duplicaten worden binnen het project op record-ID weggelaten.
+- **Elke volgende poll begint 10 minuten voor de opgeslagen cursor.** Microsoft documenteert dat beide logboeken minuten te laat binnenkomen, dus de overlap leest een laat record bij de volgende poll, en duplicaten worden binnen het project op record-ID weggelaten. Eén keer per uur leest één poll ook de 3 uur voor de cursor opnieuw, en zijn controle **Read late records** vertelt wat hij vond, dus een record dat Microsoft tot 2 uur te laat leesbaar maakt, wordt binnen ongeveer een uur gelezen.
 - **Een poll leest hooguit 24 uur voorbij de cursor.** Een verbinding waarvan de cursor achterliep, haalt de achterstand in met een reeks vensters van 24 uur.
 - **Een tenant zonder Microsoft Entra ID P1 of P2** importeert zijn directorywijzigingen, en de controle **Read sign-ins** van elke run waarschuwt dat aanmeldingen niet zijn gelezen.
 - **Een mislukte run verandert niets.** Na een netwerkfout, of een foutstatus van Graph, blijven de cursor en de vensterlengte zoals ze waren, en leest de volgende poll hetzelfde venster opnieuw. De enige uitzondering is een verzoek dat een time-out kreeg: de cursor blijft staan, maar het volgende venster is half zo lang, omdat een venster dat te zwaar is om op tijd te beantwoorden bij elke poging een time-out zou krijgen.

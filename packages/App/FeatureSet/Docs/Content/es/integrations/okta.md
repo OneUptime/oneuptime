@@ -5,7 +5,7 @@ Importa el [Okta System Log](https://developer.okta.com/docs/reference/system-lo
 :::cards
 - [Configurar la conexión](#configurar-la-conexión): Un token de API y el formulario de la conexión.
 - [Qué se importa](#qué-se-importa): Qué eventos, y cómo cada uno se convierte en un evento de seguridad.
-- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 15 minutos con la anterior.
+- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 5 minutos con la anterior.
 - [Solución de problemas](#solución-de-problemas): Qué significa cada error y qué cambiar.
 :::
 
@@ -115,7 +115,7 @@ GET {Okta organization URL}/api/v1/logs?since={window start}&until={window end}&
 
 - **La hora de publicación es el cursor.** Un evento del System Log es la propia actividad, así que `published` es a la vez cuando ocurrió y lo que lee el sondeo.
 - **El primer sondeo mira 24 horas atrás**, para que una conexión nueva muestre enseguida sus eventos recientes.
-- **Cada sondeo posterior empieza 15 minutos antes del cursor guardado.** Okta advierte que una solicitud con una hora de fin puede dejar fuera eventos retrasados, algo que considera raro. El solapamiento los lee en el siguiente sondeo. Uno retrasado más de 15 minutos puede quedar detrás del cursor: importa su intervalo de tiempo para recuperarlo.
+- **Cada sondeo posterior empieza 5 minutos antes del cursor guardado.** Okta advierte que una solicitud con una hora de fin puede dejar fuera eventos retrasados, algo que considera raro. El solapamiento los lee en el siguiente sondeo. Uno retrasado más de 5 minutos puede quedar detrás del cursor: importa su intervalo de tiempo para recuperarlo.
 - **Un sondeo lee como mucho 24 horas más allá del cursor.** Una conexión cuyo cursor se quedó atrás se pone al día en una serie de ventanas de 24 horas, y su **Salud** indica **Poniéndose al día**.
 - **Los duplicados se descartan por `uuid`** dentro del proyecto, para que el solapamiento, una ventana reintentada y una importación nunca guarden un evento dos veces.
 
@@ -129,9 +129,9 @@ Un sondeo lee como mucho 10.000 eventos, en como mucho 20 solicitudes. Cuando un
 Stopped after collecting 10000 events; the window holds more. The last event read was published at 2026-09-14T08:12:44.000Z.
 ```
 
-Los eventos se leen de más antiguos a más nuevos, así que OneUptime mueve el cursor a la hora de publicación del último evento leído, y el siguiente sondeo empieza ahí, sin el solapamiento de 15 minutos, con la misma longitud de ventana. Una organización con mucha actividad se pone al día 10.000 eventos por sondeo, en lugar de volver a leer los mismos. El solapamiento vuelve cuando el cursor ha avanzado 15 minutos más allá de ese punto.
+Los eventos se leen de más antiguos a más nuevos, así que OneUptime mueve el cursor a la hora de publicación del último evento leído, y el siguiente sondeo empieza ahí, sin el solapamiento de 5 minutos, con la misma longitud de ventana. Una organización con mucha actividad se pone al día 10.000 eventos por sondeo, en lugar de volver a leer los mismos. El solapamiento vuelve cuando el cursor ha avanzado 5 minutos más allá de ese punto.
 
-Cuando una ejecución no consigue avanzar en absoluto más allá del cursor guardado, por ejemplo porque los 15 minutos de solapamiento por sí solos contienen más de 10.000 eventos, OneUptime acorta la ventana en su lugar:
+Cuando una ejecución no consigue avanzar en absoluto más allá del cursor guardado, por ejemplo porque los 5 minutos de solapamiento por sí solos contienen más de 10.000 eventos, OneUptime acorta la ventana en su lugar:
 
 1. **Reducir.** El siguiente sondeo lee una ventana de la mitad de largo, desde el mismo punto de partida, y sigue reduciéndola a la mitad hasta que una ventana se lee entera, hasta un minuto. El aviso de la ejecución lo dice: `This window holds more records than one poll can read; the next poll reads a {n} minute window from the same starting point.`
 2. **Volver a crecer.** Cuando una ventana se lee entera, la siguiente vuelve a ser el doble de larga, hasta 24 horas.

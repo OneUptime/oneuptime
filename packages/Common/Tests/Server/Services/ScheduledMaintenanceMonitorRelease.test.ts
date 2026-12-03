@@ -8,7 +8,9 @@ import MonitorStatusTimelineService, {
 import ScheduledMaintenanceMeasurementService from "../../../Server/Services/ScheduledMaintenanceMeasurementService";
 import ScheduledMaintenanceService from "../../../Server/Services/ScheduledMaintenanceService";
 import ScheduledMaintenanceStateService from "../../../Server/Services/ScheduledMaintenanceStateService";
-import ScheduledMaintenanceStateTimelineService from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
+import ScheduledMaintenanceStateTimelineService, {
+  MONITORS_RELEASED_AT_ONCE,
+} from "../../../Server/Services/ScheduledMaintenanceStateTimelineService";
 import { OnDelete } from "../../../Server/Types/Database/Hooks";
 import MeasurementMetricWriter from "../../../Server/Utils/Measurement/MeasurementMetricWriter";
 import logger, { LogAttributes } from "../../../Server/Utils/Logger";
@@ -1210,6 +1212,328 @@ describe("ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMoni
     expect(releasedMonitorIds()).toEqual([MONITOR_B]);
     expect(operationalMonitorIds()).toEqual([MONITOR_B]);
     expectFailureLoggedFor(MONITOR_A);
+  });
+});
+
+/*
+ * An event's end gives its monitors back MONITORS_RELEASED_AT_ONCE at a
+ * time (#12190), not one after another. Whether another event holds each
+ * is still asked one monitor at a time, in the event's order, and each
+ * monitor's own steps still go in their order.
+ */
+describe("ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors: a few monitors at a time (#12190)", () => {
+  // Distinct monitor ids, as many as asked for.
+  function manyMonitorIds(count: number): Array<string> {
+    const monitorIds: Array<string> = [];
+
+    for (let index: number = 0; index < count; index++) {
+      monitorIds.push(
+        `0193c0de-5a5a-4aaa-8ddd-${index.toString(16).padStart(12, "0")}`,
+      );
+    }
+
+    return monitorIds;
+  }
+
+  function wait(ms: number): Promise<void> {
+    return new Promise<void>((resolve: () => void): void => {
+      setTimeout(resolve, ms);
+    });
+  }
+
+  function sorted(ids: Array<string>): Array<string> {
+    return [...ids].sort();
+  }
+
+  // The monitor each question of whether another event holds it was about, in order.
+  function heldQuestions(): Array<string> {
+    return eventFindBy.mock.calls.map((call: Array<unknown>): string => {
+      return String((call[0] as EventFindBy).query.monitors[0]);
+    });
+  }
+
+  // Each monitor's read takes as long as `delayOf` says; it fails where `failsFor` says.
+  function readsTaking(data: {
+    delayOf: (monitorId: string) => number;
+    failsFor?: string | undefined;
+  }): void {
+    jest
+      .spyOn(MonitorService, "findOneById")
+      .mockImplementation((async (findOneById: {
+        id: ObjectID;
+      }): Promise<Monitor> => {
+        const monitorId: string = findOneById.id.toString();
+
+        await wait(data.delayOf(monitorId));
+
+        if (monitorId === data.failsFor) {
+          throw new Error("connection reset");
+        }
+
+        const monitor: Monitor = new Monitor(findOneById.id);
+        monitor.currentMonitorStatusId = new ObjectID(MAINTENANCE_STATUS_ID);
+        return monitor;
+      }) as never);
+  }
+
+  // When the first call `spy` was made with that `matches` was made.
+  function firstCallOrder(
+    spy: jest.SpyInstance,
+    matches: (argument: unknown) => boolean,
+  ): number {
+    const index: number = spy.mock.calls.findIndex(
+      (call: Array<unknown>): boolean => {
+        return matches(call[0]);
+      },
+    );
+
+    expect(index).toBeGreaterThanOrEqual(0);
+
+    return spy.mock.invocationCallOrder[index]!;
+  }
+
+  test("never more than MONITORS_RELEASED_AT_ONCE given back at once, and every monitor given back", async () => {
+    const monitorIds: Array<string> = manyMonitorIds(30);
+    const counts: { running: number; mostAtOnce: number } = {
+      running: 0,
+      mostAtOnce: 0,
+    };
+
+    statusTimelineCreate.mockImplementation((async (createBy: {
+      data: MonitorStatusTimeline;
+    }): Promise<MonitorStatusTimeline> => {
+      counts.running++;
+      counts.mostAtOnce = Math.max(counts.mostAtOnce, counts.running);
+
+      try {
+        await wait(5);
+        return createBy.data;
+      } finally {
+        counts.running--;
+      }
+    }) as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent(monitorIds),
+    );
+
+    expect(MONITORS_RELEASED_AT_ONCE).toBeGreaterThan(1);
+    expect(counts.mostAtOnce).toBe(MONITORS_RELEASED_AT_ONCE);
+    expect(counts.running).toBe(0);
+    expect(sorted(releasedMonitorIds())).toEqual(sorted(monitorIds));
+    expect(sorted(operationalMonitorIds())).toEqual(sorted(monitorIds));
+    expect(loggerError).not.toHaveBeenCalled();
+  });
+
+  test("whether another event holds each is asked one at a time, in the event's order, even when the first monitor's read comes back last", async () => {
+    const monitorIds: Array<string> = manyMonitorIds(12);
+    const counts: { asking: number; mostAsking: number } = {
+      asking: 0,
+      mostAsking: 0,
+    };
+
+    readsTaking({
+      delayOf: (monitorId: string): number => {
+        return monitorId === monitorIds[0] ? 30 : 0;
+      },
+    });
+
+    const answer: (findBy: EventFindBy) => Promise<unknown> =
+      eventFindBy.getMockImplementation() as (
+        findBy: EventFindBy,
+      ) => Promise<unknown>;
+
+    eventFindBy.mockImplementation((async (
+      findBy: EventFindBy,
+    ): Promise<unknown> => {
+      counts.asking++;
+      counts.mostAsking = Math.max(counts.mostAsking, counts.asking);
+
+      try {
+        await wait(2);
+        return await answer(findBy);
+      } finally {
+        counts.asking--;
+      }
+    }) as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent(monitorIds),
+    );
+
+    expect(heldQuestions()).toEqual(monitorIds);
+    expect(counts.mostAsking).toBe(1);
+    expect(sorted(releasedMonitorIds())).toEqual(sorted(monitorIds));
+  });
+
+  test("a monitor whose read fails before its turn hands the turn on once the monitor before has had its own", async () => {
+    const monitorIds: Array<string> = manyMonitorIds(6);
+
+    // The second monitor's read fails while the first's is still on its way.
+    readsTaking({
+      delayOf: (monitorId: string): number => {
+        if (monitorId === monitorIds[0]) {
+          return 40;
+        }
+
+        return monitorId === monitorIds[1] ? 10 : 0;
+      },
+      failsFor: monitorIds[1],
+    });
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent(monitorIds),
+    );
+
+    const others: Array<string> = monitorIds.filter(
+      (_monitorId: string, index: number): boolean => {
+        return index !== 1;
+      },
+    );
+
+    // The third did not ask before the first: the turns kept the event's order.
+    expect(heldQuestions()).toEqual(others);
+    expect(sorted(releasedMonitorIds())).toEqual(sorted(others));
+    expect(sorted(operationalMonitorIds())).toEqual(sorted(others));
+    expect(
+      loggerError.mock.calls.some((call: Array<unknown>): boolean => {
+        return (
+          ((call[1] || {}) as LogAttributes)["monitorId"] === monitorIds[1]
+        );
+      }),
+    ).toBe(true);
+  });
+
+  test("a monitor whose question fails hands the turn on: the monitors after it are asked and given back", async () => {
+    const monitorIds: Array<string> = manyMonitorIds(5);
+
+    eventFindBy.mockRejectedValueOnce(new Error("connection reset") as never);
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent(monitorIds),
+    );
+
+    expect(heldQuestions()).toEqual(monitorIds);
+    expect(releasedMonitorIds()).toEqual(monitorIds.slice(1));
+  });
+
+  test("a monitor listed twice is given back once", async () => {
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent([
+        MONITOR_A,
+        MONITOR_B,
+        MONITOR_A.toUpperCase(),
+        MONITOR_C,
+      ]),
+    );
+
+    expect(heldQuestions()).toEqual([MONITOR_A, MONITOR_B, MONITOR_C]);
+    expect(releasedMonitorIds()).toEqual([MONITOR_A, MONITOR_B, MONITOR_C]);
+    expect(operationalMonitorIds()).toEqual([MONITOR_A, MONITOR_B, MONITOR_C]);
+  });
+
+  test("each monitor's own steps still go in order: the question, its flag, its pause, its status", async () => {
+    const monitorIds: Array<string> = manyMonitorIds(20);
+
+    // Reads that come back in another order than asked.
+    readsTaking({
+      delayOf: (monitorId: string): number => {
+        return (monitorIds.indexOf(monitorId) * 7) % 5;
+      },
+    });
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent(monitorIds),
+    );
+
+    for (const monitorId of monitorIds) {
+      const asked: number = firstCallOrder(
+        eventFindBy,
+        (argument: unknown): boolean => {
+          return (
+            String((argument as EventFindBy).query.monitors[0]) === monitorId
+          );
+        },
+      );
+      const cleared: number = firstCallOrder(
+        monitorUpdateOneById,
+        (argument: unknown): boolean => {
+          return (argument as { id: ObjectID }).id.toString() === monitorId;
+        },
+      );
+      const paused: number = firstCallOrder(
+        pauseSyncs,
+        (argument: unknown): boolean => {
+          return (
+            (argument as { monitorId: ObjectID }).monitorId.toString() ===
+            monitorId
+          );
+        },
+      );
+      const written: number = firstCallOrder(
+        statusTimelineCreate,
+        (argument: unknown): boolean => {
+          return (
+            (
+              argument as { data: MonitorStatusTimeline }
+            ).data.monitorId!.toString() === monitorId
+          );
+        },
+      );
+
+      expect(asked).toBeLessThan(cleared);
+      expect(cleared).toBeLessThan(paused);
+      expect(paused).toBeLessThan(written);
+    }
+  });
+
+  test("an event of the project's own on every monitor is replayed once, however their reads come back", async () => {
+    const monitorIds: Array<string> = manyMonitorIds(16);
+
+    storedEvents = [
+      {
+        id: OTHER_EVENT_ID,
+        state: "custom",
+        monitors: monitorIds,
+        timeline: ["scheduled", "custom"],
+      },
+    ];
+
+    // The last monitor's read back first, the first's last.
+    readsTaking({
+      delayOf: (monitorId: string): number => {
+        return monitorIds.length - monitorIds.indexOf(monitorId);
+      },
+    });
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent(monitorIds),
+    );
+
+    expect(timelineReads()).toEqual([[OTHER_EVENT_ID]]);
+    expect(heldQuestions()).toEqual(monitorIds);
+    expect(sorted(releasedMonitorIds())).toEqual(sorted(monitorIds));
+  });
+
+  test("an event that holds every monitor keeps all of them paused, with one replay", async () => {
+    const monitorIds: Array<string> = manyMonitorIds(16);
+
+    storedEvents = [
+      {
+        id: OTHER_EVENT_ID,
+        state: "custom",
+        monitors: monitorIds,
+        timeline: ["scheduled", "ongoing", "custom"],
+      },
+    ];
+
+    await ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors(
+      releasingEvent(monitorIds),
+    );
+
+    expect(timelineReads()).toEqual([[OTHER_EVENT_ID]]);
+    expect(releasedMonitorIds()).toEqual([]);
+    expect(operationalMonitorIds()).toEqual([]);
   });
 });
 

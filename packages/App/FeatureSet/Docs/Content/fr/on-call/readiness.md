@@ -35,6 +35,8 @@ Une lacune est une gravité sans règle, sur l'onglet des incidents, des épisod
 
 Quand le projet demande un moyen téléphonique à toutes les personnes d'astreinte, sous **Téléphone des personnes d'astreinte**, un intervenant sans numéro vérifié pour les SMS, les appels téléphoniques ou WhatsApp est aussi marqué **Aucun moyen téléphonique**, quel que soit son statut, et Santé de la configuration le nomme. Personne n'est bloqué : une alerte le joint toujours sur les méthodes qu'il a.
 
+Là où un serveur auto-hébergé joint déjà, avant qu'il ne soit vérifié, un numéro de SMS ou d'appel téléphonique ajouté par un administrateur, Disponibilité compte ce numéro comme une méthode vérifiée, et **Appliquer la séquence par défaut** aussi : voir [Vérifier les numéros de téléphone des membres de l'équipe](/docs/self-hosted/twilio-integration#5-vérifier-les-numéros-de-téléphone-des-membres-de-léquipe).
+
 ## La page Disponibilité
 
 Ouvrez **Astreinte → Disponibilité**. La carte **Préparation de l'astreinte** liste chaque personne qu'une politique d'astreinte du projet peut joindre, celles qui ont besoin de quelque chose en premier. Toute personne du projet peut l'ouvrir.

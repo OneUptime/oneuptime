@@ -629,9 +629,14 @@ integration(
             },
           });
 
-        // ClickHouse refused the batch (TOO_MANY_ROWS), and no project's read failed.
+        /*
+         * ClickHouse refused the batch (TOO_MANY_ROWS), which executeQuery
+         * reports in words (#12263), and no project's read failed.
+         */
         expect(result.failedReads).toBe(0);
-        expect(result.lastError).toContain("Limit for rows");
+        expect(result.lastError).toBe(
+          "This query would read more than 1 row, more than one query may read. Try a shorter time range or more specific filters.",
+        );
         expect(
           reads.some((read: { statement: Statement }): boolean => {
             return read.statement.query.includes("LIMIT 1");

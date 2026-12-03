@@ -346,15 +346,22 @@ describe("with the queue Valkey split off: the stores a monitor's job works thro
     expect(commands(cache())).toEqual([]);
   });
 
-  test("an SNMP trap waits on the queue Valkey", async () => {
+  test("an SNMP trap waits on the queue Valkey, one at a time or in a probe's batch", async () => {
     await SnmpTrapPendingStore.push({
       probeId: PROBE_ID,
       sourceIpAddress: "10.0.0.1",
       payload: {} as never,
     });
+    await SnmpTrapPendingStore.pushMany([
+      {
+        probeId: PROBE_ID,
+        sourceIpAddress: "10.0.0.1",
+        payloads: [{} as never, {} as never],
+      },
+    ]);
     await SnmpTrapPendingStore.peekOldest(PROBE_ID, "10.0.0.1");
 
-    expect(commands(queue())).toEqual(["eval", "lindex"]);
+    expect(commands(queue())).toEqual(["eval", "pipeline", "lindex"]);
     expect(commands(cache())).toEqual([]);
   });
 
@@ -405,6 +412,15 @@ describe("with the queue Valkey split off: the stores a monitor's job works thro
         sourceIpAddress: "10.0.0.1",
         payload: {} as never,
       }),
+    ).rejects.toThrow("Redis is not connected");
+    await expect(
+      SnmpTrapPendingStore.pushMany([
+        {
+          probeId: PROBE_ID,
+          sourceIpAddress: "10.0.0.1",
+          payloads: [{} as never],
+        },
+      ]),
     ).rejects.toThrow("Redis is not connected");
     expect(commands(cache())).toEqual([]);
   });

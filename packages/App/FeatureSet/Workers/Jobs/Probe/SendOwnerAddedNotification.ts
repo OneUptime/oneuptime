@@ -1,5 +1,6 @@
 import { buildNotificationSms } from "Common/Utils/Sms/NotificationSms";
 import RunCron from "../../Utils/Cron";
+import OwnerNotificationJobs from "../../Utils/OwnerNotificationJobs";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import Select from "Common/Server/Types/Database/Select";
 import { CallRequestMessage } from "Common/Types/Call/CallRequest";
@@ -23,7 +24,11 @@ import OwnerNotificationDeliveries, {
   OwnerNotificationDelivery,
 } from "Common/Server/Utils/Notification/OwnerNotificationDeliveries";
 import { OwnerNotificationKind } from "Common/Types/Notification/OwnerNotificationDelivery";
-import { ownersToTell, tellOwnersAdded } from "../../Utils/OwnersAdded";
+import {
+  ownersToTell,
+  tellOwnersAdded,
+  ownersAddedWork,
+} from "../../Utils/OwnersAdded";
 
 // What the probe the owners were added to is read with.
 const PROBE_SELECT: Select<Probe> = {
@@ -38,7 +43,18 @@ const PROBE_SELECT: Select<Probe> = {
 
 RunCron(
   "ProbeOwner:SendOwnerAddedEmail",
-  { schedule: EVERY_MINUTE, runOnStartup: false },
+  {
+    schedule: EVERY_MINUTE,
+    runOnStartup: false,
+    // Run in a minute only when a new owner row is there (OwnerNotificationJobs).
+    dispatchedBy: OwnerNotificationJobs.whenThereIsWork(
+      ownersAddedWork({
+        kind: OwnerNotificationKind.ProbeOwnerAdded,
+        teamService: ProbeOwnerTeamService,
+        userService: ProbeOwnerUserService,
+      }),
+    ),
+  },
   async (deadline: JobDeadline = JobDeadline.none()): Promise<void> => {
     /*
      * The owners a run that stopped part way left untold - a worker killed

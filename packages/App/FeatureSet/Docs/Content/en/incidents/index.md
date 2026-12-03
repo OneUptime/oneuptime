@@ -203,7 +203,7 @@ The incident's **Overview** has a **Who Was Told** card. It says who OneUptime t
 - Its first words count the people and channels told, say who acknowledged the incident and how long after the first page, and how many notifications failed.
 - Each person gets one line: how the page reached them (the on-call policy, the level, the team or schedule), by what, and where they stand: **Acknowledged**, **Notified**, **Sending**, **Failed** or **Not paged**. **Show details** lists each page and notification in order of time, with why one failed or why someone was not paged.
 - A team or schedule that reached nobody, a policy that has not paged yet (one waiting for working hours, say), the channels posted to and the status page subscribers each get a line too. A busy incident lists its first people, with the rest one click away.
-- While the incident is open, the card reads again every few seconds.
+- While the incident is open, the card reads again every few seconds in the incident's first five minutes, then once a minute.
 - It shows only what you can already read: a private incident's card is for those who can open the incident, and notifications or on-call policy runs you can't open are counted under the list, never named. **Notification Logs** has every message in full.
 
 ## How incidents fit with the rest of OneUptime

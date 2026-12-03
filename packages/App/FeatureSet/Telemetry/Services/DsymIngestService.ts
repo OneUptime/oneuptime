@@ -1,7 +1,5 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import TelemetryDsymService from "Common/Server/Services/TelemetryDsymService";
-import { readDsymSymbolFilesFromBytes } from "Common/Server/Utils/Telemetry/AppleDebugSymbols/DsymFiles";
-import { ZipReadOptions } from "Common/Server/Utils/Telemetry/AppleDebugSymbols/ZipArchive";
 import TelemetryDsym from "Common/Models/DatabaseModels/TelemetryDsym";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import NotAuthorizedException from "Common/Types/Exception/NotAuthorizedException";
@@ -9,11 +7,8 @@ import ColumnLength from "Common/Types/Database/ColumnLength";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import {
-  AppleSymbol,
   AppleSymbolFile,
-  AppleSymbolTable,
-  decodeAppleSymbols,
-  normalizeAppleDebugId,
+  StoredAppleSymbolFile,
 } from "Common/Utils/Telemetry/AppleSymbols";
 import {
   ExpressRequest,
@@ -23,6 +18,17 @@ import {
 import Response from "Common/Server/Utils/Response";
 import logger from "Common/Server/Utils/Logger";
 import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
+import DsymUploadReader, {
+  UploadedFilePart,
+} from "../Utils/Dsym/DsymUploadReader";
+import DsymUploadThread, {
+  DsymUploadBusyError,
+} from "../Utils/Dsym/DsymUploadThread";
+
+export {
+  DSYM_UPLOAD_ZIP_LIMITS,
+  MAX_DSYM_FILES_PER_REQUEST,
+} from "../Utils/Dsym/DsymUploadReader";
 
 /*
  * POST /dsyms/v1/upload (#9922): an iOS app's dSYMs, after a build, with a
@@ -45,6 +51,12 @@ import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
  * nothing half uploaded; each UUID uploaded again replaces its rows, so a
  * CI re-run is safe. The answer lists every binary stored.
  *
+ * Reading an upload - inflating its zips, reading each DWARF file's symbol
+ * table, writing every table as OneUptime stores it - is done in a thread
+ * of its own (DsymUploadThread, #12289), one upload at a time: this thread,
+ * which serves the pod's other requests, only hands the upload over and
+ * stores what comes back.
+ *
  * A key pinned to one service is refused. A dSYM names the frames of every
  * app of the project that ships its binary, and replaces what was uploaded
  * for its UUID - while the key pinned to an app's service.name is the one
@@ -55,194 +67,52 @@ import CaptureSpan from "Common/Server/Utils/Telemetry/CaptureSpan";
 export const PINNED_KEY_DSYM_REFUSAL: string =
   "This telemetry ingestion key is pinned to a single service, so it cannot upload dSYMs: a dSYM names the frames of every app in the project that ships its binary. Upload with an unpinned server ingestion key, your build's, not the key your app ships with.";
 
-// The most symbol files one request may hold.
-export const MAX_DSYM_FILES_PER_REQUEST: number = 200;
-
-/*
- * What an uploaded zip may inflate to, one DWARF file and all of them: an
- * upload is at most 50 MB a file, and a zip that inflates past these is
- * refused rather than read into memory. A larger app's dSYMs go through the
- * CLI, which reads them where they are and sends their symbols alone.
- */
-export const DSYM_UPLOAD_ZIP_LIMITS: ZipReadOptions = {
-  maxEntryBytes: 256 * 1024 * 1024,
-  maxTotalBytes: 512 * 1024 * 1024,
-};
-
-interface UploadedFilePart {
-  fieldname: string;
-  originalname: string;
-  buffer: Buffer;
-}
-
 function readText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+// When a refused upload may come back, for clients that wait as told (curl --retry).
+function setRetryAfter(res: ExpressResponse, retryAfterSeconds: number): void {
+  const setHeader: unknown = (res as unknown as Record<string, unknown>)[
+    "setHeader"
+  ];
+
+  if (typeof setHeader === "function") {
+    (setHeader as (name: string, value: string) => void).call(
+      res,
+      "Retry-After",
+      String(retryAfterSeconds),
+    );
+  }
 }
 
 export default class DsymIngestService {
   /*
    * The symbol files a CLI upload holds, each checked: its UUID, its
-   * architecture and binary, and a table as OneUptime stores one.
+   * architecture and binary, and a table as OneUptime stores one. The
+   * upload's thread reads them (DsymUploadReader); these are the same
+   * readers, for a caller with the upload in hand.
    */
   public static readSymbolFilesFromJson(body: unknown): Array<AppleSymbolFile> {
-    const symbolFiles: unknown =
-      body && typeof body === "object" && !Array.isArray(body)
-        ? (body as JSONObject)["symbolFiles"]
-        : undefined;
-
-    if (!Array.isArray(symbolFiles) || symbolFiles.length === 0) {
-      throw new BadDataException(
-        "Send symbolFiles, as the OneUptime CLI reads them from your dSYMs, or the dSYMs themselves as multipart file parts.",
-      );
-    }
-
-    if (symbolFiles.length > MAX_DSYM_FILES_PER_REQUEST) {
-      throw new BadDataException(
-        `At most ${MAX_DSYM_FILES_PER_REQUEST} symbol files can be uploaded in one request.`,
-      );
-    }
-
-    return symbolFiles.map((raw: unknown, index: number): AppleSymbolFile => {
-      const file: JSONObject =
-        raw && typeof raw === "object" && !Array.isArray(raw)
-          ? (raw as JSONObject)
-          : {};
-      const debugId: string | null = normalizeAppleDebugId(file["debugId"]);
-      const binaryName: string = readText(file["binaryName"]);
-      const architecture: string = readText(file["architecture"]);
-      const table: AppleSymbolTable | null =
-        typeof file["symbols"] === "string"
-          ? decodeAppleSymbols(file["symbols"])
-          : null;
-
-      if (!debugId) {
-        throw new BadDataException(
-          `Symbol file ${index + 1} has no binary UUID: 32 hexadecimal digits, with or without dashes.`,
-        );
-      }
-
-      if (!binaryName || !architecture) {
-        throw new BadDataException(
-          `Symbol file ${index + 1} needs its binaryName and architecture.`,
-        );
-      }
-
-      if (!table) {
-        throw new BadDataException(
-          `The symbols of ${binaryName} (${debugId}) are not a table the OneUptime CLI writes. Upload them again with the CLI, or upload the dSYM itself.`,
-        );
-      }
-
-      return {
-        debugId,
-        binaryName,
-        architecture,
-        textEndOffset: table.textEndOffset,
-        symbols: table.offsets.map(
-          (offset: number, symbolIndex: number): AppleSymbol => {
-            return { offset, name: table.names[symbolIndex]! };
-          },
-        ),
-      };
-    });
+    return DsymUploadReader.readSymbolFilesFromJson(body);
   }
 
   // The symbol files a multipart upload's dSYMs hold, each read in full.
   public static readSymbolFilesFromParts(
     parts: Array<UploadedFilePart>,
   ): Array<AppleSymbolFile> {
-    if (parts.length === 0) {
-      throw new BadDataException(
-        "No dSYM was uploaded. Attach each dSYM's DWARF file, or a zip of .dSYM bundles, as a multipart file part.",
-      );
-    }
-
-    const files: Array<AppleSymbolFile> = [];
-
-    for (const part of parts) {
-      const name: string = part.originalname || part.fieldname || "dSYM";
-
-      if (!part.buffer || part.buffer.length === 0) {
-        throw new BadDataException(`${name} is empty.`);
-      }
-
-      let read: Array<AppleSymbolFile>;
-
-      try {
-        read = readDsymSymbolFilesFromBytes(
-          part.buffer,
-          name,
-          DSYM_UPLOAD_ZIP_LIMITS,
-        );
-      } catch (err) {
-        throw new BadDataException(
-          err instanceof Error ? err.message : `${name} could not be read.`,
-        );
-      }
-
-      if (read.length === 0) {
-        throw new BadDataException(
-          `${name} holds no binary with a UUID and function symbols. Upload the .dSYM's DWARF file, or a zip of .dSYM bundles.`,
-        );
-      }
-
-      files.push(...read);
-    }
-
-    return files;
+    return DsymUploadReader.readSymbolFilesFromParts(parts);
   }
 
   /*
    * Each UUID once - the last given wins, as a re-upload does - bounded,
-   * and every name fitting its column. A binary with no function symbols
-   * (stripped before its dSYM was made) names no frame, so it is left out;
-   * the answer lists what was stored, so the upload shows it is missing.
+   * and every name fitting its column; a binary with no function symbols
+   * left out (DsymUploadReader.normalizeSymbolFiles).
    */
   public static normalizeSymbolFiles(
     files: Array<AppleSymbolFile>,
   ): Array<AppleSymbolFile> {
-    const byDebugId: Map<string, AppleSymbolFile> = new Map<
-      string,
-      AppleSymbolFile
-    >();
-    let withoutSymbols: AppleSymbolFile | null = null;
-
-    for (const file of files) {
-      const debugId: string | null = normalizeAppleDebugId(file.debugId);
-
-      if (!debugId) {
-        continue;
-      }
-
-      if (file.symbols.length === 0) {
-        withoutSymbols = withoutSymbols || { ...file, debugId };
-        continue;
-      }
-
-      byDebugId.delete(debugId);
-      byDebugId.set(debugId, {
-        ...file,
-        debugId,
-        binaryName: file.binaryName.slice(0, ColumnLength.ShortText),
-        architecture: file.architecture.slice(0, ColumnLength.ShortText),
-      });
-    }
-
-    const normalized: Array<AppleSymbolFile> = Array.from(byDebugId.values());
-
-    if (normalized.length === 0 && withoutSymbols) {
-      throw new BadDataException(
-        `There are no function symbols in ${withoutSymbols.binaryName} (${withoutSymbols.debugId}): a binary stripped before its dSYM is made leaves none.`,
-      );
-    }
-
-    if (normalized.length > MAX_DSYM_FILES_PER_REQUEST) {
-      throw new BadDataException(
-        `At most ${MAX_DSYM_FILES_PER_REQUEST} binaries can be uploaded in one request. Split the upload across requests.`,
-      );
-    }
-
-    return normalized;
+    return DsymUploadReader.normalizeSymbolFiles(files);
   }
 
   @CaptureSpan()
@@ -284,12 +154,16 @@ export default class DsymIngestService {
         ? (uploaded as Array<UploadedFilePart>)
         : [];
 
-      const files: Array<AppleSymbolFile> =
-        DsymIngestService.normalizeSymbolFiles(
-          parts.length > 0
-            ? DsymIngestService.readSymbolFilesFromParts(parts)
-            : DsymIngestService.readSymbolFilesFromJson(body),
-        );
+      /*
+       * Read in the upload's thread: here, only the CLI's binaries are
+       * picked out of its JSON first - each one's fields that are text, and
+       * refused here when there are none or too many.
+       */
+      const files: Array<StoredAppleSymbolFile> = await DsymUploadThread.read(
+        parts.length > 0
+          ? { parts: parts }
+          : { json: DsymUploadReader.jsonUploadOf(body) },
+      );
 
       const stored: Array<JSONObject> = [];
 
@@ -306,7 +180,7 @@ export default class DsymIngestService {
           debugId: file.debugId,
           architecture: file.architecture,
           binaryName: file.binaryName,
-          symbolCount: dsym.symbolCount ?? file.symbols.length,
+          symbolCount: dsym.symbolCount ?? file.symbolCount,
         });
       }
 
@@ -319,6 +193,10 @@ export default class DsymIngestService {
         dsyms: stored,
       });
     } catch (err) {
+      if (err instanceof DsymUploadBusyError) {
+        setRetryAfter(res, err.retryAfterSeconds);
+      }
+
       return next(err);
     }
   }

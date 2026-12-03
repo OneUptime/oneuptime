@@ -406,6 +406,16 @@ export default class OwnerNotificationDeliveries {
   public static readonly TAKEN_UP_PER_RUN_AT_MOST: number = 100;
 
   /*
+   * Since when a notification's owners still to be told, or its feed item
+   * still to write, must have been left alone for a run at `now` to take
+   * them up (RESUME_AFTER_MINUTES): what resume() reads, and what the owner
+   * notification jobs' dispatcher looks for (OwnerNotificationDispatch).
+   */
+  public static getLeftAloneSince(now: Date): Date {
+    return OneUptimeDate.addRemoveMinutes(now, -this.RESUME_AFTER_MINUTES);
+  }
+
+  /*
    * Writes who a record's notification is to tell, before the job takes the
    * record (see the top of this file), and hands back whom this run is to
    * tell - each owner who was not told or set out to be told already, in the
@@ -594,10 +604,7 @@ export default class OwnerNotificationDeliveries {
     notify: (delivery: OwnerNotificationDelivery) => Promise<void>;
   }): Promise<void> {
     const now: Date = OneUptimeDate.getCurrentDate();
-    const attemptedBefore: Date = OneUptimeDate.addRemoveMinutes(
-      now,
-      -this.RESUME_AFTER_MINUTES,
-    );
+    const attemptedBefore: Date = this.getLeftAloneSince(now);
 
     let notifications: Array<OwnerNotificationEvent> = [];
 

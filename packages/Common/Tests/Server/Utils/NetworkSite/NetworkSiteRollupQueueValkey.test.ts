@@ -505,7 +505,12 @@ describe("the sites due, on Valkey", () => {
   });
 
   afterEach(async () => {
-    await client.del(dueKey, takenKey);
+    await client.del(
+      dueKey,
+      takenKey,
+      NetworkSiteRollupQueue.getDueAloneKey(projectId),
+      NetworkSiteRollupQueue.getTakenAloneKey(projectId),
+    );
   });
 
   function markDue(siteIds: Array<ObjectID>): Promise<boolean> {
@@ -592,6 +597,53 @@ describe("the sites due, on Valkey", () => {
       notReached: [],
     });
     expect(await client.exists(dueKey, takenKey)).toBe(0);
+  });
+
+  /*
+   * The stale-rollup sweep's sites (#12374), each to roll up by itself:
+   * sets of their own under the project's hash tag, taken and put back
+   * apart, and finish() done with both in one MULTI.
+   */
+  it("keeps the sites to roll up by themselves apart, and puts each not reached back as it was marked", async () => {
+    const dueAloneKey: string =
+      NetworkSiteRollupQueue.getDueAloneKey(projectId);
+    const takenAloneKey: string =
+      NetworkSiteRollupQueue.getTakenAloneKey(projectId);
+
+    await markDue([sites[0]!]);
+    expect(
+      await NetworkSiteRollupQueue.markDue({
+        projectId: projectId,
+        siteIds: [sites[1]!, sites[2]!],
+        alone: true,
+      }),
+    ).toBe(true);
+
+    expect(await client.smembers(dueKey)).toEqual([sites[0]!.toString()]);
+    expect(sorted(await client.smembers(dueAloneKey))).toEqual(
+      sorted([sites[1]!, sites[2]!]),
+    );
+    expect(await client.ttl(dueAloneKey)).toBeGreaterThan(DAY_SECONDS - 60);
+
+    expect(
+      sorted(await NetworkSiteRollupQueue.takeDueSites(projectId)),
+    ).toEqual([sites[0]!.toString()]);
+    expect(
+      sorted(await NetworkSiteRollupQueue.takeDueSitesAlone(projectId)),
+    ).toEqual(sorted([sites[1]!, sites[2]!]));
+    expect(await client.exists(dueAloneKey)).toBe(0);
+    expect(await client.ttl(takenAloneKey)).toBeGreaterThan(DAY_SECONDS - 60);
+
+    await NetworkSiteRollupQueue.finish({
+      projectId: projectId,
+      notReached: [sites[0]!],
+      notReachedAlone: [sites[2]!],
+    });
+
+    expect(await client.exists(takenKey, takenAloneKey)).toBe(0);
+    expect(await client.smembers(dueKey)).toEqual([sites[0]!.toString()]);
+    expect(await client.smembers(dueAloneKey)).toEqual([sites[2]!.toString()]);
+    expect(await client.ttl(dueAloneKey)).toBeGreaterThan(DAY_SECONDS - 60);
   });
 
   it("puts the sites a job did not reach back, kept for a day", async () => {

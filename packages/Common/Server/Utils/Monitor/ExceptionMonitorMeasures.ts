@@ -6,7 +6,6 @@ import TelemetryCheckWindow from "../../../Types/Monitor/TelemetryCheckWindow";
 import Includes from "../../../Types/BaseDatabase/Includes";
 import NotEqual from "../../../Types/BaseDatabase/NotEqual";
 import Search from "../../../Types/BaseDatabase/Search";
-import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import { LIMIT_PER_PROJECT } from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
 import PositiveNumber from "../../../Types/PositiveNumber";
@@ -33,6 +32,10 @@ import QueryHelper from "../../Types/Database/QueryHelper";
 import logger from "../Logger";
 import ExceptionIncreaseBaseline from "./ExceptionIncreaseBaseline";
 import ExceptionLearnedBaselineUtil from "./ExceptionLearnedBaseline";
+import ExceptionMonitorExclusion, {
+  ExcludedExceptions,
+  NO_EXCLUDED_EXCEPTIONS,
+} from "./ExceptionMonitorExclusion";
 
 /*
  * WHAT AN EXCEPTIONS MONITOR READS BEYOND ITS COUNT, WHEN ITS CRITERIA ASK.
@@ -43,18 +46,22 @@ import ExceptionLearnedBaselineUtil from "./ExceptionLearnedBaseline";
  * message. An infrastructure entity is a property of each occurrence, not of
  * the group, so a monitor with an entity filter counts the groups of the
  * occurrences it counts: the fingerprints of the window's matching
- * occurrences (ExceptionInstance, in ClickHouse) are read first, and only
- * their groups are counted - a merged exception's fingerprint counting for
- * the exception it was merged into, as every lookup by fingerprint does
- * (TelemetryExceptionService.withMergedFingerprintAliases). A monitor
- * without one reads exactly what it always did. The usual count is the
- * monitor's own occurrence count over the day before its window, with the
- * same filters and the same resolved and archived exceptions left out,
- * spread over windows of its length; the day's whole ten-minute buckets are
- * kept for an hour (ExceptionIncreaseBaseline). What is normal for the hour
- * of the week is that same query over the earlier weeks
- * (ExceptionLearnedBaseline). Each is read only when a criteria checks it
- * (getExceptionMonitorNeeds).
+ * occurrences (ExceptionInstance, in ClickHouse), as the count itself read
+ * them, and only their groups are counted - a merged exception's
+ * fingerprint counting for the exception it was merged into, as every
+ * lookup by fingerprint does (TelemetryExceptionService
+ * .withMergedFingerprintAliases). A monitor without one reads no more
+ * occurrences for them. The usual count is the monitor's own occurrence
+ * count over the day before its window, with the same filters and the same
+ * resolved and archived exceptions left out, spread over windows of its
+ * length; the day's whole ten-minute buckets are kept for an hour
+ * (ExceptionIncreaseBaseline). What is normal for the hour of the week is
+ * that same query over the earlier weeks (ExceptionLearnedBaseline). Each
+ * is read only when a criteria checks it (getExceptionMonitorNeeds). The
+ * resolved and archived exceptions are never sent with a read: each read
+ * that can be is added up per fingerprint without them, and one that
+ * cannot - distinct sessions, installs - leaves out those the window holds
+ * (ExceptionMonitorExclusion, #12264).
  */
 
 /*
@@ -97,8 +104,18 @@ export default class ExceptionMonitorMeasureReader {
     projectId: ObjectID;
     monitorStep: MonitorStep;
     config: MonitorStepExceptionMonitor;
-    // The occurrence count query of the window, resolved and archived left out.
+    /*
+     * The occurrence count query of the window: the monitor's filters. The
+     * resolved and archived exceptions it leaves out are `excluded`, left
+     * out as each read is added up (ExceptionMonitorExclusion, #12264).
+     */
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded?: ExcludedExceptions | undefined;
+    /*
+     * The window's occurrences per fingerprint, as the count read them:
+     * read again here only when not given and something needs them.
+     */
+    windowCounts?: ReadonlyMap<string, number> | undefined;
     exceptionCount: number;
     evaluateUntil?: Date | undefined;
   }): Promise<ExceptionMonitorMeasures> {
@@ -125,21 +142,63 @@ export default class ExceptionMonitorMeasureReader {
     });
     const windowStart: Date = window.startValue;
     const windowEnd: Date = window.endValue;
+    const excluded: ExcludedExceptions =
+      data.excluded || NO_EXCLUDED_EXCEPTIONS;
 
     const measures: ExceptionMonitorMeasures = {};
 
+    // The window's occurrences per fingerprint: the count's, or read once here.
+    let windowCounts: Promise<ReadonlyMap<string, number>> | undefined =
+      data.windowCounts ? Promise.resolve(data.windowCounts) : undefined;
+
+    const getWindowCounts: () => Promise<
+      ReadonlyMap<string, number>
+    > = (): Promise<ReadonlyMap<string, number>> => {
+      if (!windowCounts) {
+        windowCounts = ExceptionInstanceService.countByFingerprint({
+          query: { ...data.countQuery, time: window },
+          props: { isRoot: true },
+        });
+      }
+
+      return windowCounts;
+    };
+
     /*
      * With an entity filter, the groups new and regressed exceptions are
-     * counted among: read once, for both.
+     * counted among: those of the window's fingerprints the monitor counts.
      */
     const fingerprints: Promise<Array<string> | undefined> =
       (needs.newExceptions || needs.regressedExceptions) &&
       MonitorStepExceptionMonitorUtil.hasEntityFilter(data.config)
-        ? ExceptionMonitorMeasureReader.readOccurrenceFingerprints({
-            countQuery: data.countQuery,
-            window,
-          })
+        ? getWindowCounts().then(
+            (counts: ReadonlyMap<string, number>): Array<string> => {
+              return ExceptionMonitorMeasureReader.toGroupFingerprints(
+                counts,
+                excluded,
+              );
+            },
+          )
         : Promise.resolve(undefined);
+
+    /*
+     * The window's query for the reads that cannot be added up per
+     * fingerprint - its distinct sessions and installs: it leaves out the
+     * fingerprints left out that the window holds, most often none.
+     */
+    const windowQuery: () => Promise<
+      AnalyticsQuery<ExceptionInstance>
+    > = async (): Promise<AnalyticsQuery<ExceptionInstance>> => {
+      if (excluded.size === 0) {
+        return data.countQuery;
+      }
+
+      return ExceptionMonitorExclusion.withExcludedOf(
+        data.countQuery,
+        await getWindowCounts(),
+        excluded,
+      );
+    };
 
     const countGroupsWhere: (
       condition: DatabaseQuery<TelemetryException>,
@@ -198,6 +257,7 @@ export default class ExceptionMonitorMeasureReader {
         ? ExceptionIncreaseBaseline.countDayBefore({
             projectId: data.projectId,
             countQuery: data.countQuery,
+            excluded,
             windowStart,
           })
         : Promise.resolve(undefined),
@@ -205,26 +265,39 @@ export default class ExceptionMonitorMeasureReader {
         projectId: data.projectId,
         config: data.config,
         countQuery: data.countQuery,
+        excluded,
         windowStart,
         windowEnd,
         windowSeconds,
         windowDays: needs.learnedBaselineWindowDays,
       }),
       needs.sessions
-        ? ExceptionMonitorMeasureReader.readSessions({
-            projectId: data.projectId,
-            config: data.config,
-            countQuery: data.countQuery,
-            window,
-          })
+        ? windowQuery().then(
+            (
+              countQuery: AnalyticsQuery<ExceptionInstance>,
+            ): Promise<ExceptionMonitorSessions> => {
+              return ExceptionMonitorMeasureReader.readSessions({
+                projectId: data.projectId,
+                config: data.config,
+                countQuery,
+                window,
+              });
+            },
+          )
         : Promise.resolve(undefined),
       needs.installs
-        ? ExceptionMonitorMeasureReader.readInstalls({
-            projectId: data.projectId,
-            config: data.config,
-            countQuery: data.countQuery,
-            window,
-          })
+        ? windowQuery().then(
+            (
+              countQuery: AnalyticsQuery<ExceptionInstance>,
+            ): Promise<ExceptionMonitorInstalls> => {
+              return ExceptionMonitorMeasureReader.readInstalls({
+                projectId: data.projectId,
+                config: data.config,
+                countQuery,
+                window,
+              });
+            },
+          )
         : Promise.resolve(undefined),
     ]);
 
@@ -418,6 +491,7 @@ export default class ExceptionMonitorMeasureReader {
     projectId: ObjectID;
     config: MonitorStepExceptionMonitor;
     countQuery: AnalyticsQuery<ExceptionInstance>;
+    excluded: ExcludedExceptions;
     windowStart: Date;
     windowEnd: Date;
     windowSeconds: number;
@@ -433,6 +507,7 @@ export default class ExceptionMonitorMeasureReader {
               projectId: data.projectId,
               telemetryServiceIds: data.config.telemetryServiceIds,
               countQuery: data.countQuery,
+              excluded: data.excluded,
               windowStart: data.windowStart,
               windowEnd: data.windowEnd,
               windowSeconds: Math.max(1, Math.round(data.windowSeconds)),
@@ -530,42 +605,24 @@ export default class ExceptionMonitorMeasureReader {
   }
 
   /*
-   * The fingerprints of the occurrences the monitor counts in its window -
-   * the window's own occurrence query, its entity filter with the rest -
-   * each once (grouped by fingerprint), at most ENTITY_FINGERPRINT_LIMIT.
+   * The fingerprints of the occurrences the monitor counts in its window,
+   * from the window's occurrences per fingerprint (`counts`, the count's own
+   * read - its entity filter with the rest): those not left out, each once,
+   * in order, at most ENTITY_FINGERPRINT_LIMIT.
    */
-  public static async readOccurrenceFingerprints(data: {
-    countQuery: AnalyticsQuery<ExceptionInstance>;
-    window: InBetween<Date>;
-  }): Promise<Array<string>> {
-    const rows: Array<ExceptionInstance> =
-      await ExceptionInstanceService.findBy({
-        query: {
-          ...data.countQuery,
-          time: data.window,
-        },
-        groupBy: { fingerprint: true },
-        select: { fingerprint: true },
-        sort: { fingerprint: SortOrder.Ascending },
-        limit: ENTITY_FINGERPRINT_LIMIT,
-        skip: 0,
-        props: { isRoot: true },
-      });
+  public static toGroupFingerprints(
+    counts: ReadonlyMap<string, number>,
+    excluded: ExcludedExceptions,
+  ): Array<string> {
+    const fingerprints: Array<string> =
+      ExceptionMonitorExclusion.keptFingerprints(counts, excluded);
 
-    const fingerprints: Array<string> = [];
-
-    for (const row of rows) {
-      const fingerprint: string = row.fingerprint?.toString() || "";
-
-      if (fingerprint && !fingerprints.includes(fingerprint)) {
-        fingerprints.push(fingerprint);
-      }
-    }
-
-    if (rows.length >= ENTITY_FINGERPRINT_LIMIT) {
+    if (fingerprints.length > ENTITY_FINGERPRINT_LIMIT) {
       logger.warn(
-        `An Exceptions monitor's infrastructure entity filter matched at least ${ENTITY_FINGERPRINT_LIMIT} exception fingerprints in its window; its new and regressed exceptions are counted among the first ${ENTITY_FINGERPRINT_LIMIT}.`,
+        `An Exceptions monitor's infrastructure entity filter matched ${fingerprints.length} exception fingerprints in its window; its new and regressed exceptions are counted among the first ${ENTITY_FINGERPRINT_LIMIT}.`,
       );
+
+      return fingerprints.slice(0, ENTITY_FINGERPRINT_LIMIT);
     }
 
     return fingerprints;

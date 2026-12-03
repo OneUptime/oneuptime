@@ -1542,8 +1542,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackChecks.ts": 2,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/PacketCapture.ts": 3,
-        // With its pending-work refresh: whether work waits for it now (#12300).
-        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 8,
+        /*
+         * With its pending-work refresh: whether work waits for it now
+         * (#12300); and the SNMP traps it forwards in batches (#12315).
+         */
+        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Probe.ts": 9,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Register.ts": 1,
         // Its SNMP trap receiver's report, for its devices' SNMPv3 users (#11005).
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/SnmpTrapReceiver.ts": 1,
@@ -1608,9 +1611,9 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
       },
     ),
     ...decided(
-      "Every table's CRUD API, and the move of an ordered list's row (issues #9573, #9609): a write or a move refuses a record of a product that is off before any hook runs (assertProductIsOn, see below), and a write again where every write is (ProductWriteRefusal). Its other routes read, the pictures a record's Markdown shows among them, by GET or POST (#11256).",
+      "Every table's CRUD API, and the move of an ordered list's row (issues #9573, #9609): a write or a move refuses a record of a product that is off before any hook runs (assertProductIsOn, see below), and a write again where every write is (ProductWriteRefusal). Its other routes read, the pictures a record's Markdown shows among them, by GET or POST (#11256), and how many records hold each value of a few columns, a grouped count, by POST for its query (#12436).",
       {
-        "packages/Common/Server/API/BaseAPI.ts": 10,
+        "packages/Common/Server/API/BaseAPI.ts": 11,
         "packages/Common/Server/API/BaseAnalyticsAPI.ts": 7,
       },
     ),

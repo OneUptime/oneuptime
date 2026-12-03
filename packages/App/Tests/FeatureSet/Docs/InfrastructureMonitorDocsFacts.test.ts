@@ -2782,10 +2782,14 @@ describe("the agents the pages describe", () => {
 
       /*
        * Only an unread stdout line takes the stream's INFO; an unread stderr
-       * line goes to the router's default, which sets no severity (#10972).
+       * line goes on to the cleanup of the empty text the readers left, and
+       * then to the end of the chain with no severity (#10972).
        */
       expect(config).toContain(
-        '- output: add-fallback-severity\n            expr: \'attributes["log.iostream"] != "stderr"\'\n        default: severity-unspecified',
+        '- output: add-fallback-severity\n            expr: \'attributes["log.iostream"] != "stderr"\'\n        default: remove-unread-severity',
+      );
+      expect(config).toContain(
+        "id: remove-unread-severity\n        field: attributes.severity_text\n        output: severity-unspecified\n",
       );
       expect(config).toContain(
         "id: add-fallback-severity\n        field: attributes.severity_text\n        value: INFO\n",
@@ -2930,10 +2934,11 @@ describe("the agents the pages describe", () => {
      * programs write it in (#10972), each log line's level as OneUptime's
      * ingest stores its word, and log operators of your own (#11228,
      * #11226, #11225), since 0.165.3 each container's log looked at for
-     * new lines once a second (#12455), and since 0.165.4 the collector's
-     * container memory limit and GOMEMLIMIT (#12456).
+     * new lines once a second (#12455), since 0.165.4 the collector's
+     * container memory limit and GOMEMLIMIT (#12456), and since 0.165.5
+     * each log line's level read with less CPU (#12463).
      */
-    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.4}");
+    expect(compose).toContain("APP_VERSION=${APP_VERSION:-0.165.5}");
     // The swarm's own state, every minute, from the poller on a manager.
     const poller: string = source(
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
@@ -3406,6 +3411,17 @@ describe(`${SERVER}`, () => {
     );
     expect(cpu).toContain("return cpuTimeSharesBetween(*previous, *current)");
     expect(procs).toContain('cmdline = ""');
+    /*
+     * The agent reports the processes using the most CPU, then resident
+     * memory, up to its cap, not every process the host runs.
+     */
+    expect(procs).toContain("var maxReportedProcesses = 100\n");
+    expect(procs).toContain(
+      "if ranked[i].cpuPercent != ranked[j].cpuPercent {\n\t\t\t\treturn ranked[i].cpuPercent > ranked[j].cpuPercent",
+    );
+    expect(page).toContain(
+      "| Processes | Up to 100 processes, the ones using the most CPU, then memory: name, PID,",
+    );
     expect(page).toContain(
       "| Disks | For each mounted disk, except read-only images (snaps, ISOs) and `/dev`: mount path, device, file system, total, used and free space, usage % as `df` counts it,",
     );

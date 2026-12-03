@@ -46,19 +46,51 @@ describe("discovery progress lifecycle (#3672)", () => {
       .spyOn(API, "fetch")
       .mockResolvedValue({ data: [] } as never);
     const subject: ScanProgressReporter = reporter(30000);
+    const latestHosts: SubnetScanProgress["discoveredHosts"] = [
+      ...progress.discoveredHosts,
+      { ipAddress: "192.0.2.7", snmpReachable: false },
+    ];
     subject.report(progress);
-    subject.report({ ...progress, sweptHostCount: 200 });
+    subject.report({
+      ...progress,
+      sweptHostCount: 200,
+      discoveredHosts: latestHosts,
+    });
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     await subject.close(true);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(fetchSpy.mock.calls[1]![0].data).toMatchObject({
       isPartial: true,
       scannedHostCount: 200,
-      discoveredDevices: progress.discoveredHosts,
+      discoveredDevices: latestHosts,
     });
     subject.report({ ...progress, sweptHostCount: 300 });
     await subject.close(true);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  /*
+   * The hosts the server already has are not sent again (#12375): the flush
+   * still lands, so the failed run's row shows how far the sweep got, but it
+   * is progress alone, which leaves the hosts on the row where they are.
+   */
+  test("flushes the progress alone when the server already has the latest findings", async () => {
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const fetchSpy = jest
+      .spyOn(API, "fetch")
+      .mockResolvedValue({ data: [] } as never);
+    const subject: ScanProgressReporter = reporter(30000);
+    subject.report(progress);
+    subject.report({ ...progress, sweptHostCount: 200 });
+    await subject.close(true);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    const flushed: Record<string, unknown> = fetchSpy.mock.calls[1]![0]
+      .data as Record<string, unknown>;
+    expect(flushed).toMatchObject({
+      isPartial: true,
+      scannedHostCount: 200,
+    });
+    expect(flushed).not.toHaveProperty("discoveredDevices");
   });
 
   test("coalesces pending updates and waits for the current upload before flushing", async () => {

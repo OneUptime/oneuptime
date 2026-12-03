@@ -149,6 +149,12 @@ export default class MonitorStatusChangesWorld {
   // What happened, in order: "create:<n>", "feed:<n>", "bridge", "slack:<channel>".
   public events: Array<string> = [];
 
+  /*
+   * Each read of monitors' current statuses (changeMonitorStatus's first,
+   * #12189): how many monitors it named.
+   */
+  public currentStatusReads: Array<number> = [];
+
   private rowNumber: number = 0;
 
   public addMonitors(
@@ -395,7 +401,7 @@ export default class MonitorStatusChangesWorld {
         throw new Error("The world writes no such rows.");
       } as never);
 
-    // The monitor's latest status, as changeMonitorStatus reads it.
+    // A monitor's latest status event.
     jest
       .spyOn(MonitorStatusTimelineService, "findOneBy")
       .mockImplementation((async (args: {
@@ -411,13 +417,34 @@ export default class MonitorStatusChangesWorld {
         return rows[rows.length - 1] || null;
       }) as never);
 
-    // Which rows are still current: the follow-up's read of them.
+    /*
+     * The rows that have not ended: by monitor, the statuses
+     * changeMonitorStatus reads first (getCurrentStatusIdsOfMonitors,
+     * #12189); by row, which are still current, as the follow-up reads them.
+     */
     jest
       .spyOn(MonitorStatusTimelineService, "findBy")
       .mockImplementation((async (args: {
         query: JSONObject;
         limit: number;
       }): Promise<Array<MonitorStatusTimeline>> => {
+        if (args.query["monitorId"] !== undefined) {
+          const monitorIds: Array<string> = idsOfCondition(
+            args.query["monitorId"],
+          );
+
+          this.currentStatusReads.push(monitorIds.length);
+
+          return this.timelines.filter(
+            (row: MonitorStatusTimeline): boolean => {
+              return (
+                monitorIds.includes(row.monitorId!.toString().toLowerCase()) &&
+                !row.endsAt
+              );
+            },
+          );
+        }
+
         this.events.push("read:still-current");
 
         const ids: Array<string> = idsOfCondition(args.query["_id"]);

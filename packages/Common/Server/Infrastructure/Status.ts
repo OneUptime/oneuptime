@@ -75,8 +75,8 @@ export default class InfrastructureStatus {
    * lines a probe, about 43,000 a day on each pod, each one a write to
    * stdout and, with log export on, a log record sent on. A datastore that
    * does not answer is an error, thrown with its name: checkStatusWithRetry
-   * logs it at error for every failed attempt, and StatusAPI makes it the
-   * body of the failed probe.
+   * logs it at error for every attempt it retries, and StatusAPI makes the
+   * last one the body of the failed probe, whose answer logs it.
    */
   @CaptureSpan()
   public static async checkStatus(data: {
@@ -178,7 +178,9 @@ export default class InfrastructureStatus {
    * `totalTimeoutMs` (default 3s) and `checkTimeoutMs` (default 1.5s) per
    * datastore ping so hanging sockets cannot exceed Kubernetes's readiness
    * probe timeout, then throws the last error. StatusAPI answers non-2xx only
-   * when the check throws.
+   * when the check throws. Each failed attempt is logged at error, and the
+   * error of one it retries as the next attempt starts. The error it throws
+   * is left to the caller to log, so each error is logged once.
    */
   @CaptureSpan()
   public static async checkStatusWithRetry(data: {
@@ -209,6 +211,15 @@ export default class InfrastructureStatus {
         break;
       }
 
+      /*
+       * Retried: what the attempt before threw is logged as this one starts,
+       * the one record of it. The error this throws is not logged here (see
+       * below).
+       */
+      if (attempt > 1) {
+        logger.error(lastError);
+      }
+
       try {
         await this.checkStatus({
           checkRedisStatus: data.checkRedisStatus,
@@ -222,7 +233,6 @@ export default class InfrastructureStatus {
         logger.error(
           `Error checking infrastructure status (attempt ${attempt} of ${attempts})`,
         );
-        logger.error(err);
 
         // Pausing after the last attempt — or past the probe budget — would only delay the failure.
         if (attempt < attempts) {
@@ -235,6 +245,12 @@ export default class InfrastructureStatus {
       }
     }
 
+    /*
+     * Thrown, not logged: the caller logs it. Every caller is a StatusAPI
+     * check, and the probe logs what fails it (Response.sendErrorResponse,
+     * StatusAPI.logWhatTheAnswerDoesNot). Logged here as well, every failed
+     * probe wrote this error twice.
+     */
     throw lastError;
   }
 }

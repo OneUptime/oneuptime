@@ -39,6 +39,9 @@ import InvestigationCoverage, {
   AlertSignal,
   CoverageOutcome,
 } from "./InvestigationCoverage";
+import CoveredSeriesBriefing from "./CoveredSeriesBriefing";
+import { CoveredSeriesOpening } from "./InvestigationCoveredSeries";
+import { MarkdownText } from "../../../../Utils/Markdown/FeedMarkdown";
 import {
   ObservabilityAssistantExtraTool,
   ObservabilityAssistantResult,
@@ -122,8 +125,9 @@ export interface AlertGateDecision {
   llmProviderId?: ObjectID | undefined;
   /*
    * To investigate, an alert of a monitor that is not private: its signal,
-   * by which it may join an investigation of the same signal in flight
-   * instead of starting one (InvestigationCoverage, #12350).
+   * by which it may join an investigation in flight of the same signal
+   * (#12350), of another series of its criteria or of its episode (#12573),
+   * instead of starting one (InvestigationCoverage).
    */
   signal?: AlertSignal | undefined;
 }
@@ -326,7 +330,8 @@ export default class AIAlertInvestigationRunner {
         };
 
       /*
-       * An alert of a signal OneUptime AI is already investigating joins
+       * An alert of a signal OneUptime AI is already investigating - or of
+       * another series of its criteria, or of its episode (#12573) - joins
        * that investigation instead of starting its own (#12350): the
        * report is posted on its timeline too, and its auto remediation
        * waits for that investigation as it would for its own - so it
@@ -400,6 +405,17 @@ export default class AIAlertInvestigationRunner {
     // When the alert started: where a check for its logs begins.
     let subjectStartedAt: Date | undefined = undefined;
     /*
+     * What this attempt tells its model about the alerts of other series (or
+     * of other monitors of the alert's episode) the run covers (#12573):
+     * those it covers as it starts, in its context, and those that join
+     * while it works, before its next step.
+     */
+    const briefing: CoveredSeriesBriefing = new CoveredSeriesBriefing({
+      projectId,
+      runId: aiRunId,
+    });
+    let opening: CoveredSeriesOpening | null = null;
+    /*
      * Who reads the report: everyone who may see the alert. The starting
      * context and every tool read only what all of them may read (#9576).
      * Worked out first: a run that cannot tell who its readers are does not
@@ -420,6 +436,9 @@ export default class AIAlertInvestigationRunner {
 
       subjectStartedAt = contextData.alert.createdAt;
 
+      // Never throws: null when the run covers no other series.
+      opening = await briefing.readOpening();
+
       /*
        * Recurrence memory, as an incident's investigation has it: the
        * project's resolved alerts of the same monitor (its series first),
@@ -438,6 +457,7 @@ export default class AIAlertInvestigationRunner {
 
       contextSummary =
         this.buildAlertSummary(contextData, promptOmissions) +
+        (opening?.contextSection || "") +
         priorCasesContext;
 
       /*
@@ -518,17 +538,26 @@ export default class AIAlertInvestigationRunner {
       }
 
       /*
+       * The alerts whose clusters and infrastructure the run's command tools
+       * reach: its own, and those of other series it covers as it starts
+       * (#12573).
+       */
+      const scopeAlertIds: Array<ObjectID> = [
+        alertId,
+        ...(opening?.alertIds || []),
+      ];
+
+      /*
        * Direct cluster access. Never a prerequisite: an access lookup that
        * fails leaves the investigation on OneUptime telemetry alone, which
        * is exactly what it did before clusters could be reached at all.
        */
       try {
         clusterStatuses = await InvestigationAccessForAudience.keepClusters({
-          statuses:
-            await KubernetesClusterAiAccessService.getStatusesForSubject({
-              projectId,
-              alertId,
-            }),
+          statuses: await this.readClusterStatuses({
+            projectId,
+            alertIds: scopeAlertIds,
+          }),
           readAudience,
         });
       } catch (error) {
@@ -549,9 +578,9 @@ export default class AIAlertInvestigationRunner {
       try {
         const statuses: Array<ResourceAiAccessStatus> =
           await InvestigationAccessForAudience.keepResources({
-            statuses: await ResourceAiAccessService.getStatusesForSubject({
+            statuses: await this.readResourceStatuses({
               projectId,
-              alertId,
+              alertIds: scopeAlertIds,
             }),
             readAudience,
           });
@@ -761,6 +790,11 @@ export default class AIAlertInvestigationRunner {
       additionalInstructions.push(mcpToolkit.buildPersonaAddendum());
     }
 
+    // A run that covers other series: what to do with them (#12573).
+    if (opening) {
+      additionalInstructions.push(opening.instructions);
+    }
+
     try {
       await this.runInvestigationEngine({
         aiRunId,
@@ -778,11 +812,96 @@ export default class AIAlertInvestigationRunner {
         codeRepositoryAllowance,
         aiContextRules,
         readAudience,
+        briefing,
       });
     } finally {
       // Every session the run opened ends with it.
       await mcpToolkit?.close();
     }
+  }
+
+  /*
+   * The clusters of the alerts a run's tools reach - its own first, then
+   * those of the other series it covers - each once. A covered alert whose
+   * clusters cannot be read adds none; the run's own alert's failure is the
+   * caller's, as it always was.
+   */
+  private static async readClusterStatuses(data: {
+    projectId: ObjectID;
+    alertIds: Array<ObjectID>;
+  }): Promise<Array<KubernetesClusterAiAccessStatus>> {
+    const statuses: Array<KubernetesClusterAiAccessStatus> = [];
+    const clusterIds: Set<string> = new Set<string>();
+
+    for (const [index, alertId] of data.alertIds.entries()) {
+      let alertStatuses: Array<KubernetesClusterAiAccessStatus>;
+
+      try {
+        alertStatuses =
+          await KubernetesClusterAiAccessService.getStatusesForSubject({
+            projectId: data.projectId,
+            alertId,
+          });
+      } catch (error) {
+        if (index === 0) {
+          throw error;
+        }
+
+        logger.error(
+          `AI: could not read the clusters of covered alert ${alertId.toString()}; the investigation reaches the others: ${error}`,
+        );
+        continue;
+      }
+
+      for (const status of alertStatuses) {
+        if (!clusterIds.has(status.clusterId)) {
+          clusterIds.add(status.clusterId);
+          statuses.push(status);
+        }
+      }
+    }
+
+    return statuses;
+  }
+
+  // The same, for the infrastructure the alerts are linked to.
+  private static async readResourceStatuses(data: {
+    projectId: ObjectID;
+    alertIds: Array<ObjectID>;
+  }): Promise<Array<ResourceAiAccessStatus>> {
+    const statuses: Array<ResourceAiAccessStatus> = [];
+    const resourceKeys: Set<string> = new Set<string>();
+
+    for (const [index, alertId] of data.alertIds.entries()) {
+      let alertStatuses: Array<ResourceAiAccessStatus>;
+
+      try {
+        alertStatuses = await ResourceAiAccessService.getStatusesForSubject({
+          projectId: data.projectId,
+          alertId,
+        });
+      } catch (error) {
+        if (index === 0) {
+          throw error;
+        }
+
+        logger.error(
+          `AI: could not read the infrastructure of covered alert ${alertId.toString()}; the investigation reaches the rest: ${error}`,
+        );
+        continue;
+      }
+
+      for (const status of alertStatuses) {
+        const key: string = `${status.resourceType}:${status.resourceId}`;
+
+        if (!resourceKeys.has(key)) {
+          resourceKeys.add(key);
+          statuses.push(status);
+        }
+      }
+    }
+
+    return statuses;
   }
 
   // The engine run itself, with what executeInvestigation assembled.
@@ -806,6 +925,8 @@ export default class AIAlertInvestigationRunner {
     aiContextRules: Array<AiContextRule>;
     // Everyone who may see the alert: the tools read what all of them may.
     readAudience: ReadAudience;
+    // What the model is told of the other series the run covers (#12573).
+    briefing: CoveredSeriesBriefing;
   }): Promise<void> {
     const {
       aiRunId,
@@ -822,6 +943,7 @@ export default class AIAlertInvestigationRunner {
       codeRepositoryAllowance,
       aiContextRules,
       readAudience,
+      briefing,
     } = data;
 
     await AIInvestigationEngine.executeRun({
@@ -855,10 +977,18 @@ export default class AIAlertInvestigationRunner {
           subjectType: "alert",
           startedAt: data.subjectStartedAt,
         },
+        /*
+         * The alerts of other series that joined while it worked, named
+         * before its next step (#12573).
+         */
+        getNewContext: (): Promise<string | null> => {
+          return briefing.readNote();
+        },
         postAnalysis: async (postData: {
           analysisMarkdown: string;
           confidence: ConfidenceSignal;
           result: ObservabilityAssistantResult;
+          buildReportWithLead?: ((lead: MarkdownText) => string) | undefined;
         }): Promise<void> => {
           await AlertFeedService.createAlertFeedItem({
             alertId,
@@ -882,14 +1012,17 @@ export default class AIAlertInvestigationRunner {
           });
 
           /*
-           * The alerts of the same signal that joined this run while it was
-           * in flight (#12350): the run is Completed, so no alert joins it
-           * any more, and each gets the report on its timeline.
+           * The alerts that joined this run while it was in flight (#12350,
+           * #12573): the run is Completed, so no alert joins it any more,
+           * and each gets the report on its timeline, opened by a line that
+           * names its series.
            */
           await InvestigationCoverage.postReportToCoveredAlerts({
             projectId,
             runId: aiRunId,
             analysisMarkdown: postData.analysisMarkdown,
+            buildReportWithLead: postData.buildReportWithLead,
+            briefedAlertIds: briefing.getBriefedAlertIds(),
           });
 
           /*
@@ -998,6 +1131,7 @@ export default class AIAlertInvestigationRunner {
         // Its signal, by which it may join an investigation in flight.
         createdCriteriaId: true,
         seriesFingerprint: true,
+        alertEpisodeId: true,
         isPrivate: true,
       },
       props: { isRoot: true },
@@ -1123,6 +1257,8 @@ export default class AIAlertInvestigationRunner {
               monitorId: alert.monitorId,
               criteriaId: alert.createdCriteriaId || undefined,
               seriesFingerprint: alert.seriesFingerprint || undefined,
+              // Grouping ran before this: its episode, if it is in one.
+              alertEpisodeId: alert.alertEpisodeId || undefined,
             },
           }
         : {}),

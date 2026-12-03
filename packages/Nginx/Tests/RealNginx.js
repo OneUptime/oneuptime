@@ -161,7 +161,9 @@ function canConnect(port) {
  * prefix: its 7849 and 7850 on loopback, its logs and the folders of its
  * caches - the status page micro-cache's and the frontends' files' (#12395)
  * - in the prefix. `checkRendered` sees the rendered config, and the
- * prefix, before nginx starts on it.
+ * prefix, before nginx starts on it. `editRendered`, when given, returns the
+ * config nginx starts on instead, for a test that needs a timer shorter than
+ * the shipped one.
  */
 async function startNginx(environment, options = {}) {
   const prefix = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-nginx-"));
@@ -173,7 +175,12 @@ async function startNginx(environment, options = {}) {
 
   const [httpPort, tlsPort] = await reservePorts(2);
 
-  const rendered = renderTemplate(environment)
+  const edit =
+    options.editRendered ||
+    ((config) => {
+      return config;
+    });
+  const rendered = edit(renderTemplate(environment))
     .replace(/^(\s*listen\s+)7849\b/gm, `$1127.0.0.1:${httpPort}`)
     .replace(/^(\s*listen\s+)7850\b/gm, `$1127.0.0.1:${tlsPort}`)
     .replace(/\/var\/log\/nginx\//g, `${prefix}/logs/`)

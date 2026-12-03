@@ -164,6 +164,8 @@ Die übrigen Massenaktionen werden dort beschrieben, wo sie hingehören: **OID-S
 
 Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Up** melden.
 
+Die Sonde pingt die IPv4-Geräte, deren Abfragen gleichzeitig beginnen, aus einem einzigen `fping`-Prozess, mit den zwei Echos im Abstand von einer Sekunde, die `ping` jedem von ihnen schicken würde. Ein Gerät, das auf keines antwortet, wird noch einmal mit dem `ping` des Betriebssystems gepingt, das den Grund meldet. Geräte, die über einen Hostnamen oder eine IPv6-Adresse angegeben sind, und alle Geräte auf einer Sonde ohne `fping` werden mit `ping` gepingt, was die Sonde mehr CPU kostet.
+
 | Ergebnis | Nur angepingtes Gerät | Gerät mit SNMP-Anmeldedaten |
 | --- | --- | --- |
 | Status (Up oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
@@ -778,7 +780,7 @@ Greifen Sie zu einem, wenn:
 
 Zwei Dinge, die Sie vor einem Lauf wissen sollten:
 
-- Die Sonde braucht eine Laufzeit, die ICMP erlaubt. Der Scan führt das `ping` des Betriebssystems aus, der Container der Sonde braucht also die Capability `NET_RAW` und das Programm. Die eigenen Bereitstellungen von OneUptime haben beides: `docker-compose.base.yml` und `probeContainerSecurityContext` des Helm-Charts fügen `NET_RAW` hinzu, und das Sonden-Image installiert `iputils-ping`. Ein Fehler hier bedeutet meist, dass ein gehärteter Kubernetes-`securityContext` `NET_RAW` entfernt hat oder ein eigenes Sonden-Image `ping` weggelassen hat. Ein ICMP-Scan hat dann nichts mehr zu versuchen und schlägt mit einer Meldung fehl, die das sagt, statt einen leeren Bereich zu melden. Wenn Ping mitten im Lauf nicht mehr funktioniert, behält der Scan die Hosts, die er schon bestätigt hat, und sagt, dass der Bereich nicht vollständig geprüft wurde.
+- Die Sonde braucht eine Laufzeit, die ICMP erlaubt. Der Scan pingt mit `fping`, einem Prozess für Tausende von Adressen, und gibt jeder Adresse die zwei Echos im Abstand von einer Sekunde, die ihr auch `ping` geben würde. Fehlt `fping` oder schlägt es fehl, führt der Scan stattdessen für jede Adresse einmal das `ping` des Betriebssystems aus, was die Sonde mehr CPU kostet. So oder so braucht der Container der Sonde die Capability `NET_RAW`. Die eigenen Bereitstellungen von OneUptime haben sie: `docker-compose.base.yml` und `probeContainerSecurityContext` des Helm-Charts fügen `NET_RAW` hinzu, und das Sonden-Image installiert `fping` und `iputils-ping`. Ein Fehler hier bedeutet meist, dass ein gehärteter Kubernetes-`securityContext` `NET_RAW` entfernt hat oder ein eigenes Sonden-Image sowohl `fping` als auch `ping` weggelassen hat. Ein ICMP-Scan hat dann nichts mehr zu versuchen und schlägt mit einer Meldung fehl, die das sagt, statt einen leeren Bereich zu melden. Wenn Ping mitten im Lauf nicht mehr funktioniert, behält der Scan die Hosts, die er schon bestätigt hat, und sagt, dass der Bereich nicht vollständig geprüft wurde.
 - Alles, was er findet, wird als sondenabgefragtes Gerät ohne Anmeldedaten importiert und ab der ersten Abfrage von der Sonde des Scans angepingt. Fügen Sie Anmeldedaten hinzu, auf dem Gerät oder als Profil auf ihm oder seinem Standort, wann immer Sie sie haben, und die Sonde beginnt, das Gerät auch abzufragen.
 
 Ein ICMP-Scan findet nur Hosts, die auf ICMP-Echo antworten. Hosts, die Ping verwerfen (Windows-Hosts standardmäßig, und oft Management-VLANs), bleiben für ihn unsichtbar, auch wenn sie auf SNMP antworten. Ein SNMP-Scan deckt diesen Fall ab: Wenn sein Ping-Durchgang überhaupt keinen SNMP-Antwortenden findet, geht er zurück und fragt auch die stillen Adressen per SNMP. Wenn Sie also verwaltete Geräte in einem Bereich erwarten und ein ICMP-Scan leer zurückkommt, stellen Sie seine **Scanmethode** auf **SNMP** um.
@@ -1046,7 +1048,7 @@ Im Trap-Verlauf sagt ein SNMPv3-Trap neben seiner OID und seinen Varbinds, was a
 
 Traps werden über das Geräteinventar zugeordnet:
 
-1. Ein Trap trifft beim Empfänger einer Sonde ein und wird an OneUptime weitergeleitet.
+1. Ein Trap trifft beim Empfänger einer Sonde ein, der bis zu einer Sekunde auf weitere wartet und sie gemeinsam an OneUptime weiterleitet, in der Reihenfolge, in der er sie empfangen hat.
 2. OneUptime sucht die dieser Sonde zugewiesenen Netzwerkgeräte, deren Hostname, oder eine ihrer **Weitere Adressen**, die Quell-IP-Adresse des Traps ist, oder deren DNS-Name in sie aufgelöst wird.
 3. Der Trap wird im Trap-Verlauf des Geräts protokolliert, und jeder Netzwerkgerät-Monitor auf einem passenden Gerät wertet ihn gegen seine Kriterien aus, typischerweise einen Filter **SNMP-Trap empfangen (Trap-OID)**. Auf einem selbst gehosteten Server mit ausgeschalteter Telemetrie-Erfassung (`DISABLE_TELEMETRY_INGESTION=true`) werden Traps nicht protokolliert, aber die Monitore werten sie weiterhin aus und lösen Vorfälle und Warnungen aus.
 

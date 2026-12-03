@@ -295,6 +295,8 @@ Un numero verificato per gli SMS è verificato anche per le chiamate, senza un s
 
 L'SMS con il codice è nella lingua in cui la persona usa OneUptime, come la chiamata, con il codice alla fine in cifre semplici. Sta in un solo SMS in ogni lingua: uno scritto in lettere latine parte nell'alfabeto GSM-7, quindi alcuni accenti, come la ó dello spagnolo, vengono omessi, e uno in un'altra scrittura, come il russo o il giapponese, in Unicode.
 
+Un amministratore principale può consentire di contattare in reperibilità un numero per SMS o chiamate che un **Proprietario del progetto** o un **Amministratore del progetto** ha aggiunto per un collega, prima che il suo proprietario lo verifichi: attiva **Consenti di contattare in reperibilità numeri aggiunti dall'amministratore prima della verifica** nella scheda **Verifica telefoni aggiunti dall'amministratore** in **Altre impostazioni** di **Admin Dashboard > Impostazioni > Chiamate e SMS**. A un numero così non viene allora inviato alcun codice quando viene aggiunto, e può andare senza attendere in un passaggio di Come contattarmi della persona, contrassegnato come non verificato finché non lo verifica: vedi [Le regole di un collega](/docs/notifications/on-call-rules#le-regole-di-un-collega). L'interruttore parte disattivato, e finché è disattivato la reperibilità contatta un numero solo dopo che il suo proprietario l'ha verificato. OneUptime Cloud non lo offre.
+
 ## Passaggi successivi
 
 :::cards

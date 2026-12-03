@@ -41,6 +41,7 @@ import {
   resolveDatabaseCallTarget,
 } from "../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 import { ExtractedEntity } from "./TelemetryEntity";
+import { primaryEntityTypeIsSql } from "./PrimaryEntityTypeCondition";
 import { readOwnValue, writeOwnValue } from "../../../Utils/LookupTable";
 import { getQuerySettings } from "../AnalyticsDatabase/QuerySettingsHelper";
 
@@ -363,16 +364,21 @@ export interface DependencyQueryWindow {
   maxRows: number;
 }
 
-const SPAN_TABLE: string = `oneuptime.${AnalyticsTableName.Span}`;
-const METRIC_TABLE: string = `oneuptime.${AnalyticsTableName.Metric}`;
+/*
+ * Named without a database, so the connection's own: CLICKHOUSE_DATABASE
+ * names it (#12647).
+ */
+const SPAN_TABLE: string = AnalyticsTableName.Span;
+const METRIC_TABLE: string = AnalyticsTableName.Metric;
 
 const ENTRY_KINDS_SQL: string = `('${SpanKind.Server}', '${SpanKind.Consumer}')`;
 const OUTBOUND_KINDS_SQL: string = `('${SpanKind.Client}', '${SpanKind.Producer}')`;
 const CALL_KINDS_SQL: string = `('${SpanKind.Server}', '${SpanKind.Consumer}', '${SpanKind.Client}', '${SpanKind.Producer}')`;
 
+// The type written so idx_service_type skips other types' granules (#12641).
 function projectAndServiceFilter(window: DependencyQueryWindow): string {
   return `projectId = '${escapeSql(window.projectId)}'
-        AND primaryEntityType = '${escapeSql(ServiceType.OpenTelemetry)}'`;
+        AND ${primaryEntityTypeIsSql(ServiceType.OpenTelemetry)}`;
 }
 
 /**

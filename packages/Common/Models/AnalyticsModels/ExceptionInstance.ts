@@ -922,13 +922,13 @@ export default class ExceptionInstance extends AnalyticsBaseModel {
         ...scalarEntityKeyColumns,
         retentionDateColumn,
       ],
-      projections: [
-        {
-          name: "proj_exception_group",
-          query:
-            "SELECT projectId, primaryEntityId, fingerprint, exceptionType, count() AS cnt, max(time) AS last_seen GROUP BY projectId, primaryEntityId, fingerprint, exceptionType",
-        },
-      ],
+      /*
+       * No proj_exception_group (#12231): its all-time count per fingerprint
+       * answered no read, as each asks a window of time and is held to
+       * retentionDate. DropTraceByIdAndExceptionGroupProjections drops it
+       * where it was built.
+       */
+      projections: [],
       sortKeys: ["projectId", "time", "primaryEntityId", "fingerprint"],
       primaryKeys: ["projectId", "time", "primaryEntityId", "fingerprint"],
       partitionKey: "toYYYYMMDD(time)",

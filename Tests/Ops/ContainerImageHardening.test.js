@@ -908,6 +908,7 @@ describe("Probe", () => {
     const installed = base.instructions.flatMap(installedPackagesIn);
     for (const runtimePackage of [
       "iputils-ping",
+      "fping",
       "traceroute",
       "dnsutils",
       "tcpdump",
@@ -1726,6 +1727,8 @@ describe("App", () => {
     const MODEL = "/usr/src/Common/Server/Utils/DataSecurity/Model";
     // The compatible endpoints' translation threads (#12278), which the App's pool starts.
     const COMPATIBLE = "/usr/src/app/FeatureSet/Telemetry/Utils/Compatible";
+    // The thread a dSYM upload is read in, off the event loop (#12289).
+    const DSYM = "/usr/src/app/FeatureSet/Telemetry/Utils/Dsym";
     // The worker thread the OpenAPI spec is built in, off the event loop (#12168).
     const UTILS = "/usr/src/Common/Server/Utils";
     /*
@@ -1744,6 +1747,7 @@ describe("App", () => {
         `--entry ${CALENDAR}/ExternalCalendarExpansionWorker.cjs`,
         `--entry ${MODEL}/NameAddressModelWorker.cjs`,
         `--entry ${COMPATIBLE}/CompatibleTranslationWorker.cjs`,
+        `--entry ${DSYM}/DsymUploadWorker.cjs`,
         `--entry ${UTILS}/OpenAPISpecWorker.cjs`,
         "--entry /usr/src/Common/Server/Utils/TsNode/PrecompiledSourceMaps.js",
         ...extraEntries.map((entry) => {
@@ -1753,6 +1757,7 @@ describe("App", () => {
         `--entry-loader ${CALENDAR}/ExternalCalendarExpansion.ts`,
         `--entry-loader ${MODEL}/NameAddressModelThread.ts`,
         `--entry-loader ${COMPATIBLE}/CompatibleTranslationPool.ts`,
+        `--entry-loader ${DSYM}/DsymUploadThread.ts`,
         `--entry-loader ${UTILS}/OpenAPISpecThread.ts`,
         "--package /usr/src/Common",
         "&& npm prune --omit=dev --offline --no-audit --no-fund",
@@ -1793,6 +1798,23 @@ describe("App", () => {
         }),
       ].join(" ");
     };
+    /*
+     * The whole OpenAPI spec, built once from the JavaScript just compiled,
+     * so no API pod builds it at its start (#12497).
+     */
+    const PREBUILD_SPEC =
+      "RUN node /usr/src/Common/Server/Utils/OpenAPISpecPrebuild.js";
+    /*
+     * A pruned stage's prune, found by what it runs rather than where it
+     * stands: a step added before it moves it, and #12497's did.
+     */
+    const pruneOf = (stageName) => {
+      const prunes = byName(stageName).instructions.filter((line) => {
+        return line.startsWith("RUN node /tmp/PruneUnreachablePackages.js ");
+      });
+      expect(prunes).toHaveLength(1);
+      return prunes[0];
+    };
 
     test.each([
       ["community", "community-build", [], []],
@@ -1817,6 +1839,7 @@ describe("App", () => {
         ).toEqual([`COPY --from=${edition}-pruned /usr/src /usr/src`]);
         expect(pruned.instructions).toEqual([
           precompileLine(extraRoots),
+          PREBUILD_SPEC,
           PRUNE_COPY,
           pruneLine(extraEntries),
         ]);
@@ -1830,14 +1853,14 @@ describe("App", () => {
         ["/usr/src/ee/", "ee/"],
       ];
       const files = [
-        ...byName("enterprise-pruned").instructions[2].matchAll(
+        ...pruneOf("enterprise-pruned").matchAll(
           /--(?:entry|entry-loader) (\S+)/g,
         ),
       ].map((match) => {
         return match[1];
       });
 
-      expect(files).toHaveLength(13);
+      expect(files).toHaveLength(15);
       for (const file of files) {
         const [prefix, repository] = inImage.find(([candidate]) => {
           return file.startsWith(candidate);
@@ -1870,8 +1893,8 @@ describe("App", () => {
     });
 
     test("the build's other files under /usr/src stay: the licence files, the agents, the mermaid build and the features whose tests go", () => {
-      const removed = byName("community-pruned")
-        .instructions[2].split("rm -rf ")[1]
+      const removed = pruneOf("community-pruned")
+        .split("rm -rf ")[1]
         .split(" && ")[0]
         .split(" ");
       expect(removed).toEqual([
@@ -1912,7 +1935,7 @@ describe("App", () => {
       test.each(["community-pruned", "enterprise-pruned"])(
         "%s removes each web frontend's all but its bundle and page, the browser recorder's all but its bundle and Manifest, and the React Native recorder",
         (stageName) => {
-          const prune = byName(stageName).instructions[2];
+          const prune = pruneOf(stageName);
 
           expect(prune).toContain(` && ${FRONTENDS_REMOVAL}`);
           expect(prune).toContain(` && ${BROWSER_RECORDER_REMOVAL}`);

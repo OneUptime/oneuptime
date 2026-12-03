@@ -6,7 +6,6 @@ import Search from "Common/Types/BaseDatabase/Search";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import OneUptimeDate from "Common/Types/Date";
 import Includes from "Common/Types/BaseDatabase/Includes";
-import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import { JSONObject } from "Common/Types/JSON";
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
@@ -79,7 +78,11 @@ jest.mock("Common/Server/Services/SpanService", () => {
 jest.mock("Common/Server/Services/ExceptionInstanceService", () => {
   return {
     __esModule: true,
-    default: { countBy: jest.fn(), findBy: jest.fn() },
+    default: {
+      countBy: jest.fn(),
+      findBy: jest.fn(),
+      countByFingerprint: jest.fn(),
+    },
   };
 });
 jest.mock("Common/Server/Services/TelemetryExceptionService", () => {
@@ -122,6 +125,12 @@ const exceptionCountBy: jest.Mock =
   ExceptionInstanceService.countBy as unknown as jest.Mock;
 const exceptionFindBy: jest.Mock =
   ExceptionInstanceService.findBy as unknown as jest.Mock;
+/*
+ * The window's occurrences per fingerprint: what an Exceptions monitor
+ * counts, the resolved and archived left out as they are added up (#12264).
+ */
+const exceptionCountByFingerprint: jest.Mock =
+  ExceptionInstanceService.countByFingerprint as unknown as jest.Mock;
 const resolvedFingerprints: jest.Mock =
   TelemetryExceptionService.getResolvedOrArchivedFingerprints as unknown as jest.Mock;
 const exceptionGroupCountBy: jest.Mock =
@@ -140,6 +149,9 @@ beforeEach(() => {
   spanCountBy.mockReset().mockResolvedValue(new PositiveNumber(0));
   exceptionCountBy.mockReset().mockResolvedValue(new PositiveNumber(0));
   exceptionFindBy.mockReset().mockResolvedValue([]);
+  exceptionCountByFingerprint
+    .mockReset()
+    .mockResolvedValue(new Map<string, number>());
   resolvedFingerprints.mockReset().mockResolvedValue([]);
   exceptionGroupCountBy.mockReset().mockResolvedValue(new PositiveNumber(0));
   metricAggregateBy.mockReset().mockResolvedValue({ data: [] });
@@ -273,9 +285,24 @@ describe("where a log or span check says its window ended", () => {
   });
 });
 
+// The window's occurrences per fingerprint, as ClickHouse counts them.
+function windowCountsOf(counts: Record<string, number>): Map<string, number> {
+  return new Map<string, number>(Object.entries(counts));
+}
+
+// What the check counted: the query of its one read of the window.
+function countedQuery(): Record<string, unknown> {
+  return exceptionCountByFingerprint.mock.calls[0]![0].query as Record<
+    string,
+    unknown
+  >;
+}
+
 describe("monitorException", () => {
   test("falls back to the default query when exceptionMonitor config is missing", async () => {
-    exceptionCountBy.mockResolvedValue(new PositiveNumber(3));
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "fp-a": 2, "fp-b": 1 }),
+    );
 
     const response: ExceptionMonitorResponse = await monitorException({
       monitorStep: new MonitorStep(),
@@ -284,11 +311,101 @@ describe("monitorException", () => {
     });
 
     expect(response.exceptionCount).toBe(3);
-    expect(exceptionCountBy).toHaveBeenCalledTimes(1);
+    expect(exceptionCountByFingerprint).toHaveBeenCalledTimes(1);
+    expect(exceptionCountByFingerprint.mock.calls[0]![0].props).toEqual({
+      isRoot: true,
+    });
+    expect(exceptionCountBy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * #12264: a project with thousands of resolved exceptions made every
+   * check's read carry them all - past ~1,790, longer than ClickHouse takes
+   * a parameter, and every check failed. They are left out as the window's
+   * counts are added up; the read names none of them.
+   */
+  test("the resolved and archived are left out of what it counts, and the read names none of them", async () => {
+    const resolved: Array<string> = Array.from(
+      { length: 6000 },
+      (_: unknown, index: number): string => {
+        return `resolved-${index}`;
+      },
+    );
+    resolvedFingerprints.mockResolvedValue(resolved);
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "fp-open": 4, "resolved-17": 9, "resolved-5999": 2 }),
+    );
+
+    const response: ExceptionMonitorResponse = await monitorException({
+      monitorStep: new MonitorStep(),
+      monitorId,
+      projectId,
+    });
+
+    expect(response.exceptionCount).toBe(4);
+    expect(exceptionCountByFingerprint).toHaveBeenCalledTimes(1);
+    expect("fingerprint" in countedQuery()).toBe(false);
+    expect(JSON.stringify(countedQuery())).not.toContain("resolved-");
+  });
+
+  test("a window of nothing but resolved exceptions counts none", async () => {
+    resolvedFingerprints.mockResolvedValue(["resolved-1"]);
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "resolved-1": 12 }),
+    );
+
+    const response: ExceptionMonitorResponse = await monitorException({
+      monitorStep: new MonitorStep(),
+      monitorId,
+      projectId,
+    });
+
+    expect(response.exceptionCount).toBe(0);
+  });
+
+  test("a monitor that counts the resolved and archived too counts them, and looks none up", async () => {
+    resolvedFingerprints.mockResolvedValue(["resolved-1"]);
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "resolved-1": 12, "fp-open": 1 }),
+    );
+
+    const step: MonitorStep = new MonitorStep();
+    step.setExceptionMonitor({
+      ...MonitorStepExceptionMonitorUtil.getDefault(),
+      includeResolved: true,
+      includeArchived: true,
+    });
+
+    const response: ExceptionMonitorResponse = await monitorException({
+      monitorStep: step,
+      monitorId,
+      projectId,
+    });
+
+    expect(response.exceptionCount).toBe(13);
+    expect(resolvedFingerprints).not.toHaveBeenCalled();
+  });
+
+  /*
+   * A read the time limit stops fails the check - it is not judged - as a
+   * grouped read broken off never answers with counts to trust.
+   */
+  test("a read of the window that fails fails the check", async () => {
+    exceptionCountByFingerprint.mockRejectedValue(new Error("timed out"));
+
+    await expect(
+      monitorException({
+        monitorStep: new MonitorStep(),
+        monitorId,
+        projectId,
+      }),
+    ).rejects.toThrow("timed out");
   });
 
   test("counts only the selected environment and keeps it on the view-exceptions query", async () => {
-    exceptionCountBy.mockResolvedValue(new PositiveNumber(2));
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "fp-a": 2 }),
+    );
 
     const step: MonitorStep = new MonitorStep();
     step.setExceptionMonitor({
@@ -304,8 +421,7 @@ describe("monitorException", () => {
 
     expect(response.exceptionCount).toBe(2);
 
-    const countQuery: Record<string, unknown> = exceptionCountBy.mock
-      .calls[0]![0].query as Record<string, unknown>;
+    const countQuery: Record<string, unknown> = countedQuery();
     expect(countQuery["environment"]).toBeInstanceOf(Includes);
     expect((countQuery["environment"] as Includes).values).toEqual([
       "production",
@@ -319,6 +435,9 @@ describe("monitorException", () => {
 
   test("combines the environment with every other filter and the resolved/archived exclusion", async () => {
     resolvedFingerprints.mockResolvedValue(["resolved-fingerprint"]);
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "fp-a": 2, "resolved-fingerprint": 5 }),
+    );
 
     const serviceId: ObjectID = ObjectID.generate();
     const step: MonitorStep = new MonitorStep();
@@ -338,8 +457,7 @@ describe("monitorException", () => {
       projectId,
     });
 
-    const countQuery: Record<string, unknown> = exceptionCountBy.mock
-      .calls[0]![0].query as Record<string, unknown>;
+    const countQuery: Record<string, unknown> = countedQuery();
 
     expect(countQuery["projectId"]).toBe(projectId);
     expect(countQuery["primaryEntityId"]).toBeInstanceOf(Includes);
@@ -353,7 +471,9 @@ describe("monitorException", () => {
     ]);
     expect((countQuery["message"] as Search<string>).value).toBe("boom");
     expect(countQuery["time"]).toBeInstanceOf(InBetween);
-    expect(countQuery["fingerprint"]).toBeInstanceOf(IncludesNone);
+    // Left out as the counts are added up, not sent (#12264).
+    expect(countQuery["fingerprint"]).toBeUndefined();
+    expect(response.exceptionCount).toBe(2);
 
     /*
      * The resolved/archived lookup is per exception group, which spans
@@ -388,8 +508,7 @@ describe("monitorException", () => {
       projectId,
     });
 
-    const countQuery: Record<string, unknown> = exceptionCountBy.mock
-      .calls[0]![0].query as Record<string, unknown>;
+    const countQuery: Record<string, unknown> = countedQuery();
     expect(countQuery["environment"]).toBeUndefined();
     expect(
       (response.exceptionQuery as unknown as JSONObject)["environment"],
@@ -410,8 +529,7 @@ describe("monitorException", () => {
 
     await monitorException({ monitorStep: reloaded, monitorId, projectId });
 
-    const countQuery: Record<string, unknown> = exceptionCountBy.mock
-      .calls[0]![0].query as Record<string, unknown>;
+    const countQuery: Record<string, unknown> = countedQuery();
     expect((countQuery["environment"] as Includes).values).toEqual(["staging"]);
   });
 
@@ -434,8 +552,7 @@ describe("monitorException", () => {
       projectId,
     });
 
-    const countQuery: Record<string, unknown> = exceptionCountBy.mock
-      .calls[0]![0].query as Record<string, unknown>;
+    const countQuery: Record<string, unknown> = countedQuery();
     expect((countQuery["environment"] as Includes).values).toEqual([
       "production",
     ]);
@@ -499,7 +616,9 @@ describe("monitorException's learned baseline", () => {
   });
 
   test("a spike rule reads its baseline, over the check's window and its own query, and it reaches the response", async () => {
-    exceptionCountBy.mockResolvedValue(new PositiveNumber(40));
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "fp-a": 40, "resolved-one": 3 }),
+    );
     resolvedFingerprints.mockResolvedValue(["resolved-one"]);
 
     const read: jest.SpyInstance = jest
@@ -526,13 +645,19 @@ describe("monitorException's learned baseline", () => {
     expect(asked.windowStart).toEqual(new Date("2026-11-02T09:25:00.000Z"));
     expect(asked.windowSeconds).toBe(900);
     expect(asked.windowDays).toBe(14);
-    expect(asked.countQuery.fingerprint).toBeInstanceOf(IncludesNone);
+    // The check's own query; what it leaves out goes with it (#12264).
+    expect(asked.countQuery).toBe(countedQuery());
+    expect(asked.countQuery.fingerprint).toBeUndefined();
+    expect(asked.excluded!.has("resolved-one")).toBe(true);
     // The count, and nothing over the day before.
-    expect(exceptionCountBy).toHaveBeenCalledTimes(1);
+    expect(exceptionCountByFingerprint).toHaveBeenCalledTimes(1);
+    expect(exceptionCountBy).not.toHaveBeenCalled();
   });
 
   test("a plain count reads no baseline, and carries none", async () => {
-    exceptionCountBy.mockResolvedValue(new PositiveNumber(3));
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "fp-a": 3 }),
+    );
 
     const read: jest.SpyInstance = jest.spyOn(
       ExceptionLearnedBaselineUtil,
@@ -550,7 +675,9 @@ describe("monitorException's learned baseline", () => {
   });
 
   test("a baseline that cannot be read leaves the check standing, with the count", async () => {
-    exceptionCountBy.mockResolvedValue(new PositiveNumber(40));
+    exceptionCountByFingerprint.mockResolvedValue(
+      windowCountsOf({ "fp-a": 40 }),
+    );
     jest
       .spyOn(ExceptionLearnedBaselineUtil, "read")
       .mockRejectedValue(new Error("timed out"));
@@ -598,10 +725,13 @@ describe("monitorException's new and regressed exceptions", () => {
     return step;
   }
 
-  function fingerprintRows(fingerprints: Array<string>): Array<JSONObject> {
-    return fingerprints.map((fingerprint: string): JSONObject => {
-      return { fingerprint };
-    });
+  // The window's occurrences from the entities: one each of these fingerprints.
+  function fingerprintCounts(fingerprints: Array<string>): Map<string, number> {
+    return new Map<string, number>(
+      fingerprints.map((fingerprint: string): [string, number] => {
+        return [fingerprint, 1];
+      }),
+    );
   }
 
   function groupQueries(): Array<Record<string, unknown>> {
@@ -629,6 +759,8 @@ describe("monitorException's new and regressed exceptions", () => {
     expect(response.newExceptionCount).toBe(3);
     expect(response.regressedExceptionCount).toBe(1);
     expect(exceptionFindBy).not.toHaveBeenCalled();
+    // The window, read once: for the count alone.
+    expect(exceptionCountByFingerprint).toHaveBeenCalledTimes(1);
     expect(groupQueries()).toHaveLength(2);
 
     for (const query of groupQueries()) {
@@ -639,7 +771,9 @@ describe("monitorException's new and regressed exceptions", () => {
 
   test("with an entity filter, they are counted among the groups of the window's occurrences from those entities", async () => {
     resolvedFingerprints.mockResolvedValue(["resolved-fingerprint"]);
-    exceptionFindBy.mockResolvedValue(fingerprintRows(["fp-1", "fp-2"]));
+    exceptionCountByFingerprint.mockResolvedValue(
+      fingerprintCounts(["fp-2", "resolved-fingerprint", "fp-1"]),
+    );
     exceptionGroupCountBy
       .mockResolvedValueOnce(new PositiveNumber(2))
       .mockResolvedValueOnce(new PositiveNumber(1));
@@ -653,18 +787,14 @@ describe("monitorException's new and regressed exceptions", () => {
       projectId,
     });
 
+    expect(response.exceptionCount).toBe(2);
     expect(response.newExceptionCount).toBe(2);
     expect(response.regressedExceptionCount).toBe(1);
 
-    // One read of the window's occurrences: the very query the count reads.
-    expect(exceptionFindBy).toHaveBeenCalledTimes(1);
-    const read: Record<string, unknown> = exceptionFindBy.mock.calls[0]![0];
-    const readQuery: Record<string, unknown> = read["query"] as Record<
-      string,
-      unknown
-    >;
-    const countQuery: Record<string, unknown> = exceptionCountBy.mock
-      .calls[0]![0].query as Record<string, unknown>;
+    // One read of the window's occurrences: the count's, its fingerprints with it.
+    expect(exceptionCountByFingerprint).toHaveBeenCalledTimes(1);
+    expect(exceptionFindBy).not.toHaveBeenCalled();
+    const readQuery: Record<string, unknown> = countedQuery();
 
     expect(readQuery["projectId"]).toBe(projectId);
     expect((readQuery["entityKeys"] as Includes).values).toEqual([
@@ -673,13 +803,10 @@ describe("monitorException's new and regressed exceptions", () => {
     expect((readQuery["environment"] as Includes).values).toEqual([
       "production",
     ]);
-    expect(readQuery["fingerprint"]).toBeInstanceOf(IncludesNone);
-    expect(readQuery["fingerprint"]).toEqual(countQuery["fingerprint"]);
-    expect(readQuery["time"]).toEqual(countQuery["time"]);
-    expect(read["groupBy"]).toEqual({ fingerprint: true });
-    expect(read["props"]).toEqual({ isRoot: true });
+    expect(readQuery["fingerprint"]).toBeUndefined();
+    expect(readQuery["time"]).toBeInstanceOf(InBetween);
 
-    // Both group counts keep to those fingerprints.
+    // Both group counts keep to those fingerprints, the resolved one left out.
     expect(groupQueries()).toHaveLength(2);
 
     for (const query of groupQueries()) {
@@ -694,7 +821,8 @@ describe("monitorException's new and regressed exceptions", () => {
    * REGRESSION: the measures read the clock again for their window, so when
    * a millisecond passed after the count's own read, the occurrences they
    * grouped were not the ones counted (a 1 ms race seen on 2026-11-01). Here
-   * every clock read is a millisecond later than the one before.
+   * every clock read is a millisecond later than the one before. Now the
+   * fingerprints are the count's own read: one read, one instant.
    */
   test("the count and the occurrences it groups are read for one instant, however the clock moves between them", async () => {
     let reads: number = 0;
@@ -706,7 +834,9 @@ describe("monitorException's new and regressed exceptions", () => {
       });
 
     try {
-      exceptionFindBy.mockResolvedValue(fingerprintRows(["fp-1"]));
+      exceptionCountByFingerprint.mockResolvedValue(
+        fingerprintCounts(["fp-1"]),
+      );
       exceptionGroupCountBy.mockResolvedValue(new PositiveNumber(1));
 
       await monitorException({
@@ -717,20 +847,19 @@ describe("monitorException's new and regressed exceptions", () => {
         projectId,
       });
 
-      const readQuery: Record<string, unknown> = exceptionFindBy.mock
-        .calls[0]![0].query as Record<string, unknown>;
-      const countQuery: Record<string, unknown> = exceptionCountBy.mock
-        .calls[0]![0].query as Record<string, unknown>;
-
       expect(reads).toBeGreaterThan(0);
-      expect(readQuery["time"]).toEqual(countQuery["time"]);
+      expect(exceptionCountByFingerprint).toHaveBeenCalledTimes(1);
+      expect(exceptionFindBy).not.toHaveBeenCalled();
+      expect((groupQueries()[0]!["fingerprint"] as Includes).values).toEqual([
+        "fp-1",
+      ]);
     } finally {
       clock.mockRestore();
     }
   });
 
   test("with an entity filter and no occurrence from those entities, none are new or regressed, and no group is read", async () => {
-    exceptionFindBy.mockResolvedValue([]);
+    exceptionCountByFingerprint.mockResolvedValue(new Map<string, number>());
 
     const response: ExceptionMonitorResponse = await monitorException({
       monitorStep: stepCheckingOn(
@@ -757,10 +886,12 @@ describe("monitorException's new and regressed exceptions", () => {
 
     expect(exceptionFindBy).not.toHaveBeenCalled();
     expect(exceptionGroupCountBy).not.toHaveBeenCalled();
+    // One read a check: the count's.
+    expect(exceptionCountByFingerprint).toHaveBeenCalledTimes(2);
   });
 
   test("a step saved and reloaded as JSON keeps its entities for them", async () => {
-    exceptionFindBy.mockResolvedValue(fingerprintRows(["fp-1"]));
+    exceptionCountByFingerprint.mockResolvedValue(fingerprintCounts(["fp-1"]));
 
     const reloaded: MonitorStep = MonitorStep.fromJSON(
       JSON.parse(
@@ -774,13 +905,9 @@ describe("monitorException's new and regressed exceptions", () => {
 
     await monitorException({ monitorStep: reloaded, monitorId, projectId });
 
-    expect(
-      (
-        (exceptionFindBy.mock.calls[0]![0].query as Record<string, unknown>)[
-          "entityKeys"
-        ] as Includes
-      ).values,
-    ).toEqual(["pod:checkout-7"]);
+    expect((countedQuery()["entityKeys"] as Includes).values).toEqual([
+      "pod:checkout-7",
+    ]);
     expect((groupQueries()[0]!["fingerprint"] as Includes).values).toEqual([
       "fp-1",
     ]);

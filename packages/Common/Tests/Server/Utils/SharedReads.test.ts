@@ -698,6 +698,94 @@ describe("SharedReads, a pass that names its people", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  /*
+   * A notification seeds a person's setting as it tells them: written after
+   * the pass read everybody's, it is theirs to read (#12603).
+   */
+  test("a person whose rows the pass wrote reads their own from then on, and the others are still handed their part", async () => {
+    const forPeople: Mock<ReadForPeople> = readForPeople();
+    const forOne: Mock<ReadFunction> = readForOne("their own, as written");
+
+    await SharedReads.newPass({ people: ["a", "b", "c"] }).run(
+      async (): Promise<void> => {
+        expect(await partOf("a", forPeople, forOne)).toBe("A's");
+
+        SharedReads.forgetPerson({ key: "key", userId: "B" });
+
+        expect(await partOf("b", forPeople, forOne)).toBe(
+          "their own, as written",
+        );
+        expect(await partOf("b", forPeople, forOne)).toBe(
+          "their own, as written",
+        );
+        expect(await partOf("c", forPeople, forOne)).toBe("C's");
+      },
+    );
+
+    expect(forPeople).toHaveBeenCalledTimes(1);
+    expect(forOne).toHaveBeenCalledTimes(2);
+  });
+
+  test("forgotten before anybody read, by an id in any case: they read their own, and the read for everybody is made for the rest", async () => {
+    const forPeople: Mock<ReadForPeople> = readForPeople();
+    const forOne: Mock<ReadFunction> = readForOne("their own");
+    const id: ObjectID = new ObjectID("B0000000-0000-4000-8000-00000000000B");
+
+    await SharedReads.newPass({ people: ["a", id] }).run(
+      async (): Promise<void> => {
+        SharedReads.forgetPerson({ key: "key", userId: id });
+
+        expect(
+          await partOf(id.toString().toLowerCase(), forPeople, forOne),
+        ).toBe("their own");
+        expect(await partOf("a", forPeople, forOne)).toBe("A's");
+      },
+    );
+
+    expect(forOne).toHaveBeenCalledTimes(1);
+    expect(forPeople).toHaveBeenCalledTimes(1);
+  });
+
+  test("what is forgotten is forgotten for its key alone, and in its pass alone", async () => {
+    const settings: Mock<ReadForPeople> = readForPeople();
+    const emails: Mock<ReadForPeople> = readForPeople();
+    const forOne: Mock<ReadFunction> = readForOne("own");
+
+    await SharedReads.newPass({ people: ["a", "b"] }).run(
+      async (): Promise<void> => {
+        SharedReads.forgetPerson({ key: "settings", userId: "a" });
+
+        expect(await partOf("a", settings, forOne, "settings")).toBe("own");
+        expect(await partOf("a", emails, forOne, "emails")).toBe("A's");
+      },
+    );
+
+    // The next pass reads everybody's again, a's too.
+    await SharedReads.newPass({ people: ["a", "b"] }).run(
+      async (): Promise<void> => {
+        expect(await partOf("a", settings, forOne, "settings")).toBe("A's");
+      },
+    );
+
+    expect(forOne).toHaveBeenCalledTimes(1);
+    expect(settings).toHaveBeenCalledTimes(1);
+  });
+
+  test("outside a pass there is nothing to forget, and nothing is kept for one to come", async () => {
+    const forPeople: Mock<ReadForPeople> = readForPeople();
+    const forOne: Mock<ReadFunction> = readForOne("their own");
+
+    SharedReads.forgetPerson({ key: "key", userId: "a" });
+
+    await SharedReads.newPass({ people: ["a"] }).run(
+      async (): Promise<void> => {
+        expect(await partOf("a", forPeople, forOne)).toBe("A's");
+      },
+    );
+
+    expect(forOne).not.toHaveBeenCalled();
+  });
+
   test("the pass's answer and failure are its caller's", async () => {
     const pass: SharedReadsPass = SharedReads.newPass({ people: ["a"] });
 

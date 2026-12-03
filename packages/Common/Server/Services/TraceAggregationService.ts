@@ -23,6 +23,10 @@ import {
   getExceptionSpanScopeFingerprints,
 } from "../../Types/Telemetry/ExceptionSpanScope";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import {
+  primaryEntityTypeIs,
+  primaryEntityTypeIsService,
+} from "../Utils/Telemetry/PrimaryEntityTypeCondition";
 import TelemetryReadScopeUtil from "../Utils/Telemetry/TelemetryReadScope";
 import { DbJSONResponse, Results } from "./AnalyticsDatabaseService";
 import logger from "../Utils/Logger";
@@ -742,12 +746,18 @@ export class TraceAggregationService {
      * Defense in depth: the sample query is sort-key aligned and should
      * return in well under a second, but cap runtime below nginx's 60s
      * proxy_read_timeout regardless.
+     *
+     * No row cap (#12263, stopsAtLimit): ClickHouse checks one against every
+     * row of the window, and refused this sample of a 7-day window holding
+     * more than the tier's 500 million spans though it reads a few granules.
+     * The refusal was caught, so the sidebar showed no facets at all.
      */
     statement.append(
       getQuerySettings({
         ...INTERACTIVE_READ_TIME_LIMIT,
         tier: "interactive",
         boundScanMemory: true,
+        stopsAtLimit: true,
       }),
     );
 
@@ -1357,19 +1367,12 @@ export class TraceAggregationService {
     );
 
     if (isResourceFacet) {
-      statement.append(
-        SQL` AND primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: resourceServiceType as string,
-        }}`,
-      );
+      // Written so idx_service_type skips the granules of other types (#12641).
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIs(resourceServiceType!));
     } else if (request.facetKey === "primaryEntityId") {
-      statement.append(
-        SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-          type: TableColumnType.Text,
-          value: ServiceType.OpenTelemetry as string,
-        }})`,
-      );
+      statement.append(" AND ");
+      statement.append(primaryEntityTypeIsService());
     } else if (!isTopLevelColumn) {
       statement.append(
         SQL` AND has(attributeKeys, ${{
@@ -2756,12 +2759,9 @@ export class TraceAggregationService {
         TraceAggregationService.RESOURCE_FACET_KEYS.get(key);
 
       if (resourceType !== undefined) {
-        statement.append(
-          SQL` AND primaryEntityType = ${{
-            type: TableColumnType.Text,
-            value: resourceType as string,
-          }}`,
-        );
+        // Written so idx_service_type skips the granules of other types (#12641).
+        statement.append(" AND ");
+        statement.append(primaryEntityTypeIs(resourceType));
         continue;
       }
 
@@ -2772,12 +2772,8 @@ export class TraceAggregationService {
          * reuse the primaryEntityId slot, disambiguated by
          * primaryEntityType).
          */
-        statement.append(
-          SQL` AND (primaryEntityType = '' OR primaryEntityType = ${{
-            type: TableColumnType.Text,
-            value: ServiceType.OpenTelemetry as string,
-          }})`,
-        );
+        statement.append(" AND ");
+        statement.append(primaryEntityTypeIsService());
         continue;
       }
 

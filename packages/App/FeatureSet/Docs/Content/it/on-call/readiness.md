@@ -35,6 +35,8 @@ Una lacuna è una gravità senza regola, sulla scheda degli incidenti, degli epi
 
 Quando il progetto chiede a tutte le persone reperibili un metodo telefonico, in **Telefono per le persone reperibili**, un destinatario senza un numero verificato per SMS, chiamate telefoniche o WhatsApp viene anche segnato **Nessun metodo telefonico**, qualunque sia il suo stato, e Stato della configurazione lo nomina. Nessuno resta escluso: una chiamata lo raggiunge comunque sui metodi che ha.
 
+Dove un server self-hosted raggiunge già, prima che sia verificato, un numero per SMS o chiamate telefoniche aggiunto da un amministratore, Prontezza conta quel numero come un metodo verificato, e così fa **Applica sequenza predefinita**: vedi [Verificare i numeri di telefono dei membri del team](/docs/self-hosted/twilio-integration#5-verificare-i-numeri-di-telefono-dei-membri-del-team).
+
 ## La pagina Prontezza
 
 Aprite **Reperibilità → Prontezza**. La scheda **Preparazione della reperibilità** elenca ogni persona che una policy di reperibilità del progetto può raggiungere, prima quelle che hanno bisogno di qualcosa. Chiunque nel progetto può aprirla.

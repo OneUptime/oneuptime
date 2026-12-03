@@ -91,17 +91,10 @@
 <meta name="theme-color" content="#09090b" media="(prefers-color-scheme: dark)">
 <!-- Shown above a diagram the page could not draw; read by the diagram script below. -->
 <meta name="oneuptime-docs-diagram-not-drawn" content="<%= t('ui.diagramNotDrawn') %>">
-<link rel="preload" href="<%= docsStatic('/fonts/InterVariable.woff2') %>" as="font" type="font/woff2" crossorigin>
+<%- include('../../../../../Common/Server/Views/Partials/InterFontPreload') -%>
 <link rel="preload" href="<%= docsStatic('/fonts/JetBrainsMono-Regular.woff2') %>" as="font" type="font/woff2" crossorigin>
 <style>
-  @font-face {
-    font-family: 'Inter';
-    font-style: normal;
-    font-weight: 100 900;
-    font-display: swap;
-    src: url('<%= docsStatic('/fonts/InterVariable.woff2') %>') format('woff2') tech('variations'),
-         url('<%= docsStatic('/fonts/InterVariable.woff2') %>') format('woff2-variations');
-  }
+  <%- include('../../../../../Common/Server/Views/Partials/InterFontFaces') -%>
   @font-face {
     font-family: 'JetBrains Mono';
     font-style: normal;

@@ -49,7 +49,7 @@ import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
-import { getInstanceCapacityAnswer } from "../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
+import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
@@ -710,9 +710,12 @@ export const SUPPORT_CONFIG_ALLOW_LIST: Array<string> = [
    * while jobs or probes are busy, or when probes are answered busy (issue
    * #7920), and the Test Monitor lane's own (#10819), the first thing to
    * check when Test Monitor runs time out. Small integers, set only when the
-   * defaults were overridden.
+   * defaults were overridden. And how long a queue job waits for one of its
+   * connections (#12158), the first thing to check when jobs fail with
+   * "timeout exceeded when trying to connect".
    */
   "DATABASE_MAX_QUEUE_JOB_CONNECTIONS",
+  "DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS",
   "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
   "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
   "CLICKHOUSE_HOST",

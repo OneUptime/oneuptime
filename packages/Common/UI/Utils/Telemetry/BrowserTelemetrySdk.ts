@@ -111,7 +111,7 @@ export default function startBrowserTelemetrySdk(
    * moment they write its traceparent into the request's headers, which a stack
    * does. Zone would carry a span across async work, for code that makes one
    * active and awaits inside it. No code here does, and it could not follow a
-   * native await anyway, which the build keeps (esbuild target es2017). Nor does
+   * native await anyway, which the build keeps (esbuild target es2020). Nor does
    * the exporter rely on it to keep its own POST out of the traces: it calls the
    * fetch the instrumentation wrapped.
    *

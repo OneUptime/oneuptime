@@ -228,6 +228,8 @@ describe("Probe production image without the build toolchain", () => {
       "dnsutils",
       "traceroute",
       "iputils-ping",
+      // The discovery sweep's batch pinger (Utils/Discovery/DiscoveryPing).
+      "fping",
       "ca-certificates",
     ]) {
       expect(installed).toContain(runtimePackage);

@@ -165,6 +165,28 @@ describe("a read of security events that names a watchlist", () => {
     });
   });
 
+  test("its count in each window, per value of a column", async () => {
+    const windows: Spy = getJestSpyOn(
+      AnalyticsDatabaseService.prototype,
+      "countPerWindowAndValue",
+    ).mockResolvedValue(undefined as never);
+
+    await SecurityEventService.countPerWindowAndValue({
+      query: query(),
+      timeColumnName: "time",
+      valueColumnName: "principalUser",
+      windowInSeconds: 60,
+      props: { isRoot: true },
+      onRow: (): void => {
+        return undefined;
+      },
+    });
+
+    expectBound(windows.mock.calls[0]![0] as { query: Query<SecurityEvent> }, {
+      isRoot: true,
+    });
+  });
+
   test("whether any event matches", async () => {
     const exists: Spy = getJestSpyOn(
       AnalyticsDatabaseService.prototype,

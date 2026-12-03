@@ -498,6 +498,12 @@ export class SecurityUserVaultService extends AnalyticsDatabaseService<SecurityU
     return this.refuse();
   }
 
+  public override async countPerWindowAndValue(
+    _data: Parameters<VaultService["countPerWindowAndValue"]>[0],
+  ): ReturnType<VaultService["countPerWindowAndValue"]> {
+    return this.refuse();
+  }
+
   public override async countPerValueInWindows(
     _data: Parameters<VaultService["countPerValueInWindows"]>[0],
   ): ReturnType<VaultService["countPerValueInWindows"]> {

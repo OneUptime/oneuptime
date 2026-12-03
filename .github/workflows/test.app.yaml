@@ -87,10 +87,14 @@ jobs:
       # (session_replay_two_shards, session_replay_page_first_two_shards), and
       # so Tests/Telemetry/SecurityRealTimeCountingClickhouse and
       # SecurityNewValueHistoryClickhouse (security_real_time_two_shards,
-      # security_new_value_two_shards) and
+      # security_new_value_two_shards),
       # Tests/Workers/SessionReplayPinnedSessionsClickhouse
-      # (session_replay_pin_two_shards); for them this variable says the file
-      # is installed.
+      # (session_replay_pin_two_shards) and
+      # Tests/Telemetry/RumProductAnalyticsSessionUsersClickhouse
+      # (product_analytics_session_users_two_shards), and
+      # Tests/Workers/TablesOnEveryHostClickhouse its clusters of more than
+      # one host (tables_on_every_host_*); for them
+      # this variable says the file is installed.
       TEST_CLICKHOUSE_TWO_SHARD_CLUSTER: paged_find_bound_two_shards
     services:
       clickhouse:

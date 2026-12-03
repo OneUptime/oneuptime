@@ -178,6 +178,40 @@ export const createMermaidAssetsHandler: CreateMermaidAssetsHandlerFunction = (
   };
 };
 
+/*
+ * Inter, split by script (Scripts/Fonts/subset-inter.py, #12399): each
+ * subset is named for its content, so its URL names one set of bytes for
+ * all time. Every page names them, on every host.
+ */
+export const INTER_SUBSET_FILE_PATTERN: RegExp =
+  /[\\/]fonts[\\/]inter[\\/]inter-[a-z-]+\.[0-9a-f]{10}\.woff2$/;
+
+/*
+ * Vazirmatn, Inter's face for Arabic and Persian letters
+ * (Views/Partials/ArabicScriptFontFace.ejs, #12653): one file for every part
+ * of the product, named for its content like Inter's subsets.
+ */
+export const ARABIC_SCRIPT_FONT_FILE_PATTERN: RegExp =
+  /[\\/]fonts[\\/]vazirmatn[\\/]vazirmatn-arabic\.[0-9a-f]{10}\.woff2$/;
+
+export const IMMUTABLE_CACHE_CONTROL: string = `public, max-age=${IMMUTABLE_CACHE_MAX_AGE_MILLISECONDS / 1000}, immutable`;
+
+/*
+ * A year for everything here, as maxAge says; a file named for its content
+ * immutable too, so no browser asks for it again on a reload.
+ */
+export const setVendorAssetHeaders: (
+  res: ExpressResponse,
+  filePath: string,
+) => void = (res: ExpressResponse, filePath: string): void => {
+  if (
+    INTER_SUBSET_FILE_PATTERN.test(filePath) ||
+    ARABIC_SCRIPT_FONT_FILE_PATTERN.test(filePath)
+  ) {
+    res.setHeader("Cache-Control", IMMUTABLE_CACHE_CONTROL);
+  }
+};
+
 export type MountVendorAssetsFunction = (app: ExpressApplication) => void;
 
 const mountVendorAssets: MountVendorAssetsFunction = (
@@ -190,6 +224,7 @@ const mountVendorAssets: MountVendorAssetsFunction = (
         maxAge: IMMUTABLE_CACHE_MAX_AGE_MILLISECONDS,
         index: false,
         redirect: false,
+        setHeaders: setVendorAssetHeaders,
       }) as RequestHandler,
     );
   } else {

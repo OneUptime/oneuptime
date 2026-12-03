@@ -394,10 +394,10 @@ export const NOT_STARTED_BY_KIND: Record<
       "Covered by the investigation of another incident",
     ),
     covered: translationKey(
-      "OneUptime AI was already investigating another incident of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+      "OneUptime AI was already investigating another incident of the same monitor and criteria, or of the same episode, so this incident joined that investigation. Its report is posted here too.",
     ),
     coveredNamed: translationKey(
-      "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor, criteria and series, so this incident joined that investigation. Its report is posted on this incident's timeline too.",
+      "OneUptime AI was already investigating incident {{recordNumber}} of the same monitor and criteria, or of the same episode, so this incident joined that investigation. Its report is posted here too.",
     ),
     askAiOnItsOwn: translationKey(
       "To look into this incident on its own, ask OneUptime AI below.",
@@ -475,10 +475,10 @@ export const NOT_STARTED_BY_KIND: Record<
       "Covered by the investigation of another alert",
     ),
     covered: translationKey(
-      "OneUptime AI was already investigating another alert of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+      "OneUptime AI was already investigating another alert of the same monitor and criteria, or of the same episode, so this alert joined that investigation. Its report is posted here too.",
     ),
     coveredNamed: translationKey(
-      "OneUptime AI was already investigating alert {{recordNumber}} of the same monitor, criteria and series, so this alert joined that investigation. Its report is posted on this alert's timeline too.",
+      "OneUptime AI was already investigating alert {{recordNumber}} of the same monitor and criteria, or of the same episode, so this alert joined that investigation. Its report is posted here too.",
     ),
     askAiOnItsOwn: translationKey(
       "To look into this alert on its own, ask OneUptime AI below.",
@@ -705,8 +705,9 @@ function wordsFor(
     },
     /*
      * Only ever recorded when an alert is created: it joined the
-     * investigation of an alert of the same signal in flight (#12350),
-     * named by its number when the reason has it.
+     * investigation in flight of an alert of the same signal (#12350), of
+     * another series of its criteria or of its episode (#12573), named by
+     * its number when the reason has it.
      */
     covered_by_investigation: {
       title: always(own.coveredTitle),

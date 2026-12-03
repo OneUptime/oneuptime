@@ -24,6 +24,7 @@ const {
 } = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
 const common = path.join(repository, "packages/Common");
@@ -189,11 +190,13 @@ async function main() {
       return;
     }
 
-    if (
-      url.pathname === "/fonts/InterVariable.woff2" ||
-      url.pathname === "/accounts/assets/fonts/InterVariable.woff2"
-    ) {
+    if (url.pathname === "/fonts/InterVariable.woff2") {
       send(response, inter, "font/woff2");
+      return;
+    }
+
+    // Inter, split by script, where the sign-in template's partials name it (#12399).
+    if (serveInterSubset(url.pathname, response)) {
       return;
     }
 

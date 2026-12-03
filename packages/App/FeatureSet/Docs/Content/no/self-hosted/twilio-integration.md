@@ -295,6 +295,8 @@ Et nummer som er bekreftet for SMS, er også bekreftet for anrop, uten en ny kod
 
 SMS-en med koden er på språket personen bruker OneUptime på, som anropet, med koden til slutt som vanlige sifre. Den får plass i én SMS på alle språk: en som er skrevet med latinske bokstaver, sendes i GSM-7-alfabetet, så noen få aksenter, som spanskens ó, utelates, og en på en annen skrift, som russisk eller japansk, i Unicode.
 
+En hovedadministrator kan la en tilkalling nå et nummer for SMS eller anrop som en **Prosjekteier** eller **Prosjektadministrator** har lagt til for en kollega, før eieren bekrefter det: slå på **Tillat varsling til administrator-lagte telefonnumre før bekreftelse** i kortet **Bekreftelse av administrator-lagte telefonnumre** under **Flere innstillinger** på **Admin Dashboard > Innstillinger > Anrop og SMS**. Det sendes da ingen kode når et slikt nummer legges til, og det kan uten å vente komme på et trinn i personens Slik når man meg, merket som ikke bekreftet til personen bekrefter det: se [Reglene til en kollega](/docs/notifications/on-call-rules#reglene-til-en-kollega). Bryteren starter slått av, og mens den er av, når en tilkalling et nummer først når eieren har bekreftet det. OneUptime Cloud tilbyr ikke dette.
+
 ## Neste steg
 
 :::cards

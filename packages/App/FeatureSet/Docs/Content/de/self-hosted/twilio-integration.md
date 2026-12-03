@@ -295,6 +295,8 @@ Eine für SMS verifizierte Nummer ist auch für Anrufe verifiziert, ohne zweiten
 
 Die SMS mit dem Code ist, wie der Anruf, in der Sprache, in der die Person OneUptime nutzt, mit dem Code an ihrem Ende in einfachen Ziffern. Sie passt in jeder Sprache in eine einzige SMS: Eine in lateinischen Buchstaben geschriebene geht im GSM-7-Alphabet hinaus, daher entfallen einige Akzente, etwa das ó des Spanischen, und eine in einer anderen Schrift, etwa Russisch oder Japanisch, in Unicode.
 
+Ein Master-Administrator kann erlauben, dass ein Alarm eine Nummer für SMS oder Anrufe erreicht, die ein **Projektinhaber** oder **Projektadministrator** für ein Teammitglied hinzugefügt hat, bevor ihr Inhaber sie verifiziert: Schalten Sie **Alarmierung von durch Administratoren hinzugefügten Telefonnummern vor Verifizierung erlauben** in der Karte **Verifizierung von durch Administratoren hinzugefügten Telefonnummern** in **Weitere Einstellungen** unter **Admin Dashboard > Einstellungen > Anrufe und SMS** ein. An eine solche Nummer wird dann beim Hinzufügen kein Code gesendet, und auf der Seite Wie ich erreichbar bin der Person kann sie ohne Warten auf einem Schritt stehen, als nicht verifiziert markiert, bis die Person sie verifiziert: siehe [Regeln eines Teammitglieds](/docs/notifications/on-call-rules#regeln-eines-teammitglieds). Der Schalter ist anfangs aus, und solange er aus ist, erreicht ein Alarm eine Nummer erst, wenn ihr Inhaber sie verifiziert hat. OneUptime Cloud bietet das nicht an.
+
 ## Nächste Schritte
 
 :::cards

@@ -24,11 +24,18 @@ import { DataSource } from "typeorm";
  * order, WITHOUT a connection and without a place in the pool's own queue,
  * so a request's checkout never queues behind it. A job holds its slot from
  * the moment it asks the pool until it gives the connection back, so jobs
- * waiting in the pool's queue count too. One that waits longer than the
- * pool's own acquire timeout fails as a checkout from a full pool does
- * ("timeout exceeded when trying to connect"): its job fails and BullMQ
- * retries it. A request never waits here: only work run inside
- * runAsQueueJob counts, and QueueWorker runs every job's handler there.
+ * waiting in the pool's queue count too. One that waits longer than
+ * DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS fails as a checkout from a full
+ * pool does ("timeout exceeded when trying to connect"). That is longer than
+ * a request waits (DATABASE_CONNECTION_TIMEOUT_MS): a process runs many
+ * more jobs at once than it has connections for them, and a slow database
+ * used to fail jobs that were only waiting their turn (#12158). A request
+ * never waits here: only work run inside runAsQueueJob counts, and
+ * QueueWorker runs every job's handler there.
+ *
+ * A process that serves no requests (the Helm chart's worker pods) caps its
+ * jobs at the whole pool, so they wait here, as long, and not in the pool's
+ * own queue, where a checkout fails after DATABASE_CONNECTION_TIMEOUT_MS.
  *
  * It wraps the data source's driver - TypeORM's PostgresDriver - at
  * obtainMasterConnection, the one checkout every query runner makes (a
@@ -40,14 +47,17 @@ const queueOfCurrentJob: AsyncLocalStorage<string> =
   new AsyncLocalStorage<string>();
 
 /*
- * A queue job waited longer than the pool's own acquire timeout for a
- * connection while the queue jobs of this process held every one they may.
- * Worded as pg-pool's own acquire timeout, which is what it stands in for.
+ * A queue job waited its whole wait for a connection while the queue jobs
+ * of this process held every one they may. Worded as pg-pool's own acquire
+ * timeout, which is what it stands in for.
  */
 export class QueueJobConnectionTimeoutError extends Error {
-  public constructor(maxConnections: number) {
+  public constructor(maxConnections: number, waitedMs?: number) {
     super(
-      `timeout exceeded when trying to connect: the queue jobs of this process already hold the ${maxConnections} Postgres connections they may (DATABASE_MAX_QUEUE_JOB_CONNECTIONS)`,
+      `timeout exceeded when trying to connect: the queue jobs of this process already hold the ${maxConnections} Postgres connections they may (DATABASE_MAX_QUEUE_JOB_CONNECTIONS)` +
+        (waitedMs === undefined
+          ? ""
+          : `, and none came free within ${waitedMs}\u00A0ms (DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS)`),
     );
     this.name = "QueueJobConnectionTimeoutError";
   }
@@ -66,7 +76,7 @@ interface PostgresDriverLike {
 export interface QueueJobConnectionLimits {
   // Connections the queue jobs of this process hold at once.
   maxConnections: number;
-  // Longest a job waits for one: the pool's own acquire timeout.
+  // Longest a job waits for one: DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS.
   maxWaitMs: number;
 }
 
@@ -108,24 +118,27 @@ export default class QueueJobConnections {
 
   /*
    * The cap for a process, or null for none: a process that runs no queue
-   * workers has no jobs to cap, and a share as large as the pool is no cap.
+   * workers has no jobs to cap. A share as large as the pool still makes
+   * the jobs wait here, for as long as a job waits, and not in the pool's
+   * own queue (#12158).
    */
   public static limitsFor(settings: {
     runsQueueWorkers: boolean;
     poolSize: number;
     maxQueueJobConnections: number;
-    acquireTimeoutMs: number;
+    // DATABASE_QUEUE_JOB_CONNECTION_TIMEOUT_MS.
+    maxWaitMs: number;
   }): QueueJobConnectionLimits | null {
-    if (
-      !settings.runsQueueWorkers ||
-      settings.maxQueueJobConnections >= settings.poolSize
-    ) {
+    if (!settings.runsQueueWorkers) {
       return null;
     }
 
     return {
-      maxConnections: settings.maxQueueJobConnections,
-      maxWaitMs: settings.acquireTimeoutMs,
+      maxConnections: Math.max(
+        1,
+        Math.min(settings.poolSize, settings.maxQueueJobConnections),
+      ),
+      maxWaitMs: settings.maxWaitMs,
     };
   }
 
@@ -173,7 +186,10 @@ export default class QueueJobConnections {
         } catch {
           // Metrics must never interfere with error creation.
         }
-        return new QueueJobConnectionTimeoutError(limits.maxConnections);
+        return new QueueJobConnectionTimeoutError(
+          limits.maxConnections,
+          limits.maxWaitMs,
+        );
       },
       abandonedError: (): Error => {
         // Nothing passes a signal; a checkout is never abandoned.

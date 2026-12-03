@@ -205,7 +205,7 @@ Chaque rapport contient le nom d'hôte du serveur et :
 | Charge | Charges moyennes sur 1, 5 et 15 minutes |
 | Réseau | Pour chaque interface : octets et paquets envoyés et reçus, erreurs et pertes en entrée et en sortie ; plus les connexions établies et en écoute |
 | Hôte | Système d'exploitation, plateforme et version, version et architecture du noyau, durée de fonctionnement, heure de démarrage, virtualisation et nombre de processus |
-| Processus | Chaque processus en cours : nom, PID, commande, CPU en %, mémoire, statut, threads, utilisateur et heure de démarrage ; un processus dont la ligne de commande ne peut pas être lue, comme un processus Windows protégé, sans sa commande |
+| Processus | Jusqu'à 100 processus, ceux qui utilisent le plus de CPU, puis de mémoire : nom, PID, commande, CPU en %, mémoire, statut, threads, utilisateur et heure de démarrage ; un processus dont la ligne de commande ne peut pas être lue, comme un processus Windows protégé, sans sa commande |
 
 Les valeurs que le système d'exploitation ne fournit pas sont omises, et un critère portant sur une valeur absente du rapport n'est pas rempli : une valeur manquante ne vaut pas 0. L'onglet **Métriques** du moniteur trace la disponibilité, le CPU, la mémoire, l'utilisation et les E/S des disques, les charges moyennes, le swap, le trafic et les erreurs réseau, les connexions, la durée de fonctionnement et le nombre de processus.
 

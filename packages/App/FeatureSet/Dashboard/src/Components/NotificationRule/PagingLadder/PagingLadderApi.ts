@@ -1,4 +1,8 @@
 import { PagingMethodChoice, splitMethodLabel } from "./PagingLadderMethods";
+import {
+  isOwnPhoneUsableUnverified,
+  readAllowUnverifiedAdminPhoneNotificationsFor,
+} from "../OwnUnverifiedAdminPhones";
 import { loadCustomNotificationChannels } from "../../../Utils/CustomNotificationChannels";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import CustomNotificationChannel from "Common/Models/DatabaseModels/CustomNotificationChannel";
@@ -215,11 +219,14 @@ const toChoice: (data: {
   column: PagingMethodColumn;
   model: BaseModel;
   isVerified: boolean;
+  // A number an administrator added that this server pages unverified (#12627).
+  isUsableUnverified?: boolean | undefined;
   hasPushLevel?: boolean | undefined;
 }) => PagingMethodChoice | null = (data: {
   column: PagingMethodColumn;
   model: BaseModel;
   isVerified: boolean;
+  isUsableUnverified?: boolean | undefined;
   hasPushLevel?: boolean | undefined;
 }): PagingMethodChoice | null => {
   if (!data.model.id) {
@@ -237,13 +244,18 @@ const toChoice: (data: {
     title: label.title,
     identifier: label.identifier,
     isVerified: data.isVerified,
+    ...(data.isUsableUnverified && !data.isVerified
+      ? { isUsableUnverified: true }
+      : {}),
     hasPushLevel: Boolean(data.hasPushLevel),
   };
 };
 
 /*
  * Your own methods: every verified one, and the emails and phone numbers
- * still waiting for their code, which the ladder offers to verify there.
+ * still waiting for their code, which the ladder offers to verify there -
+ * a number an administrator added among them, which a step may name too
+ * while this server pages it unverified (#12627).
  */
 export const loadOwnPagingMethods: (
   userId: ObjectID,
@@ -307,12 +319,12 @@ export const loadOwnPagingMethods: (
     }),
     list<UserSMS>({
       modelType: UserSMS,
-      select: { phone: true, isVerified: true },
+      select: { phone: true, isVerified: true, isAddedByAdmin: true },
       verifiedOnly: false,
     }),
     list<UserCall>({
       modelType: UserCall,
-      select: { phone: true, isVerified: true },
+      select: { phone: true, isVerified: true, isAddedByAdmin: true },
       verifiedOnly: false,
     }),
     list<UserWhatsApp>({
@@ -364,6 +376,26 @@ export const loadOwnPagingMethods: (
   } catch {
     customChannels = [];
   }
+
+  /*
+   * Whether this server pages a number an administrator added before it is
+   * verified (#11265): asked only when one of yours is such a number.
+   */
+  const allowUnverifiedAdminPhoneNotifications: boolean =
+    await readAllowUnverifiedAdminPhoneNotificationsFor({
+      userId: userId,
+      rows: [...smses, ...calls],
+    });
+
+  const isUsableUnverified: (row: UserSMS | UserCall) => boolean = (
+    row: UserSMS | UserCall,
+  ): boolean => {
+    return isOwnPhoneUsableUnverified({
+      row: row,
+      allowUnverifiedAdminPhoneNotifications:
+        allowUnverifiedAdminPhoneNotifications,
+    });
+  };
 
   const choices: Array<PagingMethodChoice | null> = [
     ...pushDevices.map((model: UserPush) => {
@@ -421,6 +453,7 @@ export const loadOwnPagingMethods: (
         column: "userSmsId",
         model: model,
         isVerified: Boolean(model.isVerified),
+        isUsableUnverified: isUsableUnverified(model),
       });
     }),
     ...calls.map((model: UserCall) => {
@@ -428,6 +461,7 @@ export const loadOwnPagingMethods: (
         column: "userCallId",
         model: model,
         isVerified: Boolean(model.isVerified),
+        isUsableUnverified: isUsableUnverified(model),
       });
     }),
     ...webhooks.map((model: UserWebhook) => {

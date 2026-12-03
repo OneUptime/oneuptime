@@ -5,7 +5,7 @@ Importa los inicios de sesión, los cambios de directorio y las detecciones de r
 :::cards
 - [Configurar la conexión](#configurar-la-conexión): Un registro de aplicación, sus permisos y el formulario de la conexión.
 - [Qué se importa](#qué-se-importa): Qué registros, y cómo cada uno se convierte en un evento de seguridad.
-- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 30 minutos con la anterior.
+- [Cómo funciona el sondeo](#cómo-funciona-el-sondeo): La ventana que lee cada sondeo, y por qué se solapa 10 minutos con la anterior.
 - [Solución de problemas](#solución-de-problemas): Qué significa cada error y qué cambiar.
 :::
 
@@ -105,7 +105,7 @@ Los mismos inicios de sesión, cambios de directorio y detecciones de riesgo tam
 
 - **Los registros se leen según cuándo los registró Entra ID**, `activityDateTime` para un cambio, `createdDateTime` para un inicio de sesión y `detectedDateTime` para una detección de riesgo.
 - **El primer sondeo mira 24 horas atrás**, para que una conexión nueva muestre enseguida sus registros recientes.
-- **Cada sondeo posterior empieza 30 minutos antes del cursor guardado.** Microsoft documenta que ambos registros llegan con minutos de retraso, así que el solapamiento lee un registro retrasado en el siguiente sondeo, y los duplicados se descartan por ID de registro dentro del proyecto.
+- **Cada sondeo posterior empieza 10 minutos antes del cursor guardado.** Microsoft documenta que ambos registros llegan con minutos de retraso, así que el solapamiento lee un registro retrasado en el siguiente sondeo, y los duplicados se descartan por ID de registro dentro del proyecto. Una vez por hora, un sondeo también vuelve a leer las 3 horas anteriores al cursor, y su comprobación **Read late records** dice lo que encontró, así que un registro que Microsoft hace legible hasta con 2 horas de retraso se lee en aproximadamente una hora.
 - **Un sondeo lee como mucho 24 horas más allá del cursor.** Una conexión cuyo cursor se quedó atrás se pone al día en una serie de ventanas de 24 horas.
 - **Un inquilino sin Microsoft Entra ID P1 ni P2** importa sus cambios de directorio, y la comprobación **Read sign-ins** de cada ejecución avisa de que no se leyeron los inicios de sesión.
 - **Una ejecución fallida no cambia nada.** Tras un error de red, o un estado de error de Graph, el cursor y la longitud de ventana quedan como estaban, y el siguiente sondeo vuelve a leer la misma ventana. La única excepción es una solicitud que agotó el tiempo: el cursor se queda, pero la siguiente ventana es la mitad de larga, porque una ventana demasiado pesada para responder a tiempo agotaría el tiempo en cada intento.

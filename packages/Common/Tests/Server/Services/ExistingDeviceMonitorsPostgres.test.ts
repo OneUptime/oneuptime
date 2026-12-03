@@ -19,6 +19,8 @@ import Semaphore, {
 import Queue from "../../../Server/Infrastructure/Queue";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import NetworkDeviceAutoImportRuleEngineService from "../../../Server/Services/NetworkDeviceAutoImportRuleEngineService";
+import NetworkDeviceAutoImportRuleService from "../../../Server/Services/NetworkDeviceAutoImportRuleService";
+import NetworkDeviceDiscoveryScanService from "../../../Server/Services/NetworkDeviceDiscoveryScanService";
 import logger from "../../../Server/Utils/Logger";
 import DiscoveryImportRunner from "../../../Server/Utils/NetworkDiscovery/DiscoveryImportRunner";
 import ProductAnalytics from "../../../Server/Utils/ProductAnalytics";
@@ -769,5 +771,512 @@ describePostgres(
       expect(await monitorsOf(plain.id!)).toHaveLength(1);
       expect(await monitorsOf(handMade.id!)).toHaveLength(1);
     }, 180000);
+
+    /*
+     * WHAT A PASS READS OF THE PROJECT'S MONITORS (#12376). A pass that can
+     * give its hosts monitors reads the monitors made for the devices at
+     * its scan's addresses - by their ids, along the index of the monitors
+     * made for a device, without a step - instead of every Network Device
+     * monitor of the project, steps and all.
+     */
+    interface PlanNode {
+      "Node Type": string;
+      "Relation Name"?: string;
+      "Index Name"?: string;
+      "Index Cond"?: string;
+      "Actual Rows"?: number;
+      "Actual Loops"?: number;
+      "Rows Removed by Filter"?: number;
+      "Rows Removed by Index Recheck"?: number;
+      Plans?: Array<PlanNode>;
+    }
+
+    /*
+     * Every node of how Postgres ran a statement. The tables here are small
+     * enough that Postgres would read one whole rather than look anything
+     * up; on a table of every project's monitors the index is the cheaper
+     * way, so plans are asked for with a whole read of a table ruled out.
+     */
+    const ranAs: (
+      query: string,
+      parameters: Array<unknown>,
+    ) => Promise<Array<PlanNode>> = async (
+      query: string,
+      parameters: Array<unknown>,
+    ): Promise<Array<PlanNode>> => {
+      await database.query("SET enable_seqscan = off");
+
+      try {
+        const result: Array<{ "QUERY PLAN": Array<{ Plan: PlanNode }> }> =
+          await database.query(
+            `EXPLAIN (ANALYZE, FORMAT JSON) ${query}`,
+            parameters,
+          );
+        const nodes: Array<PlanNode> = [];
+        const visit: (node: PlanNode) => void = (node: PlanNode): void => {
+          nodes.push(node);
+
+          for (const child of node.Plans || []) {
+            visit(child);
+          }
+        };
+
+        visit(result[0]!["QUERY PLAN"][0]!.Plan);
+        return nodes;
+      } finally {
+        await database.query("RESET enable_seqscan");
+      }
+    };
+
+    // The rows each scan of "Monitor" in a plan read: given, and read past.
+    const monitorRowsRead: (nodes: Array<PlanNode>) => number = (
+      nodes: Array<PlanNode>,
+    ): number => {
+      return Math.max(
+        0,
+        ...nodes
+          .filter((node: PlanNode): boolean => {
+            return (
+              node["Node Type"].endsWith("Scan") &&
+              (node["Relation Name"] === "Monitor" ||
+                (node["Index Name"] || "").startsWith("Monitor"))
+            );
+          })
+          .map((node: PlanNode): number => {
+            return (
+              ((node["Actual Rows"] || 0) +
+                (node["Rows Removed by Filter"] || 0) +
+                (node["Rows Removed by Index Recheck"] || 0)) *
+              (node["Actual Loops"] || 1)
+            );
+          }),
+      );
+    };
+
+    test("a pass reads only the monitors made for its scan's devices, along their index, and none of their steps (#12376)", async () => {
+      const OTHER_MONITORS: number = 5000;
+      const template: MonitorTemplate = await saveTemplate(
+        "Enterprise Switch Monitoring",
+      );
+
+      const devices: Array<NetworkDevice> = [];
+
+      for (let index: number = 1; index <= 3; index++) {
+        devices.push(
+          await saveDevice({
+            name: `BRCHLANSWI0${index}`,
+            address: `10.20.0.${30 + index}`,
+          }),
+        );
+      }
+
+      const first: NetworkDevice = devices[0]!;
+      const second: NetworkDevice = devices[1]!;
+      const repointedDevice: NetworkDevice = devices[2]!;
+
+      /*
+       * The template's monitor an import made for the third device, which a
+       * person has since pointed at another device: the device's monitor
+       * from the template all the same, so none is made beside it.
+       */
+      await insertDeviceMonitor({
+        name: "BRCHLANSWI03 - Enterprise Switch Monitoring",
+        deviceId: ObjectID.generate(),
+        monitorTemplateId: template.id!,
+        madeForDeviceId: repointedDevice.id!,
+      });
+
+      // The project's other 5,000 Network Device monitors, each made for a device of its own.
+      const step: MonitorStep = new MonitorStep();
+      step.data!.networkDeviceMonitor = {
+        networkDeviceId: "__DEVICE__",
+        monitorInterfaces: true,
+        collectEndpoints: false,
+        oids: [],
+      };
+      const steps: MonitorSteps = new MonitorSteps();
+      steps.data = {
+        monitorStepsInstanceArray: [step],
+        defaultMonitorStatusId: operationalStatusId,
+      };
+
+      await database.query(
+        `INSERT INTO "${schema}"."Monitor" ("_id", "version", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "monitorSteps", "monitorTemplateId", "autoProvisionedNetworkDeviceId")
+         SELECT gen_random_uuid(), 1, $1::uuid, 'OTHERSWI' || g, 'otherswi-' || g || '-' || md5(g::text), $2, $3::uuid,
+                replace($4::text, '__DEVICE__', device::text)::jsonb, $5::uuid, device
+           FROM (SELECT g, gen_random_uuid() AS device FROM generate_series(1, $6::int) AS g) AS other`,
+        [
+          projectId.toString(),
+          MonitorType.NetworkDevice,
+          operationalStatusId.toString(),
+          JSON.stringify(steps.toJSON()),
+          template.id!.toString(),
+          OTHER_MONITORS,
+        ],
+      );
+      await database.query(`ANALYZE "${schema}"."Monitor"`);
+
+      await saveScan(devices.map(hostOf));
+
+      const rule: NetworkDeviceAutoImportRule = await saveRule(template);
+
+      const runNow: () => Promise<AutoImportRuleRunResult> =
+        async (): Promise<AutoImportRuleRunResult> => {
+          return await NetworkDeviceAutoImportRuleEngineService.applyRuleToCompletedScans(
+            {
+              ruleId: rule.id!,
+              projectId: projectId,
+              isDryRun: false,
+            },
+          );
+        };
+
+      const made: AutoImportRuleRunResult = await runNow();
+
+      expect(made).toMatchObject({
+        hostsSkippedAlreadyRegistered: 3,
+        monitorsCreated: 2,
+        monitorsSkippedAlreadyExisting: 1,
+        monitorsFailed: 0,
+      });
+
+      for (const device of [first, second, repointedDevice]) {
+        expect(await monitorsOf(device.id!)).toHaveLength(1);
+      }
+
+      // Every statement of the run that settles all three.
+      const statements: Array<{ query: string; parameters: Array<unknown> }> =
+        [];
+      jest
+        .spyOn(database.logger, "logQuery")
+        .mockImplementation(
+          (query: string, parameters?: Array<unknown>): void => {
+            statements.push({ query: query, parameters: parameters || [] });
+          },
+        );
+
+      const again: AutoImportRuleRunResult = await runNow();
+
+      expect(again).toMatchObject({
+        monitorsCreated: 0,
+        monitorsSkippedAlreadyExisting: 3,
+        monitorsFailed: 0,
+      });
+
+      /*
+       * The reads of "Monitor" - its name, then its alias. The first run's
+       * creates still have work of their own in flight (each new monitor's
+       * status, probes and the like, read by its id); those name the
+       * monitor they are about.
+       */
+      const readsMonitor: RegExp = /"Monitor" "Monitor"/;
+      const namesScanDevices: RegExp =
+        /"Monitor"\."autoProvisionedNetworkDeviceId" IN \(/;
+      const namesMonitorsOrDevices: RegExp =
+        /"Monitor"\."(_id|autoProvisionedNetworkDeviceId|networkDeviceId)" (=|IN)/;
+      const namesOneDevice: RegExp =
+        /"Monitor"\."(autoProvisionedNetworkDeviceId|networkDeviceId)" = /;
+
+      const monitorReads: Array<{ query: string; parameters: Array<unknown> }> =
+        statements.filter((statement: { query: string }): boolean => {
+          return readsMonitor.test(statement.query);
+        });
+      const madeForScanDevices: Array<{
+        query: string;
+        parameters: Array<unknown>;
+      }> = monitorReads.filter((statement: { query: string }): boolean => {
+        return namesScanDevices.test(statement.query);
+      });
+
+      // One read of the monitors made for the scan's three devices, and no step of any.
+      expect(madeForScanDevices).toHaveLength(1);
+      expect(madeForScanDevices[0]!.query).toMatch(
+        /"autoProvisionedNetworkDeviceId" IN \(\$\d+, \$\d+, \$\d+\)/,
+      );
+      expect(madeForScanDevices[0]!.query).not.toContain('"monitorSteps"');
+      expect(
+        [first, second, repointedDevice].every((device: NetworkDevice) => {
+          return madeForScanDevices[0]!.parameters.includes(
+            device.id!.toString(),
+          );
+        }),
+      ).toBe(true);
+
+      // No read of the project's monitors at large, and none of a device's own.
+      expect(
+        monitorReads.filter((statement: { query: string }): boolean => {
+          return !namesMonitorsOrDevices.test(statement.query);
+        }),
+      ).toEqual([]);
+      expect(
+        monitorReads.filter((statement: { query: string }): boolean => {
+          return namesOneDevice.test(statement.query);
+        }),
+      ).toEqual([]);
+
+      // Along the index of the monitors made for a device: it reads theirs, not the project's.
+      const plan: Array<PlanNode> = await ranAs(
+        madeForScanDevices[0]!.query,
+        madeForScanDevices[0]!.parameters,
+      );
+
+      expect(
+        plan.some((node: PlanNode): boolean => {
+          return (node["Index Cond"] || "").includes(
+            "autoProvisionedNetworkDeviceId",
+          );
+        }),
+      ).toBe(true);
+      expect(monitorRowsRead(plan)).toBeLessThanOrEqual(3);
+
+      // What every pass used to read: each Network Device monitor of the project, steps and all.
+      const everyMonitor: Array<PlanNode> = await ranAs(
+        `SELECT "_id", "monitorType", "monitorSteps", "monitorTemplateId", "createdFromMonitorTemplateId", "autoProvisionedNetworkDeviceId"
+           FROM "${schema}"."Monitor"
+          WHERE "projectId" = $1 AND "monitorType" = $2 AND "deletedAt" IS NULL
+          ORDER BY "createdAt" ASC LIMIT 10000 OFFSET 0`,
+        [projectId.toString(), MonitorType.NetworkDevice],
+      );
+      const stepBytes: Array<{ bytes: string }> = await database.query(
+        `SELECT sum(pg_column_size("monitorSteps"))::text AS "bytes" FROM "${schema}"."Monitor" WHERE "projectId" = $1`,
+        [projectId.toString()],
+      );
+
+      expect(monitorRowsRead(everyMonitor)).toBeGreaterThanOrEqual(
+        OTHER_MONITORS + 3,
+      );
+
+      // eslint-disable-next-line no-console
+      console.info(
+        `#12376: a pass read ${monitorRowsRead(plan)} monitor rows and no steps; the read it replaced read ${monitorRowsRead(everyMonitor)} rows and ${stepBytes[0]!.bytes} bytes of steps`,
+      );
+    }, 180000);
+
+    /*
+     * A running scan's reports and the auto-import pass's stamp (#12375), on
+     * the row: a report written as the ingest endpoint writes it, landing
+     * while a pass evaluates the hosts it read, and the stamp's
+     * compare-and-set on the version.
+     */
+    describe("a running scan's progress and the pass's stamp (#12375)", () => {
+      const saveRunningScan: (
+        hosts: Array<DiscoveredNetworkDevice>,
+      ) => Promise<NetworkDeviceDiscoveryScan> = async (
+        hosts: Array<DiscoveredNetworkDevice>,
+      ): Promise<NetworkDeviceDiscoveryScan> => {
+        const scan: NetworkDeviceDiscoveryScan =
+          new NetworkDeviceDiscoveryScan();
+        scan.projectId = projectId;
+        scan.probeId = probeId;
+        scan.name = "Branch sweep";
+        scan.cidr = "10.20.0.0/24";
+        scan.status = "In Progress" as never;
+        scan.startedAt = OneUptimeDate.getSomeMinutesAgo(10);
+        scan.statusMessage =
+          "Scan in progress: 64 of 256 addresses swept so far. These results update as the sweep continues.";
+        scan.scannedHostCount = 64;
+        scan.respondedHostCount = hosts.length;
+        scan.discoveredDevices = hosts;
+        scan.snmpVersion = "V2c" as never;
+        scan.snmpCommunityString = "public";
+        scan.snmpPort = 161;
+        return await database.manager.save(scan);
+      };
+
+      // An import rule that adds devices and no monitor.
+      const saveImportRule: () => Promise<NetworkDeviceAutoImportRule> =
+        async (): Promise<NetworkDeviceAutoImportRule> => {
+          const rule: NetworkDeviceAutoImportRule =
+            new NetworkDeviceAutoImportRule();
+          rule.projectId = projectId;
+          rule.name = "Branch switches";
+          rule.isEnabled = true;
+          rule.isExclusion = false;
+          rule.ipMatchTarget = "10.20.0.0/24";
+          return await database.manager.save(rule);
+        };
+
+      /*
+       * A report of a running sweep, written as the ingest endpoint writes it
+       * (App FeatureSet/Telemetry/API/ProbeIngest/DiscoveryScan.ts): with
+       * hosts, it stores them, clears the marker and moves the version on;
+       * without, it stores the count and the sentence alone.
+       */
+      const report: (data: {
+        scanId: ObjectID;
+        scannedHostCount: number;
+        hosts?: Array<DiscoveredNetworkDevice> | undefined;
+      }) => Promise<void> = async (data: {
+        scanId: ObjectID;
+        scannedHostCount: number;
+        hosts?: Array<DiscoveredNetworkDevice> | undefined;
+      }): Promise<void> => {
+        const hasHostReport: boolean = data.hosts !== undefined;
+
+        await NetworkDeviceDiscoveryScanService.updateColumnsByIdWithoutHooks({
+          id: data.scanId,
+          data: {
+            statusMessage: `Scan in progress: ${data.scannedHostCount} of 256 addresses swept so far. These results update as the sweep continues.`,
+            scannedHostCount: data.scannedHostCount,
+            ...(data.hosts
+              ? {
+                  discoveredDevices: data.hosts,
+                  respondedHostCount: data.hosts.length,
+                  autoImportProcessedAt: null,
+                }
+              : {}),
+          } as never,
+          expectedData: { status: "In Progress" } as never,
+          moveVersionOn: hasHostReport,
+        });
+      };
+
+      /*
+       * Lands `write` while the next pass reads the project's rules: after
+       * it has read the scan, before it stamps it.
+       */
+      const duringNextPass: (write: () => Promise<void>) => void = (
+        write: () => Promise<void>,
+      ): void => {
+        const readRules: (...args: Array<unknown>) => Promise<unknown> = (
+          NetworkDeviceAutoImportRuleService.findBy as unknown as (
+            ...args: Array<unknown>
+          ) => Promise<unknown>
+        ).bind(NetworkDeviceAutoImportRuleService);
+
+        jest
+          .spyOn(NetworkDeviceAutoImportRuleService, "findBy")
+          .mockImplementationOnce((async (
+            ...args: Array<unknown>
+          ): Promise<unknown> => {
+            await write();
+            return await readRules(...args);
+          }) as never);
+      };
+
+      // One tick of the worker over the scan.
+      const runPass: (
+        scanId: ObjectID,
+      ) => Promise<AutoImportRuleRunResult | null> = async (
+        scanId: ObjectID,
+      ): Promise<AutoImportRuleRunResult | null> => {
+        return await NetworkDeviceAutoImportRuleEngineService.processCompletedScan(
+          {
+            scanId: scanId,
+            existingHostnamesByProjectId: new Map(),
+          },
+        );
+      };
+
+      type ScanRow = {
+        version: number;
+        autoImportProcessedAt: Date | null;
+        scannedHostCount: number | null;
+        discoveredDevices: Array<DiscoveredNetworkDevice> | null;
+      };
+
+      const rowOf: (scanId: ObjectID) => Promise<ScanRow> = async (
+        scanId: ObjectID,
+      ): Promise<ScanRow> => {
+        const rows: Array<ScanRow> = await database.query(
+          `SELECT "version", "autoImportProcessedAt", "scannedHostCount", "discoveredDevices" FROM "${schema}"."NetworkDeviceDiscoveryScan" WHERE "_id" = $1`,
+          [scanId.toString()],
+        );
+        return rows[0]!;
+      };
+
+      test("a report of progress alone leaves the pass's stamp standing, and new hosts make it miss", async () => {
+        jest.spyOn(Queue, "addJob").mockResolvedValue({} as never);
+
+        const devices: Array<NetworkDevice> = [];
+
+        for (let index: number = 1; index <= 3; index++) {
+          devices.push(
+            await saveDevice({
+              name: `BRCHLANSWI1${index}`,
+              address: `10.20.0.${40 + index}`,
+            }),
+          );
+        }
+
+        const hosts: Array<DiscoveredNetworkDevice> = devices.map(hostOf);
+        const scan: NetworkDeviceDiscoveryScan = await saveRunningScan(
+          hosts.slice(0, 2),
+        );
+        await saveImportRule();
+
+        const firstRead: ScanRow = await rowOf(scan.id!);
+        expect(firstRead.autoImportProcessedAt).toBeNull();
+
+        /*
+         * A report of progress alone lands while the pass evaluates the
+         * hosts it read. It changes none of them, so the pass stamps the
+         * scan all the same. Held to the swept-address count, as it was,
+         * this stamp missed, and the next tick evaluated the same hosts.
+         */
+        duringNextPass(() => {
+          return report({ scanId: scan.id!, scannedHostCount: 128 });
+        });
+
+        expect(await runPass(scan.id!)).toMatchObject({
+          hostsSkippedAlreadyRegistered: 2,
+        });
+
+        let row: ScanRow = await rowOf(scan.id!);
+        expect(row.scannedHostCount).toBe(128);
+        expect(row.version).toBe(firstRead.version);
+        expect(row.autoImportProcessedAt).not.toBeNull();
+
+        // Nor does one after the pass send the scan back to it.
+        await report({ scanId: scan.id!, scannedHostCount: 192 });
+
+        row = await rowOf(scan.id!);
+        expect(row.scannedHostCount).toBe(192);
+        expect(row.autoImportProcessedAt).not.toBeNull();
+        expect(await runPass(scan.id!)).toBeNull();
+
+        // New hosts do, and move the version on.
+        await report({ scanId: scan.id!, scannedHostCount: 224, hosts: hosts });
+
+        row = await rowOf(scan.id!);
+        expect(row.autoImportProcessedAt).toBeNull();
+        expect(row.version).toBe(firstRead.version + 1);
+        expect(row.discoveredDevices).toHaveLength(3);
+
+        /*
+         * New hosts landing while a pass evaluates the ones before: the
+         * stamp misses, and the scan waits for the next pass...
+         */
+        duringNextPass(() => {
+          return report({
+            scanId: scan.id!,
+            scannedHostCount: 240,
+            hosts: [
+              ...hosts,
+              {
+                ipAddress: "10.20.0.50",
+                snmpReachable: false,
+              } as DiscoveredNetworkDevice,
+            ],
+          });
+        });
+
+        expect(await runPass(scan.id!)).toMatchObject({
+          hostsSkippedAlreadyRegistered: 3,
+        });
+
+        row = await rowOf(scan.id!);
+        expect(row.version).toBe(firstRead.version + 2);
+        expect(row.discoveredDevices).toHaveLength(4);
+        expect(row.autoImportProcessedAt).toBeNull();
+
+        // ...which takes them, and stamps it.
+        expect(await runPass(scan.id!)).not.toBeNull();
+
+        row = await rowOf(scan.id!);
+        expect(row.autoImportProcessedAt).not.toBeNull();
+        expect(row.version).toBe(firstRead.version + 2);
+      }, 180000);
+    });
   },
 );

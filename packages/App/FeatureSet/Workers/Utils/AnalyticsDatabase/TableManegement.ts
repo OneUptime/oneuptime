@@ -16,9 +16,13 @@ import StatementGenerator from "Common/Server/Utils/AnalyticsDatabase/StatementG
 import { Statement } from "Common/Server/Utils/AnalyticsDatabase/Statement";
 import {
   applyClusterToMaterializedViewQuery,
+  getClickhouseClusterName,
+  getClusterHostsQuery,
   getDistributedEngine,
+  getNamesOnEveryHostQuery,
   getStorageTableName,
   onClusterClause,
+  toStringLiteral,
 } from "Common/Server/Utils/AnalyticsDatabase/ClusterConfig";
 
 /**
@@ -48,13 +52,48 @@ export default class AnalyticsTableManagement {
     return hasMigrationClient ? MigrationExecuteOptions : undefined;
   }
 
-  public static async createTables(): Promise<void> {
-    for (const service of AnalyticsServices) {
-      // create a table if it does not exist
-      await service.execute(
-        service.statementGenerator.toTableCreateStatement(),
-        MigrationExecuteOptions,
+  public static async createTables(
+    services: Array<
+      AnalyticsDatabaseService<AnalyticsBaseModel>
+    > = AnalyticsServices,
+  ): Promise<void> {
+    // Read once per database, before anything is issued (#12138).
+    const tablesOnEveryHost: Map<string, Set<string> | null> = new Map<
+      string,
+      Set<string> | null
+    >();
+
+    for (const service of services) {
+      const databaseName: string =
+        service.database.getDatasourceOptions().database || "";
+
+      if (!tablesOnEveryHost.has(databaseName)) {
+        tablesOnEveryHost.set(
+          databaseName,
+          await this.getTablesOnEveryHost(service),
+        );
+      }
+
+      const storageTableName: string = getStorageTableName(
+        service.model.tableName,
       );
+
+      if (tablesOnEveryHost.get(databaseName)?.has(storageTableName)) {
+        /*
+         * Every host has it, so CREATE TABLE IF NOT EXISTS would do nothing
+         * on any of them: leave it out (see getTablesOnEveryHost). What the
+         * model added since is still reconciled below.
+         */
+        logger.debug(
+          `${storageTableName} exists on every host of the cluster - not issuing its CREATE TABLE IF NOT EXISTS.`,
+        );
+      } else {
+        // create a table if it does not exist
+        await service.execute(
+          service.statementGenerator.toTableCreateStatement(),
+          MigrationExecuteOptions,
+        );
+      }
 
       /*
        * Self-heal column drift. `CREATE TABLE IF NOT EXISTS` above is a
@@ -98,6 +137,90 @@ export default class AnalyticsTableManagement {
        */
       await this.reconcileDistributedTable(service);
     }
+  }
+
+  /**
+   * The tables of a service's database that every host of the cluster has,
+   * read in one query before createTables() issues anything, or null when
+   * that cannot be known.
+   *
+   * createTables() leaves out the CREATE TABLE IF NOT EXISTS ... ON CLUSTER
+   * of a table in this set. It would do nothing on any host, yet it still
+   * goes through the Keeper DDL queue and waits for every host's DDLWorker:
+   * on a compose install of 18.3.0, the 34 of them took 5.5 of the 6.9
+   * seconds the schema sync added to every restart (#12138). A table that a
+   * host lacks (a host new to the cluster, or one whose disk was replaced)
+   * is not in the set, so its CREATE still goes out and makes it there, as
+   * HelmChart/Docs/IncreaseClickhouseShards.md relies on. The rest of the
+   * sync only reads, and issues DDL only for what it finds missing.
+   *
+   * A cluster of one host, this server: its own system.tables. More hosts:
+   * every host's, through clusterAllReplicas, a table counting once for each
+   * host that has it (ClusterConfig.getNamesOnEveryHostQuery). null, and so
+   * every CREATE goes out as before, when the cluster is not defined on this
+   * server, or the read fails (a host that cannot be reached, a user without
+   * the REMOTE grant).
+   */
+  public static async getTablesOnEveryHost(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+  ): Promise<Set<string> | null> {
+    const databaseName: string | undefined =
+      service.database.getDatasourceOptions().database;
+
+    if (!databaseName) {
+      return null;
+    }
+
+    try {
+      const hostRows: Array<JSONObject> = await this.selectRows(
+        service,
+        getClusterHostsQuery(),
+      );
+      const hosts: number = Number(hostRows[0]?.["hosts"] ?? 0);
+
+      if (!Number.isInteger(hosts) || hosts < 1) {
+        // Not a cluster this server knows: the CREATE reports that, as before.
+        return null;
+      }
+
+      const tableRows: Array<JSONObject> = await this.selectRows(
+        service,
+        getNamesOnEveryHostQuery({
+          hosts,
+          isLocal: Number(hostRows[0]?.["isLocal"] ?? 0) === 1,
+          systemTable: "tables",
+          condition: `database = ${toStringLiteral(databaseName)}`,
+        }),
+      );
+
+      return new Set<string>(
+        tableRows.map((row: JSONObject): string => {
+          return String(row["name"]);
+        }),
+      );
+    } catch (error) {
+      logger.warn({
+        message: `Could not read which tables every host of ClickHouse cluster ${getClickhouseClusterName()} has - issuing CREATE TABLE IF NOT EXISTS ... ON CLUSTER for every analytics table, as on a first start.`,
+        error: (error as Error).message,
+      });
+      return null;
+    }
+  }
+
+  // The rows a schema metadata query returns.
+  private static async selectRows(
+    service: AnalyticsDatabaseService<AnalyticsBaseModel>,
+    statement: string,
+  ): Promise<Array<JSONObject>> {
+    const result: Results = await service.executeQuery(
+      statement,
+      this.getSchemaMetadataQueryOptions(service),
+    );
+    const response: DbJSONResponse = await result.json<{
+      data?: Array<JSONObject>;
+    }>();
+
+    return (response.data || []) as Array<JSONObject>;
   }
 
   /**
@@ -874,8 +997,12 @@ export default class AnalyticsTableManagement {
    * startup — the read path falls back to the base table, so a missing
    * MV degrades dashboard performance but does not take the worker down.
    */
-  public static async createMaterializedViews(): Promise<void> {
-    for (const service of AnalyticsServices) {
+  public static async createMaterializedViews(
+    services: Array<
+      AnalyticsDatabaseService<AnalyticsBaseModel>
+    > = AnalyticsServices,
+  ): Promise<void> {
+    for (const service of services) {
       const materializedViews: Array<MaterializedView> =
         service.model.materializedViews || [];
 

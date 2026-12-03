@@ -221,7 +221,8 @@ describe("resource facet filters reach the telemetry read path", () => {
       const query: string = captured[0]!.query;
 
       expect(query).toContain("toString(primaryEntityId) AS val");
-      expect(query).toContain("AND primaryEntityType = ");
+      // Written so idx_service_type can skip (#12641).
+      expect(query).toContain("AND assumeNotNull(primaryEntityType) = ");
       expect(query).not.toContain("mapContains(attributes");
       expect(Object.values(captured[0]!.query_params)).toContain(
         "DockerSwarmCluster",

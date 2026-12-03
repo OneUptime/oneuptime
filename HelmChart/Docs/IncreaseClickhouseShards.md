@@ -123,11 +123,14 @@ operation.
 
 ## Step 2 — Let schema-sync create the tables on the new shard
 
-OneUptime's schema-sync issues `CREATE TABLE IF NOT EXISTS <T>Local ON CLUSTER
-'oneuptime'` on every run. Because it's `ON CLUSTER`, once the new shard is in the
-cluster config the DDL creates the local `ReplicatedMergeTree` tables (and the
-materialized-view triggers) on it automatically; `IF NOT EXISTS` makes it a no-op
-on the existing shards. The `Distributed` wrapper does **not** need recreating —
+On every run, OneUptime's schema-sync reads which tables each host of the cluster
+has (`clusterAllReplicas`), and issues `CREATE TABLE IF NOT EXISTS <T>Local ON
+CLUSTER 'oneuptime'` for each table that some host lacks: a table every host
+already has gets no statement, and if a host can't be read, every table gets one.
+Because it's `ON CLUSTER`, once the new shard is in the cluster config the DDL
+creates the local `ReplicatedMergeTree` tables (and the materialized-view
+triggers) on it automatically; `IF NOT EXISTS` makes it a no-op on the existing
+shards. The `Distributed` wrapper does **not** need recreating —
 it references the cluster _name_, so ClickHouse fans out to whatever shards are in
 the config at query time.
 

@@ -2,6 +2,7 @@ import AuditLogRecorder, {
   AuditLogStore,
 } from "../../../Server/AuditLog/AuditLogRecorder";
 import CoreAuditLogService from "Common/Server/Services/AuditLogService";
+import AuditLogWriteQueue from "Common/Server/Utils/AuditLog/AuditLogWriteQueue";
 import {
   createLicenseSnapshotWithStatus,
   installFakeEnterpriseModule,
@@ -603,6 +604,50 @@ describe("many events at once, as a revocation or a sweep hands them over", () =
         return (call[0] as { items: Array<AuditLog> }).items.length;
       }),
     ).toEqual([1000, 200]);
+  });
+
+  /*
+   * The default recorder hands them to the AuditLogWrite queue (#12230): a
+   * worker stores the ones it takes, and only the rest are written here.
+   */
+  test("with the default store, the entries go to the queue, and only the ones it does not take are written now, as root", async () => {
+    const coreCreateMany: jest.SpyInstance = jest
+      .spyOn(CoreAuditLogService, "createMany")
+      .mockImplementation(((createBy: { items: Array<AuditLog> }) => {
+        return Promise.resolve(createBy.items);
+      }) as never);
+    const add: jest.SpyInstance = jest
+      .spyOn(AuditLogWriteQueue, "add")
+      .mockImplementation((async (entries: Array<AuditLog>) => {
+        return entries.slice(1);
+      }) as never);
+
+    await new AuditLogRecorder().recordSessionEvents([signInEvent()]);
+
+    expect(add).toHaveBeenCalledTimes(1);
+
+    const queued: Array<AuditLog> = add.mock.calls[0]![0] as Array<AuditLog>;
+
+    // One entry in each of the person's two projects.
+    expect(queued).toHaveLength(2);
+    expect(coreCreateMany).toHaveBeenCalledTimes(1);
+    expect(coreCreateMany).toHaveBeenCalledWith({
+      items: [queued[1]],
+      props: { isRoot: true },
+    });
+    expect(createMany).not.toHaveBeenCalled();
+  });
+
+  test("with the default store, entries the queue takes are not written here at all", async () => {
+    const coreCreateMany: jest.SpyInstance = jest.spyOn(
+      CoreAuditLogService,
+      "createMany",
+    );
+    jest.spyOn(AuditLogWriteQueue, "add").mockResolvedValue([] as never);
+
+    await new AuditLogRecorder().recordSessionEvents([signInEvent()]);
+
+    expect(coreCreateMany).not.toHaveBeenCalled();
   });
 });
 

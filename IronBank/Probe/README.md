@@ -28,8 +28,8 @@ entrypoint (`tini`) and start command. The source is
 [IronBank/Probe](https://github.com/OneUptime/oneuptime/tree/main/IronBank/Probe)
 in OneUptime's repository.
 
-The container runs as root, as the release's does: ping, traceroute and
-tcpdump open raw sockets.
+The container runs as root, as the release's does: ping, fping, traceroute
+and tcpdump open raw sockets.
 
 ## Running it
 

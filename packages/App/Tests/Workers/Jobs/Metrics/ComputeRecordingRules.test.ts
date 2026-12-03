@@ -16,8 +16,10 @@ import { EVERY_MINUTE } from "Common/Utils/CronTime";
  * of the cron, driven with the services it talks to replaced, pinning what
  * the job promises:
  *
- *   1. every enabled rule queries each of its source metrics over the last
- *      full minute (30 seconds of lag included), evaluates its expression
+ *   1. every enabled rule queries each of its source metrics over the
+ *      minutes since its watermark - for a rule that never ran, the last
+ *      full minute, 30 seconds of lag included (#12159; the catch-up is
+ *      RecordingRuleCatchUp.test.ts's) - evaluates its expression
  *      per group and writes the finite results through
  *      MetricService.insertJsonRows as Gauge rows named after the rule's
  *      output metric;
@@ -81,6 +83,7 @@ jest.mock("Common/Server/Services/MetricRecordingRuleService", () => {
     __esModule: true,
     default: {
       findBy: jest.fn(),
+      compareAndSetColumnsByIdWithoutHooks: jest.fn(),
     },
   };
 });
@@ -133,6 +136,7 @@ const OTHER_OUTPUT_METRIC_NAME: string = "search.error.rate";
 
 interface RuleServiceMock {
   findBy: jest.Mock;
+  compareAndSetColumnsByIdWithoutHooks: jest.Mock;
 }
 
 interface LoggerMock {
@@ -142,9 +146,19 @@ interface LoggerMock {
 }
 
 interface SourceRow {
+  // The minute's start, in seconds; the minute a first run computes if left out.
+  bucket?: number;
   groupKey: string;
   value: number | string;
 }
+
+/*
+ * The one minute a rule that never ran computes at NOW (#12159): 10:04 -
+ * 10:05. RecordingRuleCatchUp.test.ts drives the watermark itself.
+ */
+const NEWEST_BUCKET_START: number =
+  Date.parse("2026-10-07T10:04:00.000Z") / 1000;
+const NEWEST_BUCKET_END: Date = new Date("2026-10-07T10:05:00.000Z");
 
 interface SourceResultSet {
   json: () => Promise<{ data: Array<SourceRow> }>;
@@ -223,7 +237,11 @@ function makeRule(
 function resultSet(rows: Array<SourceRow>): SourceResultSet {
   return {
     json: async (): Promise<{ data: Array<SourceRow> }> => {
-      return { data: rows };
+      return {
+        data: rows.map((row: SourceRow): SourceRow => {
+          return { bucket: NEWEST_BUCKET_START, ...row };
+        }),
+      };
     },
   };
 }
@@ -302,6 +320,7 @@ beforeEach(() => {
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(new Date(NOW));
 
   ruleService.findBy.mockResolvedValue([]);
+  ruleService.compareAndSetColumnsByIdWithoutHooks.mockResolvedValue(true);
   executeQuery.mockResolvedValue(resultSet([]));
   insertJsonRows.mockResolvedValue(undefined);
   indexMetricTypes.mockResolvedValue(undefined);
@@ -355,6 +374,7 @@ describe("which rules a tick evaluates", () => {
         description: true,
         outputMetricName: true,
         definition: true,
+        computedUntil: true,
       },
       props: { isRoot: true },
     });
@@ -401,6 +421,8 @@ describe("what a rule writes", () => {
     expect(queries()[0]).toContain("name = 'http.server.errors'");
     expect(queries()[1]).toContain("name = 'http.server.requests'");
     for (const query of queries()) {
+      expect(query).toContain("FROM MetricItemV3");
+      expect(query).not.toContain("oneuptime.MetricItemV3");
       expect(query).toContain(`projectId = '${PROJECT_ID.toString()}'`);
       expect(query).toContain(
         "time >= toDateTime64('2026-10-07 10:04:00.000000000', 9)",
@@ -408,7 +430,7 @@ describe("what a rule writes", () => {
       expect(query).toContain(
         "time < toDateTime64('2026-10-07 10:05:00.000000000', 9)",
       );
-      expect(query).toContain("GROUP BY groupKey");
+      expect(query).toContain("GROUP BY bucket, groupKey");
     }
 
     expect(insertJsonRows).toHaveBeenCalledTimes(1);
@@ -625,6 +647,16 @@ describe("registering the output metric", () => {
         `Recording rule ${RULE_ID.toString()} for project ${PROJECT_ID.toString()} failed: insert refused`,
       ),
     );
+
+    // The window it claimed is handed back, for the next run to compute again.
+    expect(
+      ruleService.compareAndSetColumnsByIdWithoutHooks,
+    ).toHaveBeenLastCalledWith({
+      id: RULE_ID,
+      data: { computedUntil: null },
+      expectedData: { computedUntil: NEWEST_BUCKET_END },
+      skipUpdateDateColumn: true,
+    });
   });
 
   test("the tick does not wait for the registration: a hung catalogue write holds up no rule", async () => {

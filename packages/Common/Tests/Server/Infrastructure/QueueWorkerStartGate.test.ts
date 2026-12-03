@@ -71,6 +71,23 @@ jest.mock("../../../Server/Infrastructure/Redis", () => {
   };
 });
 
+// What the process says when its workers start (#12158).
+const mockInfo: jest.Mock = jest.fn();
+
+jest.mock("../../../Server/Utils/Logger", () => {
+  return {
+    __esModule: true,
+    default: {
+      info: (...args: Array<unknown>): void => {
+        mockInfo(...args);
+      },
+      debug: jest.fn(),
+      warn: jest.fn(),
+      error: jest.fn(),
+    },
+  };
+});
+
 jest.mock("../../../Server/Utils/GracefulShutdown", () => {
   return {
     __esModule: true,
@@ -101,12 +118,16 @@ function freshQueueWorker(): QueueWorkerClass {
   return queueWorker!;
 }
 
-function build(queueWorker: QueueWorkerClass, queueName: QueueName): void {
+function build(
+  queueWorker: QueueWorkerClass,
+  queueName: QueueName,
+  concurrency: number = 250,
+): void {
   queueWorker.getWorker(
     queueName,
     async (_job: QueueJob): Promise<void> => {},
     {
-      concurrency: 250,
+      concurrency: concurrency,
     },
   );
 }
@@ -132,6 +153,7 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   mockWorkers.length = 0;
+  mockInfo.mockClear();
   mockRun = () => {
     return new Promise<void>(() => {});
   };
@@ -224,5 +246,40 @@ describe("QueueWorker takes no job until its process has started", () => {
       "error",
       failure,
     );
+  });
+
+  /*
+   * #12158: the jobs of every queue share the queue jobs' Postgres
+   * connections, so the process says how many it runs at once - those that
+   * start together, and each built later, with the total so far.
+   */
+  test("says how many jobs each queue runs at once, and the process in all", () => {
+    const queueWorker: QueueWorkerClass = freshQueueWorker();
+
+    build(queueWorker, QueueName.Telemetry, 100);
+    build(queueWorker, QueueName.Worker, 50);
+
+    queueWorker.startProcessingJobs();
+
+    expect(mockInfo).toHaveBeenCalledTimes(1);
+    expect(mockInfo).toHaveBeenLastCalledWith(
+      "Queue workers now take jobs: Telemetry (100 at once), Worker (50 at once). This process runs up to 150 jobs at once in all.",
+    );
+
+    // As the Workers, Workflow and Runbook feature sets do in their init().
+    build(queueWorker, QueueName.Workflow, 25);
+
+    expect(mockInfo).toHaveBeenCalledTimes(2);
+    expect(mockInfo).toHaveBeenLastCalledWith(
+      "Queue workers now take jobs: Workflow (25 at once). This process runs up to 175 jobs at once in all.",
+    );
+  });
+
+  test("a process that never starts says nothing of its workers", () => {
+    const queueWorker: QueueWorkerClass = freshQueueWorker();
+
+    build(queueWorker, QueueName.Telemetry);
+
+    expect(mockInfo).not.toHaveBeenCalled();
   });
 });

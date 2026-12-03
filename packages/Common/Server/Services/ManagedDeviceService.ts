@@ -1,7 +1,11 @@
 import DatabaseService from "./DatabaseService";
 import Model from "../../Models/DatabaseModels/ManagedDevice";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import { JSONObject, JSONValue } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import Query from "../Types/Database/Query";
+import QueryHelper from "../Types/Database/QueryHelper";
+import Select from "../Types/Database/Select";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 
 /*
@@ -20,6 +24,14 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
  * updateColumnsOfDevicesWithoutHooks writes them DEVICE_WRITE_BATCH_SIZE
  * at a time instead, one UPDATE each, every device given only the columns
  * that changed on it.
+ *
+ * ONE WALK OF A CONNECTION'S DEVICES A READ (#12378)
+ *
+ * A read reads its connection's devices once (forEachDeviceOfConnection),
+ * a page at a time along the connection's unique index, and hands them on
+ * as it wrote them (toStoredDeviceColumns) to its apps, Inventory and
+ * check-in stages. Each of those used to read the whole fleet again, four
+ * of them paging by OFFSET, which reads every row before a page again.
  */
 
 /*
@@ -90,6 +102,10 @@ const LONE_SURROGATE: RegExp =
 
 // The NUL character, which no Postgres text holds.
 const NUL_CHARACTER: string = String.fromCharCode(0);
+
+// What a Postgres integer column holds.
+const INTEGER_COLUMN_MIN: number = -2147483648;
+const INTEGER_COLUMN_MAX: number = 2147483647;
 
 // Text as Postgres keeps it: no lone surrogate, which reads as U+FFFD, and no NUL.
 export function toStorableText(text: string): string {
@@ -168,8 +184,17 @@ export function toDeviceColumnJson(
           : typeof value === "string" && value.trim() !== ""
             ? Number(value)
             : NaN;
+      const whole: number = Math.round(number);
 
-      return Number.isFinite(number) ? Math.round(number) : null;
+      /*
+       * A number the column cannot hold is none: one would fail the
+       * statement, and with it the other devices of its batch.
+       */
+      return Number.isFinite(whole) &&
+        whole >= INTEGER_COLUMN_MIN &&
+        whole <= INTEGER_COLUMN_MAX
+        ? whole
+        : null;
     }
     case ManagedDeviceColumnKind.Boolean:
       return typeof value === "boolean" ? value : null;
@@ -299,17 +324,9 @@ export class Service extends DatabaseService<Model> {
     >();
 
     for (const write of data.writes) {
-      const columns: Record<string, unknown> = {};
-
-      for (const [column, value] of Object.entries(write.columns)) {
-        if (!READ_WRITTEN_DEVICE_COLUMNS[column]) {
-          throw new Error(`A read does not write a device's "${column}".`);
-        }
-
-        if (value !== undefined) {
-          columns[column] = value;
-        }
-      }
+      const columns: Record<string, unknown> = Service.getWrittenColumns(
+        write.columns,
+      );
 
       if (Object.keys(columns).length === 0) {
         continue;
@@ -336,17 +353,10 @@ export class Service extends DatabaseService<Model> {
       const changes: Array<string> = [];
 
       for (const [, columns] of batch) {
-        // Cut to each column's width before anything else reads the text.
-        const clamped: Record<string, unknown> =
-          this.truncateStringColumnsToMaxLength({ ...columns });
-        const json: JSONObject = {};
+        const json: JSONObject = this.toDeviceColumnsJson(columns);
 
-        for (const [column, value] of Object.entries(clamped)) {
+        for (const column of Object.keys(json)) {
           named.add(column);
-          json[column] = toDeviceColumnJson(
-            READ_WRITTEN_DEVICE_COLUMNS[column]!,
-            value,
-          );
         }
 
         changes.push(JSON.stringify(json));
@@ -375,6 +385,130 @@ export class Service extends DatabaseService<Model> {
     }
 
     return written;
+  }
+
+  /*
+   * A read's columns as a read of the row gives them back (#12378): as
+   * updateColumnsOfDevicesWithoutHooks stores them, and as a read inserts a
+   * new device with them. Each text cut to its column's width and storable,
+   * empty text as null, a whole number rounded, a time as a Date, an object
+   * as its storable JSON, null as null; a column left undefined is left
+   * out, as the write leaves it. So a read hands its later stages its
+   * devices as it wrote them, without reading them again. Refuses a column
+   * a read does not write.
+   */
+  public toStoredDeviceColumns(
+    columns: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const json: JSONObject = this.toDeviceColumnsJson(
+      Service.getWrittenColumns(columns),
+    );
+    const stored: Record<string, unknown> = {};
+
+    for (const [column, value] of Object.entries(json)) {
+      stored[column] =
+        READ_WRITTEN_DEVICE_COLUMNS[column] === ManagedDeviceColumnKind.Time &&
+        typeof value === "string"
+          ? new Date(value)
+          : value;
+    }
+
+    return stored;
+  }
+
+  /*
+   * Every device of a connection, removed ones too, a page at a time
+   * (#12378): in order of the service's ID for each, each page read past
+   * the last one's, along the connection's unique index ("connectionId",
+   * "providerDeviceId"). A page reads its own rows and stops there, where
+   * paging by OFFSET read every row before it again, and paging by _id
+   * either walked the other connections' rows between or sorted all of
+   * this one's again. Returns how many devices it read.
+   */
+  @CaptureSpan()
+  public async forEachDeviceOfConnection(data: {
+    projectId: ObjectID;
+    connectionId: ObjectID;
+    select: Select<Model>;
+    pageSize: number;
+    onPage: (devices: Array<Model>) => Promise<void> | void;
+  }): Promise<number> {
+    const pageSize: number = Math.max(1, Math.floor(data.pageSize));
+    let after: string | null = null;
+    let count: number = 0;
+
+    for (;;) {
+      const query: Query<Model> = {
+        projectId: data.projectId,
+        connectionId: data.connectionId,
+      };
+
+      if (after !== null) {
+        query.providerDeviceId = QueryHelper.greaterThan(after);
+      }
+
+      const page: Array<Model> = await this.findBy({
+        query,
+        select: { ...data.select, providerDeviceId: true },
+        sort: { providerDeviceId: SortOrder.Ascending },
+        skip: 0,
+        limit: pageSize,
+        props: { isRoot: true },
+      });
+
+      if (page.length === 0) {
+        break;
+      }
+
+      count += page.length;
+      await data.onPage(page);
+
+      const last: string | undefined = page[page.length - 1]!.providerDeviceId;
+
+      if (page.length < pageSize || !last || last === after) {
+        break;
+      }
+
+      after = last;
+    }
+
+    return count;
+  }
+
+  // A write's columns: each one a read writes (any other refused), none undefined.
+  private static getWrittenColumns(
+    columns: Record<string, unknown>,
+  ): Record<string, unknown> {
+    const written: Record<string, unknown> = {};
+
+    for (const [column, value] of Object.entries(columns)) {
+      if (!READ_WRITTEN_DEVICE_COLUMNS[column]) {
+        throw new Error(`A read does not write a device's "${column}".`);
+      }
+
+      if (value !== undefined) {
+        written[column] = value;
+      }
+    }
+
+    return written;
+  }
+
+  // The JSON a write carries its columns in (toDeviceColumnJson).
+  private toDeviceColumnsJson(columns: Record<string, unknown>): JSONObject {
+    // Cut to each column's width before anything else reads the text.
+    const clamped: Record<string, unknown> =
+      this.truncateStringColumnsToMaxLength({ ...columns });
+    const json: JSONObject = {};
+
+    for (const [column, value] of Object.entries(clamped)) {
+      json[column] = toDeviceColumnJson(
+        READ_WRITTEN_DEVICE_COLUMNS[column]!,
+        value,
+      );
+    }
+
+    return json;
   }
 }
 

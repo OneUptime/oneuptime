@@ -35,6 +35,7 @@ import {
 import { DATABASE_SYSTEM_ATTRIBUTES } from "../../../Types/DatabaseServer/DatabaseTelemetryResolver";
 import { getClickhouseDatabaseName } from "../AnalyticsDatabase/ClusterConfig";
 import logger from "../Logger";
+import { primaryEntityTypeIs } from "../Telemetry/PrimaryEntityTypeCondition";
 import { readTableHealthTarget, TableHealthTarget } from "./TableHealthTarget";
 import { DATA_OBSERVABILITY_KINDS } from "./DataObservabilityEngines";
 import {
@@ -458,10 +459,12 @@ export function buildTableUsageStatement(data: {
     SQL` WHERE projectId = ${{
       type: TableColumnType.ObjectID,
       value: data.projectId,
-    }} AND primaryEntityType = ${{
-      type: TableColumnType.Text,
-      value: ServiceType.OpenTelemetry,
-    }} AND kind = ${{
+    }} AND `,
+  );
+  // Written so idx_service_type skips the granules of other types (#12641).
+  statement.append(primaryEntityTypeIs(ServiceType.OpenTelemetry));
+  statement.append(
+    SQL` AND kind = ${{
       type: TableColumnType.Text,
       value: SpanKind.Client,
     }} AND startTime >= ${{
