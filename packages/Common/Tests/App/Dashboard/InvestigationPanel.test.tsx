@@ -347,6 +347,7 @@ function renderPanel(data?: {
   onStatusChange?: ((status: AIRunStatus | null) => void) | undefined;
   onReportSummaryChange?: ((summary: string | null) => void) | undefined;
   onVerdictChange?: ((verdict: AIRunHumanVerdict | null) => void) | undefined;
+  isRecordResolved?: boolean | undefined;
 }): ReturnType<typeof render> {
   return render(
     <InvestigationPanel
@@ -356,6 +357,7 @@ function renderPanel(data?: {
       onStatusChange={data?.onStatusChange}
       onReportSummaryChange={data?.onReportSummaryChange}
       onVerdictChange={data?.onVerdictChange}
+      isRecordResolved={data?.isRecordResolved}
     />,
   );
 }
@@ -495,6 +497,12 @@ function evidenceList(): HTMLElement {
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(new Date(COMPLETED_AT));
+  /*
+   * The card spreads each look by up to 10% either way, so the cards of
+   * many tabs do not ask in step (InvestigationPolling). Pinned at the
+   * middle, every look comes exactly on its interval, as these tests count.
+   */
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   getCommonHeadersMock.mockReturnValue({});
   /*
    * Default to the real component's behaviour for the ordinary event shapes
@@ -529,6 +537,7 @@ afterEach(() => {
   cleanup();
   jest.clearAllTimers();
   jest.useRealTimers();
+  (Math.random as unknown as jest.Mock).mockRestore();
   postMock.mockReset();
   getFriendlyMessageMock.mockReset();
   getCommonHeadersMock.mockReset();
@@ -6072,5 +6081,504 @@ describe("InvestigationPanel Try again", () => {
     expect(new Date(run!.completedAt!).toISOString()).toBe(COMPLETED_AT);
     // Finished: no wait for another attempt is carried into the report.
     expect(run?.retryAt).toBeUndefined();
+  });
+});
+
+/*
+ * #12430: the card read its investigation every 2.5 seconds while a run was
+ * going and every 30 seconds after, for as long as its page was open - in
+ * a hidden tab, on a resolved incident - and every look brought the run's
+ * latest 500 events again, and a finished run's report with them. Now it
+ * looks only while it can be seen, takes no settled looks on a resolved
+ * record, and says what it holds, so it is sent only what changed.
+ */
+describe("InvestigationPanel reads only while it is seen, and only what changed", () => {
+  function eventAt(sequence: number): JSONObject {
+    return {
+      _id: `00000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`,
+      sequence,
+      eventType: AIRunEventType.ToolCallStarted,
+      toolName: "search_logs",
+      createdAt: new Date("2026-08-07T10:00:00.000Z"),
+    };
+  }
+
+  function runningResponse(events: Array<JSONObject>): ApiResponse {
+    return successfulResponse(
+      investigationPayload({ status: AIRunStatus.Running, events }),
+    );
+  }
+
+  // What a server sends of a run the card holds: the events after its newest.
+  function eventsSinceResponse(data: {
+    after: number;
+    events: Array<JSONObject>;
+    runId?: string | undefined;
+  }): ApiResponse {
+    const payload: JSONObject = investigationPayload({
+      status: AIRunStatus.Running,
+      events: data.events,
+      runId: data.runId,
+    });
+    payload["eventsAfterSequence"] = data.after;
+    return successfulResponse(payload);
+  }
+
+  function sequencesShown(): Array<number | undefined> {
+    return lastActivityProps().events.map(
+      (event: AIRunEvent): number | undefined => {
+        return event.sequence;
+      },
+    );
+  }
+
+  function hasEarlierEventsShown(): boolean | undefined {
+    return (lastActivityProps() as unknown as { hasEarlierEvents?: boolean })
+      .hasEarlierEvents;
+  }
+
+  function heldSentAt(index: number): unknown {
+    return postRequestAt(index).data["held"];
+  }
+
+  async function setTabVisibility(state: "visible" | "hidden"): Promise<void> {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: (): DocumentVisibilityState => {
+        return state;
+      },
+    });
+    await act(async (): Promise<void> => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  }
+
+  afterEach(() => {
+    delete (document as unknown as { visibilityState?: unknown })
+      .visibilityState;
+  });
+
+  describe("while the tab is hidden", () => {
+    test("a going run is not read while the tab is hidden; shown again, it is read at once, then on its interval", async () => {
+      postMock.mockResolvedValue(runningResponse([eventAt(1)]) as never);
+
+      renderPanel();
+      await flush();
+      await advanceFastPolls();
+      expect(postMock).toHaveBeenCalledTimes(2);
+
+      await setTabVisibility("hidden");
+      await tick(10 * 60 * 1000);
+      expect(postMock).toHaveBeenCalledTimes(2);
+
+      await setTabVisibility("visible");
+      expect(postMock).toHaveBeenCalledTimes(3);
+
+      await advanceFastPolls();
+      expect(postMock).toHaveBeenCalledTimes(4);
+    });
+
+    test("a settled card hidden for less than its interval waits out the rest of it once shown", async () => {
+      postMock.mockResolvedValue(completedResponse() as never);
+
+      renderPanel();
+      await flush();
+
+      await tick(10_000);
+      await setTabVisibility("hidden");
+      await tick(10_000);
+      await setTabVisibility("visible");
+      // Twenty seconds since the card looked: its next look is ten away.
+      expect(postMock).toHaveBeenCalledTimes(1);
+
+      await tick(9_999);
+      expect(postMock).toHaveBeenCalledTimes(1);
+      await tick(1);
+      expect(postMock).toHaveBeenCalledTimes(2);
+    });
+
+    test("a card that opens in a hidden tab reads nothing until it is shown", async () => {
+      postMock.mockResolvedValue(runningResponse([eventAt(1)]) as never);
+      await setTabVisibility("hidden");
+
+      renderPanel();
+      await flush();
+      await tick(60_000);
+
+      expect(postMock).not.toHaveBeenCalled();
+      expect(screen.queryByText("Investigating…")).toBeNull();
+
+      await setTabVisibility("visible");
+      await flush();
+
+      expect(postMock).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Investigating…")).toBeVisible();
+
+      await advanceFastPolls();
+      expect(postMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("on a resolved incident", () => {
+    test("a completed run is read once, and never again", async () => {
+      postMock.mockResolvedValue(completedResponse() as never);
+
+      renderPanel({ isRecordResolved: true });
+      await flush();
+      expect(screen.getByText("Completed")).toBeVisible();
+
+      await tick(SETTLED_POLL_INTERVAL_MS * 20);
+      expect(postMock).toHaveBeenCalledTimes(1);
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    test("a run still going is followed until it settles, then no more", async () => {
+      postMock
+        .mockResolvedValueOnce(runningResponse([eventAt(1)]) as never)
+        .mockResolvedValueOnce(runningResponse([eventAt(1)]) as never)
+        .mockResolvedValue(completedResponse() as never);
+
+      renderPanel({ isRecordResolved: true });
+      await flush();
+      expect(screen.getByText("Investigating…")).toBeVisible();
+
+      await advanceFastPolls(2);
+      expect(postMock).toHaveBeenCalledTimes(3);
+      expect(screen.getByText("Completed")).toBeVisible();
+
+      await tick(SETTLED_POLL_INTERVAL_MS * 20);
+      expect(postMock).toHaveBeenCalledTimes(3);
+    });
+
+    test("with no run, it looks briefly for one about to be queued, then no more", async () => {
+      postMock.mockResolvedValue(noInvestigationResponse() as never);
+
+      renderPanel({ isRecordResolved: true });
+      await flush();
+      await advanceFastPolls(4);
+      expect(postMock).toHaveBeenCalledTimes(5);
+
+      await tick(SETTLED_POLL_INTERVAL_MS * 20);
+      expect(postMock).toHaveBeenCalledTimes(5);
+    });
+
+    test("an incident resolved while its card is open stops its settled watch, and one reopened takes it up again", async () => {
+      postMock.mockResolvedValue(completedResponse() as never);
+
+      const view: ReturnType<typeof render> = renderPanel();
+      await flush();
+      await tick(SETTLED_POLL_INTERVAL_MS);
+      expect(postMock).toHaveBeenCalledTimes(2);
+
+      view.rerender(
+        <InvestigationPanel
+          subjectType="incident"
+          subjectId={INCIDENT_ID}
+          isRecordResolved={true}
+        />,
+      );
+      await flush();
+      await tick(SETTLED_POLL_INTERVAL_MS * 10);
+      expect(postMock).toHaveBeenCalledTimes(2);
+
+      view.rerender(
+        <InvestigationPanel
+          subjectType="incident"
+          subjectId={INCIDENT_ID}
+          isRecordResolved={false}
+        />,
+      );
+      await flush();
+      await tick(SETTLED_POLL_INTERVAL_MS);
+      expect(postMock).toHaveBeenCalledTimes(3);
+    });
+
+    test("an open incident keeps its settled watch, as before", async () => {
+      postMock.mockResolvedValue(completedResponse() as never);
+
+      renderPanel({ isRecordResolved: false });
+      await flush();
+      await tick(SETTLED_POLL_INTERVAL_MS);
+      await tick(SETTLED_POLL_INTERVAL_MS);
+      await tick(SETTLED_POLL_INTERVAL_MS);
+
+      expect(postMock).toHaveBeenCalledTimes(4);
+    });
+  });
+
+  describe("only what changed", () => {
+    test("a going run's next look says what the card holds, and the events it is sent are added to the ones it has", async () => {
+      postMock
+        .mockResolvedValueOnce(
+          runningResponse([eventAt(1), eventAt(2)]) as never,
+        )
+        .mockResolvedValueOnce(
+          eventsSinceResponse({ after: 2, events: [eventAt(3)] }) as never,
+        )
+        .mockResolvedValue(
+          eventsSinceResponse({ after: 3, events: [] }) as never,
+        );
+
+      renderPanel();
+      await flush();
+
+      // The first look holds nothing, so it asks for the run whole.
+      expect(postRequestAt(0).data).toEqual({
+        incidentId: INCIDENT_ID.toString(),
+      });
+      expect(sequencesShown()).toEqual([1, 2]);
+
+      await advanceFastPolls();
+
+      expect(postRequestAt(1).data).toEqual({
+        incidentId: INCIDENT_ID.toString(),
+        held: {
+          runId: RUN_ID,
+          runStatus: AIRunStatus.Running,
+          lastEventSequence: 2,
+        },
+      });
+      expect(sequencesShown()).toEqual([1, 2, 3]);
+      expect(hasEarlierEventsShown()).toBe(false);
+
+      await advanceFastPolls();
+
+      // Nothing new: the card keeps what it has, and asks after its newest.
+      expect(heldSentAt(2)).toEqual({
+        runId: RUN_ID,
+        runStatus: AIRunStatus.Running,
+        lastEventSequence: 3,
+      });
+      expect(sequencesShown()).toEqual([1, 2, 3]);
+      expect(screen.getByText("Investigating…")).toBeVisible();
+    });
+
+    test("an event it already holds is not shown twice", async () => {
+      postMock
+        .mockResolvedValueOnce(
+          runningResponse([eventAt(1), eventAt(2)]) as never,
+        )
+        .mockResolvedValue(
+          eventsSinceResponse({
+            after: 2,
+            events: [eventAt(2), eventAt(3)],
+          }) as never,
+        );
+
+      renderPanel();
+      await flush();
+      await advanceFastPolls();
+
+      expect(sequencesShown()).toEqual([1, 2, 3]);
+    });
+
+    test("past the 500 events it is ever sent, the card keeps the newest 500 and says earlier ones were left out", async () => {
+      const first500: Array<JSONObject> = Array.from(
+        { length: 500 },
+        (_: unknown, index: number): JSONObject => {
+          return eventAt(index + 1);
+        },
+      );
+      postMock
+        .mockResolvedValueOnce(runningResponse(first500) as never)
+        .mockResolvedValue(
+          eventsSinceResponse({
+            after: 500,
+            events: [eventAt(501), eventAt(502)],
+          }) as never,
+        );
+
+      renderPanel();
+      await flush();
+      expect(hasEarlierEventsShown()).toBe(false);
+
+      await advanceFastPolls();
+
+      const shown: Array<number | undefined> = sequencesShown();
+      expect(shown).toHaveLength(500);
+      expect(shown[0]).toBe(3);
+      expect(shown[499]).toBe(502);
+      expect(hasEarlierEventsShown()).toBe(true);
+    });
+
+    test("a server that sends the run whole is read whole, as before", async () => {
+      postMock
+        .mockResolvedValueOnce(
+          runningResponse([eventAt(1), eventAt(2)]) as never,
+        )
+        .mockResolvedValue(
+          runningResponse([eventAt(1), eventAt(2), eventAt(3)]) as never,
+        );
+
+      renderPanel();
+      await flush();
+      await advanceFastPolls();
+
+      expect(sequencesShown()).toEqual([1, 2, 3]);
+    });
+
+    test("a new run is taken whole, and the next look names it", async () => {
+      postMock
+        .mockResolvedValueOnce(runningResponse([eventAt(1)]) as never)
+        .mockResolvedValueOnce(
+          successfulResponse(
+            investigationPayload({
+              status: AIRunStatus.Running,
+              runId: NEXT_RUN_ID,
+              events: [eventAt(7)],
+            }),
+          ) as never,
+        )
+        .mockResolvedValue(
+          eventsSinceResponse({
+            after: 7,
+            events: [],
+            runId: NEXT_RUN_ID,
+          }) as never,
+        );
+
+      renderPanel();
+      await flush();
+      await advanceFastPolls();
+
+      expect(sequencesShown()).toEqual([7]);
+
+      await advanceFastPolls();
+
+      expect(heldSentAt(2)).toEqual({
+        runId: NEXT_RUN_ID,
+        runStatus: AIRunStatus.Running,
+        lastEventSequence: 7,
+      });
+      expect(sequencesShown()).toEqual([7]);
+    });
+
+    test("an answer that does not fit what the card holds is not drawn, and the next look asks for the run whole", async () => {
+      postMock
+        .mockResolvedValueOnce(
+          runningResponse([eventAt(1), eventAt(2)]) as never,
+        )
+        // Events since, of a run the card does not hold.
+        .mockResolvedValueOnce(
+          eventsSinceResponse({
+            after: 2,
+            events: [eventAt(9)],
+            runId: NEXT_RUN_ID,
+          }) as never,
+        )
+        .mockResolvedValue(
+          runningResponse([eventAt(1), eventAt(2), eventAt(3)]) as never,
+        );
+
+      renderPanel();
+      await flush();
+      await advanceFastPolls();
+
+      expect(sequencesShown()).toEqual([1, 2]);
+
+      await advanceFastPolls();
+
+      expect(postRequestAt(2).data).toEqual({
+        incidentId: INCIDENT_ID.toString(),
+      });
+      expect(sequencesShown()).toEqual([1, 2, 3]);
+    });
+
+    test("the report the card shows is kept - its TL;DR, its sections and its evidence - when the server says it is unchanged", async () => {
+      const unchangedPayload: JSONObject = investigationPayload({
+        status: AIRunStatus.Completed,
+        codeFixRecommendation: AIRunCodeFixRecommendation.Recommended,
+        completedAt: COMPLETED_AT,
+        toolCallCount: 2,
+        totalTokens: 1234,
+      });
+      delete unchangedPayload["analysisMarkdown"];
+      unchangedPayload["events"] = [];
+      unchangedPayload["eventsAfterSequence"] = 1;
+      unchangedPayload["isReportUnchanged"] = true;
+      postMock
+        .mockResolvedValueOnce(
+          structuredResponse({ analysisTldr: TLDR }) as never,
+        )
+        .mockResolvedValue(successfulResponse(unchangedPayload) as never);
+
+      renderPanel();
+      await flush();
+      expect(screen.getByText(TLDR)).toBeVisible();
+
+      await tick(SETTLED_POLL_INTERVAL_MS);
+
+      expect(postMock).toHaveBeenCalledTimes(2);
+      expect(heldSentAt(1)).toEqual({
+        runId: RUN_ID,
+        runStatus: AIRunStatus.Completed,
+        lastEventSequence: 1,
+        hasReport: true,
+      });
+      expect(screen.getByText("Completed")).toBeVisible();
+      expect(screen.getByText(TLDR)).toBeVisible();
+      expect(
+        screen.getByRole("region", { name: "Investigation report" }),
+      ).toHaveTextContent("Most likely root cause");
+
+      openDetails();
+      expect(within(evidenceList()).getAllByRole("listitem")).toHaveLength(2);
+      expect(sequencesShown()).toEqual([1]);
+
+      await tick(SETTLED_POLL_INTERVAL_MS);
+      expect(heldSentAt(2)).toEqual(heldSentAt(1));
+    });
+
+    test("a report it does not hold yet is never said to be held", async () => {
+      postMock
+        .mockResolvedValueOnce(
+          completedResponse({
+            analysisMarkdown: null,
+            isAnalysisPending: true,
+          }) as never,
+        )
+        .mockResolvedValue(completedResponse() as never);
+
+      renderPanel();
+      await flush();
+      await advanceFastPolls();
+
+      expect(heldSentAt(1)).toEqual({
+        runId: RUN_ID,
+        runStatus: AIRunStatus.Completed,
+        lastEventSequence: 1,
+      });
+      expect(screen.getByTestId("investigation-markdown")).toHaveTextContent(
+        "The database connection pool was exhausted.",
+      );
+    });
+
+    test("another incident's card starts holding nothing", async () => {
+      postMock.mockResolvedValue(runningResponse([eventAt(1)]) as never);
+      const secondIncidentId: ObjectID = new ObjectID(
+        "66666666-6666-4666-8666-666666666666",
+      );
+
+      const view: ReturnType<typeof render> = renderPanel();
+      await flush();
+      await advanceFastPolls();
+      expect(heldSentAt(1)).toBeDefined();
+
+      view.rerender(
+        <InvestigationPanel
+          subjectType="incident"
+          subjectId={secondIncidentId}
+        />,
+      );
+      await flush();
+
+      expect(postRequestAt(2).data).toEqual({
+        incidentId: secondIncidentId.toString(),
+      });
+    });
   });
 });

@@ -87,6 +87,16 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import AiHoldNotice from "./AiHoldNotice";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import { MAX_INVESTIGATION_PANEL_EVENTS } from "Common/Types/AI/InvestigationPanelRead";
+import {
+  addEventsSince,
+  getInvestigationPollIntervalInMs,
+  HeldEvents,
+  MAX_DISCOVERY_POLLS,
+  POLL_INTERVAL_MS,
+  useReadWhenShown,
+} from "./InvestigationPolling";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import useAiOffered from "../../Utils/UseAiOffered";
@@ -201,18 +211,45 @@ export const HIDE_FULL_REPORT: string = translationKey("Show less");
  */
 export const FOLDED_CARD_BODY_CLASS_NAME: string = "pt-5 -mb-1";
 
-const POLL_INTERVAL_MS: number = 2500;
-const SETTLED_POLL_INTERVAL_MS: number = 30_000;
-/*
- * A new incident can render before its asynchronous AI run has been enqueued.
- * Retry briefly so queued work appears immediately, then fall back to the
- * quieter settled cadence supported by the completed-report API.
- */
-const MAX_DISCOVERY_POLLS: number = 4;
+// How often the card reads its investigation again: see InvestigationPolling.
 const RECOMMENDATION_SETTLEMENT_MAX_AGE_MS: number = 3 * 60 * 1000;
 const MAX_RECOMMENDATION_POLL_RESPONSES: number = Math.ceil(
   RECOMMENDATION_SETTLEMENT_MAX_AGE_MS / POLL_INTERVAL_MS,
 );
+
+/*
+ * What the card holds of its subject's run, so its next look asks only for
+ * what changed (Common/Types/AI/InvestigationPanelRead): the run, the status
+ * it was read in, its events, and its report once it has one.
+ */
+interface HeldReport {
+  markdown: string;
+  tldr: string | null;
+  evidence: Array<InvestigationEvidenceItem>;
+  references: Array<InvestigationEventReference>;
+}
+
+interface HeldRead {
+  subjectKey: string;
+  runId: string;
+  runStatus: string;
+  events: HeldEvents;
+  report: HeldReport | null;
+}
+
+// The hint a look sends: what the card holds of the run (InvestigationPanelRead).
+function getHeldInvestigationJson(heldRead: HeldRead): JSONObject {
+  const lastEvent: JSONObject | undefined =
+    heldRead.events.eventsJson[heldRead.events.eventsJson.length - 1];
+  const lastEventSequence: unknown = lastEvent?.["sequence"];
+
+  return {
+    runId: heldRead.runId,
+    runStatus: heldRead.runStatus,
+    ...(typeof lastEventSequence === "number" ? { lastEventSequence } : {}),
+    ...(heldRead.report ? { hasReport: true } : {}),
+  };
+}
 
 interface ReportedValue<T> {
   subjectKey: string;
@@ -371,6 +408,10 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
   const [loadedSubjectKey, setLoadedSubjectKey] = useState<string | null>(null);
   const [supportsSettledPolling, setSupportsSettledPolling] =
     useState<boolean>(false);
+  // The quick looks for a run that is about to be queued (InvestigationPolling).
+  const [discoveryPollCount, setDiscoveryPollCount] = useState<number>(0);
+  const heldReadRef: React.MutableRefObject<HeldRead | null> =
+    useRef<HeldRead | null>(null);
   const signatureRef: React.MutableRefObject<string> = useRef<string>("");
   const latestFetchRequestRef: React.MutableRefObject<number> =
     useRef<number>(0);
@@ -498,6 +539,7 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
 
     latestFetchRequestRef.current += 1;
     signatureRef.current = "";
+    heldReadRef.current = null;
     loadedSubjectKeyRef.current = null;
     activeRunIdRef.current = null;
     isSavingVerdictRef.current = false;
@@ -529,6 +571,7 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
     setHasLoadedOnce(false);
     setLoadedSubjectKey(null);
     setSupportsSettledPolling(false);
+    setDiscoveryPollCount(0);
     setCodeFixRecommendation(null);
     setRecommendationSettlementDeadlineAt(null);
     setIsReportOpen(false);
@@ -557,6 +600,14 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
           requestedSubjectKey === activeSubjectKeyRef.current
         );
       };
+      /*
+       * What the card holds of this subject's run: the look asks only for
+       * what changed since (#12430).
+       */
+      const heldRead: HeldRead | null =
+        heldReadRef.current?.subjectKey === requestedSubjectKey
+          ? heldReadRef.current
+          : null;
 
       try {
         const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
@@ -564,7 +615,10 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
             url: URL.fromString(
               APP_API_URL.toString() + `/ai-investigation/${subjectType}`,
             ),
-            data: { [`${subjectType}Id`]: subjectIdString },
+            data: {
+              [`${subjectType}Id`]: subjectIdString,
+              ...(heldRead ? { held: getHeldInvestigationJson(heldRead) } : {}),
+            },
             headers: ModelAPI.getCommonHeaders(),
           });
 
@@ -579,23 +633,57 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
         const data: JSONObject = response.data as JSONObject;
         const runJson: JSONObject | null =
           (data["run"] as JSONObject | null) || null;
-        const eventsJson: JSONArray = (data["events"] as JSONArray) || [];
-        const nextHasEarlierEvents: boolean = data["hasEarlierEvents"] === true;
+        const status: AIRunStatus | null =
+          (runJson?.["status"] as AIRunStatus | undefined) || null;
+        const nextRunId: string | null =
+          (runJson?.["_id"] as string | undefined) || null;
+        /*
+         * Sent only what changed of the run the card holds: the events after
+         * its newest, added to the ones it has, and - of a report it shows -
+         * nothing, as the report is still the run's.
+         */
+        const holdsThisRun: boolean =
+          heldRead !== null && heldRead.runId === nextRunId;
+        const isSentEventsSince: boolean =
+          typeof data["eventsAfterSequence"] === "number";
+        const isSentReportUnchanged: boolean =
+          data["isReportUnchanged"] === true;
+
+        if (
+          (isSentEventsSince && !holdsThisRun) ||
+          (isSentReportUnchanged && (!holdsThisRun || !heldRead?.report))
+        ) {
+          // Not what the card holds: it reads the run whole on its next look.
+          heldReadRef.current = null;
+          return;
+        }
+
+        const sentEventsJson: Array<JSONObject> = ((data[
+          "events"
+        ] as JSONArray) || []) as Array<JSONObject>;
+        const nextHeldEvents: HeldEvents =
+          isSentEventsSince && heldRead
+            ? addEventsSince({
+                held: heldRead.events,
+                eventsSince: sentEventsJson,
+                maxEvents: MAX_INVESTIGATION_PANEL_EVENTS,
+              })
+            : {
+                eventsJson: sentEventsJson,
+                hasEarlierEvents: data["hasEarlierEvents"] === true,
+              };
+        const heldReport: HeldReport | null =
+          isSentReportUnchanged && heldRead ? heldRead.report : null;
+        const eventsJson: Array<JSONObject> = nextHeldEvents.eventsJson;
+        const nextHasEarlierEvents: boolean = nextHeldEvents.hasEarlierEvents;
         /*
          * The run's latest event: past the read's cap, a run's newest
          * events are always as many, so their count no longer says that
          * a new one came in (issue #6489).
          */
         const lastEventId: string = String(
-          (eventsJson[eventsJson.length - 1] as JSONObject | undefined)?.[
-            "_id"
-          ] || "",
+          eventsJson[eventsJson.length - 1]?.["_id"] || "",
         );
-
-        const status: AIRunStatus | null =
-          (runJson?.["status"] as AIRunStatus | undefined) || null;
-        const nextRunId: string | null =
-          (runJson?.["_id"] as string | undefined) || null;
         const nextNotInvestigatedReason: InvestigationNotStartedReason | null =
           !runJson
             ? parseInvestigationNotStartedReason(data["notInvestigatedReason"])
@@ -619,7 +707,9 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
           typeof data["analysisMarkdown"] === "string"
             ? (data["analysisMarkdown"] as string).trim()
             : "";
-        const nextAnalysisMarkdown: string | null = analysisFromServer || null;
+        const nextAnalysisMarkdown: string | null = heldReport
+          ? heldReport.markdown
+          : analysisFromServer || null;
         /*
          * Only meaningful next to the report it summarizes — an API replica
          * that predates the TL;DR simply omits the field. Rendered as text,
@@ -629,21 +719,25 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
           typeof data["analysisTldr"] === "string"
             ? (data["analysisTldr"] as string).trim()
             : "";
-        const nextAnalysisTldr: string | null = nextAnalysisMarkdown
-          ? tldrFromServer || null
-          : null;
+        const nextAnalysisTldr: string | null = heldReport
+          ? heldReport.tldr
+          : nextAnalysisMarkdown
+            ? tldrFromServer || null
+            : null;
         const nextIsAnalysisPending: boolean =
           data["isAnalysisPending"] === true;
         /*
          * Evidence and references only describe the report they came with,
          * so neither outlives it.
          */
-        const nextEvidence: Array<InvestigationEvidenceItem> =
-          nextAnalysisMarkdown
+        const nextEvidence: Array<InvestigationEvidenceItem> = heldReport
+          ? heldReport.evidence
+          : nextAnalysisMarkdown
             ? parseInvestigationEvidence(data["evidence"])
             : [];
-        const nextReferences: Array<InvestigationEventReference> =
-          nextAnalysisMarkdown
+        const nextReferences: Array<InvestigationEventReference> = heldReport
+          ? heldReport.references
+          : nextAnalysisMarkdown
             ? parseInvestigationReferences(data["references"])
             : [];
         const nextToolCallCount: number =
@@ -808,12 +902,7 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
           if (!isSavingVerdictRef.current) {
             setHumanVerdict(verdictFromServer);
           }
-          setEvents(
-            AIRunEvent.fromJSONArray(
-              eventsJson as Array<JSONObject>,
-              AIRunEvent,
-            ),
-          );
+          setEvents(AIRunEvent.fromJSONArray(eventsJson, AIRunEvent));
           setHasEarlierEvents(nextHasEarlierEvents);
           setStats(
             runJson
@@ -824,6 +913,26 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
               : null,
           );
         }
+
+        // What the next look tells the server the card holds.
+        heldReadRef.current =
+          nextRunId && status
+            ? {
+                subjectKey: requestedSubjectKey,
+                runId: nextRunId,
+                runStatus: status,
+                events: nextHeldEvents,
+                report:
+                  status === AIRunStatus.Completed && nextAnalysisMarkdown
+                    ? {
+                        markdown: nextAnalysisMarkdown,
+                        tldr: nextAnalysisTldr,
+                        evidence: nextEvidence,
+                        references: nextReferences,
+                      }
+                    : null,
+              }
+            : null;
 
         loadedSubjectKeyRef.current = requestedSubjectKey;
         setLoadedSubjectKey(requestedSubjectKey);
@@ -873,11 +982,17 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
     return promise;
   }, [fetchData, subjectKey]);
 
-  useEffect(() => {
+  /*
+   * The first read of a subject: now, or - in a tab that is hidden - once
+   * it is shown (InvestigationPolling).
+   */
+  const readSubject: () => void = useCallback((): void => {
     fetchDataSequentially().catch(() => {
       // handled inside fetchData
     });
   }, [fetchDataSequentially]);
+
+  useReadWhenShown(readSubject);
 
   useEffect(() => {
     if (hasLoadedOnce && loadedSubjectKey === subjectKey) {
@@ -991,8 +1106,6 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
       : null;
   // Poll while the run can still make progress (queued runs get claimed).
   const isActive: boolean = isRunning || isQueued;
-  const isDiscoveringRun: boolean =
-    hasLoadedOnce && loadedSubjectKey === subjectKey && runStatus === null;
   /*
    * Pending is an explicit, bounded lifecycle state for a newly completed
    * analysis whose code-fix classifier/post has not settled yet.
@@ -1008,78 +1121,50 @@ const InvestigationPanel: FunctionComponent<ComponentProps> = (
   const shouldPoll: boolean =
     isActive || isAnalysisPending || isCodeFixRecommendationPending;
   /*
-   * Keep a much quieter watch after settlement (and while no run exists), so
-   * a new investigation launched elsewhere appears without a page refresh.
-   * Active/finalizing runs and the first few no-run discovery checks retain
-   * the fast live cadence.
+   * Active/finalizing runs and the first few no-run discovery checks keep
+   * the fast live cadence; after that, a much quieter watch, so a new
+   * investigation launched elsewhere appears without a page refresh - but
+   * none on a resolved record, and nothing while the tab is hidden
+   * (InvestigationPolling).
    */
-  const nextPollDelayInMs: number | null = shouldPoll
-    ? POLL_INTERVAL_MS
-    : isDiscoveringRun
-      ? POLL_INTERVAL_MS
-      : hasLoadedOnce && supportsSettledPolling
-        ? SETTLED_POLL_INTERVAL_MS
-        : null;
-
-  useEffect(() => {
-    if (nextPollDelayInMs === null) {
-      return;
-    }
-
-    let isCancelled: boolean = false;
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    let discoveryPollCount: number = 0;
-
-    const pollAfterDelay: (delayInMs: number) => void = (
-      delayInMs: number,
-    ): void => {
-      timeout = setTimeout(() => {
-        fetchDataSequentially()
-          .catch(() => {
-            // handled inside fetchData
-          })
-          .finally(() => {
-            if (isCancelled) {
-              return;
-            }
-
-            if (isDiscoveringRun) {
-              discoveryPollCount += 1;
-
-              if (discoveryPollCount < MAX_DISCOVERY_POLLS) {
-                pollAfterDelay(POLL_INTERVAL_MS);
-                return;
-              }
-
-              if (supportsSettledPolling) {
-                pollAfterDelay(SETTLED_POLL_INTERVAL_MS);
-              }
-              return;
-            }
-
-            pollAfterDelay(nextPollDelayInMs);
-          });
-      }, delayInMs);
-    };
-
-    /*
-     * Schedule the next poll only after the previous response settles. Slow
-     * deployments therefore cannot invalidate every in-flight response.
-     */
-    pollAfterDelay(nextPollDelayInMs);
-
-    return () => {
-      isCancelled = true;
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-    };
-  }, [
-    fetchDataSequentially,
-    isDiscoveringRun,
-    nextPollDelayInMs,
+  const pollIntervalInMs: number | null = getInvestigationPollIntervalInMs({
+    hasLoaded: hasLoadedOnce && loadedSubjectKey === subjectKey,
+    isRunInProgress: shouldPoll,
+    hasRun: runStatus !== null,
+    discoveryPollCount,
     supportsSettledPolling,
-  ]);
+    isRecordResolved: props.isRecordResolved === true,
+  });
+
+  /*
+   * One look. A look that found no run counts towards the quick ones; the
+   * next is never started before this one has settled, so a slow
+   * deployment cannot invalidate every in-flight response.
+   */
+  const pollInvestigation: () => Promise<void> =
+    useCallback((): Promise<void> => {
+      const polledSubjectKey: string = subjectKey;
+      const isLookingForRun: boolean = activeRunIdRef.current === null;
+
+      return fetchDataSequentially()
+        .catch(() => {
+          // handled inside fetchData
+        })
+        .then(() => {
+          if (
+            isLookingForRun &&
+            isMountedRef.current &&
+            activeSubjectKeyRef.current === polledSubjectKey &&
+            activeRunIdRef.current === null
+          ) {
+            setDiscoveryPollCount((count: number): number => {
+              return Math.min(count + 1, MAX_DISCOVERY_POLLS);
+            });
+          }
+        });
+    }, [fetchDataSequentially, subjectKey]);
+
+  useVisibilityAwareInterval(pollInvestigation, pollIntervalInMs);
 
   /*
    * The deadline is independent of HTTP success. It stops a Pending panel

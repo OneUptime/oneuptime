@@ -355,6 +355,8 @@ function renderPanel(
 beforeEach(() => {
   jest.useFakeTimers();
   jest.setSystemTime(new Date(EVALUATED_AT));
+  // Each look of the card comes exactly on its interval (InvestigationPolling).
+  jest.spyOn(Math, "random").mockReturnValue(0.5);
   postMock.mockReset();
   resetRemediationStepStub();
   setRemediationStepReads({ kind: "on" });
