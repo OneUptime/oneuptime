@@ -362,6 +362,21 @@ export interface WorkspaceMarkdownNotification {
   };
 }
 
+/*
+ * The message about one of many records one change moved, as
+ * sendWorkspaceMarkdownNotificationsTogether takes it (#12330).
+ */
+export interface WorkspaceMarkdownNotificationOfMany {
+  // The record's own message, as sendWorkspaceMarkdownNotification posts it.
+  notification: WorkspaceMarkdownNotification;
+  /*
+   * What kind of thing it says - the status a monitor was put in: a
+   * channel hears of records whose messages say the same kind of thing,
+   * by one author, in one message.
+   */
+  sayTogetherAs: string;
+}
+
 // Slack conversation ids are short upper-case alphanumerics (C0123ABCD, G..., D...).
 const SLACK_CHANNEL_ID_REGEX: RegExp = /^[A-Za-z0-9]{1,64}$/;
 
@@ -2127,22 +2142,345 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
   public async sendWorkspaceMarkdownNotification(
     data: WorkspaceMarkdownNotification,
   ): Promise<void> {
-    if (
-      !data.workspaceNotification.announcesRecord &&
-      (await WorkspaceCreatedMessageFirst.keep({
-        record: data.notificationFor,
-        post: (): Promise<void> => {
-          return this.postWorkspaceMarkdownNotification(data);
-        },
-        stored: (): JSONObject => {
-          return WorkspaceMarkdownNotificationJSON.toJSON(data);
-        },
-      }))
-    ) {
+    if (await this.keepUntilRecordIsAnnounced(data)) {
       return;
     }
 
     await this.postWorkspaceMarkdownNotification(data);
+  }
+
+  /*
+   * Whether a message waits for its record's Created message
+   * (WorkspaceCreatedMessageFirst): kept, and posted in its turn, when the
+   * record is still being created and the message does not announce it.
+   */
+  private async keepUntilRecordIsAnnounced(
+    data: WorkspaceMarkdownNotification,
+  ): Promise<boolean> {
+    if (data.workspaceNotification.announcesRecord) {
+      return false;
+    }
+
+    return await WorkspaceCreatedMessageFirst.keep({
+      record: data.notificationFor,
+      post: (): Promise<void> => {
+        return this.postWorkspaceMarkdownNotification(data);
+      },
+      stored: (): JSONObject => {
+        return WorkspaceMarkdownNotificationJSON.toJSON(data);
+      },
+    });
+  }
+
+  /*
+   * MANY RECORDS MOVED BY ONE CHANGE: EACH CHANNEL TOLD ONCE (#12330).
+   *
+   * Messages about many records that one change made - a maintenance
+   * event putting 2,000 monitors Under Maintenance - each posted alone,
+   * told a channel that hears of all of them 2,000 times, one a second at
+   * Slack's pace, and read the rules, the record and its channels for each.
+   * Here each channel is told once of the records it would have heard of:
+   *
+   *   - each record's channels are worked out as for its own message: a
+   *     rule that matches it now opens its channel first, and the rules,
+   *     the record and its channels are read once (WorkspacePostReads -
+   *     the project's connections and rules once for all of them);
+   *   - a channel that would hear of several records whose messages say
+   *     the same kind of thing (sayTogetherAs), by one author, is sent
+   *     getMarkdownOfMany's message about them, in the order they were
+   *     made; one that would hear of one of them alone is sent that
+   *     record's own message, as it always read;
+   *   - each record's Notification Logs list the message that told each of
+   *     its channels, as they would have listed its own.
+   *
+   * Posted alone instead, as sendWorkspaceMarkdownNotification posts it: a
+   * message held back until its record's Created message is out
+   * (WorkspaceCreatedMessageFirst), and one that is more than a line said
+   * the same way everywhere - blocks appended, a post kept to edit, a
+   * channel left out, kinds of update, a mention, a line of its own for a
+   * workspace, or a caller told where it was posted.
+   *
+   * Never throws: what cannot be read or posted for one record or channel
+   * is logged, and the others are still told.
+   */
+  @CaptureSpan()
+  public async sendWorkspaceMarkdownNotificationsTogether<
+    TNotification extends WorkspaceMarkdownNotificationOfMany,
+  >(data: {
+    projectId: ObjectID;
+    notifications: Array<TNotification>;
+    // What a channel that hears of several of them is sent.
+    getMarkdownOfMany: (notifications: Array<TNotification>) => string;
+  }): Promise<void> {
+    const logAttributes: LogAttributes = {
+      projectId: data.projectId.toString(),
+    } as LogAttributes;
+
+    const together: Array<TNotification> = [];
+
+    for (const entry of data.notifications) {
+      try {
+        if (!Service.maySayTogether(entry.notification)) {
+          await this.sendWorkspaceMarkdownNotification(entry.notification);
+          continue;
+        }
+
+        if (await this.keepUntilRecordIsAnnounced(entry.notification)) {
+          continue;
+        }
+
+        together.push(entry);
+      } catch (err) {
+        logger.error(
+          "Could not post a workspace message about one of the records a change moved.",
+          logAttributes,
+        );
+        logger.error(err, logAttributes);
+      }
+    }
+
+    if (together.length === 0) {
+      return;
+    }
+
+    const post: WorkspacePostReads = new WorkspacePostReads(data.projectId);
+
+    let isWorkspaceConnected: boolean = true;
+
+    try {
+      isWorkspaceConnected = await this.hasConnectedWorkspace(
+        data.projectId,
+        post,
+      );
+    } catch (err) {
+      // Not known: carry on as if one were, and let the steps below decide.
+      logger.error(err, logAttributes);
+    }
+
+    if (!isWorkspaceConnected) {
+      return;
+    }
+
+    const workspaceTypes: Array<WorkspaceType> =
+      post.getConnectedWorkspaceTypesRead() ||
+      WorkspaceUtil.getAllWorkspaceTypes();
+
+    // Each channel's message: the records it hears of, by what it is told.
+    interface ChannelMessage {
+      destination: WorkspaceMessagePayload;
+      notifications: Array<TNotification>;
+    }
+
+    const channelMessages: Map<string, ChannelMessage> = new Map<
+      string,
+      ChannelMessage
+    >();
+
+    for (const entry of together) {
+      const notificationFor: NotificationFor =
+        entry.notification.notificationFor;
+
+      // A rule that matches the record now opens its channel first. Never throws.
+      await this.createChannelsForRulesThatNowMatch({
+        projectId: data.projectId,
+        notificationFor: notificationFor,
+        post: post,
+      });
+
+      for (const workspaceType of workspaceTypes) {
+        let destinations: Array<WorkspaceMessagePayload> = [];
+
+        try {
+          destinations = await this.getMessageDestinationsWanting({
+            projectId: data.projectId,
+            notificationFor: notificationFor,
+            workspaceType: workspaceType,
+            post: post,
+          });
+        } catch (err) {
+          logger.error(
+            `Could not read where a message about one of the records a change moved goes in ${workspaceType}.`,
+            logAttributes,
+          );
+          logger.error(err, logAttributes);
+          continue;
+        }
+
+        for (const destination of destinations) {
+          const key: string = JSON.stringify([
+            Service.getDestinationKey(destination),
+            entry.notification.workspaceNotification.authorUserId?.toString() ||
+              "",
+            entry.notification.workspaceNotification.authorApiKeyName || "",
+            entry.sayTogetherAs,
+          ]);
+
+          const channelMessage: ChannelMessage | undefined =
+            channelMessages.get(key);
+
+          if (channelMessage) {
+            channelMessage.notifications.push(entry);
+          } else {
+            channelMessages.set(key, {
+              destination: destination,
+              notifications: [entry],
+            });
+          }
+        }
+      }
+    }
+
+    if (channelMessages.size === 0) {
+      return;
+    }
+
+    // One channel's message: the record's own when it hears of one alone.
+    const getBlocks: (
+      channelMessage: ChannelMessage,
+    ) => Promise<Array<WorkspaceMessageBlock>> = async (
+      channelMessage: ChannelMessage,
+    ): Promise<Array<WorkspaceMessageBlock>> => {
+      const first: WorkspaceMarkdownNotification =
+        channelMessage.notifications[0]!.notification;
+
+      const workspaceType: WorkspaceType =
+        channelMessage.destination.workspaceType;
+
+      const blocksByWorkspaceType: Array<MessageBlocksByWorkspaceType> =
+        await WorkspaceUtil.getMessageBlocksByMarkdown({
+          userId: first.workspaceNotification.authorUserId,
+          apiKeyName: first.workspaceNotification.authorApiKeyName,
+          markdown:
+            channelMessage.notifications.length === 1
+              ? first.feedInfoInMarkdown
+              : data.getMarkdownOfMany(channelMessage.notifications),
+          projectId: data.projectId,
+          workspaceTypes: [workspaceType],
+        });
+
+      return (
+        blocksByWorkspaceType.find(
+          (blocks: MessageBlocksByWorkspaceType): boolean => {
+            return blocks.workspaceType === workspaceType;
+          },
+        )?.messageBlocks || []
+      );
+    };
+
+    const sent: Array<{
+      channelMessage: ChannelMessage;
+      messageBlocks: Array<WorkspaceMessageBlock>;
+    }> = [];
+    const payloads: Array<WorkspaceMessagePayload> = [];
+
+    for (const channelMessage of channelMessages.values()) {
+      try {
+        const messageBlocks: Array<WorkspaceMessageBlock> =
+          await getBlocks(channelMessage);
+
+        const notificationText: string | undefined =
+          (channelMessage.notifications.length === 1
+            ? channelMessage.notifications[0]!.notification.notificationText
+            : undefined) || WorkspaceNotificationText.fromBlocks(messageBlocks);
+
+        payloads.push({
+          ...channelMessage.destination,
+          messageBlocks: messageBlocks,
+          ...(notificationText ? { text: notificationText } : {}),
+        });
+
+        sent.push({
+          channelMessage: channelMessage,
+          messageBlocks: messageBlocks,
+        });
+      } catch (err) {
+        logger.error(
+          "Could not write a workspace message about the records a change moved.",
+          logAttributes,
+        );
+        logger.error(err, logAttributes);
+      }
+    }
+
+    let responses: Array<WorkspaceSendMessageResponse> = [];
+
+    try {
+      responses = await WorkspaceUtil.postMessageToAllWorkspaceChannelsAsBot({
+        projectId: data.projectId,
+        messagePayloadsByWorkspace: payloads,
+      });
+    } catch (err) {
+      logger.error(
+        "Could not post the workspace messages about the records a change moved.",
+        logAttributes,
+      );
+      logger.error(err, logAttributes);
+      return;
+    }
+
+    /*
+     * Logged after the posts, each payload's answer by its place, for every
+     * record its channel heard of: best effort, as for one message.
+     */
+    for (let index: number = 0; index < sent.length; index++) {
+      const response: WorkspaceSendMessageResponse | undefined =
+        responses[index];
+
+      if (!response) {
+        continue;
+      }
+
+      const { channelMessage, messageBlocks } = sent[index]!;
+
+      for (const entry of channelMessage.notifications) {
+        try {
+          await this.logSendResponses({
+            projectId: data.projectId,
+            notificationFor: entry.notification.notificationFor,
+            responses: [response],
+            messageBlocksByWorkspaceTypes: [
+              {
+                workspaceType: channelMessage.destination.workspaceType,
+                messageBlocks: messageBlocks,
+              },
+            ],
+            authorUserId: entry.notification.workspaceNotification.authorUserId,
+          });
+        } catch (err) {
+          logger.error(
+            "Could not log workspace notification send responses.",
+            logAttributes,
+          );
+          logger.error(err, logAttributes);
+        }
+      }
+    }
+  }
+
+  /*
+   * Whether a message is one line said the same way in every channel, by
+   * its author: what sendWorkspaceMarkdownNotificationsTogether can say
+   * with others. Anything more is posted alone.
+   */
+  private static maySayTogether(
+    notification: WorkspaceMarkdownNotification,
+  ): boolean {
+    const options: WorkspaceMarkdownNotification["workspaceNotification"] =
+      notification.workspaceNotification;
+
+    return (
+      !notification.markdownByWorkspaceType &&
+      !notification.mentionsByWorkspaceType &&
+      (options.appendMessageBlocks || []).length === 0 &&
+      !options.keepPostsAs &&
+      !options.exceptChannel &&
+      (options.updateKinds || []).length === 0 &&
+      (options.alsoWantedUpdateKinds || []).length === 0 &&
+      (options.notWantedUpdateKinds || []).length === 0 &&
+      options.mentioning === undefined &&
+      !options.onPosted &&
+      !options.announcesRecord
+    );
   }
 
   /*

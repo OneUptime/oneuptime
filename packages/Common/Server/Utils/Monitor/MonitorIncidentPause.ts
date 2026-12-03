@@ -512,6 +512,30 @@ export default class MonitorIncidentPause {
     monitorIds: Array<ObjectID>;
     putInHeldStatus?: boolean | undefined;
   }): Promise<void> {
+    /*
+     * Many monitors put in the status of what holds them at once are
+     * followed up together once all are: their network devices stamped at
+     * once, and each Slack and Microsoft Teams channel told once of the
+     * monitors it would have heard of
+     * (MonitorStatusTimelineService.followUpTogether, #12330).
+     */
+    if (data.putInHeldStatus && data.monitorIds.length > 1) {
+      return await MonitorStatusTimelineService.followUpTogether(
+        (): Promise<void> => {
+          return MonitorIncidentPause.syncEachMonitor(data);
+        },
+      );
+    }
+
+    return await MonitorIncidentPause.syncEachMonitor(data);
+  }
+
+  // Each monitor worked out, one at a time (syncMonitors).
+  private static async syncEachMonitor(data: {
+    projectId: ObjectID;
+    monitorIds: Array<ObjectID>;
+    putInHeldStatus?: boolean | undefined;
+  }): Promise<void> {
     for (const monitorId of data.monitorIds) {
       try {
         const state: MonitorIncidentPauseState | null =

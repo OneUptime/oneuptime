@@ -7424,6 +7424,31 @@ ${incidentSeverity.name}
     monitors: Array<Monitor>,
     startsAt?: Date | undefined,
   ): Promise<void> {
+    const giveBackEachMonitor: () => Promise<void> = (): Promise<void> => {
+      return this.giveBackEachMonitor(projectId, monitors, startsAt);
+    };
+
+    /*
+     * Many monitors given back at once are followed up together once all
+     * are: their network devices stamped at once, and each Slack and
+     * Microsoft Teams channel told once of the monitors it would have heard
+     * of (MonitorService.followUpStatusChangesTogether, #12330).
+     */
+    if (monitors.length > 1) {
+      return await MonitorService.followUpStatusChangesTogether(
+        giveBackEachMonitor,
+      );
+    }
+
+    return await giveBackEachMonitor();
+  }
+
+  // Each monitor given back, one at a time (markMonitorsActiveForMonitoring).
+  private async giveBackEachMonitor(
+    projectId: ObjectID,
+    monitors: Array<Monitor>,
+    startsAt?: Date | undefined,
+  ): Promise<void> {
     if (monitors.length === 0) {
       return;
     }

@@ -75,6 +75,16 @@ import StateChangeLogScreenshots from "../../Utils/Monitor/StateChangeLogScreens
 import { FIRST_MEASURED_AT_UPTIME_HISTORY_MIGRATION_NAME } from "../Utils/Monitor/UptimeHistoryMigration";
 import MonitorStatusChangeFollowUp from "../Utils/Monitor/MonitorStatusChangeFollowUp";
 import JobDeadline from "../Utils/JobDeadline";
+import MonitorStatusChangeBatch, {
+  BatchedMonitorStatusChange,
+} from "../Utils/Monitor/MonitorStatusChangeBatch";
+import MonitorStatusChangeMessage, {
+  MonitorStatusChangeText,
+} from "../Utils/Monitor/MonitorStatusChangeMessage";
+import FeedWorkspaceNotificationUtil, {
+  FeedWorkspaceNotification,
+} from "../Utils/Feed/FeedWorkspaceNotification";
+import { WorkspaceMarkdownNotificationOfMany } from "./WorkspaceNotificationRuleService";
 
 /*
  * Thrown by onBeforeCreate when the incoming status is the same as the status of
@@ -253,6 +263,24 @@ export const MINIMUM_GROUP_STATUS_SECONDS: number = 0.000001;
  * keep a worker to itself.
  */
 export const MAX_STATUS_CHANGES_FOLLOWED_UP_PER_JOB: number = 50;
+
+/*
+ * The most monitors that status changes made together hand the network-site
+ * bridge in one call (bridgeStatusChangesTogether): what one status's
+ * monitors of a maintenance event or an incident usually are, so they are
+ * rolled up once. Its reads name every monitor, and read up to LIMIT_MAX
+ * devices.
+ */
+export const BRIDGE_MONITORS_PER_CALL: number = 1000;
+
+/*
+ * A status change made together with others, as its Slack and Microsoft
+ * Teams message (postStatusChangesTogether).
+ */
+interface StatusChangeNotification extends WorkspaceMarkdownNotificationOfMany {
+  // What it says, as one of many (MonitorStatusChangeMessage.ofMany).
+  text: MonitorStatusChangeText;
+}
 
 // What a run of a monitor's follow-up job did.
 export interface WaitingStatusChangesFollowedUp {
@@ -2053,6 +2081,18 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     }
 
     /*
+     * One of many status changes made together - a maintenance event
+     * starting, an incident declared on many monitors
+     * (MonitorStatusChangeBatch, #12330): its feed item is filed now, as
+     * below, and the bridge and its Slack and Teams message wait for the
+     * others, to be followed up with them once they are all made
+     * (followUpTogether).
+     */
+    if (await this.addToOpenBatch(createdItem, createBy)) {
+      return createdItem;
+    }
+
+    /*
      * Both side effects below run AFTER the mutex is released. Only the
      * predecessor read -> INSERT -> predecessor close (plus the monitor's
      * currentMonitorStatusId write in onCreateSuccess) needs the lock, and all
@@ -3159,10 +3199,15 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
       userId: ObjectID | undefined;
       // When the feed item is filed: now unless given.
       postedAt?: Date | undefined;
+      /*
+       * Made with others (MonitorStatusChangeBatch): filed now, and posted
+       * to Slack and Teams with them (postStatusChangesTogether), not here.
+       */
+      isPostedTogether?: boolean | undefined;
     },
-  ): Promise<void> {
+  ): Promise<MonitorStatusChangeText | null> {
     if (!createdItem.monitorId || !createdItem.monitorStatusId) {
-      return;
+      return null;
     }
 
     const monitorStatus: MonitorStatus | null =
@@ -3182,21 +3227,6 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
         },
       });
 
-    /*
-     * The status's name is plain text, placed into the feed item's Markdown
-     * (posted to Slack and Teams too): escaped, so it reads as typed.
-     */
-    const stateName: string = monitorStatus?.name || "";
-    let stateEmoji: string = "➡️";
-
-    // if resolved state then change emoji to 🟢.
-
-    if (monitorStatus?.isOperationalState) {
-      stateEmoji = "🟢";
-    } else if (monitorStatus?.isOfflineState) {
-      stateEmoji = "🔴";
-    }
-
     const monitorName: string | null = await MonitorService.getMonitorName({
       monitorId: createdItem.monitorId,
     });
@@ -3204,22 +3234,378 @@ export class Service extends ProjectReferencesService<MonitorStatusTimeline> {
     const projectId: ObjectID = createdItem.projectId!;
     const monitorId: ObjectID = createdItem.monitorId!;
 
+    /*
+     * The status's name is plain text, placed into the feed item's Markdown
+     * (posted to Slack and Teams too): escaped, so it reads as typed.
+     */
+    const text: MonitorStatusChangeText = {
+      monitorName: monitorName,
+      monitorLink: (
+        await MonitorService.getMonitorLinkInDashboard(projectId!, monitorId!)
+      ).toString(),
+      stateName: monitorStatus?.name || "",
+      stateEmoji: MonitorStatusChangeMessage.getStateEmoji(monitorStatus),
+    };
+
     await MonitorFeedService.createMonitorFeedItem({
       monitorId: createdItem.monitorId!,
       projectId: createdItem.projectId!,
       monitorFeedEventType: MonitorFeedEventType.MonitorStatusChanged,
       displayColor: monitorStatus?.color,
-      feedInfoInMarkdown:
-        mdText`${stateEmoji} Changed Monitor **[${monitorName}](${(await MonitorService.getMonitorLinkInDashboard(projectId!, monitorId!)).toString()}) State** to **${stateName}**`.toString(),
+      feedInfoInMarkdown: MonitorStatusChangeMessage.ofOne(text),
       moreInformationInMarkdown: mdText`**Cause:**
     ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString(),
       userId: options.userId,
       ...(options.postedAt ? { postedAt: options.postedAt } : {}),
-      workspaceNotification: {
-        sendWorkspaceNotification: true,
-        leadWithAuthor: true,
+      workspaceNotification: Service.getStatusChangeWorkspaceNotification({
+        isPostedTogether: Boolean(options.isPostedTogether),
+      }),
+    });
+
+    return text;
+  }
+
+  /*
+   * How a status change's feed item goes to Slack and Microsoft Teams: led
+   * by whoever made the change - posted with it, or with the status changes
+   * made together with it (postStatusChangesTogether).
+   */
+  private static getStatusChangeWorkspaceNotification(data: {
+    isPostedTogether: boolean;
+  }): FeedWorkspaceNotification {
+    return {
+      sendWorkspaceNotification: !data.isPostedTogether,
+      leadWithAuthor: true,
+    };
+  }
+
+  /*
+   * Runs `work`, and follows up the status changes it makes together once
+   * it is done (MonitorStatusChangeBatch, #12330) - a maintenance event
+   * starting or ending on many monitors, an incident declared on them or
+   * letting them go. Each status change files its feed item as it is made,
+   * as one made alone does; then the network devices of each status's
+   * monitors are stamped at once (bridgeStatusChangesTogether), and each
+   * Slack, Microsoft Teams and Mattermost channel is told once of every
+   * monitor it would have heard of (postStatusChangesTogether). A status
+   * change that waits in its monitor's line (MonitorStatusChangeFollowUp) is
+   * followed up there, in its turn, as before.
+   *
+   * Work already in a batch joins it. The status changes made are followed
+   * up also when `work` throws, before its error is passed on.
+   */
+  @CaptureSpan()
+  public async followUpTogether<T>(work: () => Promise<T>): Promise<T> {
+    return await MonitorStatusChangeBatch.run({
+      work: work,
+      followUp: (changes: Array<BatchedMonitorStatusChange>): Promise<void> => {
+        return this.followUpStatusChangesTogether(changes);
       },
     });
+  }
+
+  /*
+   * A status change made in a batch that still takes them: its feed item
+   * filed, the rest left to the batch - or, should the batch be done by
+   * then, followed up on its own. False, with nothing done, outside a batch
+   * or for a row that names no monitor, status or project.
+   */
+  private async addToOpenBatch(
+    createdItem: MonitorStatusTimeline,
+    createBy: CreateBy<MonitorStatusTimeline>,
+  ): Promise<boolean> {
+    const batch: MonitorStatusChangeBatch | null =
+      MonitorStatusChangeBatch.getOpen();
+
+    const projectId: ObjectID | undefined =
+      createdItem.projectId ||
+      createBy.data.projectId ||
+      createBy.props.tenantId;
+
+    if (
+      !batch ||
+      !createdItem.id ||
+      !createdItem.monitorId ||
+      !createdItem.monitorStatusId ||
+      !projectId
+    ) {
+      return false;
+    }
+
+    const userId: ObjectID | undefined =
+      createdItem.createdByUserId || createBy.props.userId;
+
+    let text: MonitorStatusChangeText | null = null;
+
+    try {
+      text = await this.createStatusChangeFeedItem(createdItem, {
+        userId: userId,
+        isPostedTogether: true,
+      });
+    } finally {
+      /*
+       * Joins the others also when its feed item could not be filed: its
+       * devices are moved with theirs, as one made alone is bridged before
+       * its feed item is filed. With nothing to say, it is not posted.
+       */
+      const change: BatchedMonitorStatusChange = {
+        statusChangeId: createdItem.id,
+        projectId: projectId,
+        monitorId: createdItem.monitorId,
+        monitorStatusId: createdItem.monitorStatusId,
+        isCurrent: !createdItem.endsAt,
+        userId: userId,
+        text: text,
+      };
+
+      if (!batch.add(change)) {
+        await this.followUpStatusChangesTogether([change]);
+      }
+    }
+
+    return true;
+  }
+
+  /*
+   * What follows status changes made together: the bridge first, as for
+   * one status change - a device stamp does not wait on Slack - then the
+   * channels. Never throws.
+   */
+  private async followUpStatusChangesTogether(
+    changes: Array<BatchedMonitorStatusChange>,
+  ): Promise<void> {
+    await this.bridgeStatusChangesTogether(changes);
+    await this.postStatusChangesTogether(changes);
+  }
+
+  /*
+   * Stamps the network devices of the monitors whose status changes made
+   * together are still their status, each status's monitors in one call
+   * of the bridge (NetworkSiteService.onMonitorStatusChanged takes many,
+   * up to BRIDGE_MONITORS_PER_CALL): a maintenance event on 1,000 monitors
+   * rolls their sites up once, not 1,000 times. One that a later status
+   * change has closed since is not bridged - the later one moves the
+   * devices itself - as the monitor's follow-up job bridges only one still
+   * current (followUpStatusChange); should that not be readable, each that
+   * was current when made is bridged, as it would have been alone.
+   *
+   * Never throws: a rollup failure must not turn saved status changes into
+   * an error.
+   */
+  private async bridgeStatusChangesTogether(
+    changes: Array<BatchedMonitorStatusChange>,
+  ): Promise<void> {
+    const current: Array<BatchedMonitorStatusChange> = changes.filter(
+      (change: BatchedMonitorStatusChange): boolean => {
+        return change.isCurrent;
+      },
+    );
+
+    if (current.length === 0) {
+      return;
+    }
+
+    let stillCurrent: Set<string> | null = null;
+
+    try {
+      stillCurrent = await this.getStatusChangesStillCurrent(
+        current.map((change: BatchedMonitorStatusChange): ObjectID => {
+          return change.statusChangeId;
+        }),
+      );
+    } catch (err) {
+      logger.error(
+        `MonitorStatusTimeline: could not read whether ${current.length} status change(s) made together are still current; each is bridged as it was made: ${err}`,
+      );
+    }
+
+    // Each project's monitors, by the status they were put in, in order.
+    const byStatus: Map<
+      string,
+      {
+        projectId: ObjectID;
+        monitorStatusId: ObjectID;
+        monitorIds: Map<string, ObjectID>;
+      }
+    > = new Map();
+
+    for (const change of current) {
+      if (stillCurrent && !stillCurrent.has(change.statusChangeId.toString())) {
+        continue;
+      }
+
+      const key: string = `${change.projectId.toString()}|${change.monitorStatusId.toString()}`;
+
+      if (!byStatus.has(key)) {
+        byStatus.set(key, {
+          projectId: change.projectId,
+          monitorStatusId: change.monitorStatusId,
+          monitorIds: new Map<string, ObjectID>(),
+        });
+      }
+
+      byStatus
+        .get(key)!
+        .monitorIds.set(change.monitorId.toString(), change.monitorId);
+    }
+
+    for (const status of byStatus.values()) {
+      const monitorIds: Array<ObjectID> = Array.from(
+        status.monitorIds.values(),
+      );
+
+      for (
+        let start: number = 0;
+        start < monitorIds.length;
+        start += BRIDGE_MONITORS_PER_CALL
+      ) {
+        const someMonitorIds: Array<ObjectID> = monitorIds.slice(
+          start,
+          start + BRIDGE_MONITORS_PER_CALL,
+        );
+
+        try {
+          await NetworkSiteService.onMonitorStatusChanged({
+            projectId: status.projectId,
+            monitorIds: someMonitorIds,
+            monitorStatusId: status.monitorStatusId,
+          });
+        } catch (err) {
+          logger.error(
+            `MonitorStatusTimeline: failed to update network site rollups for ${someMonitorIds.length} monitor(s) put in status ${status.monitorStatusId.toString()} together: ${err}`,
+            {
+              projectId: status.projectId.toString(),
+            } as LogAttributes,
+          );
+        }
+      }
+    }
+  }
+
+  // Which of these status changes have no end yet: still their monitor's status.
+  private async getStatusChangesStillCurrent(
+    statusChangeIds: Array<ObjectID>,
+  ): Promise<Set<string>> {
+    const stillCurrent: Set<string> = new Set<string>();
+
+    for (
+      let start: number = 0;
+      start < statusChangeIds.length;
+      start += BRIDGE_MONITORS_PER_CALL
+    ) {
+      const someIds: Array<ObjectID> = statusChangeIds.slice(
+        start,
+        start + BRIDGE_MONITORS_PER_CALL,
+      );
+
+      const rows: Array<MonitorStatusTimeline> = await this.findBy({
+        query: {
+          _id: QueryHelper.anyOfIds(someIds),
+          endsAt: QueryHelper.isNull(),
+        },
+        select: {
+          _id: true,
+        },
+        skip: 0,
+        limit: someIds.length,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      for (const row of rows) {
+        if (row.id) {
+          stillCurrent.add(row.id.toString());
+        }
+      }
+    }
+
+    return stillCurrent;
+  }
+
+  /*
+   * Tells each Slack, Microsoft Teams and Mattermost channel once of the
+   * status changes made together that it would have heard of
+   * (MonitorFeedService.sendWorkspaceNotificationsTogether): the monitors
+   * one change put in one status, by one person, in one message
+   * (MonitorStatusChangeMessage.ofMany), and a monitor's own message where
+   * a channel hears of that one alone - a channel of the monitor's own
+   * reads what it always read. Never throws.
+   */
+  private async postStatusChangesTogether(
+    changes: Array<BatchedMonitorStatusChange>,
+  ): Promise<void> {
+    // By project, in order: a batch is one project's, but nothing makes it so.
+    const byProject: Map<string, Array<StatusChangeNotification>> = new Map<
+      string,
+      Array<StatusChangeNotification>
+    >();
+
+    for (const change of changes) {
+      // One whose feed item could not be filed has nothing to say.
+      if (!change.text) {
+        continue;
+      }
+
+      const workspaceNotification: FeedWorkspaceNotification =
+        Service.getStatusChangeWorkspaceNotification({
+          isPostedTogether: false,
+        });
+
+      const key: string = change.projectId.toString();
+
+      if (!byProject.has(key)) {
+        byProject.set(key, []);
+      }
+
+      byProject.get(key)!.push({
+        text: change.text,
+        sayTogetherAs: change.monitorStatusId.toString(),
+        notification: MonitorFeedService.getWorkspaceMarkdownNotification({
+          projectId: change.projectId,
+          monitorId: change.monitorId,
+          feedInfoInMarkdown: MonitorStatusChangeMessage.ofOne(change.text),
+          workspaceNotification: workspaceNotification,
+          author: FeedWorkspaceNotificationUtil.getAuthor({
+            workspaceNotification: workspaceNotification,
+            userId: change.userId,
+          }),
+        }),
+      });
+    }
+
+    for (const notifications of byProject.values()) {
+      const projectId: ObjectID = notifications[0]!.notification.projectId;
+
+      try {
+        await MonitorFeedService.sendWorkspaceNotificationsTogether<StatusChangeNotification>(
+          {
+            projectId: projectId,
+            notifications: notifications,
+            getMarkdownOfMany: (
+              someNotifications: Array<StatusChangeNotification>,
+            ): string => {
+              return MonitorStatusChangeMessage.ofMany(
+                someNotifications.map(
+                  (
+                    notification: StatusChangeNotification,
+                  ): MonitorStatusChangeText => {
+                    return notification.text;
+                  },
+                ),
+              );
+            },
+          },
+        );
+      } catch (err) {
+        logger.error(
+          `MonitorStatusTimeline: could not post ${notifications.length} monitor status change(s) made together to Slack and Microsoft Teams: ${err}`,
+          {
+            projectId: projectId.toString(),
+          } as LogAttributes,
+        );
+      }
+    }
   }
 
   @CaptureSpan()

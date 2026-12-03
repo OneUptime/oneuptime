@@ -5887,6 +5887,57 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     props: DatabaseCommonInteractionProps,
     startsAt?: Date | undefined,
   ): Promise<void> {
+    const changeEachMonitorStatus: () => Promise<void> = (): Promise<void> => {
+      return this.changeEachMonitorStatus(
+        projectId,
+        monitorIds,
+        monitorStatusId,
+        notifyOwners,
+        rootCause,
+        statusChangeLog,
+        props,
+        startsAt,
+      );
+    };
+
+    /*
+     * Many monitors at once - a maintenance event starting, an incident
+     * declared on them or edited - are followed up together: each status
+     * change files its feed item as it is made, then the network devices
+     * of all of them are stamped at once, and each Slack and Microsoft Teams
+     * channel is told once of the monitors it would have heard of
+     * (MonitorStatusTimelineService.followUpTogether, #12330). One monitor's
+     * status change is followed up as it is made, as always.
+     */
+    if (monitorIds.length > 1) {
+      return await this.followUpStatusChangesTogether(changeEachMonitorStatus);
+    }
+
+    return await changeEachMonitorStatus();
+  }
+
+  /*
+   * Runs `work` - a loop that changes the status of many monitors, one at
+   * a time - and follows their status changes up together once it is done
+   * (MonitorStatusTimelineService.followUpTogether, #12330).
+   */
+  public async followUpStatusChangesTogether<T>(
+    work: () => Promise<T>,
+  ): Promise<T> {
+    return await MonitorStatusTimelineService.followUpTogether(work);
+  }
+
+  // Each monitor's status changed, one at a time (changeMonitorStatus).
+  private async changeEachMonitorStatus(
+    projectId: ObjectID,
+    monitorIds: Array<ObjectID>,
+    monitorStatusId: ObjectID,
+    notifyOwners: boolean,
+    rootCause: string | undefined,
+    statusChangeLog: JSONObject | undefined,
+    props: DatabaseCommonInteractionProps,
+    startsAt?: Date | undefined,
+  ): Promise<void> {
     for (const monitorId of monitorIds) {
       // get last monitor status timeline.
       const lastMonitorStatusTimeline: MonitorStatusTimeline | null =

@@ -1435,6 +1435,29 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
   public async enableActiveMonitoringForMonitors(
     scheduledMaintenanceEvent: ScheduledMaintenance,
   ): Promise<void> {
+    const releaseEachMonitor: () => Promise<void> = (): Promise<void> => {
+      return this.releaseEachMonitor(scheduledMaintenanceEvent);
+    };
+
+    /*
+     * Many monitors released at once are followed up together once all
+     * are: their network devices stamped at once, and each Slack and
+     * Microsoft Teams channel told once of the monitors it would have heard
+     * of (MonitorStatusTimelineService.followUpTogether, #12330).
+     */
+    if ((scheduledMaintenanceEvent?.monitors?.length || 0) > 1) {
+      return await MonitorStatusTimelineService.followUpTogether(
+        releaseEachMonitor,
+      );
+    }
+
+    return await releaseEachMonitor();
+  }
+
+  // Each of the event's monitors released, one at a time (enableActiveMonitoringForMonitors).
+  private async releaseEachMonitor(
+    scheduledMaintenanceEvent: ScheduledMaintenance,
+  ): Promise<void> {
     if (
       !scheduledMaintenanceEvent ||
       !scheduledMaintenanceEvent.monitors ||
