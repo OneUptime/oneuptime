@@ -37,6 +37,7 @@ import {
   translationKey,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import React, {
   Fragment,
   FunctionComponent,
@@ -781,9 +782,10 @@ const OpenStackCloudOverview: FunctionComponent<
 
   /*
    * Reads what is current, when anything is. A cloud that has stopped reporting asks for
-   * nothing to judge: anything it answered would be what it said days ago.
+   * nothing to judge: anything it answered would be what it said days ago. Settles once
+   * both reads have, each having said its own failure.
    */
-  const loadReads: () => void = (): void => {
+  const loadReads: PromiseVoidFunction = async (): Promise<void> => {
     if (!isConnectedRef.current) {
       healthSequence.current++;
       consumersSequence.current++;
@@ -793,12 +795,14 @@ const OpenStackCloudOverview: FunctionComponent<
       setConsumersError("");
       return;
     }
-    loadHealth().catch((err: Error) => {
-      setAttentionError(API.getFriendlyMessage(err));
-    });
-    loadConsumers().catch((err: Error) => {
-      setConsumersError(API.getFriendlyMessage(err));
-    });
+    await Promise.all([
+      loadHealth().catch((err: Error) => {
+        setAttentionError(API.getFriendlyMessage(err));
+      }),
+      loadConsumers().catch((err: Error) => {
+        setConsumersError(API.getFriendlyMessage(err));
+      }),
+    ]);
   };
 
   const fetchData: PromiseVoidFunction = async (): Promise<void> => {
@@ -823,14 +827,17 @@ const OpenStackCloudOverview: FunctionComponent<
       isConnectedRef.current = isResourceStatusConnected(
         item?.otelCollectorStatus,
       );
-      loadReads();
+      void loadReads();
     } catch (err) {
       setError(API.getFriendlyMessage(err));
     }
     setIsLoading(false);
   };
 
-  // A tab left open stays true, or says it has stopped being able to.
+  /*
+   * A tab left open stays true, or says it has stopped being able to. Settles once every
+   * read it started has, so the next minute's refresh waits for one still running.
+   */
   const refreshCloud: PromiseVoidFunction = async (): Promise<void> => {
     try {
       const item: OpenStackCloud | null =
@@ -855,7 +862,7 @@ const OpenStackCloudOverview: FunctionComponent<
       // The page keeps what it showed, and the next refresh tries again.
     }
     await loadSummary();
-    loadReads();
+    await loadReads();
   };
 
   useEffect(() => {
@@ -881,16 +888,15 @@ const OpenStackCloudOverview: FunctionComponent<
     }
   }, [region]);
 
-  useEffect(() => {
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      refreshCloud().catch(() => {
-        // The next one tries again.
-      });
-    }, REFRESH_EVERY_MS);
-    return () => {
-      clearInterval(timer);
-    };
-  }, []);
+  /*
+   * Every minute while the tab is shown, and once on coming back to it after a minute or
+   * more away; a refresh still running is left to land (useVisibilityAwareInterval).
+   */
+  useVisibilityAwareInterval((): Promise<void> => {
+    return refreshCloud().catch(() => {
+      // The next one tries again.
+    });
+  }, REFRESH_EVERY_MS);
 
   if (isLoading) {
     return <PageSkeleton />;

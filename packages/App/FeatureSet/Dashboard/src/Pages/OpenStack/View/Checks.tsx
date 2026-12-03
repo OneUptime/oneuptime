@@ -7,13 +7,8 @@ import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
-import React, {
-  FunctionComponent,
-  MutableRefObject,
-  ReactElement,
-  useEffect,
-  useRef,
-} from "react";
+import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
+import React, { FunctionComponent, ReactElement } from "react";
 import OpenStackApiChecksCard from "../../../Components/OpenStack/Checks/OpenStackApiChecksCard";
 import OpenStackLifecycleCheckCard from "../../../Components/OpenStack/Checks/OpenStackLifecycleCheckCard";
 import useOpenStackRead, {
@@ -78,18 +73,17 @@ const OpenStackCloudChecks: FunctionComponent<
       return list.data[0] || null;
     }, [modelId.toString()]);
 
-  const reload: MutableRefObject<() => void> = useRef<() => void>(check.reload);
-  reload.current = check.reload;
-
-  useEffect(() => {
-    const timer: ReturnType<typeof setInterval> = setInterval(() => {
-      reload.current();
-    }, RELOAD_EVERY_IN_MS);
-
-    return () => {
-      clearInterval(timer);
-    };
-  }, []);
+  /*
+   * Every minute while the tab is shown, and once on coming back to it after a minute or
+   * more away. A read still running is left to land: reading again would replace it, and
+   * a read that always took longer than a minute would never land.
+   */
+  useVisibilityAwareInterval((): void => {
+    if (check.isLoading) {
+      return;
+    }
+    check.reload();
+  }, RELOAD_EVERY_IN_MS);
 
   if (cloud.error) {
     return (
