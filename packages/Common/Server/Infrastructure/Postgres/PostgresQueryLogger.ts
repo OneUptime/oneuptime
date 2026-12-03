@@ -54,14 +54,19 @@ export default class PostgresQueryLogger extends AdvancedConsoleLogger {
 
   /*
    * Called before every statement, logged or not: the event loop is watched
-   * from the first one on, so its stalls are known when one is slow.
+   * from the first one on, so its stalls are known when one is slow. Not
+   * when the slow-query log is off (a threshold of 0): TypeORM then never
+   * calls logQuerySlow, and the watch's ticks would serve nothing (#12178).
    */
   public override logQuery(
     query: string,
     parameters?: Array<unknown>,
     queryRunner?: QueryRunner,
   ): void {
-    EventLoopStalls.start();
+    if (this.slowQueryThresholdMs > 0) {
+      EventLoopStalls.start();
+    }
+
     super.logQuery(query, parameters, queryRunner);
   }
 
