@@ -39,6 +39,14 @@ import { TelemetryScanWindow } from "./TelemetryScanStatements";
 import { TelemetryWindowRead } from "./TelemetryScanTypes";
 import TraceSecurityScan from "./TraceSecurityScan";
 import RefusedTelemetryReader from "../RefusedTelemetryReader";
+import {
+  SecurityProjectWatermark,
+  SecurityProjectsStatement,
+  buildTelemetryScanProjectsStatement,
+  projectsWithTurnsDue,
+  readWatermarks,
+} from "../SecurityProjectReads";
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import SensitiveFileSiteMemoryStore, {
   SensitiveFileMemoryScan,
 } from "../SensitiveFileSiteMemoryStore";
@@ -143,6 +151,21 @@ export const TELEMETRY_SCAN_PLANS: Record<
     lateInMinutes: 0,
     wholeWindowsOnly: true,
   },
+};
+
+/*
+ * The table each kind's scan reads by arrival: its inserts' stamps say when
+ * a project's telemetry of the kind last arrived (SecurityDataArrivals,
+ * #12148).
+ */
+export const TELEMETRY_SCAN_ARRIVAL_TABLES: Record<
+  SecurityTelemetryScannedKind,
+  AnalyticsTableName
+> = {
+  [SecurityTelemetrySourceKind.Traces]: AnalyticsTableName.Span,
+  [SecurityTelemetrySourceKind.NetworkFlows]: AnalyticsTableName.NetworkFlow,
+  [SecurityTelemetrySourceKind.AuditLog]: AnalyticsTableName.AuditLog,
+  [SecurityTelemetrySourceKind.RumSessions]: AnalyticsTableName.RumSession,
 };
 
 // Rows one paged read returns.
@@ -274,32 +297,39 @@ function addSeconds(date: Date, seconds: number): Date {
 
 export default class SecurityTelemetryScanner {
   /*
-   * The cron's half: every enabled source in the instance, and one turn
-   * queued for each project that has one. Returns how many were queued.
+   * The cron's half: the projects with an enabled source of a kind this scan
+   * reads, by kind, in one read, and those with telemetry of a kind that
+   * arrived after what its scan read through put in line (#12148) - or
+   * whose last scan is a few minutes old. Cloud audit logs are read with
+   * each cloud account's own read. Returns how many were put in line.
    */
   @CaptureSpan()
-  public static async enqueueProjectsWithEnabledSources(): Promise<number> {
-    const sources: Array<SecurityTelemetrySource> =
-      await SecurityTelemetrySourceService.findAllBy({
-        query: { isEnabled: true },
-        select: {
-          _id: true,
-          projectId: true,
-          kind: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        props: { isRoot: true },
-      });
+  public static async enqueueProjectsWithEnabledSources(
+    now: Date = OneUptimeDate.getCurrentDate(),
+  ): Promise<number> {
+    const statement: SecurityProjectsStatement =
+      buildTelemetryScanProjectsStatement(
+        Object.keys(TELEMETRY_SCAN_ARRIVAL_TABLES),
+      );
+    const watermarks: Array<SecurityProjectWatermark> = readWatermarks(
+      await SecurityTelemetrySourceService.getRepository().manager.query(
+        statement.sql,
+        statement.params,
+      ),
+    );
 
     return SecurityProjectWork.enqueueProjects(
       SECURITY_TELEMETRY_SCAN_PROJECT_WORK,
-      sources
-        .filter((source: SecurityTelemetrySource): boolean => {
-          return isSecurityTelemetryScannedKind(source.kind);
-        })
-        .map((source: SecurityTelemetrySource): ObjectID | undefined => {
-          return source.projectId;
-        }),
+      await projectsWithTurnsDue({
+        watermarks,
+        tableOf: (kind: string | null): string | null => {
+          return isSecurityTelemetryScannedKind(kind)
+            ? TELEMETRY_SCAN_ARRIVAL_TABLES[kind]
+            : null;
+        },
+        now,
+      }),
+      now,
     );
   }
 

@@ -16,6 +16,15 @@ import ThreatIntelMatcher, {
 import SecurityProjectWork, {
   SecurityProjectWorkLease,
 } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectWork";
+import { SECURITY_PROJECT_IDLE_TURN_INTERVAL_IN_MS } from "../../../../../Server/Utils/SecurityEvent/SecurityDataArrivals";
+import { buildIntelMatchProjectsStatement } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectReads";
+import AnalyticsTableName from "../../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import {
+  AnsweredProjectReads,
+  answerArrivals,
+  answerProjectReads,
+  stampsOf,
+} from "../../../TestingUtils/SecurityProjectReads";
 import ThreatIntelFeed from "../../../../../Models/DatabaseModels/ThreatIntelFeed";
 import Alert from "../../../../../Models/DatabaseModels/Alert";
 import AlertSeverity from "../../../../../Models/DatabaseModels/AlertSeverity";
@@ -798,17 +807,43 @@ describe("ThreatIntelMatcher.evaluateFeedsForProject", () => {
 });
 
 describe("ThreatIntelMatcher.enqueueProjectsWithEnabledFeeds", () => {
-  test("queues each project with an enabled feed, read page by page, and checks none itself", async () => {
-    const otherProject: ObjectID = new ObjectID(
-      "77777777-7777-4777-8777-777777777777",
-    );
-    const inOtherProject: ThreatIntelFeed = buildFeed();
-    inOtherProject.projectId = otherProject;
+  const NOW: Date = new Date("2026-12-03T10:00:00.000Z");
+  const LAST_CHECK: Date = new Date("2026-12-03T09:59:00.000Z");
+  const ARRIVED_PROJECT: string = "77777777-7777-4777-8777-777777777777";
+  const QUIET_PROJECT: string = "88888888-8888-4888-8888-888888888888";
+  const NEW_FEED_PROJECT: string = "99999999-9999-4999-8999-999999999999";
 
-    const findAll: Spy = getJestSpyOn(
+  test("puts in line, in one read, only the projects with events stored after their feeds' last check - and checks none itself (#12148)", async () => {
+    const reads: AnsweredProjectReads = answerProjectReads(
       ThreatIntelFeedService,
-      "findAllBy",
-    ).mockResolvedValue([buildFeed(), buildFeed(), inOtherProject] as never);
+      [
+        {
+          projectId: ARRIVED_PROJECT,
+          kind: null,
+          readThrough: LAST_CHECK,
+          lastTurnAt: LAST_CHECK,
+        },
+        {
+          projectId: QUIET_PROJECT,
+          kind: null,
+          readThrough: LAST_CHECK,
+          lastTurnAt: LAST_CHECK,
+        },
+        // A feed never checked: due.
+        {
+          projectId: NEW_FEED_PROJECT,
+          kind: null,
+          readThrough: null,
+          lastTurnAt: null,
+        },
+      ],
+    );
+    const arrivals: Spy = answerArrivals({
+      [AnalyticsTableName.SecurityEvent]: stampsOf({
+        [ARRIVED_PROJECT]: LAST_CHECK.getTime() + 20 * 1000,
+        [QUIET_PROJECT]: LAST_CHECK.getTime() - 10 * 60 * 1000,
+      }),
+    }) as unknown as Spy;
     const enqueue: Spy = getJestSpyOn(
       SecurityProjectWork,
       "enqueueProjects",
@@ -816,26 +851,54 @@ describe("ThreatIntelMatcher.enqueueProjectsWithEnabledFeeds", () => {
     const evaluateSpy: Spy = getJestSpyOn(ThreatIntelMatcher, "evaluateFeed");
 
     await expect(
-      ThreatIntelMatcher.enqueueProjectsWithEnabledFeeds(),
+      ThreatIntelMatcher.enqueueProjectsWithEnabledFeeds(NOW),
     ).resolves.toBe(2);
 
+    expect(reads.statements).toEqual([buildIntelMatchProjectsStatement()]);
+    expect(arrivals).toHaveBeenCalledWith(AnalyticsTableName.SecurityEvent, [
+      ARRIVED_PROJECT,
+      QUIET_PROJECT,
+      NEW_FEED_PROJECT,
+    ]);
     expect(enqueue.mock.calls[0]![0]).toBe(THREAT_INTEL_MATCH_PROJECT_WORK);
-    const queued: Array<string> = (
-      enqueue.mock.calls[0]![1] as Array<ObjectID>
-    ).map((projectId: ObjectID): string => {
-      return projectId.toString();
-    });
-    expect(Array.from(new Set(queued)).sort()).toEqual(
-      [PROJECT_ID.toString(), otherProject.toString()].sort(),
-    );
+    expect(
+      (enqueue.mock.calls[0]![1] as Array<ObjectID>).map(
+        (projectId: ObjectID): string => {
+          return projectId.toString();
+        },
+      ),
+    ).toEqual([ARRIVED_PROJECT, NEW_FEED_PROJECT]);
+    expect(enqueue.mock.calls[0]![2]).toBe(NOW);
     expect(evaluateSpy).not.toHaveBeenCalled();
+  });
 
-    expect(findAll).toHaveBeenCalledWith({
-      query: { isEnabled: true },
-      select: { _id: true, projectId: true },
-      sort: { _id: SortOrder.Ascending },
-      props: { isRoot: true },
-    });
+  test("a quiet project's feeds are still checked every few minutes", async () => {
+    answerProjectReads(ThreatIntelFeedService, [
+      {
+        projectId: QUIET_PROJECT,
+        readThrough: new Date(
+          NOW.getTime() - SECURITY_PROJECT_IDLE_TURN_INTERVAL_IN_MS,
+        ),
+        lastTurnAt: new Date(
+          NOW.getTime() - SECURITY_PROJECT_IDLE_TURN_INTERVAL_IN_MS,
+        ),
+      },
+    ]);
+    answerArrivals({ [AnalyticsTableName.SecurityEvent]: stampsOf({}) });
+    const enqueue: Spy = getJestSpyOn(
+      SecurityProjectWork,
+      "enqueueProjects",
+    ).mockResolvedValue(1 as never);
+
+    await ThreatIntelMatcher.enqueueProjectsWithEnabledFeeds(NOW);
+
+    expect(
+      (enqueue.mock.calls[0]![1] as Array<ObjectID>).map(
+        (projectId: ObjectID): string => {
+          return projectId.toString();
+        },
+      ),
+    ).toEqual([QUIET_PROJECT]);
   });
 });
 

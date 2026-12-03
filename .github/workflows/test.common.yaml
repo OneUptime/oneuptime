@@ -190,6 +190,13 @@ jobs:
       # (CloudConnectionResourceSyncPostgres, #12341). A schema of its own,
       # dropped after.
       RUN_POSTGRES_CLOUD_RESOURCE_SYNC_TESTS: "true"
+      # Each security cron reads its projects in one statement: the scans,
+      # the forwarding and the matching line up only projects with something
+      # new since their turns read, and the feeds' polling and the detection
+      # rules exactly the projects the due checks say, on every edge
+      # (SecurityProjectReadsPostgres, #12148). A schema of its own, dropped
+      # after.
+      RUN_POSTGRES_SECURITY_PROJECT_READS_TESTS: "true"
     steps:
       - uses: actions/checkout@v4
       # Core is the Community Edition by construction: it must build and pass

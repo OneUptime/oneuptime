@@ -19,10 +19,20 @@ import SecurityTelemetryScanner, {
   SecurityTelemetryScanResult,
   TELEMETRY_SCAN_MAX_BACKLOG_IN_HOURS,
   TELEMETRY_SCAN_MAX_RECORDS_PER_RUN,
+  TELEMETRY_SCAN_ARRIVAL_TABLES,
   TELEMETRY_SCAN_PAGE_SIZE,
   TELEMETRY_SCAN_PLANS,
   getTelemetryStoredTimeRange,
 } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/SecurityTelemetryScanner";
+import { SECURITY_DATA_ARRIVAL_TABLES } from "../../../../../Server/Utils/SecurityEvent/SecurityDataArrivals";
+import { buildTelemetryScanProjectsStatement } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectReads";
+import AnalyticsTableName from "../../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import {
+  AnsweredProjectReads,
+  answerArrivals,
+  answerProjectReads,
+  stampsOf,
+} from "../../../TestingUtils/SecurityProjectReads";
 import { TelemetryScanWindow } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanStatements";
 import { TelemetryWindowRead } from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TelemetryScanTypes";
 import TraceSecurityScan from "../../../../../Server/Utils/SecurityEvent/TelemetryScan/TraceSecurityScan";
@@ -806,26 +816,108 @@ describe("a project's turn", () => {
     );
   });
 
-  test("the cron queues one turn for each project with an enabled source", async () => {
-    jest
-      .spyOn(SecurityTelemetrySourceService, "findAllBy")
-      .mockResolvedValue([
-        source(SecurityTelemetrySourceKind.Traces, NOW.toISOString()),
-        source(SecurityTelemetrySourceKind.AuditLog, NOW.toISOString()),
-      ] as never);
+  test("the cron puts in line, in one read, each project with telemetry of a kind that arrived after what its scan read (#12148)", async () => {
+    const tracesProject: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const quietProject: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const readThrough: Date = new Date(NOW.getTime() - 90 * 1000);
+    const lastTurnAt: Date = new Date(NOW.getTime() - 30 * 1000);
+    const quiet: number = readThrough.getTime() - 10 * 60 * 1000;
+    const reads: AnsweredProjectReads = answerProjectReads(
+      SecurityTelemetrySourceService,
+      [
+        // Its audit log is quiet; its spans arrived: due.
+        {
+          projectId: tracesProject,
+          kind: SecurityTelemetrySourceKind.AuditLog,
+          readThrough,
+          lastTurnAt,
+        },
+        {
+          projectId: tracesProject,
+          kind: SecurityTelemetrySourceKind.Traces,
+          readThrough,
+          lastTurnAt,
+        },
+        // Spans, flows and sessions all quiet since its scans read: left out.
+        {
+          projectId: quietProject,
+          kind: SecurityTelemetrySourceKind.Traces,
+          readThrough,
+          lastTurnAt,
+        },
+        {
+          projectId: quietProject,
+          kind: SecurityTelemetrySourceKind.NetworkFlows,
+          readThrough,
+          lastTurnAt,
+        },
+        {
+          projectId: quietProject,
+          kind: SecurityTelemetrySourceKind.RumSessions,
+          readThrough,
+          lastTurnAt,
+        },
+      ],
+    );
+    const arrivals: ReturnType<typeof answerArrivals> = answerArrivals({
+      [AnalyticsTableName.Span]: stampsOf({
+        [tracesProject]: NOW.getTime(),
+        [quietProject]: quiet,
+      }),
+      [AnalyticsTableName.AuditLog]: stampsOf({ [tracesProject]: quiet }),
+      [AnalyticsTableName.NetworkFlow]: stampsOf({ [quietProject]: quiet }),
+      [AnalyticsTableName.RumSession]: stampsOf({ [quietProject]: quiet }),
+    });
     const enqueue: ReturnType<typeof jest.spyOn> = jest
       .spyOn(SecurityProjectWork, "enqueueProjects")
       .mockResolvedValue(1);
 
-    await SecurityTelemetryScanner.enqueueProjectsWithEnabledSources();
+    await SecurityTelemetryScanner.enqueueProjectsWithEnabledSources(NOW);
 
-    expect(enqueue).toHaveBeenCalledWith(SECURITY_TELEMETRY_SCAN_PROJECT_WORK, [
-      PROJECT_ID,
-      PROJECT_ID,
+    expect(reads.statements).toEqual([
+      buildTelemetryScanProjectsStatement([
+        SecurityTelemetrySourceKind.Traces,
+        SecurityTelemetrySourceKind.NetworkFlows,
+        SecurityTelemetrySourceKind.AuditLog,
+        SecurityTelemetrySourceKind.RumSessions,
+      ]),
     ]);
+    // Each kind's own table, once.
+    expect(
+      arrivals.mock.calls.map((call: Array<unknown>): unknown => {
+        return call[0];
+      }),
+    ).toEqual([
+      AnalyticsTableName.AuditLog,
+      AnalyticsTableName.Span,
+      AnalyticsTableName.NetworkFlow,
+      AnalyticsTableName.RumSession,
+    ]);
+    expect(enqueue).toHaveBeenCalledWith(
+      SECURITY_TELEMETRY_SCAN_PROJECT_WORK,
+      [new ObjectID(tracesProject)],
+      NOW,
+    );
     expect(SECURITY_TELEMETRY_SCAN_PROJECT_WORK.jobName).toBe(
       "SecurityEvents:ScanProjectTelemetry",
     );
+  });
+
+  test("each kind the scan reads has the table its arrivals are stamped in", () => {
+    expect(TELEMETRY_SCAN_ARRIVAL_TABLES).toEqual({
+      [SecurityTelemetrySourceKind.Traces]: AnalyticsTableName.Span,
+      [SecurityTelemetrySourceKind.NetworkFlows]:
+        AnalyticsTableName.NetworkFlow,
+      [SecurityTelemetrySourceKind.AuditLog]: AnalyticsTableName.AuditLog,
+      [SecurityTelemetrySourceKind.RumSessions]: AnalyticsTableName.RumSession,
+    });
+    expect(Object.keys(TELEMETRY_SCAN_ARRIVAL_TABLES).sort()).toEqual(
+      Object.keys(TELEMETRY_SCAN_PLANS).sort(),
+    );
+
+    for (const table of Object.values(TELEMETRY_SCAN_ARRIVAL_TABLES)) {
+      expect(SECURITY_DATA_ARRIVAL_TABLES.has(table)).toBe(true);
+    }
   });
 });
 
@@ -887,26 +979,38 @@ describe("cloud audit logs, read with each cloud account's own read", () => {
   });
 
   test("the cron never queues a project for them alone", async () => {
-    const findAll: ReturnType<typeof jest.spyOn> = jest
-      .spyOn(SecurityTelemetrySourceService, "findAllBy")
-      .mockResolvedValue([
-        source(SecurityTelemetrySourceKind.CloudAudit, NOW.toISOString()),
-        source(SecurityTelemetrySourceKind.Traces, NOW.toISOString()),
-        source(SecurityTelemetrySourceKind.CloudAudit, NOW.toISOString()),
-      ] as never);
+    const cloudAuditOnly: string = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+    const reads: AnsweredProjectReads = answerProjectReads(
+      SecurityTelemetrySourceService,
+      [
+        // What the statement would never answer: a kind it does not ask for.
+        {
+          projectId: cloudAuditOnly,
+          kind: SecurityTelemetrySourceKind.CloudAudit,
+          readThrough: null,
+          lastTurnAt: null,
+        },
+      ],
+    );
+    answerArrivals({});
     const enqueue: ReturnType<typeof jest.spyOn> = jest
       .spyOn(SecurityProjectWork, "enqueueProjects")
-      .mockResolvedValue(1);
+      .mockResolvedValue(0);
 
-    await SecurityTelemetryScanner.enqueueProjectsWithEnabledSources();
+    await SecurityTelemetryScanner.enqueueProjectsWithEnabledSources(NOW);
 
-    expect(enqueue).toHaveBeenCalledWith(SECURITY_TELEMETRY_SCAN_PROJECT_WORK, [
-      PROJECT_ID,
+    expect(enqueue).toHaveBeenCalledWith(
+      SECURITY_TELEMETRY_SCAN_PROJECT_WORK,
+      [],
+      NOW,
+    );
+    // The statement asks for the kinds the scan reads, and no other.
+    expect(reads.statements[0]!.params).toEqual([
+      Object.keys(TELEMETRY_SCAN_PLANS),
     ]);
-    // The kind is read with each source, to leave them out.
-    expect(
-      (findAll.mock.calls[0]![0] as { select: JSONObject }).select,
-    ).toEqual({ _id: true, projectId: true, kind: true });
+    expect(reads.statements[0]!.params[0]).not.toContain(
+      SecurityTelemetrySourceKind.CloudAudit,
+    );
   });
 
   test("a turn scans the project's other sources and passes them by", async () => {

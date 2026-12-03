@@ -18,6 +18,11 @@ import logger from "../../Logger";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import ConnectorErrorMessage from "../ConnectorErrorMessage";
 import Select from "../../../Types/Database/Select";
+import {
+  SecurityProjectsStatement,
+  buildDueFeedProjectsStatement,
+  readProjectIds,
+} from "../SecurityProjectReads";
 import SecurityProjectWork, {
   SecurityProjectWorkDefinition,
   SecurityProjectWorkLease,
@@ -176,21 +181,32 @@ const THREAT_INTEL_POLL_FEED_SELECT: Select<ThreatIntelFeed> = {
   nextPageToken: true,
 };
 
-export default class ThreatIntelFeedPoller {
-  // When a feed is next due: one poll interval after its last poll; 0 for a feed never polled.
-  private static dueTime(feed: ThreatIntelFeed): number {
-    if (!feed.lastPolledAt) {
-      return 0;
-    }
+/*
+ * When a feed is next due, in milliseconds: one poll interval after its last
+ * poll; 0 for a feed never polled. The cron asks the same in SQL
+ * (buildDueFeedProjectsStatement): change both together.
+ */
+export function getThreatIntelFeedDueTime(feed: {
+  lastPolledAt?: Date | null | undefined;
+  pollIntervalInMinutes?: number | null | undefined;
+}): number {
+  if (!feed.lastPolledAt) {
+    return 0;
+  }
 
-    return OneUptimeDate.addRemoveMinutes(
-      feed.lastPolledAt,
-      Math.max(
-        1,
-        feed.pollIntervalInMinutes ||
-          THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
-      ),
-    ).getTime();
+  return OneUptimeDate.addRemoveMinutes(
+    feed.lastPolledAt,
+    Math.max(
+      1,
+      feed.pollIntervalInMinutes ||
+        THREAT_INTEL_DEFAULT_POLL_INTERVAL_IN_MINUTES,
+    ),
+  ).getTime();
+}
+
+export default class ThreatIntelFeedPoller {
+  private static dueTime(feed: ThreatIntelFeed): number {
+    return getThreatIntelFeedDueTime(feed);
   }
 
   private static isDue(feed: ThreatIntelFeed, now: Date): boolean {
@@ -198,42 +214,26 @@ export default class ThreatIntelFeedPoller {
   }
 
   /*
-   * The cron's half: every enabled feed in the instance, page by page, and
-   * one turn queued for each project with a feed due. Returns how many
-   * projects were queued.
+   * The cron's half: the projects with an enabled feed due a poll, the due
+   * check in the one read (#12148), put in line. Returns how many projects
+   * were put in line.
    */
   @CaptureSpan()
-  public static async enqueueProjectsWithDueFeeds(): Promise<number> {
-    const feeds: Array<ThreatIntelFeed> =
-      await ThreatIntelFeedService.findAllBy({
-        query: {
-          isEnabled: true,
-        },
-        select: {
-          _id: true,
-          projectId: true,
-          pollIntervalInMinutes: true,
-          lastPolledAt: true,
-        },
-        sort: {
-          _id: SortOrder.Ascending,
-        },
-        props: {
-          isRoot: true,
-        },
-      });
-
-    const now: Date = OneUptimeDate.getCurrentDate();
+  public static async enqueueProjectsWithDueFeeds(
+    now: Date = OneUptimeDate.getCurrentDate(),
+  ): Promise<number> {
+    const statement: SecurityProjectsStatement =
+      buildDueFeedProjectsStatement(now);
 
     return SecurityProjectWork.enqueueProjects(
       THREAT_INTEL_POLL_PROJECT_WORK,
-      feeds
-        .filter((feed: ThreatIntelFeed): boolean => {
-          return this.isDue(feed, now);
-        })
-        .map((feed: ThreatIntelFeed): ObjectID | undefined => {
-          return feed.projectId;
-        }),
+      readProjectIds(
+        await ThreatIntelFeedService.getRepository().manager.query(
+          statement.sql,
+          statement.params,
+        ),
+      ),
+      now,
     );
   }
 

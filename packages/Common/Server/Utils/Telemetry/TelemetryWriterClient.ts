@@ -8,6 +8,7 @@ import JsonEachRowBody, {
   JsonEachRowLines,
 } from "../AnalyticsDatabase/JsonEachRowBody";
 import logger from "../Logger";
+import SecurityDataArrivals from "../SecurityEvent/SecurityDataArrivals";
 import {
   FanInInsertTarget,
   FanInInsertTransport,
@@ -766,6 +767,12 @@ export function createTelemetryWriterTransport(
       getTelemetryWriterMaxBodyBytes(),
       options.submissionRowCounts,
     );
+
+    /*
+     * The writer tier stored them, from lines it does not read: their
+     * projects are stamped here, for the security pipeline's crons (#12148).
+     */
+    SecurityDataArrivals.recordRows(target.model.tableName, rows);
   };
 }
 

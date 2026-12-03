@@ -30,6 +30,17 @@ import SecurityLogScanner, {
 import SecurityProjectWork, {
   SecurityProjectWorkLease,
 } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectWork";
+import SecurityDataArrivals, {
+  SECURITY_PROJECT_IDLE_TURN_INTERVAL_IN_MS,
+} from "../../../../../Server/Utils/SecurityEvent/SecurityDataArrivals";
+import { buildLogScanProjectsStatement } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectReads";
+import AnalyticsTableName from "../../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import {
+  AnsweredProjectReads,
+  answerArrivals,
+  answerProjectReads,
+  stampsOf,
+} from "../../../TestingUtils/SecurityProjectReads";
 import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import ThreatIntelEnricher from "../../../../../Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
 import SecurityRequestTrace from "../../../../../Server/Utils/SecurityEvent/RequestTrace/SecurityRequestTrace";
@@ -1264,36 +1275,120 @@ describe("SecurityLogScanner.enqueueProjectsWithEnabledSources", () => {
     jest.restoreAllMocks();
   });
 
-  test("queues each project with an enabled source, read page by page, and scans none itself", async () => {
-    const findAll: SpyInstance<typeof SecurityLogSourceService.findAllBy> = jest
-      .spyOn(SecurityLogSourceService, "findAllBy")
-      .mockResolvedValue([source(), source()] as never);
+  const NOW: Date = new Date("2026-12-03T10:00:00.000Z");
+  const READ_THROUGH: Date = new Date("2026-12-03T09:59:30.000Z");
+  const LAST_SCAN: Date = new Date("2026-12-03T09:59:45.000Z");
+  const ARRIVED_PROJECT: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const QUIET_PROJECT: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const NEW_PROJECT: string = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+  function queued(
+    enqueue: SpyInstance<typeof SecurityProjectWork.enqueueProjects>,
+  ): Array<string> {
+    return (enqueue.mock.calls[0]![1] as Array<ObjectID>).map(
+      (projectId: ObjectID): string => {
+        return projectId.toString();
+      },
+    );
+  }
+
+  test("puts in line, in one read, only the projects whose logs arrived after what their scans read - and scans none itself", async () => {
+    const reads: AnsweredProjectReads = answerProjectReads(
+      SecurityLogSourceService,
+      [
+        // Logs arrived after its scan's cursor: due.
+        {
+          projectId: ARRIVED_PROJECT,
+          kind: null,
+          readThrough: READ_THROUGH.toISOString(),
+          lastTurnAt: LAST_SCAN,
+        },
+        // Nothing since its last scan read: left out (#12148).
+        {
+          projectId: QUIET_PROJECT,
+          kind: null,
+          readThrough: READ_THROUGH.toISOString(),
+          lastTurnAt: LAST_SCAN,
+        },
+        // A source not scanned yet: due.
+        {
+          projectId: NEW_PROJECT,
+          kind: null,
+          readThrough: null,
+          lastTurnAt: null,
+        },
+      ],
+    );
+    const arrivals: SpyInstance<typeof SecurityDataArrivals.read> =
+      answerArrivals({
+        [AnalyticsTableName.Log]: stampsOf({
+          [ARRIVED_PROJECT]: READ_THROUGH.getTime() + 5000,
+          [QUIET_PROJECT]: READ_THROUGH.getTime() - 10 * 60 * 1000,
+        }),
+      });
     const enqueue: SpyInstance<typeof SecurityProjectWork.enqueueProjects> =
-      jest.spyOn(SecurityProjectWork, "enqueueProjects").mockResolvedValue(1);
+      jest.spyOn(SecurityProjectWork, "enqueueProjects").mockResolvedValue(2);
     const scan: SpyInstance<typeof SecurityLogScanner.scanSource> = jest.spyOn(
       SecurityLogScanner,
       "scanSource",
     );
 
     await expect(
-      SecurityLogScanner.enqueueProjectsWithEnabledSources(),
-    ).resolves.toBe(1);
+      SecurityLogScanner.enqueueProjectsWithEnabledSources(NOW),
+    ).resolves.toBe(2);
 
+    expect(reads.statements).toEqual([buildLogScanProjectsStatement()]);
+    expect(arrivals).toHaveBeenCalledTimes(1);
+    expect(arrivals).toHaveBeenCalledWith(AnalyticsTableName.Log, [
+      ARRIVED_PROJECT,
+      QUIET_PROJECT,
+      NEW_PROJECT,
+    ]);
     expect(enqueue.mock.calls[0]![0]).toBe(SECURITY_LOG_SCAN_PROJECT_WORK);
-    expect(
-      (enqueue.mock.calls[0]![1] as Array<ObjectID>).map(
-        (projectId: ObjectID): string => {
-          return projectId.toString();
-        },
-      ),
-    ).toEqual([PROJECT_ID.toString(), PROJECT_ID.toString()]);
+    expect(queued(enqueue)).toEqual([ARRIVED_PROJECT, NEW_PROJECT]);
+    expect(enqueue.mock.calls[0]![2]).toBe(NOW);
     expect(scan).not.toHaveBeenCalled();
-    expect(findAll).toHaveBeenCalledWith({
-      query: { isEnabled: true },
-      select: { _id: true, projectId: true },
-      sort: { _id: SortOrder.Ascending },
-      props: { isRoot: true },
-    });
+  });
+
+  test("with the stamps unknown, every project with an enabled source is put in line, as before", async () => {
+    answerProjectReads(SecurityLogSourceService, [
+      {
+        projectId: ARRIVED_PROJECT,
+        readThrough: READ_THROUGH,
+        lastTurnAt: LAST_SCAN,
+      },
+      {
+        projectId: QUIET_PROJECT,
+        readThrough: READ_THROUGH,
+        lastTurnAt: LAST_SCAN,
+      },
+    ]);
+    answerArrivals({});
+    const enqueue: SpyInstance<typeof SecurityProjectWork.enqueueProjects> =
+      jest.spyOn(SecurityProjectWork, "enqueueProjects").mockResolvedValue(2);
+
+    await SecurityLogScanner.enqueueProjectsWithEnabledSources(NOW);
+
+    expect(queued(enqueue)).toEqual([ARRIVED_PROJECT, QUIET_PROJECT]);
+  });
+
+  test("a quiet project still has a scan every few minutes", async () => {
+    answerProjectReads(SecurityLogSourceService, [
+      {
+        projectId: QUIET_PROJECT,
+        readThrough: READ_THROUGH,
+        lastTurnAt: new Date(
+          NOW.getTime() - SECURITY_PROJECT_IDLE_TURN_INTERVAL_IN_MS,
+        ),
+      },
+    ]);
+    answerArrivals({ [AnalyticsTableName.Log]: stampsOf({}) });
+    const enqueue: SpyInstance<typeof SecurityProjectWork.enqueueProjects> =
+      jest.spyOn(SecurityProjectWork, "enqueueProjects").mockResolvedValue(1);
+
+    await SecurityLogScanner.enqueueProjectsWithEnabledSources(NOW);
+
+    expect(queued(enqueue)).toEqual([QUIET_PROJECT]);
   });
 });
 

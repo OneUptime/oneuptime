@@ -26,6 +26,7 @@ import {
   parseWriterNdjsonInsertRequest,
 } from "../../../../Server/Utils/Telemetry/TelemetryWriterServer";
 import JsonEachRowBody from "../../../../Server/Utils/AnalyticsDatabase/JsonEachRowBody";
+import SecurityDataArrivals from "../../../../Server/Utils/SecurityEvent/SecurityDataArrivals";
 import logger from "../../../../Server/Utils/Logger";
 import { seededRandom } from "../../../Helpers/SeededRandom";
 import API from "../../../../Utils/API";
@@ -261,6 +262,98 @@ describe("TelemetryWriterClient", () => {
           clickhouseSettings: undefined,
         }),
       ).resolves.toBeUndefined();
+    });
+  });
+
+  /*
+   * The writer tier inserts the lines a worker posts without reading them:
+   * the worker stamps their projects for the security pipeline's crons
+   * (SecurityDataArrivals, #12148) - once the writer has stored all of them,
+   * never for rows it refused.
+   */
+  describe("the security pipeline's arrival stamps", () => {
+    const LOGS: FanInInsertTarget = {
+      model: { tableName: "LogItemV3" },
+      insertJsonRows: async (): Promise<void> => {
+        throw new Error("the remote transport must never insert directly");
+      },
+    };
+
+    function stampsInto(happened: Array<string>): Array<Array<unknown>> {
+      const stamps: Array<Array<unknown>> = [];
+
+      jest
+        .spyOn(SecurityDataArrivals, "recordRows")
+        .mockImplementation((...args: Array<unknown>): void => {
+          happened.push("stamp");
+          stamps.push(args);
+        });
+
+      return stamps;
+    }
+
+    test("rows the writer stored stamp their projects, after it said so", async () => {
+      const happened: Array<string> = [];
+      const stamps: Array<Array<unknown>> = stampsInto(happened);
+      const { post } = makePost([{ statusCode: 200 }]);
+      const transport: FanInInsertTransport = createTelemetryWriterTransport(
+        async (args: PostCall): Promise<WriterPostResult> => {
+          happened.push("post");
+          return post(args);
+        },
+      );
+      const rows: Array<JSONObject> = [
+        { projectId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" },
+        { projectId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+      ];
+
+      await transport(LOGS, rows, {
+        dedupToken: "t",
+        clickhouseSettings: undefined,
+      });
+
+      expect(happened).toEqual(["post", "stamp"]);
+      expect(stamps).toEqual([["LogItemV3", rows]]);
+    });
+
+    test("a group split over several posts is stamped once, after the last", async () => {
+      process.env["TELEMETRY_WRITER_MAX_BODY_BYTES"] = "90";
+      const happened: Array<string> = [];
+      const stamps: Array<Array<unknown>> = stampsInto(happened);
+      const { post } = makePost([{ statusCode: 200 }, { statusCode: 200 }]);
+      const transport: FanInInsertTransport = createTelemetryWriterTransport(
+        async (args: PostCall): Promise<WriterPostResult> => {
+          happened.push("post");
+          return post(args);
+        },
+      );
+      const rows: Array<JSONObject> = [{ a: 1 }, { a: 2 }, { a: 3 }, { a: 4 }];
+
+      await transport(LOGS, rows, {
+        dedupToken: "job-1:LogTable:0",
+        clickhouseSettings: undefined,
+      });
+
+      expect(happened).toEqual(["post", "post", "stamp"]);
+      expect(stamps).toEqual([["LogItemV3", rows]]);
+    });
+
+    test("rows the writer refused, or could not be reached for, stamp nothing", async () => {
+      const happened: Array<string> = [];
+      stampsInto(happened);
+
+      for (const statusCode of [503, 500]) {
+        const { post } = makePost([{ statusCode, errorMessage: "nope" }]);
+
+        await expect(
+          createTelemetryWriterTransport(post)(LOGS, [{ a: 1 }], {
+            dedupToken: "t",
+            clickhouseSettings: undefined,
+          }),
+        ).rejects.toBeInstanceOf(Error);
+      }
+
+      expect(happened).toEqual([]);
     });
   });
 

@@ -54,6 +54,14 @@ import SecurityLogCases, {
   SecurityLogThreatsResult,
 } from "../../SecurityCase/SecurityLogCases";
 import RefusedTelemetryReader from "../RefusedTelemetryReader";
+import {
+  SecurityProjectWatermark,
+  SecurityProjectsStatement,
+  buildLogScanProjectsStatement,
+  projectsWithTurnsDue,
+  readWatermarks,
+} from "../SecurityProjectReads";
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
 import ProductType from "../../../../Types/MeteredPlan/ProductType";
 import {
   RefusedTelemetry,
@@ -210,28 +218,34 @@ function readNumber(value: JSONValue | undefined): number {
 
 export default class SecurityLogScanner {
   /*
-   * The cron's half: every enabled source in the instance, page by page, and
-   * one turn queued for each project that has one. Returns how many
-   * projects were queued.
+   * The cron's half: the projects with an enabled source, in one read, and
+   * those with logs that arrived after what their scans read through put
+   * in line (#12148) - or whose last scan is a few minutes old. Returns how
+   * many projects were put in line.
    */
   @CaptureSpan()
-  public static async enqueueProjectsWithEnabledSources(): Promise<number> {
-    const sources: Array<SecurityLogSource> =
-      await SecurityLogSourceService.findAllBy({
-        query: { isEnabled: true },
-        select: {
-          _id: true,
-          projectId: true,
-        },
-        sort: { _id: SortOrder.Ascending },
-        props: { isRoot: true },
-      });
+  public static async enqueueProjectsWithEnabledSources(
+    now: Date = OneUptimeDate.getCurrentDate(),
+  ): Promise<number> {
+    const statement: SecurityProjectsStatement =
+      buildLogScanProjectsStatement();
+    const watermarks: Array<SecurityProjectWatermark> = readWatermarks(
+      await SecurityLogSourceService.getRepository().manager.query(
+        statement.sql,
+        statement.params,
+      ),
+    );
 
     return SecurityProjectWork.enqueueProjects(
       SECURITY_LOG_SCAN_PROJECT_WORK,
-      sources.map((source: SecurityLogSource): ObjectID | undefined => {
-        return source.projectId;
+      await projectsWithTurnsDue({
+        watermarks,
+        tableOf: (): string => {
+          return AnalyticsTableName.Log;
+        },
+        now,
       }),
+      now,
     );
   }
 

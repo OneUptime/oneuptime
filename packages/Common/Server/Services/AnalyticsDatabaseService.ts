@@ -19,6 +19,7 @@ import SpanUtil from "../Utils/Telemetry/SpanUtil";
 import TelemetryUsageIngestTracker, {
   TelemetryUsageRowSummary,
 } from "../Utils/TelemetryUsage/TelemetryUsageIngestTracker";
+import SecurityDataArrivals from "../Utils/SecurityEvent/SecurityDataArrivals";
 import { EventLoopBudget } from "../Utils/EventLoop";
 import {
   DatabaseTriggerType,
@@ -439,6 +440,9 @@ export default class AnalyticsDatabaseService<
       },
       options,
     );
+
+    // Stored: the security pipeline's crons line their projects up (#12148).
+    SecurityDataArrivals.recordRows(this.model.tableName, rows);
   }
 
   /*
@@ -3955,6 +3959,19 @@ export default class AnalyticsDatabaseService<
       );
 
       await this.execute(insertStatement);
+
+      // Stored: the security pipeline's crons line their projects up (#12148).
+      const tenantColumn: string | undefined =
+        this.getModel().getTenantColumn()?.key;
+
+      if (tenantColumn && SecurityDataArrivals.isStamped(this.model.tableName)) {
+        SecurityDataArrivals.recordProjects(
+          this.model.tableName,
+          items.map((item: TBaseModel): string | undefined => {
+            return item?.getColumnValue<ObjectID>(tenantColumn)?.toString();
+          }),
+        );
+      }
 
       logger.debug(`${this.model.tableName} Create Statement executed`, {
         tableName: this.model.tableName,

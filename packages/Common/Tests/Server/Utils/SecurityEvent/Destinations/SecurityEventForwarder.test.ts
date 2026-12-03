@@ -21,6 +21,15 @@ import SecurityEventForwarder, {
 import SecurityProjectWork, {
   SecurityProjectWorkLease,
 } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectWork";
+import SecurityDataArrivals from "../../../../../Server/Utils/SecurityEvent/SecurityDataArrivals";
+import { buildForwardProjectsStatement } from "../../../../../Server/Utils/SecurityEvent/SecurityProjectReads";
+import AnalyticsTableName from "../../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import {
+  AnsweredProjectReads,
+  answerArrivals,
+  answerProjectReads,
+  stampsOf,
+} from "../../../TestingUtils/SecurityProjectReads";
 import SortOrder from "../../../../../Types/BaseDatabase/SortOrder";
 import {
   SecurityEventSendResult,
@@ -1145,14 +1154,44 @@ describe("SecurityEventForwarder.enqueueProjectsWithEnabledDestinations", () => 
     jest.restoreAllMocks();
   });
 
-  test("queues each project with an enabled destination, read page by page, and sends nothing itself", async () => {
-    const other: SecurityEventDestination = destination();
-    other.projectId = OTHER_PROJECT_ID;
-    const findAll: SpyInstance<
-      typeof SecurityEventDestinationService.findAllBy
-    > = jest
-      .spyOn(SecurityEventDestinationService, "findAllBy")
-      .mockResolvedValue([destination(), other] as never);
+  const ARRIVED_PROJECT: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const QUIET_PROJECT: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const NEW_PROJECT: string = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+  const READ_THROUGH: Date = new Date(UNTIL.getTime() - 60 * 1000);
+  const LAST_ATTEMPT: Date = new Date(NOW.getTime() - 60 * 1000);
+
+  test("puts in line, in one read, only the projects with events stored after what their sends read - and sends nothing itself (#12148)", async () => {
+    const reads: AnsweredProjectReads = answerProjectReads(
+      SecurityEventDestinationService,
+      [
+        {
+          projectId: ARRIVED_PROJECT,
+          kind: null,
+          readThrough: READ_THROUGH,
+          lastTurnAt: LAST_ATTEMPT,
+        },
+        {
+          projectId: QUIET_PROJECT,
+          kind: null,
+          readThrough: READ_THROUGH,
+          lastTurnAt: LAST_ATTEMPT,
+        },
+        // A destination never sent to: due.
+        {
+          projectId: NEW_PROJECT,
+          kind: null,
+          readThrough: null,
+          lastTurnAt: null,
+        },
+      ],
+    );
+    const arrivals: SpyInstance<typeof SecurityDataArrivals.read> =
+      answerArrivals({
+        [AnalyticsTableName.SecurityEvent]: stampsOf({
+          [ARRIVED_PROJECT]: NOW.getTime() - 5000,
+          [QUIET_PROJECT]: READ_THROUGH.getTime() - 10 * 60 * 1000,
+        }),
+      });
     const enqueue: SpyInstance<typeof SecurityProjectWork.enqueueProjects> =
       jest.spyOn(SecurityProjectWork, "enqueueProjects").mockResolvedValue(2);
     const forward: SpyInstance<
@@ -1160,9 +1199,15 @@ describe("SecurityEventForwarder.enqueueProjectsWithEnabledDestinations", () => 
     > = jest.spyOn(SecurityEventForwarder, "forwardDestination");
 
     await expect(
-      SecurityEventForwarder.enqueueProjectsWithEnabledDestinations(),
+      SecurityEventForwarder.enqueueProjectsWithEnabledDestinations(NOW),
     ).resolves.toBe(2);
 
+    expect(reads.statements).toEqual([buildForwardProjectsStatement()]);
+    expect(arrivals).toHaveBeenCalledWith(AnalyticsTableName.SecurityEvent, [
+      ARRIVED_PROJECT,
+      QUIET_PROJECT,
+      NEW_PROJECT,
+    ]);
     expect(enqueue.mock.calls[0]![0]).toBe(SECURITY_EVENT_FORWARD_PROJECT_WORK);
     expect(
       (enqueue.mock.calls[0]![1] as Array<ObjectID>).map(
@@ -1170,13 +1215,36 @@ describe("SecurityEventForwarder.enqueueProjectsWithEnabledDestinations", () => 
           return projectId.toString();
         },
       ),
-    ).toEqual([PROJECT_ID.toString(), OTHER_PROJECT_ID.toString()]);
+    ).toEqual([ARRIVED_PROJECT, NEW_PROJECT]);
+    expect(enqueue.mock.calls[0]![2]).toBe(NOW);
     expect(forward).not.toHaveBeenCalled();
-    expect(findAll).toHaveBeenCalledWith({
-      query: { isEnabled: true },
-      select: { _id: true, projectId: true },
-      sort: { _id: SortOrder.Ascending },
-      props: { isRoot: true },
-    });
+  });
+
+  test("with the stamps unknown, every project with an enabled destination is put in line, as before", async () => {
+    answerProjectReads(SecurityEventDestinationService, [
+      {
+        projectId: ARRIVED_PROJECT,
+        readThrough: READ_THROUGH,
+        lastTurnAt: LAST_ATTEMPT,
+      },
+      {
+        projectId: QUIET_PROJECT,
+        readThrough: READ_THROUGH,
+        lastTurnAt: LAST_ATTEMPT,
+      },
+    ]);
+    answerArrivals({});
+    const enqueue: SpyInstance<typeof SecurityProjectWork.enqueueProjects> =
+      jest.spyOn(SecurityProjectWork, "enqueueProjects").mockResolvedValue(2);
+
+    await SecurityEventForwarder.enqueueProjectsWithEnabledDestinations(NOW);
+
+    expect(
+      (enqueue.mock.calls[0]![1] as Array<ObjectID>).map(
+        (projectId: ObjectID): string => {
+          return projectId.toString();
+        },
+      ),
+    ).toEqual([ARRIVED_PROJECT, QUIET_PROJECT]);
   });
 });
