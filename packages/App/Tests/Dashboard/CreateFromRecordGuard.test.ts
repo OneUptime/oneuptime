@@ -310,7 +310,8 @@ const getCarriedRecord: (shape: RecordTabShape) => string = (
 /*
  * The page file the router draws for each page, read from the Routes
  * files: `<Component {...props} pageRoute={RouteMap[PageMap.KEY] as Route}`
- * and the import that names Component.
+ * and the import that names Component, or the lazy page that loads it when
+ * it is first opened, as the monitors' pages do (#12616).
  */
 const getRoutedPageFiles: () => Map<string, string> = (): Map<
   string,
@@ -329,6 +330,12 @@ const getRoutedPageFiles: () => Map<string, string> = (): Map<
 
     for (const match of source.matchAll(
       /import(\w+)from"\.\.\/Pages\/([^"]+)";/g,
+    )) {
+      imports.set(match[1]!, `Pages/${match[2]!}.tsx`);
+    }
+
+    for (const match of source.matchAll(
+      /const(\w+):React\.LazyExoticComponent<typeofimport\("\.\.\/Pages\/([^"]+)"\)\.default>=lazy\(\(\)=>\{returnimport\("\.\.\/Pages\/\2"\);\}\);/g,
     )) {
       imports.set(match[1]!, `Pages/${match[2]!}.tsx`);
     }
@@ -389,6 +396,11 @@ const findRecordTabsWithTables: () => Array<{
 describe("every record tab that creates carries its record", () => {
   test("the routes are read: every page the guard knows is drawn", () => {
     expect(ROUTED_PAGE_FILES.size).toBeGreaterThan(100);
+    // Imported where its routes are drawn.
+    expect(ROUTED_PAGE_FILES.get("MONITORS")).toBe(
+      "Pages/Monitor/Monitors.tsx",
+    );
+    // Loaded when it is first opened (#12616).
     expect(ROUTED_PAGE_FILES.get("MONITOR_VIEW_INCIDENTS")).toBe(
       "Pages/Monitor/View/Incidents.tsx",
     );

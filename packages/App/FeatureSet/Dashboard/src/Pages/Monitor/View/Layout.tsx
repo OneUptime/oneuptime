@@ -17,6 +17,7 @@ import React, {
   FunctionComponent,
   MutableRefObject,
   ReactElement,
+  Suspense,
   useEffect,
   useMemo,
   useRef,
@@ -196,7 +197,15 @@ const MonitorViewLayout: FunctionComponent = (): ReactElement => {
         modelId={modelId}
         copy={MONITOR_ARCHIVE_COPY}
       />
-      <Outlet context={outletContext} />
+      {/*
+       * Each of the monitor's pages downloads when it is first opened
+       * (Routes/MonitorsRoutes.tsx, #12616). Until it is in, a skeleton takes
+       * its place under the monitor's header and side menu, which stay on
+       * screen: the section's boundary further up would hide them too.
+       */}
+      <Suspense fallback={<PageSkeleton />}>
+        <Outlet context={outletContext} />
+      </Suspense>
     </ModelPage>
   );
 };
