@@ -1406,6 +1406,7 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
       .mockResolvedValue({
         [LogRetentionKind.NotificationLogs]: 30,
         [LogRetentionKind.RunLogs]: 90,
+        [LogRetentionKind.AIHistory]: 90,
       });
     const run: jest.SpyInstance = jest
       .spyOn(OlderRowsPurge, "run")
@@ -1422,6 +1423,7 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
       logRetention: {
         [LogRetentionKind.NotificationLogs]: 30,
         [LogRetentionKind.RunLogs]: 90,
+        [LogRetentionKind.AIHistory]: 90,
       },
     });
   });
@@ -1467,7 +1469,7 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
     await expect(runSweep(RETENTION_SWEEP)).resolves.toBeUndefined();
 
     expect(errorLogs()[0]).toBe(
-      "Retention: reading how long this server keeps its notification and run logs failed. They are kept this run.",
+      "Retention: reading how long this server keeps its notification and run logs and AI history failed. They are kept this run.",
     );
     expect((errorLogs()[1] as Error).message).toBe("Postgres is down");
     expect(session.hardDeleteBy).toHaveBeenCalledTimes(2);
@@ -1480,6 +1482,7 @@ describe("the retention sweep and a self-hosted server's lengths for its logs", 
     jest.spyOn(ServerLogRetention, "read").mockResolvedValue({
       [LogRetentionKind.NotificationLogs]: 30,
       [LogRetentionKind.RunLogs]: 0,
+      [LogRetentionKind.AIHistory]: 0,
     });
 
     const notifications: FakeService = holdingLogs(

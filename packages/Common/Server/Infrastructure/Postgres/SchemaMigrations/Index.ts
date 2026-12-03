@@ -1296,6 +1296,8 @@ import { DropIndexesRepeatingAUniqueKey1809188760000 } from "./1809188760000-Dro
 import { DropRedundantTimelineAndFeedIndexes1809188770000 } from "./1809188770000-DropRedundantTimelineAndFeedIndexes";
 import { DropIndexesLeadingAnotherIndex1809188780000 } from "./1809188780000-DropIndexesLeadingAnotherIndex";
 import { AddNetworkDeviceRoleTopologyIcon1809188792555 } from "./1809188792555-AddNetworkDeviceRoleTopologyIcon";
+import { AddAIHistoryRetention1809188800000 } from "./1809188800000-AddAIHistoryRetention";
+import { AddAIHistoryBrinIndexes1809188810000 } from "./1809188810000-AddAIHistoryBrinIndexes";
 
 export default [
   InitialMigration,
@@ -2596,4 +2598,6 @@ export default [
   DropRedundantTimelineAndFeedIndexes1809188770000,
   DropIndexesLeadingAnotherIndex1809188780000,
   AddNetworkDeviceRoleTopologyIcon1809188792555,
+  AddAIHistoryRetention1809188800000,
+  AddAIHistoryBrinIndexes1809188810000,
 ];

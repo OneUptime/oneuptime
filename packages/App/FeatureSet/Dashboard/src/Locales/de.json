@@ -71462,5 +71462,6 @@
   "Resource Version": "Ressourcenversion",
   "Snapshot Written At": "Snapshot geschrieben am",
   "Requests Made": "Gesendete Anfragen",
-  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Das ist ein Protokollformat von HAProxy. OneUptime liest die httplog- und httpslog-Zeilen von HAProxy so, wie sie sind, lassen Sie dieses Feld also leer."
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Das ist ein Protokollformat von HAProxy. OneUptime liest die httplog- und httpslog-Zeilen von HAProxy so, wie sie sind, lassen Sie dieses Feld also leer.",
+  "AI History Retention (Days)": "Aufbewahrung des KI-Verlaufs (Tage)"
 }

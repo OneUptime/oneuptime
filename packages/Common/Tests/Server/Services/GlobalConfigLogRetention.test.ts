@@ -9,6 +9,7 @@ import TableColumnType from "../../../Types/Database/TableColumnType";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ObjectID from "../../../Types/ObjectID";
 import {
+  AI_HISTORY_RETENTION,
   LOG_RETENTION_POLICIES,
   LogRetentionPolicy,
   NOTIFICATION_LOG_RETENTION,
@@ -20,7 +21,8 @@ import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 
 /*
  * HOW LONG A SELF-HOSTED SERVER KEEPS ITS NOTIFICATION AND RUN LOGS (issue
- * #12202), as GlobalConfig stores it: a number of days for each kind, which
+ * #12202) AND ITS AI HISTORY (#12205), as GlobalConfig stores it: a number
+ * of days for each kind, which
  * only master admins write, that a server starts with - an upgraded one too,
  * from the columns' database defaults - and that holds one of the kind's
  * choices or is empty to keep every log. A typo is refused rather than
@@ -30,6 +32,7 @@ import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 const KINDS: Array<[string, LogRetentionPolicy]> = [
   ["notificationLogRetentionInDays", NOTIFICATION_LOG_RETENTION],
   ["runLogRetentionInDays", RUN_LOG_RETENTION],
+  ["aiHistoryRetentionInDays", AI_HISTORY_RETENTION],
 ];
 
 const apply: (data: Record<string, unknown>) => Record<string, unknown> = (
@@ -61,7 +64,11 @@ describe("the columns", () => {
       LOG_RETENTION_POLICIES.map((policy: LogRetentionPolicy): string => {
         return policy.column;
       }),
-    ).toEqual(["notificationLogRetentionInDays", "runLogRetentionInDays"]);
+    ).toEqual([
+      "notificationLogRetentionInDays",
+      "runLogRetentionInDays",
+      "aiHistoryRetentionInDays",
+    ]);
   });
 
   test.each(KINDS)(
@@ -173,7 +180,18 @@ describe("GlobalConfigService.applyLogRetentionRules", () => {
     },
   );
 
-  test("a write that names neither is not judged on them", () => {
+  test.each([1, 7, 14, 60, 4000, "a year"])(
+    "AI history kept for %p days is refused, with the choices",
+    (value: unknown) => {
+      expect(() => {
+        apply({ aiHistoryRetentionInDays: value });
+      }).toThrow(
+        "Pick how long AI tasks, investigations and chats are kept: 30, 90, 180, 365, 730 or 1095\u00A0days, or leave it empty to keep every one.",
+      );
+    },
+  );
+
+  test("a write that names none is not judged on them", () => {
     expect(apply({ monitorLogRetentionInDays: 3 })).toEqual({
       monitorLogRetentionInDays: 3,
     });
@@ -209,6 +227,7 @@ describe("on every write of the config", () => {
       data: {
         notificationLogRetentionInDays: "60",
         runLogRetentionInDays: null,
+        aiHistoryRetentionInDays: "365",
       },
       props: { isRoot: true },
     } as unknown as UpdateBy<GlobalConfig>;
@@ -218,6 +237,7 @@ describe("on every write of the config", () => {
     expect(updateBy.data).toEqual({
       notificationLogRetentionInDays: 60,
       runLogRetentionInDays: null,
+      aiHistoryRetentionInDays: 365,
     });
   });
 

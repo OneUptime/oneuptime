@@ -5032,5 +5032,10 @@
   "Valkey Memory Capacity Notification": "إشعار سعة ذاكرة Valkey",
   "Background Jobs Capacity Notification": "إشعار سعة المهام في الخلفية",
   "PostgreSQL Connections Capacity Notification": "إشعار سعة اتصالات PostgreSQL",
-  "Global Probes Capacity Notification": "إشعار سعة المسابر العامة"
+  "Global Probes Capacity Notification": "إشعار سعة المسابر العامة",
+  "AI History": "سجل الذكاء الاصطناعي",
+  "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "المدة التي يحتفظ فيها هذا الخادم بما فعله OneUptime AI لمشاريعه. يُحذف السجل الأقدم كل يوم ولا يمكن استعادته.",
+  "Edit AI History Retention": "تعديل مدة الاحتفاظ بسجل الذكاء الاصطناعي",
+  "Tasks, Investigations and Chats": "المهام والتحقيقات والمحادثات",
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "مهام التعليمات البرمجية وتحقيقات الحوادث والتنبيهات والمحادثات مع الذكاء الاصطناعي، مع كل خطوة اتخذها الذكاء الاصطناعي. يبقى ما لا يزال جاريًا، وكذلك المهمة التي لا يزال طلب السحب الخاص بها مفتوحًا."
 }

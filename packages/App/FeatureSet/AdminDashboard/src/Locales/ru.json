@@ -5032,5 +5032,10 @@
   "Valkey Memory Capacity Notification": "Уведомление о ёмкости памяти Valkey",
   "Background Jobs Capacity Notification": "Уведомление о ёмкости фоновых задач",
   "PostgreSQL Connections Capacity Notification": "Уведомление о ёмкости подключений PostgreSQL",
-  "Global Probes Capacity Notification": "Уведомление о ёмкости глобальных зондов"
+  "Global Probes Capacity Notification": "Уведомление о ёмкости глобальных зондов",
+  "AI History": "История ИИ",
+  "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Как долго этот сервер хранит то, что OneUptime AI сделал для его проектов. Более старая история удаляется каждый день, и восстановить её нельзя.",
+  "Edit AI History Retention": "Изменить хранение истории ИИ",
+  "Tasks, Investigations and Chats": "Задачи, расследования и чаты",
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Задачи по коду, расследования инцидентов и оповещений и чаты с ИИ, с каждым шагом, который сделал ИИ. То, что ещё идёт, остаётся, как и задача, пул-реквест которой открыт."
 }

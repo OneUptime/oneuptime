@@ -5032,5 +5032,10 @@
   "Valkey Memory Capacity Notification": "Valkey 記憶體容量通知",
   "Background Jobs Capacity Notification": "背景工作容量通知",
   "PostgreSQL Connections Capacity Notification": "PostgreSQL 連線容量通知",
-  "Global Probes Capacity Notification": "全域探測器容量通知"
+  "Global Probes Capacity Notification": "全域探測器容量通知",
+  "AI History": "AI 歷程記錄",
+  "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "此伺服器保留 OneUptime AI 為其專案所做工作的時間長度。較舊的歷程記錄每天都會刪除，且無法復原。",
+  "Edit AI History Retention": "編輯 AI 歷程記錄保留",
+  "Tasks, Investigations and Chats": "任務、調查和聊天",
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "程式碼任務、事件和警示調查以及與 AI 的聊天，包括 AI 執行的每一步。仍在進行的會保留，拉取請求仍處於開啟狀態的任務也會保留。"
 }

@@ -2424,6 +2424,35 @@ export default class GlobalConfig extends GlobalConfigModel {
   public runLogRetentionInDays?: number = undefined;
 
   /*
+   * How long a self-hosted server keeps OneUptime AI's history (issue
+   * #12205, Admin Dashboard > Settings > Data Retention; Types/Retention/
+   * LogRetention): its Code tasks, investigations and chats, with every step
+   * AI took. One of the choices, or empty to keep all of it. A server starts
+   * at 90 days, an upgraded one too (the column's default). The daily purge
+   * by age deletes the older history where billing is off (OlderRowsPurge,
+   * ServerLogRetention). Written only by master admins, checked by
+   * GlobalConfigService.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "AI History Retention (Days)",
+    description:
+      "How long this self-hosted server keeps OneUptime AI's Code tasks, investigations and chats, with every step AI took: 30, 90, 180, 365, 730 or 1095 days. A task or a chat that is still going, and a task whose pull request is open, stays. Empty keeps every one. Default is 90 days.",
+    example: 90,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: 90,
+  })
+  public aiHistoryRetentionInDays?: number = undefined;
+
+  /*
    * How long a self-hosted server's incidents, alerts and monitor status
    * changes keep their check in full (issue #12203, Admin Dashboard >
    * Settings > Data Retention; Types/Retention/StoredCheckRetention): one of

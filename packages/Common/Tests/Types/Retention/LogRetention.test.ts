@@ -1,4 +1,7 @@
 import {
+  AI_HISTORY_RETENTION,
+  CLOUD_AI_HISTORY_RETENTION_IN_DAYS,
+  DEFAULT_AI_HISTORY_RETENTION_IN_DAYS,
   DEFAULT_NOTIFICATION_LOG_RETENTION_IN_DAYS,
   DEFAULT_RUN_LOG_RETENTION_IN_DAYS,
   KEEP_EVERY_LOG,
@@ -14,19 +17,21 @@ import {
   readLogRetentionInDays,
   toLogRetentionServerValue,
 } from "../../../Types/Retention/LogRetention";
+import { AI_ACTIVITY_INSIGHTS_WINDOW_IN_DAYS } from "../../../Types/AI/AiActivityInsights";
 import { describe, expect, test } from "@jest/globals";
 
 /*
  * HOW LONG A SELF-HOSTED SERVER KEEPS ITS NOTIFICATION AND RUN LOGS (issue
- * #12202), as Types/Retention/LogRetention says it: the two kinds, the
- * tables of each, where a server starts, the lengths a master admin picks
- * from, how a stored length is read for the purge - a value that cannot be
- * read keeps every log - and what a write may store.
+ * #12202) AND ITS AI HISTORY (#12205), as Types/Retention/LogRetention says
+ * it: the kinds, the tables of each, where a server starts, the lengths a
+ * master admin picks from, how a stored length is read for the purge - a
+ * value that cannot be read keeps every log - and what a write may store.
  */
 
 const KINDS: Array<[string, LogRetentionPolicy]> = [
   ["notification logs", NOTIFICATION_LOG_RETENTION],
   ["run logs", RUN_LOG_RETENTION],
+  ["AI history", AI_HISTORY_RETENTION],
 ];
 
 describe("the kinds", () => {
@@ -61,7 +66,24 @@ describe("the kinds", () => {
     ]);
   });
 
-  test("no table is of both kinds, and none that must stay is of either", () => {
+  /*
+   * OneUptime AI's runs and chats (#12205). A run's steps and recordings,
+   * and a chat's messages, are not listed: the database deletes them with
+   * their run or chat (ON DELETE CASCADE).
+   */
+  test("AI history: OneUptime AI's runs and chats, which take their steps and messages with them", () => {
+    expect(AI_HISTORY_RETENTION.kind).toBe(LogRetentionKind.AIHistory);
+    expect(AI_HISTORY_RETENTION.column).toBe("aiHistoryRetentionInDays");
+    expect([...AI_HISTORY_RETENTION.tables]).toEqual([
+      "AIRun",
+      "AIConversation",
+    ]);
+    expect(AI_HISTORY_RETENTION.noun).toBe(
+      "AI tasks, investigations and chats",
+    );
+  });
+
+  test("no table is of two kinds, and none that must stay is of any", () => {
     const tables: Array<string> = LOG_RETENTION_POLICIES.flatMap(
       (policy: LogRetentionPolicy): Array<string> => {
         return [...policy.tables];
@@ -80,6 +102,9 @@ describe("the kinds", () => {
       "UserOnCallLogTimeline",
       "AlertLabelRule",
       "ServerEmailLog",
+      // Deleted with their run or chat, never on their own.
+      "AIRunEvent",
+      "AIConversationMessage",
     ]) {
       expect(tables).not.toContain(kept);
     }
@@ -92,9 +117,13 @@ describe("the kinds", () => {
     expect(getLogRetentionPolicy(LogRetentionKind.RunLogs)).toBe(
       RUN_LOG_RETENTION,
     );
+    expect(getLogRetentionPolicy(LogRetentionKind.AIHistory)).toBe(
+      AI_HISTORY_RETENTION,
+    );
     expect(LOG_RETENTION_POLICIES).toEqual([
       NOTIFICATION_LOG_RETENTION,
       RUN_LOG_RETENTION,
+      AI_HISTORY_RETENTION,
     ]);
   });
 });
@@ -117,6 +146,23 @@ describe("where a server starts, and what it picks from", () => {
     expect([...RUN_LOG_RETENTION.choicesInDays]).toEqual([
       90, 180, 365, 730, 1095,
     ]);
+  });
+
+  /*
+   * 90 days of AI history, as OneUptime Cloud keeps it (#12205), and never
+   * under 30: the AI Insights pages read the last 30 days of OneUptime AI's
+   * runs (AI_ACTIVITY_INSIGHTS_WINDOW_IN_DAYS).
+   */
+  test("AI history from 30 days to three years, starting where OneUptime Cloud keeps it", () => {
+    expect(DEFAULT_AI_HISTORY_RETENTION_IN_DAYS).toBe(90);
+    expect(AI_HISTORY_RETENTION.defaultInDays).toBe(90);
+    expect(CLOUD_AI_HISTORY_RETENTION_IN_DAYS).toBe(90);
+    expect([...AI_HISTORY_RETENTION.choicesInDays]).toEqual([
+      30, 90, 180, 365, 730, 1095,
+    ]);
+    expect(AI_HISTORY_RETENTION.choicesInDays[0]).toBe(
+      AI_ACTIVITY_INSIGHTS_WINDOW_IN_DAYS,
+    );
   });
 
   test.each(KINDS)(
@@ -171,6 +217,8 @@ describe("a stored length, read for the purge", () => {
     expect(readLogRetentionInDays(NOTIFICATION_LOG_RETENTION, 3)).toBe(7);
     expect(readLogRetentionInDays(RUN_LOG_RETENTION, 30)).toBe(90);
     expect(readLogRetentionInDays(RUN_LOG_RETENTION, 89)).toBe(90);
+    expect(readLogRetentionInDays(AI_HISTORY_RETENTION, 1)).toBe(30);
+    expect(readLogRetentionInDays(AI_HISTORY_RETENTION, 7)).toBe(30);
   });
 
   test("a length between the choices is kept, in whole days", () => {
@@ -186,6 +234,7 @@ describe("a stored length, read for the purge", () => {
     expect(KEEP_EVERY_LOG_RETENTION).toEqual({
       [LogRetentionKind.NotificationLogs]: 0,
       [LogRetentionKind.RunLogs]: 0,
+      [LogRetentionKind.AIHistory]: 0,
     });
   });
 });
@@ -219,6 +268,9 @@ describe("what a write may store", () => {
     );
     expect(getLogRetentionProblem(RUN_LOG_RETENTION, 30)).toBe(
       "Pick how long run logs are kept: 90, 180, 365, 730 or 1095\u00A0days, or leave it empty to keep every one.",
+    );
+    expect(getLogRetentionProblem(AI_HISTORY_RETENTION, 7)).toBe(
+      "Pick how long AI tasks, investigations and chats are kept: 30, 90, 180, 365, 730 or 1095\u00A0days, or leave it empty to keep every one.",
     );
     // A notification log length is no run log length.
     expect(getLogRetentionProblem(RUN_LOG_RETENTION, 7)).not.toBeNull();

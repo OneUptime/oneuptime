@@ -100,6 +100,7 @@ Tjenester, værter, Kubernetes-klynger, Docker- og Podman-værter, Docker Swarm-
 | Notifikationslogs: e-mails, SMS, opkald, push-notifikationer, webhooks samt WhatsApp-, Telegram- og workspace-beskeder | 30 dage, medmindre det ændres; 3 dage på OneUptime Cloud | På en selvhostet installation, **Notifikationslogs** i Admin Dashboard |
 | Kørselslogs: arbejdsgangskørsler, kørsler af vagtpolitikker og de kald, de sendte, datapipelinekørsler og AI-logs | 90 dage, medmindre det ændres; på OneUptime Cloud 30 dage og 90 for datapipelinekørsler | På en selvhostet installation, **Kørselslogs** i Admin Dashboard |
 | Det tjek, der ligger bag hver hændelse, advarsel og statusændring for en monitor, som **Vis logge** viser det | I sin helhed i 90 dage, medmindre det ændres, 90 dage på OneUptime Cloud; derefter kun dets resumé: statuskode, svartid og de kriterier, det opfyldte | På en selvhostet installation, **Fulde tjek** i Admin Dashboard |
+| OneUptime AI's kodeopgaver, undersøgelser af hændelser og advarsler og chats, med hvert skridt AI tog | 90 dage, medmindre det ændres, 90 dage på OneUptime Cloud, regnet fra den seneste besked i en opgave eller chat; det, der stadig er i gang, bevares, og det samme gør en opgave, hvis pull-anmodning er åben, eller hvis flettede rettelse stadig kontrolleres i produktion | På en selvhostet installation, **Opgaver, undersøgelser og chats** i Admin Dashboard |
 
 ## Hvad opbevaring koster
 

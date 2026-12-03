@@ -5032,5 +5032,10 @@
   "Valkey Memory Capacity Notification": "Kapacitetsmeddelande för Valkey-minne",
   "Background Jobs Capacity Notification": "Kapacitetsmeddelande för bakgrundsjobb",
   "PostgreSQL Connections Capacity Notification": "Kapacitetsmeddelande för PostgreSQL-anslutningar",
-  "Global Probes Capacity Notification": "Kapacitetsmeddelande för globala sonder"
+  "Global Probes Capacity Notification": "Kapacitetsmeddelande för globala sonder",
+  "AI History": "AI-historik",
+  "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Hur länge den här servern sparar det som OneUptime AI har gjort för dess projekt. Äldre historik raderas varje dag och kan inte återställas.",
+  "Edit AI History Retention": "Redigera lagring av AI-historik",
+  "Tasks, Investigations and Chats": "Uppgifter, utredningar och chattar",
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Koduppgifter, utredningar av incidenter och larm och chattar med AI, med varje steg AI tog. Det som fortfarande pågår finns kvar, och det gör även en uppgift vars pull-förfrågan är öppen."
 }

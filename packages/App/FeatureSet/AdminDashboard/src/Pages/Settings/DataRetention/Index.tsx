@@ -1,6 +1,7 @@
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import DashboardSideMenu from "../SideMenu";
+import AIHistoryRetentionCard from "./AIHistoryRetentionCard";
 import FullCheckRetentionCard from "./FullCheckRetentionCard";
 import LogRetentionCard from "./LogRetentionCard";
 import ResolvedRecordRetentionLimitsCard from "./ResolvedRecordRetentionLimitsCard";
@@ -80,6 +81,14 @@ const Settings: FunctionComponent = (): ReactElement => {
        * bulk of what a resolved record keeps. Not on OneUptime Cloud.
        */}
       <FullCheckRetentionCard />
+
+      {/*
+       * How long this server keeps OneUptime AI's tasks, investigations and
+       * chats (issue #12205): after the logs and the checks, as the last of
+       * what its projects' work leaves in its database. Not on OneUptime
+       * Cloud.
+       */}
+      <AIHistoryRetentionCard />
 
       <CardModelDetail<GlobalConfig>
         name="Telemetry Data Retention Limits"

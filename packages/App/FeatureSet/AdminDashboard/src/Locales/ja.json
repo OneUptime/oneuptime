@@ -5032,5 +5032,10 @@
   "Valkey Memory Capacity Notification": "Valkey メモリの容量の通知",
   "Background Jobs Capacity Notification": "バックグラウンドジョブの容量の通知",
   "PostgreSQL Connections Capacity Notification": "PostgreSQL 接続数の容量の通知",
-  "Global Probes Capacity Notification": "グローバルプローブの容量の通知"
+  "Global Probes Capacity Notification": "グローバルプローブの容量の通知",
+  "AI History": "AI の履歴",
+  "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "このサーバーが、OneUptime AI がプロジェクトのために行ったことを保持する期間です。古い履歴は毎日削除され、元に戻すことはできません。",
+  "Edit AI History Retention": "AI の履歴の保持を編集",
+  "Tasks, Investigations and Chats": "タスク、調査、チャット",
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "コードタスク、インシデントとアラートの調査、AI とのチャット（AI が行ったすべてのステップを含む）。進行中のものは残り、プルリクエストが開いているタスクも残ります。"
 }

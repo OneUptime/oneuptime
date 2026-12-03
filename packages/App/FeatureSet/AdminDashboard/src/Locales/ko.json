@@ -5032,5 +5032,10 @@
   "Valkey Memory Capacity Notification": "Valkey 메모리 용량 알림",
   "Background Jobs Capacity Notification": "백그라운드 작업 용량 알림",
   "PostgreSQL Connections Capacity Notification": "PostgreSQL 연결 용량 알림",
-  "Global Probes Capacity Notification": "글로벌 프로브 용량 알림"
+  "Global Probes Capacity Notification": "글로벌 프로브 용량 알림",
+  "AI History": "AI 기록",
+  "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "이 서버가 OneUptime AI가 프로젝트를 위해 한 일을 보관하는 기간입니다. 오래된 기록은 매일 삭제되며 복구할 수 없습니다.",
+  "Edit AI History Retention": "AI 기록 보존 편집",
+  "Tasks, Investigations and Chats": "작업, 조사 및 채팅",
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "코드 작업, 인시던트 및 경고 조사, AI와의 채팅으로, AI가 수행한 모든 단계를 포함합니다. 아직 진행 중인 것은 남고, 풀 리퀘스트가 열려 있는 작업도 남습니다."
 }

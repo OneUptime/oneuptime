@@ -71462,5 +71462,6 @@
   "Resource Version": "Ressursversjon",
   "Snapshot Written At": "Øyeblikksbilde skrevet den",
   "Requests Made": "Sendte forespørsler",
-  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Dette er et loggformat for HAProxy. OneUptime leser httplog- og httpslog-linjene til HAProxy slik de er, så la feltet stå tomt."
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "Dette er et loggformat for HAProxy. OneUptime leser httplog- og httpslog-linjene til HAProxy slik de er, så la feltet stå tomt.",
+  "AI History Retention (Days)": "Oppbevaring av KI-historikk (dager)"
 }

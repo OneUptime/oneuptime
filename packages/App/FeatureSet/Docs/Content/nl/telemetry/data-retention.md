@@ -100,6 +100,7 @@ Services, hosts, Kubernetes-clusters, Docker- en Podman-hosts, Docker Swarm-, Pr
 | Meldingslogboeken: e-mails, sms'jes, oproepen, pushmeldingen, webhooks en WhatsApp-, Telegram- en werkruimteberichten | 30 dagen, tenzij gewijzigd; 3 dagen op OneUptime Cloud | Op een zelfgehoste installatie, **Meldingslogboeken** in het Admin Dashboard |
 | Uitvoeringslogboeken: workflow-uitvoeringen, uitvoeringen van dienstbeleid en de oproepen die ze verstuurden, uitvoeringen van datapijplijnen en AI-logboeken | 90 dagen, tenzij gewijzigd; op OneUptime Cloud 30 dagen, en 90 voor uitvoeringen van datapijplijnen | Op een zelfgehoste installatie, **Uitvoeringslogboeken** in het Admin Dashboard |
 | De controle achter elk incident, elke waarschuwing en elke statuswijziging van een monitor, zoals **Logboeken bekijken** die toont | Volledig gedurende 90 dagen, tenzij gewijzigd, 90 dagen op OneUptime Cloud; daarna alleen de samenvatting: statuscode, responstijd en de criteria waaraan ze voldeed | Op een zelfgehoste installatie, **Volledige controles** in het Admin Dashboard |
+| De codetaken, onderzoeken van incidenten en waarschuwingen en chats van OneUptime AI, met elke stap die AI heeft gezet | 90 dagen, tenzij gewijzigd, 90 dagen op OneUptime Cloud, gerekend vanaf het laatste bericht van een taak of chat; wat nog loopt, blijft bewaard, net als een taak waarvan het pullverzoek open is of waarvan de samengevoegde fix nog in productie wordt gecontroleerd | Op een zelfgehoste installatie, **Taken, onderzoeken en chats** in het Admin Dashboard |
 
 ## Wat bewaring kost
 

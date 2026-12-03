@@ -5032,5 +5032,10 @@
   "Valkey Memory Capacity Notification": "اعلان ظرفیت حافظه Valkey",
   "Background Jobs Capacity Notification": "اعلان ظرفیت کارهای پس‌زمینه",
   "PostgreSQL Connections Capacity Notification": "اعلان ظرفیت اتصال‌های PostgreSQL",
-  "Global Probes Capacity Notification": "اعلان ظرفیت پراب‌های سراسری"
+  "Global Probes Capacity Notification": "اعلان ظرفیت پراب‌های سراسری",
+  "AI History": "تاریخچه هوش مصنوعی",
+  "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "مدتی که این سرور آنچه OneUptime AI برای پروژه‌هایش انجام داده را نگه می‌دارد. تاریخچه قدیمی‌تر هر روز حذف می‌شود و قابل بازگرداندن نیست.",
+  "Edit AI History Retention": "ویرایش نگهداری تاریخچه هوش مصنوعی",
+  "Tasks, Investigations and Chats": "وظایف، بررسی‌ها و گفت‌وگوها",
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "وظایف کد، بررسی‌های حوادث و هشدارها و گفت‌وگوها با هوش مصنوعی، همراه با هر گامی که هوش مصنوعی برداشت. آنچه هنوز در جریان است می‌ماند، و وظیفه‌ای هم که درخواست کشش آن باز است می‌ماند."
 }

@@ -850,8 +850,12 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * flight. Read for each batch, so every statement has operators of its
    * own. Only the purge by age is narrowed: a delete somebody asks for takes
    * what it names.
+   *
+   * `cutoff` is the batch's: a row is due when its column is older. A table
+   * whose rows go together reads it to leave a row whose companions are not
+   * due yet - an old turn of a Code task with a newer one (AIRunService).
    */
-  public getRowsPurgedByAge(): Query<TBaseModel> | null {
+  public getRowsPurgedByAge(_cutoff?: Date): Query<TBaseModel> | null {
     return null;
   }
 

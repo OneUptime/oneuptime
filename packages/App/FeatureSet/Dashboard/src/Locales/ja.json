@@ -71462,5 +71462,6 @@
   "Resource Version": "リソースバージョン",
   "Snapshot Written At": "スナップショットの書き込み日時",
   "Requests Made": "送信したリクエスト",
-  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "これは HAProxy のログ形式です。OneUptime は HAProxy の httplog と httpslog の行をそのまま読み取るため、ここは空のままにしてください。"
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.": "これは HAProxy のログ形式です。OneUptime は HAProxy の httplog と httpslog の行をそのまま読み取るため、ここは空のままにしてください。",
+  "AI History Retention (Days)": "AI の履歴の保持期間 (日)"
 }
