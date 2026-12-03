@@ -116,6 +116,11 @@ export interface ComponentProps {
    * Acknowledge on unacknowledged rows and visibility-aware live refresh.
    */
   isActiveQueue?: boolean | undefined;
+  /*
+   * Buttons of the page's own, in the card's header before Create from
+   * Template and Declare Incident: Active Incidents' All Projects.
+   */
+  cardButtons?: Array<CardButtonSchema> | undefined;
 }
 
 const IncidentsTable: FunctionComponent<ComponentProps> = (
@@ -633,7 +638,7 @@ const IncidentsTable: FunctionComponent<ComponentProps> = (
         isViewable={true}
         cardProps={{
           title: props.title || "Incidents",
-          buttons: cardbuttons,
+          buttons: [...(props.cardButtons || []), ...cardbuttons],
           description:
             props.description ||
             "An incident is a problem that affects your users, like an outage or a slowdown. Declare one to page on-call, track the fix and update your status page.",
