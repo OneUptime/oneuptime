@@ -106,6 +106,8 @@ Each runs Node.js, which sizes its heap to the memory limit of its container (`r
 
 The chart bundles **KEDA**, so the app, workers, probes and the global Runner can scale on their queue backlog. Turn on `keda.enabled` together with each service's own `keda.enabled` (`app.keda.enabled`, for example). On a cluster that has no KEDA yet, the first install takes an extra pass: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md). Services that KEDA does not manage can use a CPU or memory autoscaler instead (`autoscaling`).
 
+The app's replicas need no sticky sessions. A page opens its live updates as one WebSocket: a single request, after which the connection stays with the app pod that answered it. On a network that blocks WebSockets, the browser falls back to HTTP long-polling, whose requests all have to reach the same app pod, while the ingress gateway sends each request to any of them: with more than one app replica, live updates on such a network keep dropping and reconnecting.
+
 ## Running many monitors
 
 Every worker of every probe asks the app pods for the monitors that are due, a batch at a time, and each due monitor goes to exactly one of them. All the one-minute monitors come due together at the start of each minute, so what matters is how quickly a whole minute's worth is handed out. The numbers below were measured with 39,700 monitors (28,200 checked every minute and 11,500 every five minutes) on one probe of 20 replicas, every database statement made 50 or 100 ms slower than on an idle machine, as on a busy one.

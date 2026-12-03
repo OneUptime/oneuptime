@@ -60,13 +60,16 @@ import {
 } from "../../Config";
 import OtelPayloadDecoder, {
   OtelDecodedPayload,
+  TelemetryBodyLargerThanDeclaredError,
   isTelemetryBodyMissing,
 } from "../../Utils/OtelPayloadDecoder";
 import defaultDecodeByteBudget, {
+  DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES,
   DecodeByteLease,
   TelemetryDecodeByteBudget,
   estimateDecodedPayloadBytes,
   estimateInitialDecodeBytes,
+  getDeclaredDecodeLimit,
 } from "../../Utils/TelemetryDecodeByteBudget";
 import TelemetryIngestionBudget from "Common/Server/Utils/Telemetry/TelemetryIngestionBudget";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
@@ -226,19 +229,62 @@ export function setTelemetryDecodeByteBudgetForTesting(
   otelDecodeByteBudget = budget;
 }
 
+/*
+ * Runs `fn` - the job's decode and ingest - under a decode byte lease sized
+ * from what its body declared (estimateInitialDecodeBytes). `fn` is handed
+ * how far the body may inflate under that lease (`maxDecodedBytes`,
+ * undefined for the ceiling), which it passes to the decode (#12284).
+ *
+ * A coded body that inflates past the size it declared stops there, before
+ * anything of the batch is ingested, and its lease goes back. It is then
+ * read again from the start under a lease of the ceiling, waiting its turn
+ * for it as a body with no size of its own does, and decodes - or fails -
+ * exactly as it did before bodies declared a size. So a gzip body of
+ * several members loses nothing, and one whose ISIZE lies is never inflated
+ * past the bytes it holds a lease for.
+ */
 async function withOtelDecodeByteBudget(
   jobData: TelemetryIngestJobData,
-  fn: (adjustDecodedBytes: (decodedBytes: number) => void) => Promise<void>,
+  fn: (
+    adjustDecodedBytes: (decodedBytes: number) => void,
+    maxDecodedBytes: number | undefined,
+  ) => Promise<void>,
 ): Promise<void> {
-  const initialBytes: number = estimateInitialDecodeBytes(jobData);
-  await otelDecodeByteBudget.run(
-    initialBytes,
-    async (lease: DecodeByteLease): Promise<void> => {
-      await fn((decodedBytes: number): void => {
-        lease.adjust(decodedBytes);
-      });
-    },
-  );
+  const runUnderLease: (
+    initialBytes: number,
+    maxDecodedBytes: number | undefined,
+  ) => Promise<void> = async (
+    initialBytes: number,
+    maxDecodedBytes: number | undefined,
+  ): Promise<void> => {
+    await otelDecodeByteBudget.run(
+      initialBytes,
+      async (lease: DecodeByteLease): Promise<void> => {
+        await fn((decodedBytes: number): void => {
+          lease.adjust(decodedBytes);
+        }, maxDecodedBytes);
+      },
+    );
+  };
+
+  const declaredLimit: number | undefined = getDeclaredDecodeLimit(jobData);
+
+  try {
+    await runUnderLease(estimateInitialDecodeBytes(jobData), declaredLimit);
+  } catch (error) {
+    if (
+      declaredLimit === undefined ||
+      !(error instanceof TelemetryBodyLargerThanDeclaredError)
+    ) {
+      throw error;
+    }
+
+    logger.debug(
+      `ProcessTelemetry: a ${jobData.type} body for project ${jobData.projectId} inflates past the ${declaredLimit} bytes it declared; reading it again under the decode ceiling.`,
+    );
+
+    await runUnderLease(DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES, undefined);
+  }
 }
 
 async function resolveOtelBody(
@@ -249,6 +295,8 @@ async function resolveOtelBody(
     isMeasured: boolean;
     // Adjusts the held decode-byte lease once the payload is inflated.
     onDecodedBytes?: ((decodedBytes: number) => void) | undefined;
+    // How far the body may inflate under that lease (withOtelDecodeByteBudget).
+    maxDecodedBytes?: number | undefined;
   },
 ): Promise<ResolvedOtelBody> {
   if (!jobData.bodyKey || !jobData.bodyFormat || !jobData.productType) {
@@ -263,6 +311,10 @@ async function resolveOtelBody(
       format: jobData.bodyFormat,
       encoding: jobData.bodyEncoding ?? "none",
       bodyKey: jobData.bodyKey,
+      // Only when the body declared a size under the ceiling (#12284).
+      ...(options.maxDecodedBytes !== undefined
+        ? { maxDecodedBytes: options.maxDecodedBytes }
+        : {}),
     };
 
   /*
@@ -378,6 +430,7 @@ export async function resolveAttributedOtelRequest(data: {
   jobData: TelemetryIngestJobData;
   isFirstAttempt: boolean;
   onDecodedBytes?: ((decodedBytes: number) => void) | undefined;
+  maxDecodedBytes?: number | undefined;
 }): Promise<{
   body: JSONObject;
   attribution: TelemetryIngestAttribution | null;
@@ -398,6 +451,7 @@ export async function resolveAttributedOtelRequest(data: {
     isFirstAttempt: data.isFirstAttempt,
     isMeasured: isAttributed,
     onDecodedBytes: data.onDecodedBytes,
+    maxDecodedBytes: data.maxDecodedBytes,
   });
 
   const attribution: TelemetryIngestAttribution | null =
@@ -950,6 +1004,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -958,6 +1013,7 @@ export function createTelemetryJobHandler(
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),
@@ -980,6 +1036,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -988,6 +1045,7 @@ export function createTelemetryJobHandler(
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),
@@ -1012,6 +1070,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -1020,6 +1079,7 @@ export function createTelemetryJobHandler(
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),
@@ -1046,6 +1106,7 @@ export function createTelemetryJobHandler(
               jobData,
               async (
                 adjustDecodedBytes: (decodedBytes: number) => void,
+                maxDecodedBytes: number | undefined,
               ): Promise<void> => {
                 const otel: {
                   body: JSONObject;
@@ -1054,6 +1115,7 @@ export function createTelemetryJobHandler(
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
                   onDecodedBytes: adjustDecodedBytes,
+                  maxDecodedBytes: maxDecodedBytes,
                 });
                 const mockRequest: TelemetryRequest = {
                   projectId: new ObjectID(jobData.projectId!.toString()),

@@ -72,6 +72,13 @@ interface GetItemRequest {
   select: Record<string, unknown>;
 }
 
+/*
+ * Lists of diagnostics: the device Overview reads its latest check through
+ * the same hook. The drawer never does - it opens for every device clicked
+ * across the map - and the tests below hold it to that.
+ */
+const getListMock: MockFunction = getJestMockFunction();
+
 const fakeModelAPI: typeof ModelAPI = {
   create: createMock,
   getItem: (request: GetItemRequest) => {
@@ -79,6 +86,7 @@ const fakeModelAPI: typeof ModelAPI = {
       ? getDeviceMock(request)
       : getItemMock(request);
   },
+  getList: getListMock,
 } as unknown as typeof ModelAPI;
 
 type RowOverrides = {
@@ -98,6 +106,7 @@ function row(overrides: RowOverrides = {}): NetworkDeviceDiagnostic {
 type DeviceOptions = {
   probeName?: string | undefined;
   hasProbe?: boolean | undefined;
+  monitoringMethod?: string | undefined;
 };
 
 function device(options: DeviceOptions = {}): NetworkDevice {
@@ -111,6 +120,7 @@ function device(options: DeviceOptions = {}): NetworkDevice {
     hostname: "10.0.0.1",
     probeId: options.hasProbe === false ? undefined : new ObjectID(PROBE_ID),
     probe,
+    monitoringMethod: options.monitoringMethod,
   });
 }
 
@@ -147,6 +157,8 @@ beforeEach(() => {
   createMock.mockReset();
   getItemMock.mockReset();
   getDeviceMock.mockReset();
+  getListMock.mockReset();
+  getListMock.mockResolvedValue({ data: [], count: 0, skip: 0, limit: 1 });
   createMock.mockResolvedValue({ data: row() });
   getItemMock.mockResolvedValue(row());
   getDeviceMock.mockResolvedValue(device());
@@ -175,14 +187,21 @@ describe("the diagnostics buttons before anything is pressed", () => {
 
     expect(request.modelType).toBe(NetworkDevice);
     expect(request.id.toString()).toBe(DEVICE_ID);
+    /*
+     * How the device is monitored too: a device a bound monitor reports on
+     * has no Polling settings to give it a probe in, and its note says so.
+     */
     expect(request.select).toEqual({
       hostname: true,
       probeId: true,
       probe: { name: true },
+      monitoringMethod: true,
     });
 
     expect(createMock).not.toHaveBeenCalled();
     expect(getItemMock).not.toHaveBeenCalled();
+    // No latest check in the drawer: a teammate's would fill every drawer.
+    expect(getListMock).not.toHaveBeenCalled();
   });
 
   test("show a loader until the device has been read", () => {
@@ -237,6 +256,73 @@ describe("the diagnostics buttons before anything is pressed", () => {
     ).not.toBeInTheDocument();
     expect(createMock).not.toHaveBeenCalled();
   });
+
+  /*
+   * A device a bound monitor reports on is polled by nothing, and its
+   * Polling settings - where a probe is assigned - are locked until its
+   * Monitoring Method is Probe. "Assign a probe in Settings" sent the
+   * operator to a card they could not edit.
+   */
+  test("a device a bound monitor reports on, with no probe, is told to switch to Probe monitoring", async () => {
+    getDeviceMock.mockResolvedValue(
+      device({ hasProbe: false, monitoringMethod: "Monitor" }),
+    );
+
+    await renderDiagnostics();
+
+    const note: HTMLElement = screen.getByTestId(
+      "network-device-diagnostics-no-probe",
+    );
+
+    expect(note).toHaveTextContent(
+      "This device is checked by its bound monitor and has no probe, so there is nothing to ping or trace it from.",
+    );
+    expect(note).not.toHaveTextContent("Assign a probe in Settings");
+
+    const link: HTMLElement = screen.getByText(
+      "Switch to Probe monitoring in Settings",
+    );
+
+    expect(link.closest("a")).toHaveAttribute(
+      "href",
+      expect.stringContaining(`${DEVICE_ID}/settings`),
+    );
+    expect(
+      screen.queryByTestId("network-device-diagnostic-ping"),
+    ).not.toBeInTheDocument();
+  });
+
+  /*
+   * A device its probe polls - one from before ping-first polling too,
+   * whose method reads "SNMP" or nothing - is given a probe in its Polling
+   * settings.
+   */
+  test.each([
+    ["Probe", "Probe"],
+    ["SNMP, from before ping-first polling", "SNMP"],
+    ["no method at all", undefined],
+  ])(
+    "a device with no probe whose method reads %s is pointed at assigning one",
+    async (_reads: string, monitoringMethod: string | undefined) => {
+      getDeviceMock.mockResolvedValue(
+        device({ hasProbe: false, monitoringMethod }),
+      );
+
+      await renderDiagnostics();
+
+      expect(
+        screen.getByTestId("network-device-diagnostics-no-probe"),
+      ).toHaveTextContent(
+        "This device has no probe assigned, so there is nothing to ping or trace it from.",
+      );
+      expect(
+        screen.getByText("Assign a probe in Settings"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Switch to Probe monitoring in Settings"),
+      ).not.toBeInTheDocument();
+    },
+  );
 
   test("a device that cannot be read shows the API's reason, not buttons", async () => {
     getDeviceMock.mockRejectedValue(new Error("Network Device not found."));

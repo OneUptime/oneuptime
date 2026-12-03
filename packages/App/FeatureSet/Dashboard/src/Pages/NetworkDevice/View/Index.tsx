@@ -61,7 +61,9 @@ import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 
 /*
  * Device Overview — the "is it OK, and what is it?" page. Health hero on
- * top, then identity and inventory, an interfaces digest, and the monitors
+ * top, its open incidents and alerts, and whether it can be reached right
+ * now (Connectivity: round-trip time, packet loss, Ping and Traceroute);
+ * then identity and inventory, an interfaces digest, and the monitors
  * watching the device. Deep data lives on its own sub-pages (Interfaces,
  * Metrics, Traffic, Monitors), and SNMP credentials live in Settings.
  *
@@ -144,7 +146,7 @@ const NetworkDeviceView: FunctionComponent<
    * snapshot is still in flight, and disabled buttons would accuse a
    * permitted operator of lacking a permission they hold. Only the Ping /
    * Traceroute buttons are behind it; the card's read-only latency trend
-   * shows for everyone who can see the device.
+   * and latest check show for everyone who can see the device.
    */
   const canRunDiagnostics: boolean = PermissionGate.check(
     new NetworkDeviceDiagnostic(),
@@ -226,6 +228,18 @@ const NetworkDeviceView: FunctionComponent<
           RouteMap[PageMap.NETWORK_DEVICE_VIEW_ALERTS] as Route,
           { modelId: modelId },
         )}
+      />
+      {/*
+       * Whether it can be reached right now, and how well (issue #12546):
+       * its round-trip time and packet loss this past hour, the latest ping
+       * or traceroute, and the buttons that run one. It sat under the
+       * details, the interfaces and what the device is connected to - three
+       * cards down, past the fold, for the check people open a device page
+       * to run.
+       */}
+      <DeviceDiagnosticsCard
+        modelId={modelId}
+        canRunDiagnostics={canRunDiagnostics}
       />
       <CardModelDetail<NetworkDevice>
         name="Network Device Details"
@@ -482,10 +496,6 @@ const NetworkDeviceView: FunctionComponent<
       />
       <DeviceInterfacesPreview modelId={modelId} />
       <DeviceAttachmentCard modelId={modelId} />
-      <DeviceDiagnosticsCard
-        modelId={modelId}
-        canRunDiagnostics={canRunDiagnostics}
-      />
       <DeviceInventoryCard
         modelId={modelId}
         onRead={() => {

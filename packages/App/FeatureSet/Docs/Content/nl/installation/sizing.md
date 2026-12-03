@@ -106,6 +106,8 @@ Elk daarvan draait op Node.js, dat zijn heap afstemt op de geheugenlimiet van zi
 
 De chart levert **KEDA** mee, zodat de app, workers, sondes en de globale Runner kunnen schalen op hun wachtrijachterstand. Zet `keda.enabled` aan samen met de eigen `keda.enabled` van elke dienst (bijvoorbeeld `app.keda.enabled`). Op een cluster zonder KEDA heeft de eerste installatie een extra ronde nodig: zie de [KEDA-handleiding](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) van de chart. Diensten die KEDA niet beheert, kunnen in plaats daarvan een autoscaler op CPU of geheugen gebruiken (`autoscaling`).
 
+De replica's van de app hebben geen sticky sessions nodig. Een pagina opent haar live-updates als één WebSocket: één verzoek, waarna de verbinding bij de app-pod blijft die het beantwoordde. Op een netwerk dat WebSockets blokkeert, valt de browser terug op HTTP long-polling, waarvan alle verzoeken dezelfde app-pod moeten bereiken, terwijl de ingress-gateway elk verzoek naar een willekeurige van hen stuurt: met meer dan één app-replica vallen live-updates op zo'n netwerk steeds weg en maken ze steeds opnieuw verbinding.
+
 ## Veel monitors draaien
 
 Elke worker van elke sonde vraagt de app-pods per batch om de monitors die aan de beurt zijn, en elke monitor die aan de beurt is gaat naar precies één van hen. Alle monitors die elke minuut controleren, zijn samen aan de beurt aan het begin van elke minuut, dus telt hoe snel de monitors van een hele minuut worden uitgedeeld. De getallen hieronder zijn gemeten met 39.700 monitors (28.200 elke minuut gecontroleerd en 11.500 elke vijf minuten) op één sonde met 20 replica's, waarbij elke databaseopdracht 50 of 100 ms trager was dan op een onbelaste machine, zoals op een drukke database.
