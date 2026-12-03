@@ -518,6 +518,292 @@ describe("queuing an audited change's entries", () => {
   });
 });
 
+describe("a bulk change's entries, queued together (#12652)", () => {
+  // Records each entry on its own, as the recorder does for each row of a change.
+  async function recordOneByOne(recorded: Array<AuditLog>): Promise<void> {
+    for (const entry of recorded) {
+      await expect(AuditLogWriteQueue.add([entry])).resolves.toEqual([]);
+    }
+  }
+
+  function idsOf(rows: Array<JSONObject>): Array<unknown> {
+    return rows.map((row: JSONObject): unknown => {
+      return row["_id"];
+    });
+  }
+
+  function jobIds(): Array<unknown> {
+    return addJobMock.mock.calls.flatMap((call: Array<unknown>) => {
+      return idsOf((call[3] as { rows: Array<JSONObject> }).rows);
+    });
+  }
+
+  function idsOfEntries(recorded: Array<AuditLog>): Array<string> {
+    return recorded.map((entry: AuditLog): string => {
+      return entry.id!.toString();
+    });
+  }
+
+  test("250 entries recorded one by one go in 3 jobs, not 250: a job as each 100 are held, and the last 50 when the change is done", async () => {
+    const recorded: Array<AuditLog> = entries(250);
+    const jobsWhenHeld: Array<number> = [];
+
+    const result: string = await AuditLogWriteQueue.addTogether(
+      async (): Promise<string> => {
+        await recordOneByOne(recorded.slice(0, 99));
+        jobsWhenHeld.push(addJobMock.mock.calls.length);
+
+        await recordOneByOne(recorded.slice(99, 100));
+        jobsWhenHeld.push(addJobMock.mock.calls.length);
+
+        await recordOneByOne(recorded.slice(100));
+        jobsWhenHeld.push(addJobMock.mock.calls.length);
+
+        return "changed";
+      },
+    );
+
+    expect(result).toBe("changed");
+    expect(jobsWhenHeld).toEqual([0, 1, 2]);
+    expect(addJobMock).toHaveBeenCalledTimes(3);
+    expect(
+      [0, 1, 2].map((call: number): number => {
+        return jobRows(call).length;
+      }),
+    ).toEqual([100, 100, 50]);
+    expect(jobIds()).toEqual(idsOfEntries(recorded));
+    expect(insertJsonRowsMock).not.toHaveBeenCalled();
+  });
+
+  test("each job is the one add makes: the same rows, id, attempts and backoff", async () => {
+    const recorded: Array<AuditLog> = entries(3);
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      await recordOneByOne(recorded);
+    });
+
+    expect(addJobMock).toHaveBeenCalledTimes(1);
+    expect(addJobMock).toHaveBeenCalledWith(
+      "AuditLogWrite",
+      `audit-log-write-${recorded[0]!.id!.toString()}`,
+      AUDIT_LOG_WRITE_JOB,
+      { rows: rowsOf(recorded) },
+      {
+        skipExistenceCheck: true,
+        attempts: AuditLogWriteQueue.JOB_ATTEMPTS,
+        backoffDelayInMs: AuditLogWriteQueue.JOB_BACKOFF_MS,
+      },
+    );
+  });
+
+  test("a change that fails partway still queues what it recorded, then throws its own error", async () => {
+    const recorded: Array<AuditLog> = entries(3);
+
+    await expect(
+      AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+        await recordOneByOne(recorded);
+        throw new Error("The fourth row's workflow could not be started.");
+      }),
+    ).rejects.toThrow("The fourth row's workflow could not be started.");
+
+    expect(addJobMock).toHaveBeenCalledTimes(1);
+    expect(jobIds()).toEqual(idsOfEntries(recorded));
+  });
+
+  test("a change that records nothing adds no job", async () => {
+    await expect(
+      AuditLogWriteQueue.addTogether(async (): Promise<number> => {
+        return 7;
+      }),
+    ).resolves.toBe(7);
+
+    expect(addJobMock).not.toHaveBeenCalled();
+    expect(insertJsonRowsMock).not.toHaveBeenCalled();
+  });
+
+  test("a change inside another adds its entries to the outer one's: one job, when the outer change is done", async () => {
+    const outer: Array<AuditLog> = entries(2);
+    const inner: Array<AuditLog> = entries(3);
+    let jobsAfterInner: number = -1;
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      await recordOneByOne(outer.slice(0, 1));
+
+      await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+        await recordOneByOne(inner);
+      });
+      jobsAfterInner = addJobMock.mock.calls.length;
+
+      await recordOneByOne(outer.slice(1));
+    });
+
+    expect(jobsAfterInner).toBe(0);
+    expect(addJobMock).toHaveBeenCalledTimes(1);
+    expect(jobIds()).toEqual(idsOfEntries([outer[0]!, ...inner, outer[1]!]));
+  });
+
+  test("two changes at once each queue only their own entries", async () => {
+    const first: Array<AuditLog> = entries(3);
+    const second: Array<AuditLog> = entries(2);
+
+    // Turn and turn about, so the two changes' records interleave.
+    async function recordTakingTurns(recorded: Array<AuditLog>): Promise<void> {
+      for (const entry of recorded) {
+        await AuditLogWriteQueue.add([entry]);
+        await settle();
+      }
+    }
+
+    await Promise.all([
+      AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+        await recordTakingTurns(first);
+      }),
+      AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+        await recordTakingTurns(second);
+      }),
+    ]);
+
+    expect(addJobMock).toHaveBeenCalledTimes(2);
+
+    const jobs: Array<Array<unknown>> = [0, 1].map(
+      (call: number): Array<unknown> => {
+        return idsOf(jobRows(call));
+      },
+    );
+
+    expect(jobs).toEqual(
+      expect.arrayContaining([idsOfEntries(first), idsOfEntries(second)]),
+    );
+  });
+
+  test("an entry recorded after the change is done - by work it started and did not wait for - is queued on its own", async () => {
+    const late: AuditLog = entryAbout();
+    let recordLate: Promise<Array<AuditLog>> | null = null;
+    let release: () => void = (): void => {};
+    const released: Promise<void> = new Promise<void>((resolve: () => void) => {
+      release = resolve;
+    });
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      recordLate = released.then(async (): Promise<Array<AuditLog>> => {
+        return await AuditLogWriteQueue.add([late]);
+      });
+    });
+
+    expect(addJobMock).not.toHaveBeenCalled();
+
+    release();
+    await expect(recordLate!).resolves.toEqual([]);
+
+    expect(addJobMock).toHaveBeenCalledTimes(1);
+    expect(jobIds()).toEqual([late.id!.toString()]);
+  });
+
+  test("entries recorded while the queue cannot take them are not held: the recorder writes them, as it does outside", async () => {
+    isConnectedMock.mockReturnValue(false);
+    const recorded: Array<AuditLog> = entries(2);
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      await expect(AuditLogWriteQueue.add(recorded)).resolves.toBe(recorded);
+    });
+
+    expect(addJobMock).not.toHaveBeenCalled();
+    expect(insertJsonRowsMock).not.toHaveBeenCalled();
+  });
+
+  test("an entry that cannot be stored throws to its recorder, and the change's other entries are queued", async () => {
+    const recorded: Array<AuditLog> = entries(3);
+    recorded[1]!.action = undefined;
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      await AuditLogWriteQueue.add([recorded[0]!]);
+      await expect(AuditLogWriteQueue.add([recorded[1]!])).rejects.toThrow(
+        "action is required.",
+      );
+      await AuditLogWriteQueue.add([recorded[2]!]);
+    });
+
+    expect(addJobMock).toHaveBeenCalledTimes(1);
+    expect(jobIds()).toEqual(idsOfEntries([recorded[0]!, recorded[2]!]));
+  });
+
+  test("held entries the queue cannot take when they go are written there and then, timed as a worker times them", async () => {
+    addJobMock.mockRejectedValue(new Error("Connection is closed."));
+    const recorded: Array<AuditLog> = entries(2);
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      await recordOneByOne(recorded);
+    });
+
+    expect(addJobMock).toHaveBeenCalledTimes(1);
+    expect(insertJsonRowsMock).toHaveBeenCalledTimes(1);
+    expect(insertJsonRowsMock).toHaveBeenCalledWith(
+      rowsOf(recorded).map((row: JSONObject): JSONObject => {
+        return { ...row, createdAt: "2026-12-03 10:15:30" };
+      }),
+      {
+        clickhouseSettings: {
+          async_insert_busy_timeout_ms: CREATE_ASYNC_INSERT_BUSY_TIMEOUT_MS,
+        },
+      },
+    );
+    expect(warnMock).toHaveBeenCalledWith(
+      expect.stringContaining("could not queue 2 entries"),
+    );
+    expect(AuditLogWriteQueue.queuePassedOverUntil).toBeGreaterThan(Date.now());
+  });
+
+  test("a job that cannot be added partway: the job before it stays queued, its entries are written there and then, and the entries after it go back to their recorders while the queue is passed over", async () => {
+    addJobMock
+      .mockResolvedValueOnce({ id: "added" })
+      .mockRejectedValueOnce(
+        new Error("READONLY You can't write against a read only replica."),
+      );
+    const recorded: Array<AuditLog> = entries(250);
+    const handedBack: Array<AuditLog> = [];
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      for (const entry of recorded) {
+        handedBack.push(...(await AuditLogWriteQueue.add([entry])));
+      }
+    });
+
+    expect(addJobMock).toHaveBeenCalledTimes(2);
+    expect(idsOf(jobRows(0))).toEqual(idsOfEntries(recorded.slice(0, 100)));
+    expect(insertJsonRowsMock).toHaveBeenCalledTimes(1);
+    expect(
+      idsOf(insertJsonRowsMock.mock.calls[0]![0] as Array<JSONObject>),
+    ).toEqual(idsOfEntries(recorded.slice(100, 200)));
+    expect(handedBack).toEqual(recorded.slice(200));
+  });
+
+  test("held entries that can be neither queued nor written are logged as lost, and the change goes on", async () => {
+    addJobMock.mockRejectedValue(new Error("Connection is closed."));
+    insertJsonRowsMock.mockRejectedValue(new Error("TOO_MANY_PARTS"));
+
+    await expect(
+      AuditLogWriteQueue.addTogether(async (): Promise<string> => {
+        await recordOneByOne(entries(2));
+        return "changed";
+      }),
+    ).resolves.toBe("changed");
+
+    expect(errorMock).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "2 entries of a change could be neither queued nor written, and are lost: Error: TOO_MANY_PARTS",
+      ),
+    );
+  });
+
+  test("outside a change, entries are queued as they are added, as before", async () => {
+    const recorded: Array<AuditLog> = entries(2);
+
+    await recordOneByOne(recorded);
+
+    expect(addJobMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("a worker storing a job", () => {
   test("inserts the job's rows as they were queued, timed as they are stored, within the create's busy timeout", async () => {
     const rows: Array<JSONObject> = rowsOf(entries(2));

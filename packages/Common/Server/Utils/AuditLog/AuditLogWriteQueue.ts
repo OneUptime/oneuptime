@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "async_hooks";
 import Queue, { QueueJob, QueueName } from "../../Infrastructure/Queue";
 import Redis from "../../Infrastructure/Redis";
 import AuditLogService from "../../Services/AuditLogService";
@@ -53,6 +54,29 @@ import ObjectID from "../../../Types/ObjectID";
  * with the same ids. Servers that run no queue workers
  * (DISABLE_QUEUE_WORKERS=true) queue entries, and the worker servers store
  * them.
+ *
+ * A BULK CHANGE QUEUES ITS ENTRIES TOGETHER (#12652). An updateBy or a
+ * deleteBy of many audited rows records them one by one, and each record
+ * used to add its own job: an update of 200 rows was 200 Valkey writes,
+ * then 200 jobs and 200 inserts for the workers. DatabaseService now runs
+ * those records inside addTogether, which holds the entries they add:
+ *
+ *   - Each MAX_ENTRIES_PER_JOB entries held go as one job as soon as they
+ *     are held, and the rest when the change is done - also when it fails
+ *     partway, so the rows it did change are recorded. 200 rows are 2 jobs
+ *     and 2 inserts, and a change of any size holds at most one job's
+ *     entries.
+ *   - An entry is still made a row when it is added (toRow), so one that
+ *     cannot be stored still throws to its recorder, which logs it.
+ *   - The recorder writes nothing itself for a held entry. When the queue
+ *     cannot take held entries as they go, they are written there and then,
+ *     as a worker writes them (insertRows); if that fails too, they are
+ *     logged as lost, and the change goes on.
+ *   - Entries added while the queue cannot take them are not held: add
+ *     returns them, and the recorder writes them as it does outside.
+ *   - Work holding entries that runs a change holding its own adds them to
+ *     its own. An entry recorded once the change is done - by work it
+ *     started and did not wait for - is queued as any other.
  */
 
 export const AUDIT_LOG_WRITE_JOB: string = "AuditLogWrite";
@@ -71,6 +95,16 @@ const EXPECTED_VALUES: Partial<Record<TableColumnType, string>> = {
   [TableColumnType.Text]: "text",
   [TableColumnType.Date]: "a date and time",
 };
+
+// The entries a change holds to queue together (addTogether), as rows.
+interface HeldEntries {
+  rows: Array<JSONObject>;
+  // False once the change is done: what is added after that is not held.
+  isOpen: boolean;
+}
+
+const heldEntries: AsyncLocalStorage<HeldEntries> =
+  new AsyncLocalStorage<HeldEntries>();
 
 function isPlainObject(value: unknown): boolean {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
@@ -116,6 +150,9 @@ export default class AuditLogWriteQueue {
    * to write as it did before. An entry that cannot be stored (a required
    * column without a value, a value of the wrong type) throws, as its
    * INSERT would have, and nothing is queued.
+   *
+   * Inside addTogether the entries are held instead, and none is returned:
+   * they go with the change's other entries, in full jobs.
    */
   public static async add(entries: Array<AuditLog>): Promise<Array<AuditLog>> {
     if (entries.length === 0) {
@@ -132,26 +169,45 @@ export default class AuditLogWriteQueue {
       },
     );
 
-    for (
-      let start: number = 0;
-      start < rows.length;
-      start += this.MAX_ENTRIES_PER_JOB
-    ) {
-      try {
-        await this.addJob(rows.slice(start, start + this.MAX_ENTRIES_PER_JOB));
-      } catch (err) {
-        this.queuePassedOverUntil =
-          Date.now() + this.QUEUE_PASSED_OVER_AFTER_FAILURE_MS;
+    const held: HeldEntries | undefined = heldEntries.getStore();
 
-        logger.warn(
-          `AuditLog: could not queue ${entries.length - start} entries for a worker to store, so they are written now, and so are the entries of the next ${Math.round(this.QUEUE_PASSED_OVER_AFTER_FAILURE_MS / 1000)} seconds: ${err}`,
-        );
-
-        return entries.slice(start);
+    if (held?.isOpen) {
+      for (const row of rows) {
+        held.rows.push(row);
       }
+
+      while (held.rows.length >= this.MAX_ENTRIES_PER_JOB) {
+        await this.storeHeld(held.rows.splice(0, this.MAX_ENTRIES_PER_JOB));
+      }
+
+      return [];
     }
 
-    return [];
+    return entries.slice(await this.addJobs(rows));
+  }
+
+  /*
+   * Runs `work` - a bulk change's records, one per row - with the entries
+   * they add held, and queued together: a job as each MAX_ENTRIES_PER_JOB
+   * are held, and one for the rest once the work is done, whether it
+   * succeeded or threw (#12652; see the top of this file). Returns what the
+   * work returns, and throws what it throws. Work that already holds
+   * entries just runs it: its entries go with that work's.
+   */
+  public static async addTogether<T>(work: () => Promise<T>): Promise<T> {
+    if (heldEntries.getStore()?.isOpen) {
+      return await work();
+    }
+
+    const held: HeldEntries = { rows: [], isOpen: true };
+
+    try {
+      return await heldEntries.run(held, work);
+    } finally {
+      held.isOpen = false;
+
+      await this.storeHeld(held.rows.splice(0));
+    }
   }
 
   /*
@@ -169,6 +225,15 @@ export default class AuditLogWriteQueue {
       return;
     }
 
+    await this.insertRows(rows);
+  }
+
+  /*
+   * Stores entries as a worker stores a job's: timed now (createdAt), with
+   * an async insert that waits for ClickHouse to store them, within the
+   * create's busy timeout.
+   */
+  private static async insertRows(rows: Array<JSONObject>): Promise<void> {
     const storedAt: string = OneUptimeDate.toClickhouseDateTime(
       OneUptimeDate.getCurrentDate(),
     );
@@ -183,6 +248,61 @@ export default class AuditLogWriteQueue {
         },
       },
     );
+  }
+
+  /*
+   * Adds the rows as jobs of up to MAX_ENTRIES_PER_JOB, in order, and
+   * returns how many it queued: all of them, or the ones before the first
+   * job that could not be added. After such a job the queue is passed over
+   * for QUEUE_PASSED_OVER_AFTER_FAILURE_MS.
+   */
+  private static async addJobs(rows: Array<JSONObject>): Promise<number> {
+    for (
+      let start: number = 0;
+      start < rows.length;
+      start += this.MAX_ENTRIES_PER_JOB
+    ) {
+      try {
+        await this.addJob(rows.slice(start, start + this.MAX_ENTRIES_PER_JOB));
+      } catch (err) {
+        this.queuePassedOverUntil =
+          Date.now() + this.QUEUE_PASSED_OVER_AFTER_FAILURE_MS;
+
+        logger.warn(
+          `AuditLog: could not queue ${rows.length - start} entries for a worker to store, so they are written now, and so are the entries of the next ${Math.round(this.QUEUE_PASSED_OVER_AFTER_FAILURE_MS / 1000)} seconds: ${err}`,
+        );
+
+        return start;
+      }
+    }
+
+    return rows.length;
+  }
+
+  /*
+   * Entries a change held (addTogether): queued, or - what the queue cannot
+   * take now - written here, as a worker writes them, since their recorders
+   * have moved on. Never throws: the change they record goes on whatever
+   * happens here, as it does when a recorder cannot write an entry.
+   */
+  private static async storeHeld(rows: Array<JSONObject>): Promise<void> {
+    if (rows.length === 0) {
+      return;
+    }
+
+    const queued: number = this.canQueue() ? await this.addJobs(rows) : 0;
+
+    if (queued === rows.length) {
+      return;
+    }
+
+    try {
+      await this.insertRows(rows.slice(queued));
+    } catch (err) {
+      logger.error(
+        `AuditLog: ${rows.length - queued} entries of a change could be neither queued nor written, and are lost: ${err}`,
+      );
+    }
   }
 
   /*
@@ -354,7 +474,7 @@ export default class AuditLogWriteQueue {
     );
 
     throw new Error(
-      `The job was not added within ${this.ADD_WAITED_FOR_AT_MOST_MS} ms.`,
+      `The job was not added within ${this.ADD_WAITED_FOR_AT_MOST_MS}\u00A0ms.`,
     );
   }
 }
