@@ -105,7 +105,7 @@ export interface ComponentProps {
   /*
    * Say under a weekly window whose times fall on other days than it was
    * saved with that it is on call on the days shown (getWindowToCheckNote):
-   * a schedule layer's form, whose Save Layer stores those days (#11455),
+   * a schedule layer's form, whose days the Layers page's Save changes stores (#11455),
    * and an on-call rule's working hours or a criteria's active hours
    * (#11522), in the words of windowToCheckNoteTemplate.
    */
@@ -220,7 +220,7 @@ export const getShownDay: (data: {
   );
 };
 
-// A layer's note, which its Save Layer answers.
+// A layer's note, which the Layers page's Save changes answers.
 export const LAYER_WINDOW_TO_CHECK_NOTE: string = translationKey(
   "Saved as {{startDay}} to {{endDay}}, but on call on the days shown, which its times fall on in {{timezone}}. Pick the days you mean, then save the layer.",
 );

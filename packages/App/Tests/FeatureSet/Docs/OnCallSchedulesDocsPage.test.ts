@@ -421,12 +421,14 @@ const WEEKLY_WINDOW_API_FACTS: Array<string> = [
 
 /*
  * The labels the Layers section names a window to check by, as the
- * dashboard draws them: the pill on its card and the button that saves it.
+ * dashboard draws them: the pill on its card and the button that saves it,
+ * the Layers page's Save changes (a layer has no Save Layer button of its
+ * own since the page saves every change at once).
  */
 const WEEKLY_WINDOW_LABELS: Array<string> = [
   "Specific Times of the Week",
   "Active hours to check",
-  "Save Layer",
+  "Save changes",
 ];
 
 const ENGLISH: string = readPage("en");
@@ -799,7 +801,12 @@ describe("the On-Call Schedules docs page", () => {
       expect(layers).toContain(
         "is marked **Active hours to check** on its layer",
       );
-      expect(layers).toContain("**Save Layer** keeps it there");
+      expect(layers).toContain("**Save changes** keeps it there");
+      // No layer has a Save Layer button: a new layer and its settings wait for Save changes.
+      expect(layers).not.toContain("**Save Layer**");
+      expect(layers).toContain(
+        "A layer added with **Add Layer**, and a change to a layer's settings, wait for **Save changes** too.",
+      );
 
       for (const fact of [
         ...WEEKLY_WINDOW_API_FACTS,
