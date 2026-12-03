@@ -45006,7 +45006,7 @@
   "Size (Bytes)": "Storlek (byte)",
   "Size (bytes)": "Storlek (byte)",
   "Size Bytes": "Storlek i byte",
-  "Size in Bytes": "Size in Bytes",
+  "Size in Bytes": "Storlek i byte",
   "Size of HTTP request bodies flowing through the mesh.": "Storlek på HTTP-begäranskroppar som flödar genom nätet.",
   "Size of HTTP response bodies flowing through the mesh.": "Storlek på HTTP-svarskroppar som flödar genom nätet.",
   "Size of each file system as clients see it, in bytes.": "Storleken på varje filsystem som klienterna ser den, i byte.",
@@ -68921,5 +68921,8 @@
   "The limits were not added.": "Gränserna lades inte till.",
   "This config's exporter has no limit on how much it queues while it can't send.": "Den här konfigurationens exporter har ingen gräns för hur mycket den köar medan den inte kan skicka.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "En memory_limiter hamnar först i varje pipeline som saknar en, och varje exporter utan gräns får OneUptimes inställningar för kö och nya försök. Inget annat ändras.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Från OneUptimes standardkonfiguration. Lägg till memory_limiter bland dina processorer, först i varje pipeline, och ge din exporter de här inställningarna i stället för sina egna."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Från OneUptimes standardkonfiguration. Lägg till memory_limiter bland dina processorer, först i varje pipeline, och ge din exporter de här inställningarna i stället för sina egna.",
+  "Compressed Content": "Komprimerat innehåll",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Internt: JSON för uppladdade source maps, komprimerat och lagrat en gång per tjänst för alla releaser som laddar upp samma map.",
+  "Source Map Contents": "Source map-innehåll"
 }

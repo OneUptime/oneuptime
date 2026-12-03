@@ -68921,5 +68921,8 @@
   "The limits were not added.": "محدودیت‌ها اضافه نشدند.",
   "This config's exporter has no limit on how much it queues while it can't send.": "صادرکنندهٔ این پیکربندی تا وقتی نمی‌تواند ارسال کند، برای مقداری که در صف نگه می‌دارد محدودیتی ندارد.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "در هر خط‌لوله‌ای که memory_limiter ندارد، یک memory_limiter در ابتدا قرار می‌گیرد، و هر صادرکنندهٔ بدون محدودیت تنظیمات صف و تلاش دوبارهٔ OneUptime را می‌گیرد. چیز دیگری تغییر نمی‌کند.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "از پیکربندی پیش‌فرض OneUptime. memory_limiter را به پردازشگرهای خود اضافه کنید، در هر خط‌لوله اول، و به صادرکنندهٔ خود به جای تنظیمات خودش این تنظیمات را بدهید."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "از پیکربندی پیش‌فرض OneUptime. memory_limiter را به پردازشگرهای خود اضافه کنید، در هر خط‌لوله اول، و به صادرکنندهٔ خود به جای تنظیمات خودش این تنظیمات را بدهید.",
+  "Compressed Content": "محتوای فشرده",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "داخلی: JSON سورس‌مپ‌های بارگذاری‌شده، فشرده و برای هر سرویس فقط یک بار نگه‌داری می‌شود، برای همه نسخه‌هایی که همان مپ را بارگذاری می‌کنند.",
+  "Source Map Contents": "محتواهای سورس‌مپ"
 }

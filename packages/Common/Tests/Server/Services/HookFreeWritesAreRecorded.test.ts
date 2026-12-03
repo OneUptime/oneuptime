@@ -584,6 +584,15 @@ const DECIDED: Readonly<Record<string, Readonly<Record<string, Why>>>> = {
     // MERGE_COUNTS_BY_KIND_SQL: each kind's count as a batch reports it (#11000).
     "(module) StorageArray": Why.Reported,
   },
+  /*
+   * The JSON of a service's source maps, kept once (#12293): written as a
+   * map is uploaded (the map's own create goes through the hooks) and
+   * deleted once no map names it, in step with the maps.
+   */
+  "packages/Common/Server/Services/TelemetrySourceMapContentService.ts": {
+    "Service.keep TelemetrySourceMapContent": Why.Derived,
+    "Service.forgetUnnamed TelemetrySourceMapContent": Why.Derived,
+  },
   "packages/Common/Server/Services/VMwareVCenterService.ts": {
     "Service.attachLabels VMwareVCenter": Why.Reported,
     "Service.writeConnectionServerColumns VMwareVCenter": Why.Reported,

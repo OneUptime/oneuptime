@@ -68921,5 +68921,8 @@
   "The limits were not added.": "No se añadieron los límites.",
   "This config's exporter has no limit on how much it queues while it can't send.": "El exportador de esta configuración no tiene límite de cuánto pone en cola mientras no puede enviar.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "Un memory_limiter va primero en cada pipeline que no tiene uno, y cada exportador sin límite recibe los ajustes de cola y de reintentos de OneUptime. Nada más cambia.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "De la configuración predeterminada de OneUptime. Añada memory_limiter a sus procesadores, primero en cada pipeline, y dé a su exportador estos ajustes en lugar de los suyos."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "De la configuración predeterminada de OneUptime. Añada memory_limiter a sus procesadores, primero en cada pipeline, y dé a su exportador estos ajustes en lugar de los suyos.",
+  "Compressed Content": "Contenido comprimido",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Interno: el JSON de los source maps subidos, comprimido y guardado una sola vez por servicio para todas las versiones que suben el mismo mapa.",
+  "Source Map Contents": "Contenidos de source maps"
 }

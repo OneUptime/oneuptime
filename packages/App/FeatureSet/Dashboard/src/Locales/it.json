@@ -45006,7 +45006,7 @@
   "Size (Bytes)": "Dimensione (byte)",
   "Size (bytes)": "Dimensione (byte)",
   "Size Bytes": "Dimensione in byte",
-  "Size in Bytes": "Size in Bytes",
+  "Size in Bytes": "Dimensione in byte",
   "Size of HTTP request bodies flowing through the mesh.": "Dimensione dei corpi delle richieste HTTP che attraversano la mesh.",
   "Size of HTTP response bodies flowing through the mesh.": "Dimensione dei corpi delle risposte HTTP che attraversano la mesh.",
   "Size of each file system as clients see it, in bytes.": "Dimensione di ciascun file system come la vedono i client, in byte.",
@@ -68921,5 +68921,8 @@
   "The limits were not added.": "I limiti non sono stati aggiunti.",
   "This config's exporter has no limit on how much it queues while it can't send.": "L'exporter di questa configurazione non ha un limite a quanto mette in coda mentre non può inviare.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "Un memory_limiter va per primo in ogni pipeline che non ne ha, e ogni exporter senza limite riceve le impostazioni di coda e di nuovi tentativi di OneUptime. Nient'altro cambia.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Dalla configurazione predefinita di OneUptime. Aggiungi memory_limiter ai tuoi processor, per primo in ogni pipeline, e dai al tuo exporter queste impostazioni al posto delle sue."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Dalla configurazione predefinita di OneUptime. Aggiungi memory_limiter ai tuoi processor, per primo in ogni pipeline, e dai al tuo exporter queste impostazioni al posto delle sue.",
+  "Compressed Content": "Contenuto compresso",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Interno: il JSON delle source map caricate, compresso e conservato una sola volta per servizio per ogni release che carica la stessa map.",
+  "Source Map Contents": "Contenuti delle source map"
 }

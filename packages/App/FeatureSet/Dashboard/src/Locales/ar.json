@@ -68921,5 +68921,8 @@
   "The limits were not added.": "لم تُضف الحدود.",
   "This config's exporter has no limit on how much it queues while it can't send.": "لا حد لما يضعه المُصدِّر في هذا الإعداد في قائمة الانتظار ما دام لا يستطيع الإرسال.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "يُضاف memory_limiter أولًا في كل مسار لا يحتوي عليه، ويحصل كل مُصدِّر بلا حد على إعدادات قائمة الانتظار وإعادة المحاولة من OneUptime. ولا يتغير شيء آخر.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "من الإعداد الافتراضي في OneUptime. أضف memory_limiter إلى المعالِجات لديك، أولًا في كل مسار، وأعطِ مُصدِّرك هذه الإعدادات بدلًا من إعداداته."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "من الإعداد الافتراضي في OneUptime. أضف memory_limiter إلى المعالِجات لديك، أولًا في كل مسار، وأعطِ مُصدِّرك هذه الإعدادات بدلًا من إعداداته.",
+  "Compressed Content": "المحتوى المضغوط",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "داخلي: ملفات JSON لخرائط المصدر المرفوعة، مضغوطة ومحفوظة مرة واحدة لكل خدمة لجميع الإصدارات التي ترفع الخريطة نفسها.",
+  "Source Map Contents": "محتويات خرائط المصدر"
 }

@@ -436,6 +436,7 @@ export const PRODUCT_RECORD_TABLES: Readonly<
     "ServiceOwnerTeam",
     "ServiceOwnerUser",
     "TelemetrySourceMap",
+    "TelemetrySourceMapContent",
   ],
   [ProductKey.Databases]: [
     "DatabaseServer",

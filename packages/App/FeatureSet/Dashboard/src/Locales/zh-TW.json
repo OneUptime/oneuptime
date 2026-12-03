@@ -45006,7 +45006,7 @@
   "Size (Bytes)": "大小（位元組）",
   "Size (bytes)": "大小（位元組）",
   "Size Bytes": "大小位元組數",
-  "Size in Bytes": "Size in Bytes",
+  "Size in Bytes": "大小（位元組）",
   "Size of HTTP request bodies flowing through the mesh.": "流經網格的 HTTP 請求主體大小。",
   "Size of HTTP response bodies flowing through the mesh.": "流經網格的 HTTP 回應主體大小。",
   "Size of each file system as clients see it, in bytes.": "用戶端看到的每個檔案系統的大小，以位元組為單位。",
@@ -68921,5 +68921,8 @@
   "The limits were not added.": "未新增限制。",
   "This config's exporter has no limit on how much it queues while it can't send.": "此設定的匯出器在無法傳送期間，對排入佇列的資料量沒有限制。",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "每個沒有 memory_limiter 的管線都會在最前面加上 memory_limiter，每個沒有上限的匯出器都會取得 OneUptime 的佇列與重試設定。其他部分保持不變。",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "摘自 OneUptime 的預設設定。將 memory_limiter 加入你的處理器，並在每個管線中將其列在首位，再用這些設定取代你的匯出器自己的設定。"
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "摘自 OneUptime 的預設設定。將 memory_limiter 加入你的處理器，並在每個管線中將其列在首位，再用這些設定取代你的匯出器自己的設定。",
+  "Compressed Content": "壓縮的內容",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "內部：已上傳原始碼對應的 JSON，經過壓縮，每個服務只保存一份，供上傳相同對應的所有版本使用。",
+  "Source Map Contents": "原始碼對應內容"
 }

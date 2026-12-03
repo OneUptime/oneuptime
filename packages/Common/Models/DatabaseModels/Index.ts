@@ -550,6 +550,7 @@ import TelemetryIngestionTeamLabelBudget from "./TelemetryIngestionTeamLabelBudg
 import TelemetryException from "./TelemetryException";
 import TelemetryExceptionActivity from "./TelemetryExceptionActivity";
 import TelemetrySourceMap from "./TelemetrySourceMap";
+import TelemetrySourceMapContent from "./TelemetrySourceMapContent";
 import TelemetryDsym from "./TelemetryDsym";
 import InventoryItem from "./InventoryItem";
 import InventoryItemCustomField from "./InventoryItemCustomField";
@@ -1271,6 +1272,7 @@ const AllModelTypes: Array<{
   TelemetryException,
   TelemetryExceptionActivity,
   TelemetrySourceMap,
+  TelemetrySourceMapContent,
   TelemetryDsym,
   InventoryItem,
   InventoryItemCustomField,

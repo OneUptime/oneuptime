@@ -1425,6 +1425,7 @@ jobs:
           RUN_POSTGRES_OPENSTACK_INVENTORY_TESTS: "true"
           RUN_POSTGRES_PLAN_LIMIT_TESTS: "true"
           RUN_POSTGRES_RUN_RECORD_SEARCH_TESTS: "true"
+          RUN_POSTGRES_SOURCE_MAP_TESTS: "true"
           RUN_POSTGRES_SPARSE_LOG_INDEX_TESTS: "true"
           RUN_POSTGRES_SSO_FILTER_WRITES_TESTS: "true"
           RUN_POSTGRES_TOOL_IMPORT_TESTS: "true"
@@ -1433,6 +1434,9 @@ jobs:
           RUN_RECORD_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RUN_RECORD_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RUN_RECORD_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SOURCE_MAP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SOURCE_MAP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SOURCE_MAP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SPARSE_LOG_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SPARSE_LOG_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SPARSE_LOG_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1453,6 +1457,7 @@ jobs:
           Tests/Server/Services/AIInvestigationDecisionPostgres.test.ts
           Tests/Server/Services/AIRunCoverAlertPostgres.test.ts
           Tests/Server/Services/AIRunRecordingPostgres.test.ts
+          Tests/Server/Services/TelemetrySourceMapContentPostgres.test.ts
           Tests/Server/Utils/CodeRepository/GitHubRunsAwaitingReportPostgres.test.ts
           Tests/Server/Services/VMwareResourceSwapRatesPostgres.test.ts
           Tests/Server/Utils/AI/AiAffectedResourceLinksPostgres.test.ts

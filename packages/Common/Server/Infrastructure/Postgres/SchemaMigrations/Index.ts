@@ -1307,6 +1307,8 @@ import { AddNetworkSiteNextRollupDueIndex1809188860000 } from "./1809188860000-A
 import { MergeDuplicateMetricTypesAndAddUniqueName1809188870000 } from "./1809188870000-MergeDuplicateMetricTypesAndAddUniqueName";
 import { IndexOnlyRowsStillToNotify1809188880000 } from "./1809188880000-IndexOnlyRowsStillToNotify";
 import { AddRolledUpSeriesFingerprints1809188890000 } from "./1809188890000-AddRolledUpSeriesFingerprints";
+import { AddTelemetrySourceMapContent1809188900000 } from "./1809188900000-AddTelemetrySourceMapContent";
+import { AddTelemetrySourceMapContentHashIndex1809188910000 } from "./1809188910000-AddTelemetrySourceMapContentHashIndex";
 
 export default [
   InitialMigration,
@@ -2618,4 +2620,6 @@ export default [
   MergeDuplicateMetricTypesAndAddUniqueName1809188870000,
   IndexOnlyRowsStillToNotify1809188880000,
   AddRolledUpSeriesFingerprints1809188890000,
+  AddTelemetrySourceMapContent1809188900000,
+  AddTelemetrySourceMapContentHashIndex1809188910000,
 ];

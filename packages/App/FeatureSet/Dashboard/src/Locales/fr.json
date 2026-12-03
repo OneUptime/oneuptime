@@ -45006,7 +45006,7 @@
   "Size (Bytes)": "Taille (octets)",
   "Size (bytes)": "Taille (octets)",
   "Size Bytes": "Taille en octets",
-  "Size in Bytes": "Size in Bytes",
+  "Size in Bytes": "Taille en octets",
   "Size of HTTP request bodies flowing through the mesh.": "Taille des corps de requêtes HTTP transitant par le maillage.",
   "Size of HTTP response bodies flowing through the mesh.": "Taille des corps de réponses HTTP transitant par le maillage.",
   "Size of each file system as clients see it, in bytes.": "Taille de chaque système de fichiers telle que les clients la voient, en octets.",
@@ -68921,5 +68921,8 @@
   "The limits were not added.": "Les limites n'ont pas été ajoutées.",
   "This config's exporter has no limit on how much it queues while it can't send.": "L'exportateur de cette configuration n'a aucune limite sur ce qu'il met en file d'attente tant qu'il ne peut pas envoyer.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "Un memory_limiter se place en tête de chaque pipeline qui n'en a pas, et chaque exportateur sans limite reçoit les réglages de file d'attente et de nouvelles tentatives de OneUptime. Rien d'autre ne change.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Issues de la configuration par défaut de OneUptime. Ajoutez memory_limiter à vos processeurs, en premier dans chaque pipeline, et donnez à votre exportateur ces réglages à la place des siens."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Issues de la configuration par défaut de OneUptime. Ajoutez memory_limiter à vos processeurs, en premier dans chaque pipeline, et donnez à votre exportateur ces réglages à la place des siens.",
+  "Compressed Content": "Contenu compressé",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Interne : le JSON des source maps envoyées, compressé et conservé une seule fois par service pour toutes les versions qui envoient la même map.",
+  "Source Map Contents": "Contenus de source maps"
 }

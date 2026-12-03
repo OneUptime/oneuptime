@@ -420,6 +420,7 @@ import WorkflowVersionService from "./WorkflowVersionService";
 import AnalyticsBaseModel from "../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import TelemetryExceptionService from "./TelemetryExceptionService";
 import TelemetrySourceMapService from "./TelemetrySourceMapService";
+import TelemetrySourceMapContentService from "./TelemetrySourceMapContentService";
 import TelemetryDsymService from "./TelemetryDsymService";
 import InventoryItemService from "./InventoryItemService";
 import InventoryItemCustomFieldService from "./InventoryItemCustomFieldService";
@@ -1105,6 +1106,7 @@ const services: Array<BaseService> = [
 
   TelemetryExceptionService,
   TelemetrySourceMapService,
+  TelemetrySourceMapContentService,
   TelemetryDsymService,
   InventoryItemService,
   InventoryItemCustomFieldService,

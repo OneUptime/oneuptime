@@ -45006,7 +45006,7 @@
   "Size (Bytes)": "आकार (बाइट)",
   "Size (bytes)": "आकार (बाइट्स)",
   "Size Bytes": "आकार बाइट",
-  "Size in Bytes": "Size in Bytes",
+  "Size in Bytes": "आकार (बाइट में)",
   "Size of HTTP request bodies flowing through the mesh.": "मेश के माध्यम से प्रवाहित होने वाले HTTP अनुरोध बॉडी का आकार।",
   "Size of HTTP response bodies flowing through the mesh.": "मेश के माध्यम से प्रवाहित होने वाले HTTP प्रतिक्रिया बॉडी का आकार।",
   "Size of each file system as clients see it, in bytes.": "क्लाइंट को दिखने वाला हर फ़ाइल सिस्टम का आकार, बाइट में।",
@@ -68921,5 +68921,8 @@
   "The limits were not added.": "सीमाएँ नहीं जोड़ी गईं।",
   "This config's exporter has no limit on how much it queues while it can't send.": "इस कॉन्फ़िग का एक्सपोर्टर भेज न पाने के दौरान क्यू में कितना रखता है, इसकी कोई सीमा नहीं है।",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "जिस भी पाइपलाइन में memory_limiter नहीं है, उसमें सबसे पहले एक memory_limiter जुड़ता है, और बिना सीमा वाले हर एक्सपोर्टर को OneUptime की क्यू और दोबारा प्रयास की सेटिंग मिलती हैं। कुछ और नहीं बदलता।",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime के डिफ़ॉल्ट कॉन्फ़िग से। memory_limiter को अपने प्रोसेसर में जोड़ें, हर पाइपलाइन में सबसे पहले, और अपने एक्सपोर्टर को उसकी अपनी सेटिंग की जगह ये सेटिंग दें।"
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime के डिफ़ॉल्ट कॉन्फ़िग से। memory_limiter को अपने प्रोसेसर में जोड़ें, हर पाइपलाइन में सबसे पहले, और अपने एक्सपोर्टर को उसकी अपनी सेटिंग की जगह ये सेटिंग दें।",
+  "Compressed Content": "संपीड़ित सामग्री",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "आंतरिक: अपलोड किए गए सोर्स मैप का JSON, संपीड़ित करके हर सेवा के लिए केवल एक बार रखा जाता है, उन सभी रिलीज़ के लिए जो वही मैप अपलोड करती हैं।",
+  "Source Map Contents": "सोर्स मैप सामग्री"
 }

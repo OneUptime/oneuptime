@@ -45006,7 +45006,7 @@
   "Size (Bytes)": "Størrelse (byte)",
   "Size (bytes)": "Størrelse (byte)",
   "Size Bytes": "Størrelse i bytes",
-  "Size in Bytes": "Size in Bytes",
+  "Size in Bytes": "Størrelse i bytes",
   "Size of HTTP request bodies flowing through the mesh.": "Størrelse på HTTP-anmodningstekster, der flyder gennem mesh'et.",
   "Size of HTTP response bodies flowing through the mesh.": "Størrelse på HTTP-svartekster, der flyder gennem mesh'et.",
   "Size of each file system as clients see it, in bytes.": "Størrelsen på hvert filsystem, som klienter ser den, i bytes.",
@@ -68921,5 +68921,8 @@
   "The limits were not added.": "Grænserne blev ikke tilføjet.",
   "This config's exporter has no limit on how much it queues while it can't send.": "Denne konfigurations exporter har ingen grænse for, hvor meget den sætter i kø, mens den ikke kan sende.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "En memory_limiter kommer først i hver pipeline, der ingen har, og hver exporter uden grænse får OneUptimes indstillinger for kø og genforsøg. Intet andet ændres.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Fra OneUptimes standardkonfiguration. Tilføj memory_limiter til dine processorer, først i hver pipeline, og giv din exporter disse indstillinger i stedet for dens egne."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Fra OneUptimes standardkonfiguration. Tilføj memory_limiter til dine processorer, først i hver pipeline, og giv din exporter disse indstillinger i stedet for dens egne.",
+  "Compressed Content": "Komprimeret indhold",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Internt: JSON for uploadede source maps, komprimeret og gemt én gang pr. tjeneste for alle udgivelser, der uploader det samme map.",
+  "Source Map Contents": "Source map-indhold"
 }

@@ -68921,5 +68921,8 @@
   "The limits were not added.": "上限は追加されませんでした。",
   "This config's exporter has no limit on how much it queues while it can't send.": "この設定のエクスポーターには、送信できない間にキューに溜める量の上限がありません。",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "memory_limiter のない各パイプラインの先頭に memory_limiter が入り、上限のない各エクスポーターに OneUptime のキューと再試行の設定が入ります。ほかは変わりません。",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime のデフォルト設定からの抜粋です。memory_limiter をプロセッサーに追加して各パイプラインの先頭に指定し、エクスポーターには独自の設定の代わりにこれらの設定を指定してください。"
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "OneUptime のデフォルト設定からの抜粋です。memory_limiter をプロセッサーに追加して各パイプラインの先頭に指定し、エクスポーターには独自の設定の代わりにこれらの設定を指定してください。",
+  "Compressed Content": "圧縮されたコンテンツ",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "内部用: アップロードされたソースマップの JSON。圧縮され、同じマップをアップロードするすべてのリリースのために、サービスごとに一度だけ保存されます。",
+  "Source Map Contents": "ソースマップの内容"
 }

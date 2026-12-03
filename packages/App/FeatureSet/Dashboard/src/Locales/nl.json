@@ -45006,7 +45006,7 @@
   "Size (Bytes)": "Grootte (bytes)",
   "Size (bytes)": "Grootte (bytes)",
   "Size Bytes": "Grootte in bytes",
-  "Size in Bytes": "Size in Bytes",
+  "Size in Bytes": "Grootte in bytes",
   "Size of HTTP request bodies flowing through the mesh.": "Grootte van HTTP-aanvraagberichten die door de mesh stromen.",
   "Size of HTTP response bodies flowing through the mesh.": "Grootte van HTTP-antwoordberichten die door de mesh stromen.",
   "Size of each file system as clients see it, in bytes.": "Grootte van elk bestandssysteem zoals clients die zien, in bytes.",
@@ -68921,5 +68921,8 @@
   "The limits were not added.": "De limieten zijn niet toegevoegd.",
   "This config's exporter has no limit on how much it queues while it can't send.": "De exporter van deze configuratie heeft geen limiet op hoeveel hij in de wachtrij zet zolang hij niet kan versturen.",
   "A memory_limiter goes first in every pipeline without one, and unbounded exporters get OneUptime's queue and retry settings. Nothing else changes.": "Een memory_limiter komt vooraan in elke pipeline die er geen heeft, en elke exporter zonder grens krijgt de wachtrij- en retry-instellingen van OneUptime. Verder verandert er niets.",
-  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Uit de standaardconfiguratie van OneUptime. Voeg memory_limiter toe aan je processors, als eerste in elke pipeline, en geef je exporter deze instellingen in plaats van zijn eigen."
+  "From OneUptime's default. Add memory_limiter to your processors, first in every pipeline, and give your exporter these settings instead of its own.": "Uit de standaardconfiguratie van OneUptime. Voeg memory_limiter toe aan je processors, als eerste in elke pipeline, en geef je exporter deze instellingen in plaats van zijn eigen.",
+  "Compressed Content": "Gecomprimeerde inhoud",
+  "Internal: the JSON of uploaded source maps, compressed and kept once per service for every release that uploads the same map.": "Intern: de JSON van geüploade source maps, gecomprimeerd en één keer per service bewaard voor elke release die dezelfde map uploadt.",
+  "Source Map Contents": "Source map-inhoud"
 }
