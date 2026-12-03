@@ -9,7 +9,9 @@ import CodeFixTaskType, {
 } from "../../../../Types/AI/CodeFixTaskType";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import { FindWhereProperty } from "../../../../Types/BaseDatabase/Query";
+import OneUptimeDate from "../../../../Types/Date";
 import QueryHelper from "../../../Types/Database/QueryHelper";
+import nextQueryParameterName from "../../../Types/Database/QueryParameterName";
 import { Raw } from "typeorm";
 import GitHubCommandType, {
   GitHubCommentKind,
@@ -30,6 +32,9 @@ import AIRunService from "../../../Services/AIRunService";
 import AIAgentTaskPullRequestService from "../../../Services/AIAgentTaskPullRequestService";
 import GitHubConversation, { GitHubReaction } from "./GitHubConversation";
 import GitHubReplyComposer from "./GitHubReplyComposer";
+import GitHubWriteFailure, {
+  GitHubWriteFailureVerdict,
+} from "./GitHubWriteFailure";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 
@@ -54,11 +59,85 @@ export function gitHubRunAwaitingReportSql(taskContext: string): string {
   return `(${taskContext} -> 'github') IS NOT NULL AND (${taskContext} #>> '{github,reportedToGitHubAt}') IS NULL`;
 }
 
+/*
+ * A run whose next try is due (#12613): no nextOutcomeReportAt, or one at or
+ * before the bound parameter named `nowParameter`. toISOString's times,
+ * compared byte by byte (COLLATE "C"), sort as the times do; a value that is
+ * no time still compares, where a cast would fail the whole read.
+ */
+export function gitHubRunReportDueSql(
+  taskContext: string,
+  nowParameter: string,
+): string {
+  return `(${taskContext} #>> '{github,nextOutcomeReportAt}') IS NULL OR (${taskContext} #>> '{github,nextOutcomeReportAt}') COLLATE "C" <= :${nowParameter}`;
+}
+
 // One of the SQL conditions above as a column's condition in a find's query.
-function sqlCondition(sql: (column: string) => string): FindWhereProperty<any> {
-  return Raw((column: string): string => {
+function sqlCondition(
+  sql: (column: string) => string,
+  parameters?: { [name: string]: string },
+): FindWhereProperty<any> {
+  const condition: (column: string) => string = (column: string): string => {
     return `(${sql(column)})`;
-  });
+  };
+
+  return parameters ? Raw(condition, parameters) : Raw(condition);
+}
+
+/*
+ * How long the sweep waits to try a run's outcome again, by how many times
+ * GitHub could not take it (#12613): 2 minutes after the first failure, 5
+ * after the second, then 15 each time. Two and not one, so a tick's failures
+ * sit out the next tick and a run that finished after them gets the batch.
+ * Fifteen at most, so an answer lands within a quarter of an hour of GitHub
+ * being back: about 96 tries in the sweep's day, where every minute was 1,440.
+ */
+export const OUTCOME_RETRY_DELAYS_IN_MINUTES: ReadonlyArray<number> = [
+  2, 5, 15,
+];
+
+export enum GitHubOutcomeDeliveryStatus {
+  // GitHub took the write: the run is marked reported.
+  Delivered = "Delivered",
+  // GitHub refuses it every time: the run is marked, and not tried again.
+  RefusedForGood = "RefusedForGood",
+  // GitHub may take it later: the run is tried again after a while.
+  Failed = "Failed",
+}
+
+export interface GitHubOutcomeDelivery {
+  status: GitHubOutcomeDeliveryStatus;
+  // What GitHub answered, for an outcome that did not land.
+  reason?: string | undefined;
+  // The earliest GitHub asked to be tried again, when it asked.
+  retryNotBefore?: Date | undefined;
+}
+
+/*
+ * When the sweep next tries a run whose outcome GitHub could not take for
+ * the `attempts`th time: that attempt's delay after `now`, or the time GitHub
+ * asked for, whichever is later.
+ */
+export function getNextOutcomeReportAt(data: {
+  attempts: number;
+  now: Date;
+  retryNotBefore?: Date | undefined;
+}): Date {
+  const step: number =
+    Math.min(
+      Math.max(data.attempts, 1),
+      OUTCOME_RETRY_DELAYS_IN_MINUTES.length,
+    ) - 1;
+  const next: Date = OneUptimeDate.addRemoveMinutes(
+    data.now,
+    OUTCOME_RETRY_DELAYS_IN_MINUTES[step]!,
+  );
+
+  if (data.retryNotBefore && data.retryNotBefore.getTime() > next.getTime()) {
+    return data.retryNotBefore;
+  }
+
+  return next;
 }
 
 /*
@@ -204,18 +283,41 @@ export default class GitHubRunReply {
    * Returns true when GitHub accepted the write, so the caller can mark the
    * run reported. A false answer leaves the marker unset and the next sweep
    * tries again — which is what makes a GitHub outage recoverable instead of
-   * silently losing the reply.
+   * silently losing the reply. deliverOutcome says why a write did not land.
    */
-  @CaptureSpan()
   public static async reportOutcome(data: {
     run: AIRun;
     github: GitHubTaskContext;
   }): Promise<boolean> {
+    const delivery: GitHubOutcomeDelivery =
+      await GitHubRunReply.deliverOutcome(data);
+
+    return delivery.status === GitHubOutcomeDeliveryStatus.Delivered;
+  }
+
+  /*
+   * Post the run's outcome, as reportOutcome does, and say how it went
+   * (#12613): Delivered when GitHub took it; RefusedForGood when GitHub will
+   * refuse the same write every time - the thread deleted, the repository
+   * archived, the App without the permission (GitHubWriteFailure) - so the
+   * sweep marks the run and stops; Failed when GitHub may take it later - an
+   * outage, a rate limit - so the sweep tries again after a while. Marks
+   * nothing itself.
+   */
+  @CaptureSpan()
+  public static async deliverOutcome(data: {
+    run: AIRun;
+    github: GitHubTaskContext;
+    now?: Date | undefined;
+  }): Promise<GitHubOutcomeDelivery> {
     const aiRunId: ObjectID | null = data.run.id;
     const projectId: ObjectID | undefined = data.run.projectId;
 
     if (!aiRunId || !projectId) {
-      return false;
+      return {
+        status: GitHubOutcomeDeliveryStatus.Failed,
+        reason: "the run has no id or no project",
+      };
     }
 
     const runUrl: string = GitHubRunReply.buildRunUrl({
@@ -268,10 +370,25 @@ export default class GitHubRunReply {
         await postFresh();
       }
     } catch (error) {
-      logger.warn(
-        `Could not post the GitHub outcome for run ${aiRunId.toString()}: ${error}`,
+      const verdict: GitHubWriteFailureVerdict = GitHubWriteFailure.judge(
+        error,
+        data.now || OneUptimeDate.getCurrentDate(),
       );
-      return false;
+
+      logger.warn(
+        `Could not post the GitHub outcome for run ${aiRunId.toString()}: ${verdict.reason}`,
+      );
+
+      return verdict.isPermanent
+        ? {
+            status: GitHubOutcomeDeliveryStatus.RefusedForGood,
+            reason: verdict.reason,
+          }
+        : {
+            status: GitHubOutcomeDeliveryStatus.Failed,
+            reason: verdict.reason,
+            retryNotBefore: verdict.retryNotBefore,
+          };
     }
 
     /*
@@ -300,7 +417,7 @@ export default class GitHubRunReply {
       }
     }
 
-    return true;
+    return { status: GitHubOutcomeDeliveryStatus.Delivered };
   }
 
   /*
@@ -575,6 +692,10 @@ export default class GitHubRunReply {
    * again every minute for twenty-four hours. Nothing reads a malformed
    * context for anything else, so stamping the marker onto whatever is there
    * is safe — and it is the only way to say "considered, cannot be reported".
+   *
+   * The same marker ends a run whose outcome GitHub refuses for good — its
+   * thread deleted, its repository archived, the App without the permission
+   * (#12613): trying again every minute for a day would change nothing.
    */
   @CaptureSpan()
   public static async markUnreportable(data: {
@@ -597,6 +718,45 @@ export default class GitHubRunReply {
   }
 
   /*
+   * Hold a run's outcome back after GitHub could not take it, for a while it
+   * may get over (#12613): one more attempt counted, and the next try at
+   * getNextOutcomeReportAt's time, which the sweep's read waits for. Returns
+   * that time.
+   */
+  @CaptureSpan()
+  public static async deferReport(data: {
+    aiRunId: ObjectID;
+    taskContext: CodeFixTaskContext | undefined;
+    github: GitHubTaskContext;
+    now: Date;
+    retryNotBefore?: Date | undefined;
+  }): Promise<Date> {
+    const attempts: number = (data.github.outcomeReportAttempts || 0) + 1;
+    const nextAt: Date = getNextOutcomeReportAt({
+      attempts: attempts,
+      now: data.now,
+      retryNotBefore: data.retryNotBefore,
+    });
+
+    await AIRunService.updateOneById({
+      id: data.aiRunId,
+      data: {
+        taskContext: {
+          ...(data.taskContext || {}),
+          github: {
+            ...data.github,
+            outcomeReportAttempts: attempts,
+            nextOutcomeReportAt: nextAt.toISOString(),
+          },
+        },
+      } as never,
+      props: { isRoot: true },
+    });
+
+    return nextAt;
+  }
+
+  /*
    * The finished GitHub runs whose thread is still owed its answer, the
    * longest waiting first (#12369): finished since `since`, and marked
    * neither reported nor unreportable. Decided in SQL, so an answered run is
@@ -605,19 +765,32 @@ export default class GitHubRunReply {
    * that finished in the day, in no order, every minute, and skipped the
    * answered ones in code: past `limit` GitHub runs a day, the batch could
    * hold only answered runs, and a new one was never answered.
+   *
+   * A run held back after a failure (deferReport) is left out until its next
+   * try is due at `now` (#12613), so the runs GitHub keeps failing do not
+   * fill the batch ahead of one that just finished.
    */
   @CaptureSpan()
   public static async findRunsAwaitingReport(data: {
     since: Date;
     limit: number;
+    now?: Date | undefined;
   }): Promise<Array<AIRun>> {
+    const now: Date = data.now || OneUptimeDate.getCurrentDate();
+    const nowParameter: string = nextQueryParameterName();
+
     return await AIRunService.findBy({
       query: {
         runType: AIRunType.CodeFix,
         codeFixTaskType: sqlCondition(gitHubTaskTypeSql),
         status: QueryHelper.any(AIRunStatusHelper.terminalStatuses()),
         completedAt: QueryHelper.greaterThan(data.since),
-        taskContext: sqlCondition(gitHubRunAwaitingReportSql),
+        taskContext: sqlCondition(
+          (column: string): string => {
+            return `(${gitHubRunAwaitingReportSql(column)}) AND (${gitHubRunReportDueSql(column, nowParameter)})`;
+          },
+          { [nowParameter]: now.toISOString() },
+        ),
       },
       select: {
         _id: true,
