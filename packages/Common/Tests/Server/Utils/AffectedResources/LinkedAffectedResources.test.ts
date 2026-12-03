@@ -23,6 +23,7 @@ import LinkedAffectedResources, {
   LinkedAffectedResourceRelation,
   LinkedAffectedResourceType,
 } from "../../../../Server/Utils/AffectedResources/LinkedAffectedResources";
+import SharedReads from "../../../../Server/Utils/SharedReads";
 import Alert from "../../../../Models/DatabaseModels/Alert";
 import DatabaseBaseModel from "../../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Incident from "../../../../Models/DatabaseModels/Incident";
@@ -985,6 +986,181 @@ describe("reading a record's relations", () => {
       }),
     ).toEqual([]);
     expect(findAllBy).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The people one on-call level pages each get an email naming these: the
+   * level shares its reads (SharedReads), so the incident is read once for
+   * all of them (#12332).
+   */
+  describe("inside a pass that shares its reads", () => {
+    const INCIDENT_ROW: JSONObject = {
+      _id: RECORD_ID.toString(),
+      projectId: PROJECT_ID as unknown as JSONObject,
+      monitors: [row(MONITOR_ID, "checkout-web")],
+      hosts: [row(HOST_ID, "web-01")],
+    };
+
+    function readIncident(
+      incidentId: ObjectID = RECORD_ID,
+      projectId: ObjectID = PROJECT_ID,
+    ): Promise<Array<LinkedAffectedResource>> {
+      return LinkedAffectedResources.readForIncident({
+        service: IncidentService,
+        projectId: projectId,
+        incidentId: incidentId,
+      });
+    }
+
+    test("a record is read once for the pass, and each reader gets the list as the first did", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+
+      const lists: Array<Array<LinkedAffectedResource>> =
+        await SharedReads.share(
+          async (): Promise<Array<Array<LinkedAffectedResource>>> => {
+            const read: Array<Array<LinkedAffectedResource>> = [];
+
+            for (let person: number = 0; person < 10; person++) {
+              read.push(await readIncident());
+            }
+
+            return read;
+          },
+        );
+
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+      expect(lists).toHaveLength(10);
+
+      for (const list of lists) {
+        expect(list).toEqual([
+          resource(
+            LinkedAffectedResourceType.Monitor,
+            MONITOR_ID,
+            "checkout-web",
+          ),
+          resource(LinkedAffectedResourceType.Host, HOST_ID, "web-01"),
+        ]);
+      }
+    });
+
+    test("each reader's list is its own: changing one changes no other", async () => {
+      answerFrom(IncidentService, [INCIDENT_ROW]);
+
+      await SharedReads.share(async (): Promise<void> => {
+        const first: Array<LinkedAffectedResource> = await readIncident();
+        first[0]!.name = "renamed by the first reader";
+        first.pop();
+        first.push(resource(LinkedAffectedResourceType.Host, "x", "changed"));
+
+        expect(await readIncident()).toEqual([
+          resource(
+            LinkedAffectedResourceType.Monitor,
+            MONITOR_ID,
+            "checkout-web",
+          ),
+          resource(LinkedAffectedResourceType.Host, HOST_ID, "web-01"),
+        ]);
+      });
+    });
+
+    test("readers at the same moment wait for the one read", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+
+      const lists: Array<Array<LinkedAffectedResource>> =
+        await SharedReads.share(
+          (): Promise<Array<Array<LinkedAffectedResource>>> => {
+            return Promise.all([
+              readIncident(),
+              readIncident(),
+              readIncident(),
+            ]);
+          },
+        );
+
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+      expect(lists[1]).toEqual(lists[0]);
+      expect(lists[2]).toEqual(lists[0]);
+    });
+
+    test("the same records named in another order, or twice, are the same read", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, []);
+
+      await SharedReads.share(async (): Promise<void> => {
+        await LinkedAffectedResources.readForIncidents({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentIds: [RECORD_ID, OTHER_RECORD_ID],
+        });
+        await LinkedAffectedResources.readForIncidents({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentIds: [OTHER_RECORD_ID, RECORD_ID, OTHER_RECORD_ID],
+        });
+      });
+
+      expect(findAllBy).toHaveBeenCalledTimes(1);
+    });
+
+    test("another record, another project or another kind of record is a read of its own", async () => {
+      const incidentReads: jest.SpyInstance = answerFrom(IncidentService, []);
+      const alertReads: jest.SpyInstance = answerFrom(AlertService, []);
+
+      await SharedReads.share(async (): Promise<void> => {
+        await readIncident(RECORD_ID);
+        await readIncident(OTHER_RECORD_ID);
+        await readIncident(RECORD_ID, OTHER_PROJECT_ID);
+        await LinkedAffectedResources.readForIncidents({
+          service: IncidentService,
+          projectId: PROJECT_ID,
+          incidentIds: [RECORD_ID, OTHER_RECORD_ID],
+        });
+        await LinkedAffectedResources.readForAlert({
+          service: AlertService,
+          projectId: PROJECT_ID,
+          alertId: RECORD_ID,
+        });
+      });
+
+      expect(incidentReads).toHaveBeenCalledTimes(4);
+      expect(alertReads).toHaveBeenCalledTimes(1);
+    });
+
+    test("a read that fails is not kept: the next reader reads again", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+      findAllBy.mockRejectedValueOnce(new Error("connection reset"));
+
+      await SharedReads.share(async (): Promise<void> => {
+        await expect(readIncident()).rejects.toThrow("connection reset");
+        expect(await readIncident()).toHaveLength(2);
+        expect(await readIncident()).toHaveLength(2);
+      });
+
+      expect(findAllBy).toHaveBeenCalledTimes(2);
+    });
+
+    test("outside a pass, and in the next pass, every read reads", async () => {
+      const findAllBy: jest.SpyInstance = answerFrom(IncidentService, [
+        INCIDENT_ROW,
+      ]);
+
+      await readIncident();
+      await readIncident();
+      expect(findAllBy).toHaveBeenCalledTimes(2);
+
+      await SharedReads.share(async (): Promise<void> => {
+        await readIncident();
+      });
+      await SharedReads.share(async (): Promise<void> => {
+        await readIncident();
+      });
+      expect(findAllBy).toHaveBeenCalledTimes(4);
+    });
   });
 });
 

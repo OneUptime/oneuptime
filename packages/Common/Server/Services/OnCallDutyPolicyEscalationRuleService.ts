@@ -52,6 +52,7 @@ import OnCallDutyPolicyEscalationRuleUser from "../../Models/DatabaseModels/OnCa
 import OnCallDutyPolicyExecutionLogTimeline from "../../Models/DatabaseModels/OnCallDutyPolicyExecutionLogTimeline";
 import User from "../../Models/DatabaseModels/User";
 import logger, { LogAttributes } from "../Utils/Logger";
+import SharedReads from "../Utils/SharedReads";
 import OnCallDutyPolicyUserOverride from "../../Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import OnCallDutyPolicyUserOverrideService from "./OnCallDutyPolicyUserOverrideService";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
@@ -729,19 +730,26 @@ export class Service extends OnCallDutyPolicyChildService<Model> {
     let namesAnybody: boolean;
 
     try {
+      /*
+       * Its people are paged in one pass that shares its reads
+       * (SharedReads): what their messages say alike - what the record
+       * affects - is read once for the level, not once a person (#12332).
+       */
       const read: {
         paging: PagedTargets;
         namesAnybody: boolean;
-      } = await this.readAndPageRuleTargets({
-        ruleId: ruleId,
-        options: options,
-        resumeSince: data.resumeSince,
-        onTargetPaged: async (): Promise<void> => {
-          await OnCallLevelsInFlight.keep(runId, {
-            ...data.level,
-            heartbeatAt: OneUptimeDate.getCurrentDate(),
-          });
-        },
+      } = await SharedReads.share(() => {
+        return this.readAndPageRuleTargets({
+          ruleId: ruleId,
+          options: options,
+          resumeSince: data.resumeSince,
+          onTargetPaged: async (): Promise<void> => {
+            await OnCallLevelsInFlight.keep(runId, {
+              ...data.level,
+              heartbeatAt: OneUptimeDate.getCurrentDate(),
+            });
+          },
+        });
       });
 
       paging = read.paging;

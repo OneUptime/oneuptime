@@ -19,6 +19,7 @@ import LinkedAffectedResources, {
   LinkedAffectedResourceType,
 } from "../../../../Server/Utils/AffectedResources/LinkedAffectedResources";
 import logger from "../../../../Server/Utils/Logger";
+import SharedReads from "../../../../Server/Utils/SharedReads";
 import URL from "../../../../Types/API/URL";
 import ObjectID from "../../../../Types/ObjectID";
 import {
@@ -60,7 +61,8 @@ import { RelationMetadata } from "typeorm/metadata/RelationMetadata";
  *   - sends two statements and one more for each list with entries, on one
  *     connection at a time - three for an incident on a monitor - where the
  *     reads per relation sent two each, 36 for any incident, on eighteen
- *     connections at once.
+ *     connections at once;
+ *   - is read once by everybody inside a pass that shares its reads.
  *
  * The services' own reads run here: the app's data source is this suite's.
  *
@@ -914,5 +916,44 @@ describePostgres("what a record affects, in one read, on Postgres", () => {
       LinkedAffectedResourceType.Host,
       LinkedAffectedResourceType.KubernetesCluster,
     ]);
+  });
+
+  test("ten people's emails inside a pass that shares its reads: the statements of one read", async () => {
+    const incidentId: ObjectID = await insertRecord(Incident);
+    await linkNew(Incident, "monitors", incidentId);
+    await linkNew(Incident, "databaseServers", incidentId);
+
+    const shared: {
+      answer: Array<string>;
+      recorded: ReadRecorded;
+    } = await record(() => {
+      return SharedReads.share(async (): Promise<Array<string>> => {
+        const texts: Array<string> = [];
+
+        for (let person: number = 0; person < 10; person++) {
+          texts.push(
+            LinkedAffectedResources.getText({
+              resources: await LinkedAffectedResources.readForIncident({
+                service: IncidentService,
+                projectId: projectId,
+                incidentId: incidentId,
+              }),
+              fallback: "No resources identified",
+            }),
+          );
+        }
+
+        return texts;
+      });
+    });
+
+    expect(shared.answer).toEqual(
+      new Array<string>(10).fill("checkout-web, orders-db"),
+    );
+    // The incident, which lists have entries, monitors, databases.
+    expect(shared.recorded).toEqual({
+      statements: 4,
+      mostConnectionsAtOnce: 1,
+    });
   });
 });

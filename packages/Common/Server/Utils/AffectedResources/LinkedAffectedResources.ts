@@ -18,6 +18,7 @@ import {
   SloAffectedResourceLinkSubject,
 } from "../../../Utils/Slo/SloAffectedResourceMarkdown";
 import { mdText, MarkdownText } from "../../../Utils/Markdown/FeedMarkdown";
+import SharedReads from "../SharedReads";
 
 /*
  * What an incident, alert or scheduled maintenance event affects, for the
@@ -377,6 +378,10 @@ export default class LinkedAffectedResources {
    * once: eighteen for an incident or an alert, each on a connection of its
    * own - three emails composed at the same moment took more connections
    * than the pool holds (#12332).
+   *
+   * Inside a pass that shares its reads (SharedReads) - the people one
+   * on-call level pages, whose emails each name these - the same records
+   * are read once for the pass.
    */
   private static async read<TBaseModel extends DatabaseBaseModel>(data: {
     service: LinkedAffectedResourceReader<TBaseModel>;
@@ -402,21 +407,38 @@ export default class LinkedAffectedResources {
       return [];
     }
 
-    const records: Array<TBaseModel> = await data.service.findAllBy({
-      query: {
-        _id: QueryHelper.any(recordIds),
-        projectId: data.projectId,
-      } as unknown as Query<TBaseModel>,
-      select: LinkedAffectedResources.getSelect(data.model),
-      props: {
-        isRoot: true,
-      },
-    });
+    const resources: Array<LinkedAffectedResource> = await SharedReads.once(
+      [
+        "LinkedAffectedResources",
+        data.model.tableName,
+        data.projectId.toString(),
+        ...[...seenRecordIds].sort(),
+      ].join(":"),
+      async (): Promise<Array<LinkedAffectedResource>> => {
+        const records: Array<TBaseModel> = await data.service.findAllBy({
+          query: {
+            _id: QueryHelper.any(recordIds),
+            projectId: data.projectId,
+          } as unknown as Query<TBaseModel>,
+          select: LinkedAffectedResources.getSelect(data.model),
+          props: {
+            isRoot: true,
+          },
+        });
 
-    return LinkedAffectedResources.collect({
-      projectId: data.projectId,
-      records: records as unknown as Array<RecordWithRelations>,
-    });
+        return LinkedAffectedResources.collect({
+          projectId: data.projectId,
+          records: records as unknown as Array<RecordWithRelations>,
+        });
+      },
+    );
+
+    // A copy, of each resource too: the next reader in the pass is handed the same.
+    return resources.map(
+      (resource: LinkedAffectedResource): LinkedAffectedResource => {
+        return { ...resource };
+      },
+    );
   }
 
   /*
