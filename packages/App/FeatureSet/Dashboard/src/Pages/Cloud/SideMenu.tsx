@@ -1,14 +1,47 @@
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
+import Query from "Common/Types/BaseDatabase/Query";
+import { CloudSavingsActionStatus } from "Common/Types/Cloud/CloudSavingsAction";
 import IconProp from "Common/Types/Icon/IconProp";
+import ObjectID from "Common/Types/ObjectID";
+import { BadgeType } from "Common/UI/Components/Badge/Badge";
 import SideMenu, {
+  SideMenuItemProps,
   SideMenuSectionProps,
 } from "Common/UI/Components/SideMenu/SideMenu";
+import ProjectUtil from "Common/UI/Utils/Project";
 import React, { FunctionComponent, ReactElement } from "react";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
+import CloudSavingsAction from "Common/Models/DatabaseModels/CloudSavingsAction";
 import { addDeveloperSideMenuSection } from "../../Components/DeveloperDocs/DeveloperDocsMenuSection";
 import { DeveloperDocsScope } from "../../Components/DeveloperDocs/DeveloperDocsPages";
+
+/*
+ * Beside Savings, how many changes for a saving wait for an owner's approval
+ * (#12553), in amber, as Data Security's AI counts its proposals: nothing
+ * broke, someone is asked. A person's Apply on a resource they don't own
+ * waits there, and so does every saving OneUptime AI proposes, while the
+ * Savings page is the only place that lists them.
+ */
+export function getSavingsWaitingCount():
+  | Pick<SideMenuItemProps, "modelType" | "countQuery" | "badgeType">
+  | undefined {
+  const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+
+  if (!projectId) {
+    return undefined;
+  }
+
+  return {
+    modelType: CloudSavingsAction,
+    countQuery: {
+      projectId: projectId,
+      status: CloudSavingsActionStatus.Proposed,
+    } as Query<CloudSavingsAction>,
+    badgeType: BadgeType.WARNING,
+  };
+}
 
 /*
  * Cloud: the AWS accounts, Azure subscriptions and Google Cloud projects
@@ -119,6 +152,7 @@ const CloudSideMenu: FunctionComponent = (): ReactElement => {
             ),
           },
           icon: IconProp.ArrowTrendingDown,
+          ...(getSavingsWaitingCount() || {}),
         },
         /*
          * The Savings Plans, reservations and committed use discounts:
