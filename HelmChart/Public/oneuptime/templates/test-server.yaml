@@ -15,10 +15,12 @@
 {{- include "oneuptime.autoscaler" $testServerAutoScalerArgs }}
 ---
 
-{{- end }}
-
 # OneUptime test-server Service
-{{- $testServerPorts := $.Values.testServer.ports -}}
+{{- /* Only beside the Deployment it routes to, as every optional service's
+Service is: outside this condition every install got one, with no pod behind
+it (#12529). */}}
 {{- $testServerServiceArgs := dict "ServiceName" "test-server" "Ports" $testServerPorts "Release" $.Release "Values" $.Values -}}
 {{- include "oneuptime.service" $testServerServiceArgs }}
 ---
+
+{{- end }}
