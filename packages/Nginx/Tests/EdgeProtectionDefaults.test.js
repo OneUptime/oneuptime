@@ -307,8 +307,13 @@ test(
       installEnvironment("docker-compose.base.yml", { [MICRO_CACHE]: "false" }),
     );
 
-    assert.doesNotMatch(off, /^\s*proxy_cache_path\s/m);
+    assert.doesNotMatch(
+      off,
+      /^\s*proxy_cache_path\s+\/var\/cache\/nginx\/status-page\s/m,
+    );
     assert.ok(!off.includes("status_page_cache"), "no location uses the zone");
+    // The pages' own files keep their disk either way (#12395).
+    assert.match(off, /^proxy_cache_path \/var\/cache\/nginx\/static /m);
 
     const limited = rateLimitOf(
       renderTemplate(

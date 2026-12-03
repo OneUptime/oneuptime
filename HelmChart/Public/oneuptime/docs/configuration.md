@@ -201,6 +201,13 @@ whose token was regenerated, still shows at its old link for up to 3 minutes.
 `UPDATING` from the cache; `MISS`, `EXPIRED` and `BYPASS` from the app.
 `nginx.statusPageProxyCache.enabled: false` turns the cache off.
 
+The gateway also keeps the pages' own files whose names change with their
+content - the scripts and stylesheets of each build, the Tailwind runtime
+and the fonts - which the app lets anyone keep for a year. A crowd's first
+visits load them from the gateway, also while the app restarts. They have a
+1Gi `emptyDir` of their own (`static-asset-cache`), and nginx keeps them under
+512 MB; a file nobody reads for a week is dropped.
+
 ## Images
 
 | Parameter             | Description                                                                              | Default              |

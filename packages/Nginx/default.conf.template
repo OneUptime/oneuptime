@@ -76,6 +76,21 @@ proxy_cache_path /var/cache/nginx/status-page levels=1:2 keys_zone=status_page_c
 limit_req_zone $binary_remote_addr zone=edge_public_limit:20m rate=${NGINX_EDGE_RATE_LIMIT_REQUESTS_PER_SECOND}r/s;
 # END edge-rate-limit
 
+## The frontends' content-hashed chunks and versioned assets (the Tailwind
+## runtime, WOFF2 fonts), kept at the ingress after their first visitor
+## (#12395). Each of their URLs names one file for all time (see the
+## locations that use this), so nginx answers every visitor after the first
+## itself - an outage crowd is mostly first visits, which no browser cache
+## helps - and keeps answering while the App restarts or fails.
+##
+## nginx keeps what the App says may be kept: a year for these files
+## (FrontendStaticFiles.ts in the App), and never its no-store, so a missing
+## chunk's 404 is never kept. Keyed by host and path, as on a custom domain
+## the App picks the frontend by host. A file the App sends as brotli or gzip
+## says Vary: Accept-Encoding, and nginx keeps one copy for each
+## Accept-Encoding a browser sends. A file nobody reads for a week is dropped.
+proxy_cache_path /var/cache/nginx/static levels=1:2 keys_zone=static_asset_cache:10m max_size=512m inactive=7d use_temp_path=off;
+
 ## Ingest access logging switch.
 ##
 ## The high-volume ingest locations (/otlp, /telemetry, /session-replay,
@@ -212,6 +227,14 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         if ($billing_enabled = true) {
@@ -238,6 +261,14 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         if ($billing_enabled = true) {
@@ -788,6 +819,14 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         proxy_pass ${BACKEND_APP_TARGET};
@@ -808,6 +847,14 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
         add_header X-Content-Type-Options "nosniff" always;
 
         proxy_pass ${BACKEND_APP_TARGET};
@@ -1986,16 +2033,15 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # server-level add_header. This server block declares none, so nothing is
     # being suppressed.
     #
-    # proxy_hide_header Cache-Control is what makes the immutable header take
-    # effect at all. add_header APPENDS; it can never replace a header the
-    # upstream already sent. The upstream is the ExpressStatic handler in
-    # App/FeatureSet/Frontend/Index.ts, registered with no maxAge, so `send`
-    # emits its own "Cache-Control: public, max-age=0". Left alone, the client
-    # receives BOTH and honours the first max-age it sees -- zero -- and the
-    # year-long cache never happens. The repo solves the same problem at the
-    # Express layer for vendored assets (Common/Server/Utils/VendorAssets.ts
-    # passes maxAge to ExpressStatic); the two are compatible, and if the
-    # frontend mount ever grows a maxAge the header here still agrees with it.
+    # proxy_hide_header Cache-Control keeps the header below the only one a
+    # browser gets. add_header APPENDS; it can never replace a header the
+    # upstream already sent. The upstream was the ExpressStatic handler with
+    # no maxAge, whose own "Cache-Control: public, max-age=0" a browser
+    # honoured over this one, so the year-long cache never happened. Since
+    # #12392 the App sends this same header for these files itself
+    # (App/FeatureSet/Frontend/FrontendStaticFiles.ts), and the ingress cache
+    # below keeps them as long as it says (#12395); hiding it still keeps a
+    # browser's copy a year should the App ever send another.
     #
     # A chunk that is MISSING -- one a deploy removed, asked for by a tab still
     # running the build before it -- is answered by the App with 404 and
@@ -2050,6 +2096,14 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
 
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
+
         # The full security-header set from the prefix locations must be
         # repeated here. A regex location wins outright over the /dashboard
         # style prefix blocks, and add_header only inherits DOWN a level --
@@ -2083,6 +2137,14 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
 
         proxy_hide_header Cache-Control;
         add_header Cache-Control "public, max-age=31536000, immutable";
+
+        # Kept at the ingress after the first visitor (static_asset_cache,
+        # at the top of this file), as long as the App's Cache-Control says.
+        proxy_cache static_asset_cache;
+        proxy_cache_key "$host$uri";
+        proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;
+        add_header X-Cache-Status $upstream_cache_status always;
 
         add_header X-Content-Type-Options "nosniff" always;
         add_header X-Frame-Options "DENY" always;

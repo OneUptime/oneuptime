@@ -59,6 +59,13 @@ spec:
         - name: run
           emptyDir:
             sizeLimit: "1Gi"
+        # The frontends' content-hashed chunks and versioned assets, kept at
+        # the gateway (static_asset_cache in its config, #12395): nginx keeps
+        # them under 512 MB, apart from the request bodies under
+        # /var/cache/nginx.
+        - name: static-asset-cache
+          emptyDir:
+            sizeLimit: "1Gi"
         {{- if $statusPageProxyCacheEnabled }}
         # The status page micro-cache's own disk, apart from the request
         # bodies under /var/cache/nginx: nginx keeps the cache under 256 MB
@@ -187,6 +194,8 @@ spec:
               mountPath: /etc/nginx/conf.d
             - name: run
               mountPath: /var/run
+            - name: static-asset-cache
+              mountPath: /var/cache/nginx/static
             {{- if $statusPageProxyCacheEnabled }}
             - name: status-page-cache
               mountPath: /var/cache/nginx/status-page
