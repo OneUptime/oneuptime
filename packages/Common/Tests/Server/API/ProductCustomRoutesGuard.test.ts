@@ -217,6 +217,9 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       // Which monitors cover a page's recommended ones (#11074).
       "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_RECOMMENDATION_COVERAGE_PATH}`":
         READ,
+      // The monitor list's Last checked and Response time (#12427).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_LIST_TELEMETRY_PATH}`":
+        READ,
     },
   },
   "packages/Common/Server/API/MonitorGroupAPI.ts": {

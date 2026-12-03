@@ -28,7 +28,14 @@ import { CloudEndpointSuggestion } from "../../Types/Cloud/CloudEndpointMatch";
 import { JSONObject } from "../../Types/JSON";
 import CloudEndpointSuggestions from "../Utils/CloudConnection/CloudEndpointSuggestions";
 import MonitorLatestArrivals from "../Utils/Monitor/MonitorLatestArrivals";
+import MonitorListTelemetryQuery from "../Utils/Monitor/MonitorListTelemetryQuery";
 import MonitorRecommendationCoverageQuery from "../Utils/Monitor/MonitorRecommendationCoverageQuery";
+import MonitorProbe from "../../Models/DatabaseModels/MonitorProbe";
+import {
+  MONITOR_LIST_TELEMETRY_PATH,
+  MonitorRowTelemetry,
+} from "../../Types/Monitor/MonitorListTelemetry";
+import MonitorListTelemetryUtil from "../../Utils/Monitor/MonitorListTelemetryUtil";
 import {
   MONITOR_RECOMMENDATION_COVERAGE_PATH,
   MonitorRecommendationCoverageAnswerJSON,
@@ -167,6 +174,64 @@ export default class MonitorAPI extends BaseAPI<Monitor, MonitorServiceType> {
             req,
             res,
             answer as unknown as JSONObject,
+          );
+        } catch (e) {
+          next(e);
+        }
+      },
+    );
+
+    /*
+     * POST /monitor/list-telemetry
+     *
+     * The monitor list's "Last checked" and "Response time" for a page of
+     * its probe-based monitors (#12427): their ids in, each one's two values
+     * out (MonitorListTelemetryQuery). The list read every probe row of the
+     * page whole, with each step's response headers and body, to use two
+     * fields of each step.
+     *
+     * For a member of the project who may read its monitor probes, or a
+     * server admin, as the list's read was. The rows are read with the
+     * caller's own props, so a monitor whose probes the caller cannot see
+     * gets nothing back.
+     */
+    this.router.post(
+      `${new this.entityType().getCrudApiPath()?.toString()}${MONITOR_LIST_TELEMETRY_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            props.isMasterAdmin && props.tenantId
+              ? props.tenantId
+              : CommonAPI.assertAuthenticatedProjectMember(props);
+
+          CommonAPI.assertCanReadTable({
+            modelType: MonitorProbe,
+            props,
+            errorMessage:
+              "You do not have permission to read this project's monitor probes.",
+          });
+
+          const monitorIds: Array<ObjectID> =
+            MonitorListTelemetryUtil.readRequest(req.body);
+
+          const telemetry: Map<string, MonitorRowTelemetry> =
+            await MonitorListTelemetryQuery.getTelemetry({
+              projectId,
+              monitorIds,
+              props,
+            });
+
+          // The next check changes the answer.
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            MonitorListTelemetryUtil.toJSON(telemetry) as unknown as JSONObject,
           );
         } catch (e) {
           next(e);
