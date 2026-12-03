@@ -18,6 +18,7 @@ import HTTPErrorResponse from "../../Types/API/HTTPErrorResponse";
 import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { getNotificationServiceRetryOptions } from "../Utils/Notification/NotificationServiceRetry";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 import InProcessNotificationApi, {
   NotificationApiAnswer,
@@ -250,6 +251,8 @@ export class MailService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        // Sent again only when nothing can have been sent (NotificationServiceRetry).
+        ...getNotificationServiceRetryOptions(),
         timeout: options?.timeoutInMs || DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS,
         sameServerRedirectsOnly: true,
       },

@@ -13,6 +13,7 @@ import WhatsAppMessage from "../../Types/WhatsApp/WhatsAppMessage";
 import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { getNotificationServiceRetryOptions } from "../Utils/Notification/NotificationServiceRetry";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 import InProcessNotificationApi, {
   NotificationApiAnswer,
@@ -183,6 +184,8 @@ export class WhatsAppService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        // Sent again only when nothing can have been sent (NotificationServiceRetry).
+        ...getNotificationServiceRetryOptions(),
         timeout: WHATSAPP_SEND_TIMEOUT_IN_MS,
         sameServerRedirectsOnly: true,
       },

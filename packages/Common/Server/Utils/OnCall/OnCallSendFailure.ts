@@ -51,6 +51,10 @@ import UserNotificationStatus from "../../../Types/UserNotification/UserNotifica
  * words (getAnsweredFailureStatusMessage) - instead of leaving the
  * notification Sending until the stuck check says it may not have gone out.
  *
+ * A request that never reached the service, or that it answered 503 or 429,
+ * is first sent again for about 30 seconds (NotificationServiceRetry): what
+ * is read here is the failure, or the answer, of its last try.
+ *
  * A push or a Slack, Microsoft Teams or Mattermost message is sent in this
  * process, which writes its result itself (PushNotificationService,
  * WorkspaceUserNotificationService); its handler only covers a failure

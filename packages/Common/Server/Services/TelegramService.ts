@@ -13,6 +13,7 @@ import TelegramMessage from "../../Types/Telegram/TelegramMessage";
 import API from "../../Utils/API";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
+import { getNotificationServiceRetryOptions } from "../Utils/Notification/NotificationServiceRetry";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 import InProcessNotificationApi, {
   NotificationApiAnswer,
@@ -170,6 +171,8 @@ export class TelegramService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        // Sent again only when nothing can have been sent (NotificationServiceRetry).
+        ...getNotificationServiceRetryOptions(),
         timeout: TELEGRAM_SEND_TIMEOUT_IN_MS,
         sameServerRedirectsOnly: true,
       },
