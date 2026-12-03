@@ -1040,9 +1040,25 @@ export default class Queue {
        * the telemetry enqueue path which suffixes ids with a unix-nano
        * timestamp. Also what a caller wants when adding an id that is
        * still stored should do nothing: BullMQ then keeps the job it has
-       * (AIInvestigationQueue sends a queued run again this way).
+       * (AIInvestigationQueue sends a queued run again this way). A job
+       * with `deduplication` skips it unless it asks for replaceExisting.
        */
       skipExistenceCheck?: boolean | undefined;
+      /**
+       * Remove a stored job with this id - done, failed or waiting -
+       * before adding, even with `deduplication` set: for a caller that
+       * adds an id again that may still be stored, and whose work must
+       * then run again ("Read now" in the minute of a scheduled read).
+       * Without it a deduplicated job is added in one round trip, with no
+       * look for a stored job first (#12156): its deduplication id keeps
+       * a second job from waiting already, and its id is nearly always a
+       * fresh one, which nothing is stored under. An id that is still
+       * stored is left to BullMQ, which keeps its job and adds nothing.
+       * A job without `deduplication` replaces a stored one anyway, as
+       * before. skipExistenceCheck wins over it.
+       * QueueReplaceExistingGuard lists every caller that asks for it.
+       */
+      replaceExisting?: boolean | undefined;
       /**
        * BullMQ priority: 0 (the default) is the highest, and a worker
        * takes no job with a higher number while one with a lower number
@@ -1157,7 +1173,13 @@ export default class Queue {
       }
     }
 
-    if (!options?.skipExistenceCheck && !options?.scheduleAt) {
+    // A deduplicated job looks for none, unless it asks to replace it (#12156).
+    const replacesAStoredJob: boolean =
+      !options?.skipExistenceCheck &&
+      !options?.scheduleAt &&
+      (Boolean(options?.replaceExisting) || !options?.deduplication?.id);
+
+    if (replacesAStoredJob) {
       const job: Job | undefined = await queue.getJob(sanitizedJobId);
 
       if (job) {
