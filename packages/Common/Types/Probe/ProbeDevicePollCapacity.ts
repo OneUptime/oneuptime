@@ -27,7 +27,9 @@ import { JSONObject } from "../JSON";
  * for the devices that come due together and the copy that restarts. That
  * total is shared out among the copies it runs, rounded up to a multiple of
  * 5. More than MAX_POLLS_AT_ONCE_PER_COPY on one copy is more copies instead:
- * every poll pings its device in a process of its own.
+ * every poll pings its device, and walks it over SNMP when it has
+ * credentials, and one pod's CPU goes only so far, even with the polls that
+ * start together sharing one fping (#12650).
  *
  * It says nothing (Unknown) when it cannot tell: fewer than
  * MIN_MINUTES_COUNTED whole minutes counted since the probe fell behind,
@@ -45,7 +47,7 @@ export const PROBE_DEVICE_POLL_CONCURRENCY_SETTING: string =
 // A quarter more than the sum: devices come due together, copies restart.
 export const DEVICE_POLL_CAPACITY_HEADROOM: number = 1.25;
 
-// Beyond this on one copy, more copies: every poll pings in a process.
+// Beyond this on one copy, more copies: one pod's CPU goes only so far.
 export const MAX_POLLS_AT_ONCE_PER_COPY: number = 250;
 
 // What to set is rounded up to a multiple of this.
