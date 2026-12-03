@@ -138,8 +138,14 @@ import UserOnCallLogTimeline from "../../Models/DatabaseModels/UserOnCallLogTime
 import OnCallPageLinks from "../Utils/OnCall/OnCallPageLinks";
 import {
   OnCallPageCallInput,
+  OnCallPageCallRecord,
   buildOnCallPageCallData,
 } from "../../Utils/Call/OnCallPageCall";
+import {
+  CallMessageVariable,
+  callMessageUsesVariable,
+  toStoredCallMessageTemplate,
+} from "../../Utils/Call/OnCallPageCallMessage";
 import {
   getEnglishPageTranslator,
   getOnCallPageAcknowledge,
@@ -1502,6 +1508,8 @@ export class Service extends ProjectReferencesService<Model> {
           projectId: true,
           project: {
             name: true,
+            // The project's own call message (#12547), said by its calls.
+            callMessageTemplate: true,
           },
           currentIncidentState: {
             name: true,
@@ -1540,6 +1548,8 @@ export class Service extends ProjectReferencesService<Model> {
           projectId: true,
           project: {
             name: true,
+            // The project's own call message (#12547), said by its calls.
+            callMessageTemplate: true,
           },
           currentAlertState: {
             name: true,
@@ -1588,6 +1598,8 @@ export class Service extends ProjectReferencesService<Model> {
           projectId: true,
           project: {
             name: true,
+            // The project's own call message (#12547), said by its calls.
+            callMessageTemplate: true,
           },
           currentAlertState: {
             name: true,
@@ -1623,6 +1635,8 @@ export class Service extends ProjectReferencesService<Model> {
           projectId: true,
           project: {
             name: true,
+            // The project's own call message (#12547), said by its calls.
+            callMessageTemplate: true,
           },
           currentIncidentState: {
             name: true,
@@ -5312,8 +5326,26 @@ export class Service extends ProjectReferencesService<Model> {
           ),
           severityName: alert.alertSeverity?.name,
           title: alert.title,
+          ...(await this.getCallMessageRecordValues({
+            messageTemplate: alert.project?.callMessageTemplate,
+            stateName: alert.currentAlertState?.name,
+            description: alert.description,
+            readResourceNames: async (): Promise<Array<string>> => {
+              return LinkedAffectedResources.getNames({
+                resources: await LinkedAffectedResources.readForAlert({
+                  service: AlertService,
+                  projectId: alert.projectId!,
+                  alertId: alert.id!,
+                }),
+                seriesSummary: SeriesLabelDisplay.buildInlineSummary(
+                  alert.seriesLabels,
+                ),
+              });
+            },
+          })),
         },
         projectName: alert.project?.name,
+        messageTemplate: alert.project?.callMessageTemplate,
         pageAgain: pageAgain,
         personPage: personPage,
         isObserverPage: isObserverPage,
@@ -5351,8 +5383,23 @@ export class Service extends ProjectReferencesService<Model> {
           ),
           severityName: incident.incidentSeverity?.name,
           title: incident.title,
+          ...(await this.getCallMessageRecordValues({
+            messageTemplate: incident.project?.callMessageTemplate,
+            stateName: incident.currentIncidentState?.name,
+            description: incident.description,
+            readResourceNames: async (): Promise<Array<string>> => {
+              return LinkedAffectedResources.getNames({
+                resources: await LinkedAffectedResources.readForIncident({
+                  service: IncidentService,
+                  projectId: incident.projectId!,
+                  incidentId: incident.id!,
+                }),
+              });
+            },
+          })),
         },
         projectName: incident.project?.name,
+        messageTemplate: incident.project?.callMessageTemplate,
         pageAgain: pageAgain,
         personPage: personPage,
         isObserverPage: isObserverPage,
@@ -5393,8 +5440,25 @@ export class Service extends ProjectReferencesService<Model> {
           ),
           severityName: alertEpisode.alertSeverity?.name,
           title: alertEpisode.title,
+          ...(await this.getCallMessageRecordValues({
+            messageTemplate: alertEpisode.project?.callMessageTemplate,
+            stateName: alertEpisode.currentAlertState?.name,
+            description: alertEpisode.description,
+            readResourceNames: async (): Promise<Array<string>> => {
+              return LinkedAffectedResources.getNames({
+                resources: await LinkedAffectedResources.readForAlerts({
+                  service: AlertService,
+                  projectId: alertEpisode.projectId!,
+                  alertIds: await this.getAlertEpisodeMemberIds(
+                    alertEpisode.id!,
+                  ),
+                }),
+              });
+            },
+          })),
         },
         projectName: alertEpisode.project?.name,
+        messageTemplate: alertEpisode.project?.callMessageTemplate,
         pageAgain: pageAgain,
         personPage: personPage,
         isObserverPage: isObserverPage,
@@ -5435,8 +5499,25 @@ export class Service extends ProjectReferencesService<Model> {
           ),
           severityName: incidentEpisode.incidentSeverity?.name,
           title: incidentEpisode.title,
+          ...(await this.getCallMessageRecordValues({
+            messageTemplate: incidentEpisode.project?.callMessageTemplate,
+            stateName: incidentEpisode.currentIncidentState?.name,
+            description: incidentEpisode.description,
+            readResourceNames: async (): Promise<Array<string>> => {
+              return LinkedAffectedResources.getNames({
+                resources: await LinkedAffectedResources.readForIncidents({
+                  service: IncidentService,
+                  projectId: incidentEpisode.projectId!,
+                  incidentIds: await this.getIncidentEpisodeMemberIds(
+                    incidentEpisode.id!,
+                  ),
+                }),
+              });
+            },
+          })),
         },
         projectName: incidentEpisode.project?.name,
+        messageTemplate: incidentEpisode.project?.callMessageTemplate,
         pageAgain: pageAgain,
         personPage: personPage,
         isObserverPage: isObserverPage,
@@ -5446,6 +5527,118 @@ export class Service extends ProjectReferencesService<Model> {
       },
       translator,
     );
+  }
+
+  /*
+   * What only a project's call message says of a page's record (#12547,
+   * Utils/Call/OnCallPageCallMessage): its state, its description - its
+   * Markdown made words - and the names of the resources it affects, as its
+   * Affected Resources card lists them. Each is read only when the
+   * project's message says it, so a project with no message, as every
+   * project starts, reads nothing more for its calls. A read that fails
+   * leaves its value out - the message skips the sentence that names it -
+   * rather than the call: a page is never lost to its message.
+   */
+  private async getCallMessageRecordValues(data: {
+    messageTemplate: string | null | undefined;
+    stateName: string | null | undefined;
+    description: string | null | undefined;
+    readResourceNames: () => Promise<Array<string>>;
+  }): Promise<
+    Pick<
+      OnCallPageCallRecord,
+      "stateName" | "description" | "resourcesAffected"
+    >
+  > {
+    const template: string | null = toStoredCallMessageTemplate(
+      data.messageTemplate,
+    );
+
+    if (!template) {
+      return {};
+    }
+
+    const values: Pick<
+      OnCallPageCallRecord,
+      "stateName" | "description" | "resourcesAffected"
+    > = {
+      stateName: data.stateName,
+    };
+
+    if (callMessageUsesVariable(template, CallMessageVariable.Description)) {
+      values.description = Markdown.convertToPlainText(data.description || "");
+    }
+
+    if (
+      callMessageUsesVariable(template, CallMessageVariable.ResourcesAffected)
+    ) {
+      try {
+        values.resourcesAffected = (await data.readResourceNames()).join(", ");
+      } catch (err) {
+        logger.error(
+          "The resources affected could not be read for a page's call message; the call says the rest of it.",
+        );
+        logger.error(err);
+      }
+    }
+
+    return values;
+  }
+
+  // The alerts an alert episode holds, for what its call message names.
+  private async getAlertEpisodeMemberIds(
+    alertEpisodeId: ObjectID,
+  ): Promise<Array<ObjectID>> {
+    const members: Array<AlertEpisodeMember> =
+      await AlertEpisodeMemberService.findBy({
+        query: {
+          alertEpisodeId: alertEpisodeId,
+        },
+        select: {
+          alertId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+      });
+
+    return members
+      .map((member: AlertEpisodeMember): ObjectID | undefined => {
+        return member.alertId;
+      })
+      .filter((id: ObjectID | undefined): id is ObjectID => {
+        return id !== undefined;
+      });
+  }
+
+  // The incidents an incident episode holds, for what its call message names.
+  private async getIncidentEpisodeMemberIds(
+    incidentEpisodeId: ObjectID,
+  ): Promise<Array<ObjectID>> {
+    const members: Array<IncidentEpisodeMember> =
+      await IncidentEpisodeMemberService.findBy({
+        query: {
+          incidentEpisodeId: incidentEpisodeId,
+        },
+        select: {
+          incidentId: true,
+        },
+        props: {
+          isRoot: true,
+        },
+        limit: LIMIT_PER_PROJECT,
+        skip: 0,
+      });
+
+    return members
+      .map((member: IncidentEpisodeMember): ObjectID | undefined => {
+        return member.incidentId;
+      })
+      .filter((id: ObjectID | undefined): id is ObjectID => {
+        return id !== undefined;
+      });
   }
 
   /*
