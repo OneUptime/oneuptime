@@ -1280,7 +1280,7 @@ import { DropMonitorProbeMonitorProjectIndex1809188600000 } from "./180918860000
 import { AddProbeMonitorSteps1809188610000 } from "./1809188610000-AddProbeMonitorSteps";
 import { AddProjectPaymentProviderActiveMonitorsCount1809188620000 } from "./1809188620000-AddProjectPaymentProviderActiveMonitorsCount";
 import { AddTelemetryUsageBillingVisitIndexes1809188630000 } from "./1809188630000-AddTelemetryUsageBillingVisitIndexes";
-import { AddDataStoreWatchedTables1809188612552 } from "./1809188612552-AddDataStoreWatchedTables";
+import { AddDataStoreWatchedTables1809188642552 } from "./1809188642552-AddDataStoreWatchedTables";
 
 export default [
   InitialMigration,
@@ -2565,5 +2565,5 @@ export default [
   AddProbeMonitorSteps1809188610000,
   AddProjectPaymentProviderActiveMonitorsCount1809188620000,
   AddTelemetryUsageBillingVisitIndexes1809188630000,
-  AddDataStoreWatchedTables1809188612552,
+  AddDataStoreWatchedTables1809188642552,
 ];

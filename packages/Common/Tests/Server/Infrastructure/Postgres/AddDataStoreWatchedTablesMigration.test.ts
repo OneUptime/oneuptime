@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { MigrationInterface, QueryRunner } from "typeorm";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
-import { AddDataStoreWatchedTables1809188612552 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188612552-AddDataStoreWatchedTables";
+import { AddDataStoreWatchedTables1809188642552 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188642552-AddDataStoreWatchedTables";
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import TableColumnType from "../../../../Types/Database/TableColumnType";
 
@@ -23,7 +23,7 @@ import TableColumnType from "../../../../Types/Database/TableColumnType";
  * to the model.
  */
 
-const MIGRATION_TIMESTAMP: string = "1809188612552";
+const MIGRATION_TIMESTAMP: string = "1809188642552";
 const MIGRATION_BASE_NAME: string = "AddDataStoreWatchedTables";
 const MIGRATION_CLASS_NAME: string = `${MIGRATION_BASE_NAME}${MIGRATION_TIMESTAMP}`;
 // The last migration registered before it.
@@ -44,7 +44,7 @@ async function statementsOf(direction: "up" | "down"): Promise<Array<string>> {
     },
   } as unknown as QueryRunner;
   const migration: MigrationInterface =
-    new AddDataStoreWatchedTables1809188612552();
+    new AddDataStoreWatchedTables1809188642552();
 
   if (direction === "up") {
     await migration.up(runner);
@@ -55,7 +55,7 @@ async function statementsOf(direction: "up" | "down"): Promise<Array<string>> {
   return statements;
 }
 
-describe("AddDataStoreWatchedTables1809188612552", () => {
+describe("AddDataStoreWatchedTables1809188642552", () => {
   test("adds the tables named to watch to DataStore, as nullable JSON", async () => {
     expect(await statementsOf("up")).toEqual([
       `ALTER TABLE "DataStore" ADD "watchedTables" jsonb`,
@@ -106,7 +106,7 @@ describe("AddDataStoreWatchedTables1809188612552", () => {
         return name === MIGRATION_CLASS_NAME;
       }),
     ).toHaveLength(1);
-    expect(new AddDataStoreWatchedTables1809188612552().name).toBe(
+    expect(new AddDataStoreWatchedTables1809188642552().name).toBe(
       MIGRATION_CLASS_NAME,
     );
 
