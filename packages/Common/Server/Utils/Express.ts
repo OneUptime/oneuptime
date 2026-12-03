@@ -3,6 +3,7 @@ import { resolveClientIp } from "./ClientIp";
 import type { RequestBodyLimit } from "./RequestBodyLimit";
 import GracefulShutdown, { ShutdownPriority } from "./GracefulShutdown";
 import ExpressRouterGate from "./ExpressRouterGate";
+import ExpressRouterGroup from "./ExpressRouterGroup";
 import Dictionary from "../../Types/Dictionary";
 import GenericFunction from "../../Types/GenericFunction";
 import { JSONObject, JSONObjectOrArray } from "../../Types/JSON";
@@ -125,8 +126,13 @@ class Express {
     return ExpressRouterGate.gate(express.Router());
   }
 
+  /*
+   * The app: the routers it mounts one after another at one path are one
+   * mount, which hands a request only to those that can match it
+   * (ExpressRouterGroup, #12196).
+   */
   public static setupExpress(): void {
-    this.app = express();
+    this.app = ExpressRouterGroup.groupMounts(express());
   }
 
   public static getHttpServer(): Server {
