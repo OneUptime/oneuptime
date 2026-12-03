@@ -58,7 +58,10 @@ import { DataSource, QueryRunner } from "typeorm";
  *     of the minute the probe asks (#9499, #12300);
  *   - reads, for many probes in a few statements, when each one's
  *     longest-waiting poll was due, by the same rule (what says a probe is
- *     behind on its devices, #9499).
+ *     behind on its devices, #9499);
+ *   - counts, by the same rule, the devices it would hand a probe and the
+ *     polls they ask for a minute (what a behind probe's page sizes it by,
+ *     #11880).
  *
  * Opt in with RUN_POSTGRES_NETWORK_DEVICE_POLL_CLAIM_TESTS=true against a
  * Postgres migrated to the current head - the Postgres Schema Drift
@@ -980,5 +983,63 @@ describePostgres("claiming network devices to poll, on Postgres", () => {
     expect(oldest.get(PROBE_ID.toString())?.toISOString()).toBe(
       minutesFromNow(-2).toISOString(),
     );
+  });
+
+  /*
+   * What a behind probe's page sizes it by (#11880): how many devices the
+   * claim would hand the probe, due now or later, and how many polls they
+   * ask for a minute, each interval read as the claim reads it.
+   */
+  test("counts the devices the claim would hand the probe, and the polls they ask for a minute", async () => {
+    // NULL and 0 are 5 minutes; anything under a minute is a minute.
+    for (const interval of [5, 10, 60, null, 0, 1]) {
+      await insertDevice({
+        nextPollAt: minutesFromNow(3),
+        pollingIntervalInMinutes: interval,
+      });
+    }
+    // Due now, it asks for its polls the same.
+    await insertDevice({ nextPollAt: minutesFromNow(-26) });
+    // Nothing may poll these: they never count.
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      isPollingEnabled: false,
+    });
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      monitoringMethod: "Monitor",
+    });
+    await insertDevice({ nextPollAt: minutesFromNow(-3), hostname: null });
+    await insertDevice({ nextPollAt: minutesFromNow(-3), deletedAt: NOW });
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      projectId: OTHER_PROJECT_ID,
+    });
+    // Another probe's.
+    await insertDevice({
+      nextPollAt: minutesFromNow(-3),
+      probeId: OTHER_PROBE_ID,
+      pollingIntervalInMinutes: 1,
+    });
+
+    const demand: { deviceCount: number; pollsDuePerMinute: number } =
+      await NetworkDeviceService.getDevicePollDemand({ probeId: PROBE_ID });
+
+    expect(demand.deviceCount).toBe(7);
+    expect(demand.pollsDuePerMinute).toBeCloseTo(
+      1 / 5 + 1 / 10 + 1 / 60 + 1 / 5 + 1 / 5 + 1 + 1 / 5,
+      9,
+    );
+
+    expect(
+      await NetworkDeviceService.getDevicePollDemand({
+        probeId: OTHER_PROBE_ID,
+      }),
+    ).toEqual({ deviceCount: 1, pollsDuePerMinute: 1 });
+    expect(
+      await NetworkDeviceService.getDevicePollDemand({
+        probeId: ObjectID.generate(),
+      }),
+    ).toEqual({ deviceCount: 0, pollsDuePerMinute: 0 });
   });
 });
