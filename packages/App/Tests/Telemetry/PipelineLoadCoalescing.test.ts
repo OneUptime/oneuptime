@@ -14,6 +14,8 @@ jest.mock("Common/Server/Services/DatabaseService", () => {
     __esModule: true,
     default: class DatabaseServiceStub {
       public hardDeleteItemsOlderThanInDays(): void {}
+      public hardDeleteItemsOlderThanServerLogRetention(): void {}
+      public onlyPurgeByAgeRowsWhere(): void {}
       public setDoNotAllowDelete(): void {}
       public keepRowsOnDeleteByQuery(): void {}
       public findBy(...args: Array<unknown>): Promise<Array<unknown>> {
