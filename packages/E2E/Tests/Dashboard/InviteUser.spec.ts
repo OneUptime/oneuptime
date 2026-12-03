@@ -178,25 +178,28 @@ test.describe("Invite user", () => {
   /*
    * The project's Members team is picked when the dialog opens
    * (Dashboard/src/Utils/DefaultInviteTeam): this project's owner may invite
-   * to it. With a team picked, the Team field is a button named by its label
-   * that shows the team, not the "Select a team" search box.
+   * to it. The Team field is a multi-select dropdown that shows each picked
+   * team as a removable chip alongside the Team combobox.
    */
   test("starts on the Members team", async () => {
     test.setTimeout(180000);
 
     await openInviteModal();
 
-    const teamField: Locator = ctx.page
-      .getByTestId("modal")
-      .getByRole("button", { name: "Team", exact: true });
+    const modal: Locator = ctx.page.getByTestId("modal");
 
-    await expect(teamField).toHaveText(/Members/, { timeout: 30000 });
+    await expect(
+      modal.getByRole("button", { name: "Remove Members", exact: true }),
+    ).toBeVisible({ timeout: 30000 });
+    await expect(
+      modal.getByRole("combobox", { name: "Team", exact: true }),
+    ).toBeVisible({ timeout: 30000 });
   });
 
   /*
    * The form is only fixed if it can actually be submitted, so this finishes
-   * the job: pick a team and invite. On success the page navigates to the
-   * invited user, which is where the address shows up again.
+   * the job: pick another team in the multi-select and invite. On success the
+   * Users list refreshes and displays the invited user's address.
    */
   test("invites the user once the email and team are filled in", async () => {
     test.setTimeout(180000);
@@ -212,18 +215,27 @@ test.describe("Invite user", () => {
     // The address survived long enough to pick a team.
     await expect(emailInput).toHaveValue(email);
 
-    // Members is picked to start with; open the field to pick another.
-    const teamField: Locator = page
-      .getByTestId("modal")
-      .getByRole("button", { name: "Team", exact: true });
-    await expect(teamField).toHaveText(/Members/, { timeout: 30000 });
-    await teamField.click();
+    // Members is picked to start with; open the multi-select combobox to pick Owners too.
+    const modal: Locator = page.getByTestId("modal");
+    await expect(
+      modal.getByRole("button", { name: "Remove Members", exact: true }),
+    ).toBeVisible({ timeout: 30000 });
+
+    const teamCombobox: Locator = modal.getByRole("combobox", {
+      name: "Team",
+      exact: true,
+    });
+    await teamCombobox.click();
 
     const ownersOption: Locator = page
       .getByRole("option", { name: /Owners/ })
       .first();
     await ownersOption.waitFor({ state: "visible", timeout: 30000 });
     await ownersOption.click();
+
+    await expect(
+      modal.getByRole("button", { name: "Remove Owners", exact: true }),
+    ).toBeVisible({ timeout: 30000 });
 
     // Choosing a team must not have disturbed the email either.
     await expect(emailInput).toHaveValue(email);

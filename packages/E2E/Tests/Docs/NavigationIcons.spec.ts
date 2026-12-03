@@ -243,9 +243,20 @@ test.describe("Docs: category icons", () => {
           );
           await expect(openNavigation).toBeFocused();
         } else {
-          await page
-            .getByRole("button", { name: locale.ui.toggleTheme })
-            .click();
+          // 3-state theme toggle cycles system -> light -> dark.
+          const toggleTheme: Locator = page.getByRole("button", {
+            name: locale.ui.toggleTheme,
+          });
+          await toggleTheme.click();
+          await expect(page.locator("html")).toHaveAttribute(
+            "data-theme-preference",
+            "light",
+          );
+          await toggleTheme.click();
+          await expect(page.locator("html")).toHaveAttribute(
+            "data-theme-preference",
+            "dark",
+          );
           await expect(page.locator("html")).toHaveClass(/dark/);
           expect(await iconShapes(nav)).toEqual(shapes);
         }

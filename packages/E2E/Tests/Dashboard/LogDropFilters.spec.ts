@@ -192,9 +192,13 @@ test.describe("Log Drop Filters", () => {
      * Drop filters -> Create. Enabled is folded under More fields, on.
      */
     const form: Locator = page.locator(createFormSelector);
+    const actionGroup: Locator = form.getByRole("radiogroup", {
+      name: "Action",
+    });
+    await expect(actionGroup).toBeVisible({ timeout: 30000 });
     await expect(
-      form.getByText("Action", { exact: false }).first(),
-    ).toBeVisible({ timeout: 30000 });
+      actionGroup.getByRole("radio", { name: "Drop", exact: true }),
+    ).toBeChecked();
 
     await page.getByTestId("modal-footer-submit-button").click();
 
