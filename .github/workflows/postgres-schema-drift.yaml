@@ -1339,11 +1339,15 @@ jobs:
           AUDIT_LOG_EXPORT_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           BACKUP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           BACKUP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MARKETPLACE_USAGE_CLAIM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MARKETPLACE_USAGE_CLAIM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          MARKETPLACE_USAGE_CLAIM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           METERED_REPORT_VISITS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           METERED_REPORT_VISITS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           METERED_REPORT_VISITS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_AUDIT_LOG_EXPORT_TESTS: "true"
           RUN_POSTGRES_BACKUP_TESTS: "true"
+          RUN_POSTGRES_MARKETPLACE_USAGE_CLAIM_TESTS: "true"
           RUN_POSTGRES_METERED_REPORT_VISITS_TESTS: "true"
           RUN_POSTGRES_SCIM_TOKEN_AT_REST_TESTS: "true"
           RUN_POSTGRES_SEAT_RECONCILIATION_TESTS: "true"
@@ -1365,6 +1369,7 @@ jobs:
           Tests/Server/Backup/PostgresBackupEnginePostgres.test.ts
           Tests/Server/Billing/MeteredReportVisitsPostgres.test.ts
           Tests/Server/Billing/SeatReconciliationPostgres.test.ts
+          Tests/Server/CloudMarketplace/MarketplaceUsageReportClaimPostgres.test.ts
           --forceExit
 
       # ─── Shard 4 ────────────────────────────────────────────────────────

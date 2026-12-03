@@ -1,11 +1,15 @@
 import DatabaseService from "./DatabaseService";
 import MarketplaceSubscription from "../../Models/DatabaseModels/MarketplaceSubscription";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import OneUptimeDate from "../../Types/Date";
+import Decimal from "../../Types/Decimal";
+import BadDataException from "../../Types/Exception/BadDataException";
 import CloudMarketplace from "../../Types/Marketplace/CloudMarketplace";
 import MarketplaceSubscriptionStatus from "../../Types/Marketplace/MarketplaceSubscriptionStatus";
 import ObjectID from "../../Types/ObjectID";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
+import { EntityManager } from "typeorm";
 
 /*
  * The purchases of OneUptime Cloud on a cloud marketplace (AWS, Microsoft,
@@ -13,6 +17,14 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
  * records, claims, links and unlinks a purchase is OneUptime Cloud's billing,
  * in the enterprise module (ee/Server/CloudMarketplace/MarketplacePurchases.ts).
  */
+
+/*
+ * Moves purchase $4's billed period on to $1, carrying $2 - the fraction of
+ * a usage unit its report did not bill - into the next report. Answered as
+ * the row it moved: none when the purchase is gone.
+ */
+export const MOVE_USAGE_REPORTED_UNTIL_STATEMENT: string =
+  'WITH "moved" AS (UPDATE "MarketplaceSubscription" SET "usageReportedUntil" = $1, "unreportedUsageInUSD" = $2, "updatedAt" = $3, "version" = "version" + 1 WHERE "_id" = $4 AND "deletedAt" IS NULL RETURNING "_id") SELECT "_id"::text AS "_id" FROM "moved"';
 
 // Everything a caller may need to read off a purchase.
 const PURCHASE_SELECT: Record<string, true> = {
@@ -117,6 +129,39 @@ export class Service extends DatabaseService<MarketplaceSubscription> {
       sort: { linkedAt: SortOrder.Descending },
       props: { isRoot: true },
     });
+  }
+
+  /*
+   * Moves the purchase's billed period on to `usageReportedUntil`, carrying
+   * `unreportedUsageInUSD` into the next report. The usage report runs it
+   * in the transaction that writes the report (MarketplaceUsageReporter,
+   * #12575), so the report and the period it bills commit together, or
+   * neither does. Throws when the purchase is gone, which rolls the report
+   * back with it.
+   */
+  @CaptureSpan()
+  public async moveUsageReportedUntil(data: {
+    id: ObjectID;
+    usageReportedUntil: Date;
+    unreportedUsageInUSD: number;
+    manager: EntityManager;
+  }): Promise<void> {
+    const rows: unknown = await data.manager.query(
+      MOVE_USAGE_REPORTED_UNTIL_STATEMENT,
+      [
+        data.usageReportedUntil,
+        // As the column's transformer writes it.
+        new Decimal(data.unreportedUsageInUSD).toString(),
+        OneUptimeDate.getCurrentDate(),
+        data.id.toString(),
+      ],
+    );
+
+    if (!Array.isArray(rows) || rows.length === 0) {
+      throw new BadDataException(
+        `Marketplace purchase ${data.id.toString()} is gone, so its billed period was not moved on.`,
+      );
+    }
   }
 }
 

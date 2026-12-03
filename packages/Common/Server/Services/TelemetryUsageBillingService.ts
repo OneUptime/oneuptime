@@ -409,6 +409,13 @@ export class Service extends DatabaseService<Model> {
     projectId: ObjectID;
     ids: Array<ObjectID>;
     billingReportId: ObjectID;
+    /*
+     * The transaction to claim in, when the caller holds one. A
+     * marketplace report claims its rows in the transaction that writes
+     * the report, so the two commit together or not at all
+     * (MarketplaceUsageReporter, #12575).
+     */
+    manager?: EntityManager | undefined;
   }): Promise<Array<ClaimedUsageBilling>> {
     if (data.ids.length === 0) {
       return [];
@@ -416,7 +423,9 @@ export class Service extends DatabaseService<Model> {
 
     const claimedAt: Date = OneUptimeDate.getCurrentDate();
 
-    const rows: unknown = await this.getRepository().manager.query(
+    const manager: EntityManager = data.manager || this.getRepository().manager;
+
+    const rows: unknown = await manager.query(
       CLAIM_UNREPORTED_USAGE_STATEMENT,
       [
         claimedAt,
