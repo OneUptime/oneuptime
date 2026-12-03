@@ -1761,27 +1761,10 @@ export default abstract class Realtime {
         return refuse(PostmortemDocumentRefusal.NotAuthorized);
       }
 
-      const opening: PostmortemDocumentOpening | null =
-        await documents.openForPage({
-          incidentId: request.incidentId,
-          stateVector: base64ToBytes(request.stateVector),
-        });
-
-      if (!opening) {
-        return refuse(PostmortemDocumentRefusal.NotAuthorized);
-      }
-
-      const membership: PostmortemDocumentMembership = {
-        tenantId: request.tenantId,
-        incidentId: request.incidentId,
-        roomId: RealtimeUtil.getPostmortemDocumentRoomId(
-          request.tenantId,
-          request.incidentId,
-        ),
-        canEdit: access.canEdit,
-        person: await documents.describePerson(session.userId),
-        awarenessClients: new Map<number, number>(),
-      };
+      const roomId: string = RealtimeUtil.getPostmortemDocumentRoomId(
+        request.tenantId,
+        request.incidentId,
+      );
 
       // Ended while the join was decided: as admitToRoom, never kept.
       if (
@@ -1795,13 +1778,69 @@ export default abstract class Realtime {
         return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
       }
 
-      RealtimeSessions.begin(socket, session);
-      await socket.join(membership.roomId);
-      await this.waitForActiveRoomPresence(membership.roomId);
+      /*
+       * In the room - and known to the other App servers as listening
+       * there - before the document is read (#12169): an edit kept after
+       * the read reaches the page as it is delivered, and one kept before
+       * is in what it reads. Read first, an edit kept in between reached
+       * the page neither way, and the edits after it, which build on it,
+       * did not show there until the page joined again. An edit that
+       * reaches the page before this answer waits in its document for
+       * what the answer brings.
+       */
+      const wasInRoom: boolean = Boolean(socket.rooms?.has(roomId));
 
+      /*
+       * A join that is not kept leaves the room as it found it - before it
+       * is answered - and one whose session ended leaves it whatever it was
+       * there for.
+       */
+      const leaveUnlessKept: () => Promise<void> = async (): Promise<void> => {
+        if (!wasInRoom || RealtimeSessions.hasEnded(socket)) {
+          await socket.leave(roomId);
+        }
+      };
+
+      RealtimeSessions.begin(socket, session);
+      await socket.join(roomId);
+
+      let opening: PostmortemDocumentOpening | null = null;
+      let membership: PostmortemDocumentMembership | null = null;
+
+      try {
+        await this.waitForActiveRoomPresence(roomId);
+
+        if (!RealtimeSessions.hasEnded(socket)) {
+          opening = await documents.openForPage({
+            incidentId: request.incidentId,
+            stateVector: base64ToBytes(request.stateVector),
+          });
+        }
+
+        if (opening) {
+          membership = {
+            tenantId: request.tenantId,
+            incidentId: request.incidentId,
+            roomId: roomId,
+            canEdit: access.canEdit,
+            person: await documents.describePerson(session.userId),
+            awarenessClients: new Map<number, number>(),
+          };
+        }
+      } catch (err) {
+        await leaveUnlessKept();
+        throw err;
+      }
+
+      // Ended as the page joined, or while the document was read: never kept.
       if (RealtimeSessions.hasEnded(socket)) {
-        await socket.leave(membership.roomId);
+        await leaveUnlessKept();
         return refuse(PostmortemDocumentRefusal.AuthenticationRequired);
+      }
+
+      if (!opening || !membership) {
+        await leaveUnlessKept();
+        return refuse(PostmortemDocumentRefusal.NotAuthorized);
       }
 
       documents.addMembership(socket, membership);
