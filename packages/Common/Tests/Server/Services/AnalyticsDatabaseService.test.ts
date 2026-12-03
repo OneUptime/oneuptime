@@ -5,6 +5,7 @@ import ClickhouseDatabase, {
   ClickhouseClient,
 } from "../../../Server/Infrastructure/ClickhouseDatabase";
 import * as ClusterConfig from "../../../Server/Utils/AnalyticsDatabase/ClusterConfig";
+import { RowDeletionStatements } from "../../../Server/Utils/AnalyticsDatabase/RowDeletion";
 import {
   SQL,
   Statement,
@@ -543,7 +544,7 @@ describe("AnalyticsDatabaseService", () => {
     });
 
     test("should return delete statement", () => {
-      const statement: Statement = service.toDeleteStatement({
+      const statements: RowDeletionStatements = service.toDeleteStatement({
         query: { field: "value" } as GenericObject,
         props: { prop: "test" } as GenericObject,
       });
@@ -558,23 +559,30 @@ describe("AnalyticsDatabaseService", () => {
         "<table-name> Delete Statement",
         { tableName: "<table-name>" },
       );
-      expect(logger.debug).toHaveBeenNthCalledWith(2, statement, {
+      expect(logger.debug).toHaveBeenNthCalledWith(2, statements.lightweight, {
         tableName: "<table-name>",
       });
 
       /*
-       * Cluster mode: deletes are an ALTER ... DELETE mutation on the local
-       * table, dispatched ON CLUSTER (lightweight DELETE can't hit a Distributed
-       * table).
+       * Cluster mode: both statements go to the local table, dispatched ON
+       * CLUSTER (ClickHouse takes no DELETE on a Distributed table). The
+       * lightweight DELETE marks the rows; the ALTER ... DELETE mutation,
+       * for a table that refuses it, rewrites their parts (#12235).
        */
-      expect(statement.query).toBe(
-        "ALTER TABLE {p0:Identifier}.{p1:Identifier} ON CLUSTER 'oneuptime'\n" +
-          "DELETE WHERE TRUE <where-statement>",
+      expect(statements.table).toBe("oneuptime.<table-name>Local");
+      expect(statements.lightweight.query).toBe(
+        "DELETE FROM {p0:Identifier}.{p1:Identifier} ON CLUSTER 'oneuptime' WHERE TRUE <where-statement>",
       );
-      expect(statement.query_params).toStrictEqual({
-        p0: "oneuptime",
-        p1: "<table-name>Local",
-      });
+      expect(statements.mutation.query).toBe(
+        "ALTER TABLE {p0:Identifier}.{p1:Identifier} ON CLUSTER 'oneuptime' DELETE WHERE TRUE <where-statement>",
+      );
+
+      for (const statement of [statements.lightweight, statements.mutation]) {
+        expect(statement.query_params).toStrictEqual({
+          p0: "oneuptime",
+          p1: "<table-name>Local",
+        });
+      }
     });
   });
 

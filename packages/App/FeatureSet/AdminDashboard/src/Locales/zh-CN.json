@@ -5040,5 +5040,10 @@
   "Code tasks, investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "代码任务、调查以及与 AI 的聊天，包括 AI 执行的每一步。仍在进行的会保留，拉取请求仍处于打开状态的任务也会保留。",
   "A call message is text. Write it as text, or leave it empty.": "通话消息是文本。请以文本填写，或留空。",
   "A call message holds up to {{count}} characters. Make it shorter.": "通话消息最多 {{count}} 个字符。请缩短。",
-  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。"
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。",
+  "about {{count}} devices": "约 {{count}} 台设备",
+  "about {{count}} devices_one": "约 {{count}} 台设备",
+  "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY in config.env, or the probe's networkDevicePollConcurrency in the Helm values, to {{value}}, and give it the CPU to match.": "该探测器每分钟轮询{{polls}}，而要按设置的频率轮询每台设备，每分钟需要轮询{{due}}。要跟上进度，请将 config.env 中的 GLOBAL_PROBE_1_NETWORK_DEVICE_POLL_CONCURRENCY 或 Helm 值中该探测器的 networkDevicePollConcurrency 设为 {{value}}，并为它分配相应的 CPU。",
+  "It polls {{polls}} a minute, and needs to poll {{due}} a minute to poll each as often as set. To keep up, set the probe's replicaCount to {{copies}} and its networkDevicePollConcurrency to {{value}} in the Helm values, and give it the CPU to match.": "该探测器每分钟轮询{{polls}}，而要按设置的频率轮询每台设备，每分钟需要轮询{{due}}。要跟上进度，请在 Helm 值中将该探测器的 replicaCount 设为 {{copies}}、networkDevicePollConcurrency 设为 {{value}}，并为它分配相应的 CPU。",
+  "It polls {{polls}} a minute and needs to poll only {{due}} a minute to poll each as often as set, so it is catching up: nothing on it needs to change.": "该探测器每分钟轮询{{polls}}，而按设置的频率轮询每台设备每分钟只需轮询{{due}}，因此它正在赶上进度：探测器上无需做任何更改。"
 }

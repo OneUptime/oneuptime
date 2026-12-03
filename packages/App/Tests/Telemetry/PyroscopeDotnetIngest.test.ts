@@ -41,17 +41,53 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
 });
 
 interface MockCapturedJob {
+  // The OTLP JSON the worker parses, its coding undone.
   body: JSONObject;
   projectId: ObjectID;
   productType: ProductType;
   /*
-   * The request as the queue was handed it: its body itself, not a copy
-   * (#12283). Absent on a job a test builds by hand.
+   * The job as the queue was handed it (#12283, #12286). Absent on a job a
+   * test builds by hand.
    */
-  queued?: { body: unknown; bodyIsPlainJson?: boolean | undefined };
+  queued?: StagedProfileJob;
 }
 
 const mockCapturedJobs: Array<MockCapturedJob> = [];
+
+interface MockQueuedRequest {
+  body: Uint8Array;
+  headers: Record<string, string | undefined>;
+  projectId: ObjectID;
+  productType: ProductType;
+  telemetryIngestBytes?: number | undefined;
+}
+
+/*
+ * A job as the queue is handed it: the OTLP JSON a translation staged
+ * (#12286), zstd-coded or not as its Content-Encoding says - read as the
+ * worker reads it.
+ */
+function mockReadQueuedJob(req: MockQueuedRequest): MockCapturedJob {
+  const stored: Buffer = Buffer.from(req.body);
+  const json: string = (
+    req.headers["content-encoding"] === "zstd"
+      ? zlib.zstdDecompressSync(stored as unknown as Uint8Array)
+      : stored
+  ).toString("utf8");
+
+  return {
+    body: JSON.parse(json) as JSONObject,
+    projectId: req.projectId,
+    productType: req.productType,
+    queued: {
+      stored: stored,
+      json: json,
+      contentType: req.headers["content-type"],
+      contentEncoding: req.headers["content-encoding"],
+      ingestBytes: req.telemetryIngestBytes,
+    },
+  };
+}
 
 jest.mock(
   "../../FeatureSet/Telemetry/Services/Queue/ProfilesQueueService",
@@ -60,18 +96,8 @@ jest.mock(
       __esModule: true,
       default: {
         addProfileIngestJob: jest.fn(
-          async (req: {
-            body: JSONObject;
-            projectId: ObjectID;
-            productType: ProductType;
-            bodyIsPlainJson?: boolean | undefined;
-          }): Promise<void> => {
-            mockCapturedJobs.push({
-              body: JSON.parse(JSON.stringify(req.body)) as JSONObject,
-              projectId: req.projectId,
-              productType: req.productType,
-              queued: { body: req.body, bodyIsPlainJson: req.bodyIsPlainJson },
-            });
+          async (req: MockQueuedRequest): Promise<void> => {
+            mockCapturedJobs.push(mockReadQueuedJob(req));
           },
         ),
       },
@@ -83,7 +109,13 @@ import Express, { ExpressApplication } from "Common/Server/Utils/Express";
 import { expressErrorHandler } from "Common/Server/Utils/StartServer";
 import PyroscopeAPI from "../../FeatureSet/Telemetry/API/Pyroscope";
 import OtelProfilesIngestService from "../../FeatureSet/Telemetry/Services/OtelProfilesIngestService";
-import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
+import CompatibleTranslator, {
+  CompatibleTranslationPool,
+} from "../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool";
+import {
+  StagedProfileJob,
+  expectQueuedAsStagedJson,
+} from "./Helpers/QueuedPlainJson";
 import TelemetryIngestionKeyService from "Common/Server/Services/TelemetryIngestionKeyService";
 import TelemetryIngestionDisabled from "Common/Server/Middleware/TelemetryIngestionDisabled";
 import ProfileService from "Common/Server/Services/ProfileService";
@@ -510,6 +542,7 @@ const PUSH_PATH: string = "/pyroscope/push.v1.PusherService/Push";
 
 let server: http.Server;
 let port: number;
+let previousPool: CompatibleTranslationPool;
 
 interface HttpResult {
   status: number;
@@ -766,6 +799,15 @@ beforeAll(async () => {
   app.use(["/telemetry", "/"], PyroscopeAPI);
   app.use(expressErrorHandler);
 
+  /*
+   * Profiles are translated on the request thread here, as a pool of no
+   * threads does: the translation a thread runs
+   * (PyroscopeTranslationThreads.test.ts holds the two to the same jobs).
+   */
+  previousPool = CompatibleTranslator.usePool(
+    new CompatibleTranslationPool({ threads: 0 }),
+  );
+
   server = http.createServer(app);
   await new Promise<void>((resolve: () => void) => {
     server.listen(0, "127.0.0.1", resolve);
@@ -779,6 +821,7 @@ afterAll(async () => {
       resolve();
     });
   });
+  CompatibleTranslator.usePool(previousPool);
 });
 
 beforeEach(() => {
@@ -1578,8 +1621,15 @@ describe("push.v1 from other clients", () => {
   );
 });
 
-describe("what the Pyroscope endpoints queue (#12283)", () => {
-  test("a pprof /ingest is OTLP JSON the endpoint built, stored without the binary replacer", async () => {
+/*
+ * The profile is converted in a translation thread (#12286) - here on the
+ * request thread, a pool of none, which runs the same translation - and
+ * queued as the OTLP JSON it built: written as the queue wrote the object
+ * it was handed before (#12283), zstd-coded, and counted at the JSON's
+ * size.
+ */
+describe("what the Pyroscope endpoints queue (#12283, #12286)", () => {
+  test("a pprof /ingest is the OTLP JSON its translation built, zstd-coded, counted at the JSON", async () => {
     const result: HttpResult = await send(
       legacyIngestRequest({
         pprof: defaultDotnetCpuPprof(),
@@ -1591,7 +1641,7 @@ describe("what the Pyroscope endpoints queue (#12283)", () => {
     );
 
     expect(result.status).toBe(200);
-    expectQueuedAsPlainJson(onlyJob().queued);
+    expectQueuedAsStagedJson(onlyJob().queued!);
   });
 
   test("folded text is too", async () => {
@@ -1604,7 +1654,7 @@ describe("what the Pyroscope endpoints queue (#12283)", () => {
     request.urlPath += "&format=folded";
 
     expect((await send(request)).status).toBe(200);
-    expectQueuedAsPlainJson(onlyJob().queued);
+    expectQueuedAsStagedJson(onlyJob().queued!);
   });
 
   test("a push.v1 of several series, merged into one job, is too", async () => {
@@ -1618,7 +1668,7 @@ describe("what the Pyroscope endpoints queue (#12283)", () => {
 
     expect(result.status).toBe(200);
     expect(resourceProfilesOf(onlyJob()).length).toBeGreaterThan(1);
-    expectQueuedAsPlainJson(onlyJob().queued);
+    expectQueuedAsStagedJson(onlyJob().queued!);
   });
 });
 

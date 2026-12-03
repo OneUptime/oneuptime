@@ -780,8 +780,9 @@ describe("vendored browser assets", () => {
 
     test("is the URL the docs and the blog import", () => {
       /*
-       * Head.ejs and Post.ejs hard-code it, so it is pinned literally: renaming
-       * the entry without editing both is every diagram gone at once.
+       * The docs' diagram script (App/FeatureSet/Docs/Static/js/diagrams.js)
+       * and the blog's Post.ejs hard-code it, so it is pinned literally:
+       * renaming the entry without editing both is every diagram gone at once.
        */
       expect(MermaidEntryUrl).toBe("/oneuptime-assets/mermaid/mermaid.mjs");
     });

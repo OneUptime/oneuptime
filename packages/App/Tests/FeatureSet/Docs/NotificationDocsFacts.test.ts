@@ -2192,6 +2192,10 @@ describe("personal on-call rules", () => {
     expect(english("ai/ask-ai")).toContain(
       "A way you haven't verified is left out, and the card says where to verify it. An SMS or call number an admin added for you counts as verified here where your server pages it before you verify it.",
     );
+    // The same action, called from an MCP client.
+    expect(english("ai/mcp-server")).toContain(
+      "It replaces your How to Reach Me, and uses only the methods you have verified. An SMS or call number an admin added for you counts as verified here where your server pages it before you verify it",
+    );
   });
 
   it("marks a step your server can't send right now, and says once who can set it up (#9446)", () => {

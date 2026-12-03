@@ -202,7 +202,7 @@ Todo lugar que mostra um dispositivo — a lista Dispositivos, a página Disposi
 
 | Qualificador | Aparece quando | O que fazer |
 | --- | --- | --- |
-| **Desatualizado** | Nenhuma sondagem foi tentada há bem mais tempo que o intervalo do dispositivo. | Confira se a sonda do dispositivo está online e dando conta da sua frota. |
+| **Desatualizado** | Nenhuma sondagem foi tentada há bem mais tempo que o intervalo do dispositivo. | Confira se a sonda do dispositivo está online e dando conta da sua frota. Enquanto a sonda dele está atrasada, os monitores do dispositivo mantêm o status até a sondagem dele chegar. |
 | **Nenhuma sonda** | O dispositivo é consultado pela sonda, mas não tem uma, ou a sondagem dele está desativada. | Atribua uma sonda que consiga alcançá-lo; até lá nada o consulta. |
 | **Sem monitor** | O dispositivo usa a [substituição por monitor vinculado](#a-substituição-por-monitor-vinculado) e nada está vinculado. | Vincule um monitor, ou volte a sondagem pela sonda. |
 | **SNMP failing** | Ativo no ping, mas o último walk SNMP falhou. | Confira as credenciais, o agente SNMP ou uma ACL. |
@@ -301,7 +301,7 @@ A sondagem fica na página **Configurações** do dispositivo, no cartão **Poll
 
 Tudo de **Walk Interfaces** para baixo precisa de credenciais SNMP: em um dispositivo só com ping essas configurações são mantidas e não têm nenhum walk ao qual se aplicar.
 
-Uma sonda consulta até `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos ao mesmo tempo, 25 por padrão, e pede mais assim que tem espaço, então cada dispositivo é consultado no seu intervalo, por maior que seja a frota. A próxima consulta de um dispositivo é contada a partir de meio minuto antes da anterior, então ele está pendente quando a sonda pede esses minutos depois, em qualquer momento do minuto em que ela peça. Quando há mais dispositivos pendentes do que a sonda consegue consultar, o **Status** dela mostra **Atrasado** e a página dela mostra **Consultas de dispositivos de rede**: [Uma sonda está atrasada](/docs/probe/custom-probe#uma-sonda-está-atrasada) diz o que a ajuda a se recuperar.
+Uma sonda consulta até `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos ao mesmo tempo, 25 por padrão, e pede mais assim que tem espaço, então cada dispositivo é consultado no seu intervalo, por maior que seja a frota. A próxima consulta de um dispositivo é contada a partir de meio minuto antes da anterior, então ele está pendente quando a sonda pede esses minutos depois, em qualquer momento do minuto em que ela peça. Quando há mais dispositivos pendentes do que a sonda consegue consultar, o **Status** dela mostra **Atrasado** e a página dela mostra **Consultas de dispositivos de rede**: [Uma sonda está atrasada](/docs/probe/custom-probe#uma-sonda-está-atrasada) diz o que a ajuda a se recuperar. A sonda consulta primeiro os dispositivos que esperam há mais tempo, e um dispositivo que espera a sua vez não é dado como offline: os monitores dele mantêm o status até a sondagem dele chegar (veja [Um dispositivo de cada vez](#um-dispositivo-de-cada-vez)).
 
 ### Walk das interfaces
 

@@ -265,6 +265,8 @@ Punktet i sidemenuen har et rødt mærke med en tæller, der bruger den samme fo
 
 Den praktiske konsekvens: en egen tilstand, du tilføjer over den løste tilstand, holder hændelser i denne liste — "Mitigated" er ikke "færdig" — og en, du placerer efter den, tager dem ud, ligesom den løste tilstand gør. Advarsler og episoder følger samme regel med deres egne tilstande, og tællerne i sidemenuen, påmindelserne, statussiderne og mobilappen læser den alle.
 
+**Alle projekter**, øverst på denne liste, når du hører til mere end ét projekt, åbner den for alle de projekter, du hører til, på én gang, med hver hændelses projekt ved siden af. Notifikationsklokken og **Aktive hændelser** i kommandopaletten åbner den også. Hvert projekts hændelser følger projektets egne tilstande, hver hændelse åbner i sit eget projekt, og du ser det, du kunne se i det projekt: intet fra et projekt, hvor din rolle ikke må læse hændelser, eller som kræver single sign-on, indtil du logger ind med det, og en privat hændelse kun, hvis den ejes af dig eller et af dine teams. **Ikke bekræftet** begrænser listen til de hændelser, der stadig er i deres projekts oprettelsestilstand. Det er dem, klokken tæller, og den åbner listen på dem.
+
 ## Giv statussideabonnenter besked om en tilstandsændring
 
 En tilstandsændring kan give dine statussideabonnenter besked, men den går gennem flere porte. At forstå dem sparer en masse fejlfinding af typen "hvorfor fik ingen besked".

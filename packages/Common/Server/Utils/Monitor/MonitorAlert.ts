@@ -76,6 +76,9 @@ import MonitorCreateAdditionsUtil from "./MonitorCreateAdditions";
 import HandedOverOwners from "../RecordCreatedFollowUp/HandedOverOwners";
 import CreateBy from "../../Types/Database/CreateBy";
 import MonitorOpenRecords from "./MonitorOpenRecords";
+import MonitorSeriesRollup, {
+  MAX_SERIES_RECORDS_PER_EVALUATION,
+} from "./MonitorSeriesRollup";
 import { EventLoopBudget } from "../EventLoop";
 
 export default class MonitorAlert {
@@ -162,6 +165,7 @@ export default class MonitorAlert {
         currentAlertStateId: true,
         seriesFingerprint: true,
         seriesLabels: true,
+        rolledUpSeriesFingerprints: true,
       },
       props: {
         isRoot: true,
@@ -197,6 +201,10 @@ export default class MonitorAlert {
           input.breachingSeriesFingerprints !== undefined &&
           Boolean(openAlert.seriesFingerprint);
 
+        // One that stood for many series says so (MonitorSeriesRollup).
+        const rolledUpSeriesCount: number =
+          MonitorSeriesRollup.getRolledUpFingerprints(openAlert).length;
+
         const rootCause: string = isPerSeriesResolution
           ? PerSeriesResolutionRootCause.build({
               seriesLabels: openAlert.seriesLabels,
@@ -204,6 +212,8 @@ export default class MonitorAlert {
                 openAlert.createdCriteriaId?.toString() || undefined,
               criteriaInstancesById: input.criteriaInstancesById,
               seriesFingerprint: openAlert.seriesFingerprint || undefined,
+              rolledUpSeriesCount:
+                rolledUpSeriesCount > 0 ? rolledUpSeriesCount : undefined,
             })
           : input.rootCause;
 
@@ -327,6 +337,7 @@ export default class MonitorAlert {
         alertNumber: true,
         alertNumberWithPrefix: true,
         seriesFingerprint: true,
+        rolledUpSeriesFingerprints: true,
       },
       props: {
         isRoot: true,
@@ -344,14 +355,35 @@ export default class MonitorAlert {
         continue;
       }
 
-      const isRecoveredValue: boolean = Boolean(
-        fingerprint &&
-          (input.fingerprintsByCriteriaId
-            ? (
-                input.fingerprintsByCriteriaId[createdCriteriaId] || []
-              ).includes(fingerprint)
-            : fingerprintSet.has(fingerprint)),
-      );
+      // Whether the criteria that opened this alert reads a value recovered.
+      const isRecovered: (value: string) => boolean = (
+        value: string,
+      ): boolean => {
+        return input.fingerprintsByCriteriaId
+          ? (input.fingerprintsByCriteriaId[createdCriteriaId] || []).includes(
+              value,
+            )
+          : fingerprintSet.has(value);
+      };
+
+      /*
+       * An alert that stands for many series (MonitorSeriesRollup) resolves
+       * once each of them has been reported recovered. Until then it stands
+       * for those not reported yet: the series left. Its own fingerprint is
+       * no series', and is never reported.
+       */
+      const rolledUpFingerprints: Array<string> =
+        MonitorSeriesRollup.getRolledUpFingerprints(openAlert);
+      const seriesLeft: Array<string> | null =
+        MonitorSeriesRollup.seriesLeftAfterRecoveries({
+          rolledUpFingerprints: rolledUpFingerprints,
+          isRecovered: isRecovered,
+        });
+
+      const isRecoveredValue: boolean =
+        rolledUpFingerprints.length > 0
+          ? seriesLeft !== null
+          : Boolean(fingerprint && isRecovered(fingerprint));
       const isRecoveredWholeMonitor: boolean =
         !fingerprint && wholeMonitorCriteriaIds.has(createdCriteriaId);
 
@@ -387,6 +419,22 @@ export default class MonitorAlert {
             at: OneUptimeDate.getCurrentDate(),
           });
         }
+
+        continue;
+      }
+
+      if (seriesLeft && seriesLeft.length > 0) {
+        // OneUptime's own record of what it stands for: nobody is told.
+        await AlertService.updateOneById({
+          id: openAlert.id!,
+          data: {
+            rolledUpSeriesFingerprints: seriesLeft,
+          },
+          props: {
+            isRoot: true,
+            ignoreHooks: true,
+          },
+        });
 
         continue;
       }
@@ -710,6 +758,25 @@ export default class MonitorAlert {
     }
 
     /*
+     * And each series an open alert of this criteria stands for, beside
+     * the others past the alerts an evaluation opens at once
+     * (MonitorSeriesRollup): open as if it had its own, which comes first.
+     */
+    for (const alert of openAlerts) {
+      if ((alert.createdCriteriaId || undefined) !== criteriaId) {
+        continue;
+      }
+
+      for (const fingerprint of MonitorSeriesRollup.getRolledUpFingerprints(
+        alert,
+      )) {
+        if (!openAlertsBySeries.has(fingerprint)) {
+          openAlertsBySeries.set(fingerprint, alert);
+        }
+      }
+    }
+
+    /*
      * The resources of every series this pass will open an alert for, read
      * together before it: one read per resource kind, where each series
      * used to read its own (#10315). A series the pass skips after all
@@ -728,27 +795,44 @@ export default class MonitorAlert {
     }
 
     for (const criteriaAlert of input.criteriaInstance.data?.alerts || []) {
-      for (const seriesMatch of seriesToProcess) {
+      /*
+       * At most MAX_SERIES_RECORDS_PER_EVALUATION series open an alert of
+       * this template here; those past them are held back, and one more
+       * alert, opened after the others, stands for them all
+       * (MonitorSeriesRollup, #12327).
+       */
+      const rollup: MonitorSeriesRollup = new MonitorSeriesRollup();
+
+      for (const seriesMatch of rollup.over(seriesToProcess)) {
         // Outside the catch below: a lost lock stops every series.
         await input.keepEvaluationLock?.();
 
         try {
+          // The series held back, when this is the alert that stands for them.
+          const rolledUpSeries: ReadonlyArray<PerSeriesCriteriaMatch> | null =
+            rollup.summaryOf(seriesMatch);
           const seriesFingerprint: string | undefined =
             seriesMatch?.fingerprint;
           const seriesLabels: JSONObject | undefined = seriesMatch?.labels;
           // Which device it is, for the words only (#9925): never its identity.
           const seriesContext: JSONObject | undefined = seriesMatch?.context;
-          const seriesRootCause: string =
-            seriesMatch?.rootCause || input.rootCause;
+          const seriesRootCause: string = rolledUpSeries
+            ? MonitorSeriesRollup.buildRootCause({
+                rolledUpSeries: rolledUpSeries,
+                rootCause: input.rootCause,
+              })
+            : seriesMatch?.rootCause || input.rootCause;
 
           /*
            * Per-series scheduled-maintenance suppression: skip creating an
            * alert for a series whose resource is inside an ongoing
            * maintenance window. Other series on the same monitor are
            * unaffected. Only *new* creation is suppressed — existing open
-           * alerts follow the normal resolve path.
+           * alerts follow the normal resolve path. The alert for the series
+           * held back is past this: each of them was looked at already.
            */
           if (
+            !rolledUpSeries &&
             seriesFingerprint &&
             input.suppressedSeriesFingerprints?.has(seriesFingerprint)
           ) {
@@ -779,6 +863,7 @@ export default class MonitorAlert {
            * monitor's series.
            */
           if (
+            !rolledUpSeries &&
             MonitorDependencyRule.isSeriesSuppressed({
               suppression: input.dependencySuppression,
               labels: seriesMatch?.labels,
@@ -867,6 +952,11 @@ export default class MonitorAlert {
               relatedAlertCreatedAt: alreadyOpenAlert?.createdAt,
               at: OneUptimeDate.getCurrentDate(),
             });
+            continue;
+          }
+
+          // Past the limit: held back, for the alert that stands for the rest.
+          if (rollup.holdsBack(seriesMatch)) {
             continue;
           }
 
@@ -959,8 +1049,20 @@ export default class MonitorAlert {
             continue;
           }
 
-          alert.title = text.title;
-          alert.description = text.description;
+          // The alert for the series held back says how many, and names them.
+          alert.title = rolledUpSeries
+            ? MonitorSeriesRollup.buildTitle({
+                title: text.title,
+                seriesCount: rolledUpSeries.length,
+              })
+            : text.title;
+          alert.description = rolledUpSeries
+            ? MonitorSeriesRollup.buildDescription({
+                description: text.description,
+                rolledUpSeries: rolledUpSeries,
+                recordKind: "alert",
+              })
+            : text.description;
 
           /*
            * A criteria severity belonging to *another* project is rejected by
@@ -1071,6 +1173,14 @@ export default class MonitorAlert {
               check: input.dataToProcess,
             }),
             seriesFingerprint: seriesFingerprint,
+            // The whole check for the series held back: theirs first.
+            firstFingerprints: rolledUpSeries
+              ? new Set<string>(
+                  rolledUpSeries.map((series: PerSeriesCriteriaMatch) => {
+                    return series.fingerprint;
+                  }),
+                )
+              : undefined,
           });
 
           /*
@@ -1117,6 +1227,15 @@ export default class MonitorAlert {
           if (seriesFingerprint) {
             alert.seriesFingerprint = seriesFingerprint;
           }
+
+          if (rolledUpSeries) {
+            alert.rolledUpSeriesFingerprints = rolledUpSeries.map(
+              (series: PerSeriesCriteriaMatch): string => {
+                return series.fingerprint;
+              },
+            );
+          }
+
           if (seriesLabels && Object.keys(seriesLabels).length > 0) {
             alert.seriesLabels = toStorableJson(seriesLabels);
 
@@ -1383,14 +1502,25 @@ export default class MonitorAlert {
               title: translatableSentence("Alert created: {{title}}", {
                 title: String(createdAlert.title || criteriaAlert.title),
               }),
-              message: translatableSentence(
-                'Alert triggered from criteria "{{criteria}}".',
-                {
-                  criteria: EvaluationEventText.criteriaName(
-                    input.criteriaInstance.data?.name,
+              message: rolledUpSeries
+                ? translatableSentence(
+                    'Alert triggered from criteria "{{criteria}}" for {{count}} more series: an evaluation opens at most {{limit}} alerts of a criteria at once, and this one stands for the rest.',
+                    {
+                      criteria: EvaluationEventText.criteriaName(
+                        input.criteriaInstance.data?.name,
+                      ),
+                      count: rolledUpSeries.length,
+                      limit: MAX_SERIES_RECORDS_PER_EVALUATION,
+                    },
+                  )
+                : translatableSentence(
+                    'Alert triggered from criteria "{{criteria}}".',
+                    {
+                      criteria: EvaluationEventText.criteriaName(
+                        input.criteriaInstance.data?.name,
+                      ),
+                    },
                   ),
-                },
-              ),
             }),
             relatedCriteriaId: input.criteriaInstance.data?.id,
             relatedAlertId: createdAlert.id?.toString(),
@@ -1407,11 +1537,14 @@ export default class MonitorAlert {
            * `finally` that releases the lock) and abandon every series
            * after the failing one, plus the monitor log for the tick.
            */
+          // The alert for the series held back is about no one series.
+          const failedSeries: string | undefined = rollup.summaryOf(seriesMatch)
+            ? undefined
+            : seriesMatch?.fingerprint;
+
           logger.error(
             `${input.monitor.id?.toString()} - Failed to create alert${
-              seriesMatch?.fingerprint
-                ? ` for series ${seriesMatch.fingerprint}`
-                : ""
+              failedSeries ? ` for series ${failedSeries}` : ""
             }.`,
           );
           logger.error(err);
@@ -1422,13 +1555,13 @@ export default class MonitorAlert {
 
           input.evaluationSummary?.events.push({
             type: "alert-skipped",
-            ...EvaluationEventSeries.of(seriesMatch?.fingerprint),
+            ...EvaluationEventSeries.of(failedSeries),
             ...EvaluationEventText.from({
               title: translatableSentence("Alert creation failed"),
-              message: seriesMatch?.fingerprint
+              message: failedSeries
                 ? translatableSentence(
                     "Could not create an alert for series {{series}}: {{error}}",
-                    { series: seriesMatch.fingerprint, error: error },
+                    { series: failedSeries, error: error },
                   )
                 : translatableSentence("Could not create an alert: {{error}}", {
                     error: error,
@@ -1446,10 +1579,11 @@ export default class MonitorAlert {
 
   /*
    * The labels of each series the create pass will open an alert for: one
-   * with labels, not under a maintenance window or a parent's suppression,
-   * and with no alert of this criteria open. The pass decides again, series
-   * by series; this only says whose resources to read before it (#10315).
-   * Hands the event loop back between series, as the pass does.
+   * not under a maintenance window or a parent's suppression, with no alert
+   * of this criteria open, and within the alerts the pass opens at once
+   * (MonitorSeriesRollup) - of those, each with labels. The pass decides
+   * again, series by series; this only says whose resources to read before
+   * it (#10315). Hands the event loop back between series, as the pass does.
    */
   private static async getLabelsOfSeriesToOpen(input: {
     seriesToProcess: Array<PerSeriesCriteriaMatch | undefined>;
@@ -1459,26 +1593,36 @@ export default class MonitorAlert {
   }): Promise<Array<JSONObject>> {
     const budget: EventLoopBudget = new EventLoopBudget();
     const labelsToOpen: Array<JSONObject> = [];
+    let seriesToOpen: number = 0;
 
     for (const seriesMatch of input.seriesToProcess) {
       if (budget.isSpent()) {
         await budget.handBack();
       }
 
-      const seriesLabels: JSONObject | undefined = seriesMatch?.labels;
-
       if (
         !seriesMatch ||
-        !seriesLabels ||
-        Object.keys(seriesLabels).length === 0 ||
         (seriesMatch.fingerprint &&
           input.suppressedSeriesFingerprints?.has(seriesMatch.fingerprint)) ||
         MonitorDependencyRule.isSeriesSuppressed({
           suppression: input.dependencySuppression,
-          labels: seriesLabels,
+          labels: seriesMatch.labels,
         }) ||
         input.openAlertsBySeries.has(seriesMatch.fingerprint)
       ) {
+        continue;
+      }
+
+      // The pass holds back the rest; their resources are never read.
+      if (seriesToOpen >= MAX_SERIES_RECORDS_PER_EVALUATION) {
+        break;
+      }
+
+      seriesToOpen++;
+
+      const seriesLabels: JSONObject | undefined = seriesMatch.labels;
+
+      if (!seriesLabels || Object.keys(seriesLabels).length === 0) {
         continue;
       }
 
@@ -1789,15 +1933,33 @@ export default class MonitorAlert {
         });
       }
 
-      if (
-        MonitorAlert.isSeriesStillBreaching({
+      /*
+       * An alert that stands for many series (MonitorSeriesRollup) stays
+       * open while any of them still breaches; one series' alert, while
+       * its series does.
+       */
+      const rolledUpFingerprints: Array<string> =
+        MonitorSeriesRollup.getRolledUpFingerprints(input.openAlert);
+      const breachingSeriesFingerprints: Set<string> =
+        input.breachingSeriesFingerprints;
+
+      const isStillBreaching: (fingerprint: string) => boolean = (
+        fingerprint: string,
+      ): boolean => {
+        return MonitorAlert.isSeriesStillBreaching({
           openAlert: input.openAlert,
           criteriaInstance: input.criteriaInstance,
-          openSeriesFingerprint,
-          breachingSeriesFingerprints: input.breachingSeriesFingerprints,
+          openSeriesFingerprint: fingerprint,
+          breachingSeriesFingerprints: breachingSeriesFingerprints,
           breachingSeriesFingerprintsByCriteriaId:
             input.breachingSeriesFingerprintsByCriteriaId,
-        })
+        });
+      };
+
+      if (
+        rolledUpFingerprints.length > 0
+          ? rolledUpFingerprints.some(isStillBreaching)
+          : isStillBreaching(openSeriesFingerprint)
       ) {
         return false;
       }

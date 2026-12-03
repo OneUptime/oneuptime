@@ -657,9 +657,17 @@ const ROUTE_CASES: Array<RouteCase> = [
   aggregationCase(
     "/telemetry/logs/error-pattern-correlation",
     LogAggregationService,
-    "getErrorPatternTimeline",
+    "getErrorPatternDetail",
     { pattern: "connection refused" },
-    [],
+    {
+      timeline: [],
+      attributes: [],
+      resources: [],
+      traces: [],
+      coOccurringPatterns: [],
+      samples: [],
+      failedReads: [],
+    },
     true,
   ),
   aggregationCase(

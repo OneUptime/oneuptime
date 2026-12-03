@@ -189,10 +189,12 @@ spec:
               value: {{ $.Values.app.probeSchedulingMaxConcurrentMonitorTestRequests | squote }}
             {{- end }}
             {{- if $.Values.app.networkDevicePollFetchLimit }}
-            # How many NetworkDevice SNMP walks one probe is handed per fetch,
-            # and so the ceiling on how fast that probe's fleet can be polled
-            # (it fetches once a minute). Pair it with the probe's own
-            # probe.<name>.networkDevicePollConcurrency.
+            # The most network devices one probe is handed in one ask. A
+            # probe asks for the room it has and asks again while its batch
+            # comes back full, so its own
+            # probes.<name>.networkDevicePollConcurrency sets how fast it
+            # polls; only an older probe, which asks once a minute, polls at
+            # most this many devices a minute.
             - name: NETWORK_DEVICE_POLL_FETCH_LIMIT
               value: {{ $.Values.app.networkDevicePollFetchLimit | squote }}
             {{- end }}

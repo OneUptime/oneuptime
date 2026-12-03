@@ -1306,8 +1306,9 @@ import { AddNetworkSiteNextRollupDueAt1809188850000 } from "./1809188850000-AddN
 import { AddNetworkSiteNextRollupDueIndex1809188860000 } from "./1809188860000-AddNetworkSiteNextRollupDueIndex";
 import { MergeDuplicateMetricTypesAndAddUniqueName1809188870000 } from "./1809188870000-MergeDuplicateMetricTypesAndAddUniqueName";
 import { IndexOnlyRowsStillToNotify1809188880000 } from "./1809188880000-IndexOnlyRowsStillToNotify";
-import { AddHolidayCalendars1809188890000 } from "./1809188890000-AddHolidayCalendars";
-import { AddHolidayCalendarKeys1809188900000 } from "./1809188900000-AddHolidayCalendarKeys";
+import { AddRolledUpSeriesFingerprints1809188890000 } from "./1809188890000-AddRolledUpSeriesFingerprints";
+import { AddHolidayCalendars1809188900000 } from "./1809188900000-AddHolidayCalendars";
+import { AddHolidayCalendarKeys1809188910000 } from "./1809188910000-AddHolidayCalendarKeys";
 
 export default [
   InitialMigration,
@@ -2618,6 +2619,7 @@ export default [
   AddNetworkSiteNextRollupDueIndex1809188860000,
   MergeDuplicateMetricTypesAndAddUniqueName1809188870000,
   IndexOnlyRowsStillToNotify1809188880000,
-  AddHolidayCalendars1809188890000,
-  AddHolidayCalendarKeys1809188900000,
+  AddRolledUpSeriesFingerprints1809188890000,
+  AddHolidayCalendars1809188900000,
+  AddHolidayCalendarKeys1809188910000,
 ];

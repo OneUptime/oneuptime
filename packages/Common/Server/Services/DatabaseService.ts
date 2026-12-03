@@ -240,6 +240,7 @@ import {
 import ModelEventType from "../../Types/Realtime/ModelEventType";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import type AuditLogServiceType from "./AuditLogService";
+import type AuditLogWriteQueueType from "../Utils/AuditLog/AuditLogWriteQueue";
 import EnableAuditLogOn from "../../Types/BaseDatabase/EnableAuditLogOn";
 import RelationValueUtil from "../Utils/Database/RelationValueUtil";
 import ColumnValueChange from "../Utils/Database/ColumnValueChange";
@@ -12454,16 +12455,35 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
       require("./AuditLogService").default;
 
-    for (const item of items) {
-      if (item.id) {
-        await auditLogService.recordDelete({
-          model: this.getModel(),
-          deletedItem: item,
-          itemId: item.id,
-          props: props,
-        });
+    await this.recordInAuditLogTogether(async (): Promise<void> => {
+      for (const item of items) {
+        if (item.id) {
+          await auditLogService.recordDelete({
+            model: this.getModel(),
+            deletedItem: item,
+            itemId: item.id,
+            props: props,
+          });
+        }
       }
-    }
+    });
+  }
+
+  /*
+   * Runs the records of a change of many rows - one per row - with their
+   * audit log entries queued together, in jobs of up to 100, not a job
+   * each (#12652). See AuditLogWriteQueue.addTogether: what the change
+   * recorded before it failed partway is still queued. Lazily required, as
+   * AuditLogService is: the queue's module loads it.
+   */
+  private async recordInAuditLogTogether(
+    work: () => Promise<void>,
+  ): Promise<void> {
+    const auditLogWriteQueue: typeof AuditLogWriteQueueType =
+      // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+      require("../Utils/AuditLog/AuditLogWriteQueue").default;
+
+    await auditLogWriteQueue.addTogether(work);
   }
 
   /*
@@ -15694,58 +15714,71 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
             })
           : new Map<string, WorkflowEventOfRow>();
 
-      for (const ctx of postWriteContexts) {
-        const { rowWrite, changedColumns, isRowChanged, tenantId } = ctx;
-        const item: TBaseModel = rowWrite.item;
-        const writtenData: PartialEntity<TBaseModel> = rowWrite.written;
+      /*
+       * Each changed row's workflow, live update and audit log entry, row
+       * by row. Their audit log entries are queued together, in jobs of up
+       * to 100, not one job per row (#12652): see recordInAuditLogTogether.
+       */
+      const afterRowWrites: () => Promise<void> = async (): Promise<void> => {
+        for (const ctx of postWriteContexts) {
+          const { rowWrite, changedColumns, isRowChanged, tenantId } = ctx;
+          const item: TBaseModel = rowWrite.item;
+          const writtenData: PartialEntity<TBaseModel> = rowWrite.written;
 
-        // hit workflow.
-        if (workflowEnabledOnUpdate && isRowChanged && tenantId) {
-          /*
-           * The fields the update changed, not every field it sent: a
-           * workflow's Fields to watch hear a field that changed, never
-           * one written back as it was. Never failing the update, whose
-           * row is written, nor keeping it from the rows after it. See
-           * the helper.
-           */
-          await this.triggerWorkflowAfterWrite({
-            id: item.id!,
-            projectId: tenantId,
-            triggerType: "on-update",
-            getMiscData: (): JSONObject => {
-              return {
-                updatedFields: JSONFunctions.serialize(changedColumns),
-                ...this.getChangedCustomFields(rowWrite, changedColumns),
-              };
-            },
-            event: item.id
-              ? workflowEventsOfUpdate.get(item.id.toString().toLowerCase())
-              : undefined,
-          });
+          // hit workflow.
+          if (workflowEnabledOnUpdate && isRowChanged && tenantId) {
+            /*
+             * The fields the update changed, not every field it sent: a
+             * workflow's Fields to watch hear a field that changed, never
+             * one written back as it was. Never failing the update, whose
+             * row is written, nor keeping it from the rows after it. See
+             * the helper.
+             */
+            await this.triggerWorkflowAfterWrite({
+              id: item.id!,
+              projectId: tenantId,
+              triggerType: "on-update",
+              getMiscData: (): JSONObject => {
+                return {
+                  updatedFields: JSONFunctions.serialize(changedColumns),
+                  ...this.getChangedCustomFields(rowWrite, changedColumns),
+                };
+              },
+              event: item.id
+                ? workflowEventsOfUpdate.get(item.id.toString().toLowerCase())
+                : undefined,
+            });
 
-          await this.onTriggerRealtime(
-            item.id!,
-            tenantId,
-            ModelEventType.Update,
-            {
-              access: realtimeUpdateAccess.get(tenantId.toString()),
-            },
-          );
+            await this.onTriggerRealtime(
+              item.id!,
+              tenantId,
+              ModelEventType.Update,
+              {
+                access: realtimeUpdateAccess.get(tenantId.toString()),
+              },
+            );
+          }
+
+          if (auditEnabledOnUpdate && isRowChanged && item.id) {
+            const auditLogService: typeof AuditLogServiceType =
+              // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
+              require("./AuditLogService").default;
+            await auditLogService.recordUpdate({
+              model: this.getModel(),
+              before: item,
+              updatedFields: writtenData as JSONObject,
+              itemId: item.id,
+              props: updateBy.props,
+              includeColumns: updateBy.auditLogIncludeColumns,
+            });
+          }
         }
+      };
 
-        if (auditEnabledOnUpdate && isRowChanged && item.id) {
-          const auditLogService: typeof AuditLogServiceType =
-            // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-            require("./AuditLogService").default;
-          await auditLogService.recordUpdate({
-            model: this.getModel(),
-            before: item,
-            updatedFields: writtenData as JSONObject,
-            itemId: item.id,
-            props: updateBy.props,
-            includeColumns: updateBy.auditLogIncludeColumns,
-          });
-        }
+      if (auditEnabledOnUpdate) {
+        await this.recordInAuditLogTogether(afterRowWrites);
+      } else {
+        await afterRowWrites();
       }
 
       // The renamed row is written: its name is the row's now.

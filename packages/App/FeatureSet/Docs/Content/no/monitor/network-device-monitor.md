@@ -202,7 +202,7 @@ Hvert sted som viser en enhet — listen Enheter, en lokasjons Enheter-side, ove
 
 | Tillegg | Vises når | Hva du gjør |
 | --- | --- | --- |
-| **Foreldet** | Ingen polling er forsøkt på godt over enhetens intervall. | Kontroller at enhetens sonde er online og henger med flåten sin. |
+| **Foreldet** | Ingen polling er forsøkt på godt over enhetens intervall. | Kontroller at enhetens sonde er online og henger med flåten sin. Mens sonden dens er på etterskudd, beholder enhetens monitorer statusen sin til pollingen dens kommer. |
 | **Ingen sonde** | Enheten polles av en sonde, men har ingen, eller pollingen er slått av. | Tildel en sonde som kan nå den; ingenting poller den før det. |
 | **Ingen monitor** | Enheten bruker [overstyringen med bundet monitor](#overstyringen-med-bundet-monitor), og ingenting er bundet. | Bind en monitor, eller bytt den tilbake til polling med sonde. |
 | **SNMP failing** | Oppe på ping, men det siste SNMP-walket feilet. | Kontroller påloggingsinformasjonen, SNMP-agenten eller en ACL. |
@@ -301,7 +301,7 @@ Pollingen ligger på enhetens side **Innstillinger**, på kortet **Polling & Dat
 
 Alt fra **Walk Interfaces** og nedover krever SNMP-påloggingsinformasjon: på en enhet med bare ping beholdes de innstillingene og har ikke noe walk å gjelde for.
 
-En sonde poller opptil `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidig, 25 som standard, og ber om flere så snart den har plass, så hver enhet polles med intervallet sitt, uansett hvor stor flåten er. Neste polling av en enhet regnes fra et halvt minutt før den forrige, så den står for tur når sonden spør så mange minutter senere, uansett når i minuttet sonden spør. Når flere enheter står for tur enn sonden kan polle, viser **Status** **På etterskudd**, og siden til sonden viser **Polling av nettverksenheter**: [En sonde er på etterskudd](/docs/probe/custom-probe#en-sonde-er-på-etterskudd) sier hva som får den til å ta igjen etterslepet.
+En sonde poller opptil `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidig, 25 som standard, og ber om flere så snart den har plass, så hver enhet polles med intervallet sitt, uansett hvor stor flåten er. Neste polling av en enhet regnes fra et halvt minutt før den forrige, så den står for tur når sonden spør så mange minutter senere, uansett når i minuttet sonden spør. Når flere enheter står for tur enn sonden kan polle, viser **Status** **På etterskudd**, og siden til sonden viser **Polling av nettverksenheter**: [En sonde er på etterskudd](/docs/probe/custom-probe#en-sonde-er-på-etterskudd) sier hva som får den til å ta igjen etterslepet. Sonden poller enhetene som har ventet lengst, først, og en enhet som venter på tur, regnes ikke som offline: monitorene dens beholder statusen sin til pollingen dens kommer (se [Én enhet om gangen](#én-enhet-om-gangen)).
 
 ### Walk av grensesnitt
 

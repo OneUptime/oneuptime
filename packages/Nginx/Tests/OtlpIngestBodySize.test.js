@@ -469,11 +469,13 @@ const hasOpenssl = isOnPath("openssl", ["version"]);
 
 /*
  * The config uses `http2 on;`, which nginx added in 1.25.1 and older builds
- * reject outright (Ubuntu runners carry 1.24), so a live run needs at least
- * this. The shipped image runs the nginx Nginx/Dockerfile.tpl's base stage
- * names, which Tests/Ops/NginxVersion.test.js holds to a fixed release.
+ * reject outright (Ubuntu runners carry 1.24), and with the upstream pools
+ * `sticky` (/realtime's, #12595), which open-source nginx has since 1.29.6,
+ * so a live run needs at least this. The shipped image runs the nginx
+ * Nginx/Dockerfile.tpl's base stage names, which
+ * Tests/Ops/NginxVersion.test.js holds to a fixed release.
  */
-const MINIMUM_NGINX_VERSION = [1, 27, 4];
+const MINIMUM_NGINX_VERSION = [1, 29, 6];
 
 function localNginxVersion() {
   const probe = spawnSync("nginx", ["-v"], { encoding: "utf8" });
@@ -624,6 +626,10 @@ function upstreamTargets() {
   return [branches[1], branches[2]].map((branch) => {
     return {
       BACKEND_APP_TARGET: exported(branch, "BACKEND_APP_TARGET"),
+      BACKEND_APP_REALTIME_TARGET: exported(
+        branch,
+        "BACKEND_APP_REALTIME_TARGET",
+      ),
       BACKEND_APP_GRPC_TARGET: exported(branch, "BACKEND_APP_GRPC_TARGET"),
       BACKEND_INGEST_TARGET: exported(branch, "BACKEND_INGEST_TARGET"),
       BACKEND_INGEST_GRPC_TARGET: exported(
@@ -681,6 +687,7 @@ function baseEnvironment(overrides = {}) {
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     SERVER_APP_HOSTNAME: "app",
+    SERVER_APP_REALTIME_HOSTNAME: "app",
     SERVER_INGEST_HOSTNAME: "app",
     SERVER_HOME_HOSTNAME: "home",
     ...PER_REQUEST_TARGETS,
@@ -1815,6 +1822,7 @@ async function startIngress({
     NGINX_LISTEN_ADDRESS: "127.0.0.1:",
     NGINX_RESOLVER: "127.0.0.1",
     SERVER_APP_HOSTNAME: "127.0.0.1",
+    SERVER_APP_REALTIME_HOSTNAME: "127.0.0.1",
     SERVER_INGEST_HOSTNAME: "127.0.0.1",
     SERVER_HOME_HOSTNAME: "127.0.0.1",
     ...environmentOverrides,

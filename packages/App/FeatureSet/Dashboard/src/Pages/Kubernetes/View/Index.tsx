@@ -19,12 +19,13 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
 import { OpenStackPlacementOfKubernetesCluster } from "../../../Components/OpenStack/Part/OpenStackPlacementOfHost";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -207,6 +208,17 @@ import {
   getBytesReading,
 } from "../../../Components/TelemetryResource/telemetryFormat";
 import Link from "Common/UI/Components/Link/Link";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 interface ResourceLink {
   title: string;
@@ -2744,11 +2756,13 @@ const KubernetesClusterOverview: FunctionComponent<
        * What Security Events found about it this week, for whoever
        * may read it (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.KubernetesCluster}
-        modelId={modelId}
-        refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.KubernetesCluster}
+          modelId={modelId}
+          refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
+        />
+      </Suspense>
       <OpenStackPlacementOfKubernetesCluster clusterId={modelId} />
 
       {/*

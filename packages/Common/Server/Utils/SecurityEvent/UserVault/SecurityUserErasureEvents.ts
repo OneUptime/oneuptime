@@ -52,11 +52,10 @@ import {
  * and Keeper's copy of the queued DDL) and a query with its parameters
  * filled in (system.query_log) long after they ran.
  *
- * The update is a mutation on the local table, ON CLUSTER, as every write
- * to an analytics table that already holds rows is
- * (AnalyticsDatabaseService.toDeleteStatement); a lightweight UPDATE cannot
- * run ON CLUSTER either. It matches only events that still keep a token
- * beside a user, so running it again changes nothing.
+ * The update is a mutation on the local table, ON CLUSTER (ALTER TABLE ...
+ * UPDATE), which every node runs; ClickHouse 24.8 has no lightweight
+ * UPDATE. It matches only events that still keep a token beside a user, so
+ * running it again changes nothing.
  */
 
 // The most pairs one read of named users returns, for each role.

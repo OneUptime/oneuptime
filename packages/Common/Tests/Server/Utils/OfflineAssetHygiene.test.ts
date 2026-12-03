@@ -57,6 +57,12 @@ interface ViewRoot {
   label: string;
   directories: Array<string>;
   /*
+   * Where the scripts its views link as files of their own are: read as the
+   * views are. The docs' page scripts were inline in the docs' views until
+   * #12600.
+   */
+  scriptDirectories?: Array<string>;
+  /*
    * Hosts a view under this root may still reference. Anything not listed is
    * a failure.
    */
@@ -106,7 +112,10 @@ function stripComments(source: string): string {
   return current;
 }
 
-function collectViewFiles(directory: string): Array<ViewFile> {
+function collectFilesEndingIn(
+  directory: string,
+  extension: string,
+): Array<ViewFile> {
   if (!fs.existsSync(directory)) {
     return [];
   }
@@ -117,11 +126,11 @@ function collectViewFiles(directory: string): Array<ViewFile> {
     const absolutePath: string = path.join(directory, entry.name);
 
     if (entry.isDirectory()) {
-      files.push(...collectViewFiles(absolutePath));
+      files.push(...collectFilesEndingIn(absolutePath, extension));
       continue;
     }
 
-    if (!entry.name.endsWith(".ejs")) {
+    if (!entry.name.endsWith(extension)) {
       continue;
     }
 
@@ -133,6 +142,22 @@ function collectViewFiles(directory: string): Array<ViewFile> {
   }
 
   return files;
+}
+
+function collectViewFiles(directory: string): Array<ViewFile> {
+  return collectFilesEndingIn(directory, ".ejs");
+}
+
+function collectPageScripts(directory: string): Array<ViewFile> {
+  return collectFilesEndingIn(directory, ".js");
+}
+
+// A root's views, and the scripts they link as files of their own.
+function filesOf(root: ViewRoot): Array<ViewFile> {
+  return [
+    ...root.directories.flatMap(collectViewFiles),
+    ...(root.scriptDirectories || []).flatMap(collectPageScripts),
+  ];
 }
 
 /*
@@ -266,6 +291,9 @@ const VIEW_ROOTS: Array<ViewRoot> = [
      */
     label: "App feature set views",
     directories: featureSetViewDirectories(),
+    scriptDirectories: [
+      path.join(REPOSITORY_ROOT, "App", "FeatureSet", "Docs", "Static", "js"),
+    ],
     allowedHosts: [ANALYTICS_HOST],
     selfHosted: true,
   },
@@ -287,7 +315,7 @@ const VIEW_ROOTS: Array<ViewRoot> = [
 describe("server-rendered views load no third-party assets", () => {
   for (const root of VIEW_ROOTS) {
     describe(root.label, () => {
-      const views: Array<ViewFile> = root.directories.flatMap(collectViewFiles);
+      const views: Array<ViewFile> = filesOf(root);
 
       test("has views to scan", () => {
         /*
@@ -350,9 +378,7 @@ describe("server-rendered views load no third-party assets", () => {
      * but because a self-hosted install has no business phoning Google, and an
      * air-gapped one just accumulates failed requests.
      */
-    const offenders: Array<string> = VIEW_ROOTS.flatMap((root: ViewRoot) => {
-      return root.directories.flatMap(collectViewFiles);
-    })
+    const offenders: Array<string> = VIEW_ROOTS.flatMap(filesOf)
       .filter((view: ViewFile): boolean => {
         return (
           ANALYTICS_HOST_PATTERN.test(view.contents) &&
@@ -368,9 +394,7 @@ describe("server-rendered views load no third-party assets", () => {
 });
 
 describe("every /oneuptime-assets URL a view uses resolves to a real file", () => {
-  const allViews: Array<ViewFile> = VIEW_ROOTS.flatMap((root: ViewRoot) => {
-    return root.directories.flatMap(collectViewFiles);
-  });
+  const allViews: Array<ViewFile> = VIEW_ROOTS.flatMap(filesOf);
 
   /*
    * Static references only. The two dynamic ones - the lazy highlight.js
@@ -456,8 +480,13 @@ describe("every /oneuptime-assets URL a view uses resolves to a real file", () =
           "/oneuptime-assets/tailwind/tailwind-3.4.5.js",
           "/oneuptime-assets/highlight/highlight.min.js",
           "/oneuptime-assets/highlight/styles/github-dark.min.css",
-          MermaidEntryUrl,
+          // The diagram script, which loads mermaid (#12600).
+          "docsStatic('/js/diagrams.js')",
         ],
+      ],
+      [
+        path.join("App", "FeatureSet", "Docs", "Static", "js", "diagrams.js"),
+        [MermaidEntryUrl],
       ],
       [
         path.join(
@@ -565,9 +594,7 @@ describe("diagrams load mermaid from the build made from its source", () => {
   const PREBUILT_MERMAID_FILE: RegExp =
     /mermaid(?:\.(?:esm|min|core))+\.m?js\b|\bmermaid\.js\b/;
 
-  const allViews: Array<ViewFile> = VIEW_ROOTS.flatMap((root: ViewRoot) => {
-    return root.directories.flatMap(collectViewFiles);
-  });
+  const allViews: Array<ViewFile> = VIEW_ROOTS.flatMap(filesOf);
 
   test("the pattern catches every prebuilt name and not the entry", () => {
     for (const prebuilt of [
@@ -606,7 +633,7 @@ describe("diagrams load mermaid from the build made from its source", () => {
       },
     );
 
-    // The docs' head and the blog post.
+    // The docs' diagram script, which the docs' head links, and the blog post.
     expect(
       drawing
         .map((view: ViewFile): string => {
@@ -615,7 +642,7 @@ describe("diagrams load mermaid from the build made from its source", () => {
         .sort(),
     ).toEqual(
       [
-        path.join("App", "FeatureSet", "Docs", "Views", "Partials", "Head.ejs"),
+        path.join("App", "FeatureSet", "Docs", "Static", "js", "diagrams.js"),
         path.join("Home", "Views", "Blog", "Post.ejs"),
       ].sort(),
     );
@@ -651,14 +678,15 @@ describe("lazily-loaded highlight.js grammars", () => {
    * class of failure, just quieter.
    */
   const viewsWithLanguageMaps: Array<string> = [
+    // The docs' code highlighting, which the docs' head links (#12600).
     path.join(
       REPOSITORY_ROOT,
       "App",
       "FeatureSet",
       "Docs",
-      "Views",
-      "Partials",
-      "Head.ejs",
+      "Static",
+      "js",
+      "code-highlight.js",
     ),
     path.join(REPOSITORY_ROOT, "Home", "Views", "Blog", "Post.ejs"),
   ];

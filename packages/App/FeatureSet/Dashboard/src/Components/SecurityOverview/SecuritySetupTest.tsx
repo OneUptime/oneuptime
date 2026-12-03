@@ -1,11 +1,11 @@
 import AppLink from "../AppLink/AppLink";
-import SecurityCaseApi from "../SecurityCase/SecurityCaseApi";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import PageMap from "../../Utils/PageMap";
 import {
   SecuritySetupTestResult,
   describeSetupCallFailure,
 } from "./SecuritySetupModel";
+import SecuritySetupApi from "./SecuritySetupApi";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import DetectionRule from "Common/Models/DatabaseModels/DetectionRule";
@@ -52,7 +52,7 @@ export function useSecuritySetupTest(
     setError("");
 
     try {
-      setResult(await SecurityCaseApi.runSetupTest());
+      setResult(await SecuritySetupApi.runSetupTest());
       onChanged();
     } catch (err) {
       // The server's sentence for a role or a plan; the product's own for anything else.

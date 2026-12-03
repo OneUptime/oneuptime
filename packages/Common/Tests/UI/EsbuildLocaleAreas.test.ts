@@ -16,6 +16,7 @@ import {
   getSpelledStrings,
   LocaleAreaMetafile,
   LocaleAreaPlanOptions,
+  MAXIMUM_SHARED_COPIES,
   MINIMUM_SHARED_SHARD_BYTES,
   planLocaleAreas,
 } from "../../UI/esbuild-locale-areas";
@@ -679,6 +680,126 @@ describe("getLocaleAreaPlan: which sentences load first, and which with each are
     expect(shared.shardsOfArea.get("./Routes/Logs")).toEqual([0, 3]);
     expect(shared.shardsOfArea.get("./Routes/Traces")).toEqual([1, 3]);
     expect(shared.digest).not.toBe(own.digest);
+  });
+
+  /*
+   * #12563: copied into every area that spells it, a small group took the
+   * Dashboard's shards to 140.9 MB, 35.1 MB as brotli. One shard of the
+   * small groups more than maximumCopies areas spell holds each of their
+   * words once: 99.1 MB, 24.9 MB as brotli.
+   */
+  test("a group under minimumSharedBytes that more than maximumCopies areas spell joins one shard of every such group, which each of their areas loads", () => {
+    expect(MAXIMUM_SHARED_COPIES).toBe(8);
+
+    // A second small group: the traces' and the metrics' areas spell it.
+    const bundle: FakeBundle = dashboardLike();
+
+    bundle.outputs["dist/Traces.js"]!.code =
+      'import"./chunk-lt.js";export default["Traces page","From the server","Shared by traces and metrics"];';
+    bundle.outputs["dist/Metrics.js"]!.code =
+      'export default["Metrics page","Save","Shared by traces and metrics"];';
+
+    const fallback: RuntimeLocaleTree = {
+      ...ENGLISH,
+      "Shared by traces and metrics": "Shared by traces and metrics",
+    };
+
+    // Two areas spell each group: copied into both while two may be.
+    const copied: LocaleAreaPlan = planOf(bundle, {
+      fallback: fallback,
+      maximumCopies: 2,
+    });
+
+    expect(shardsOf(copied)).toEqual([
+      {
+        name: "Logs",
+        areas: ["./Routes/Logs"],
+        sentences: [
+          "Logs page",
+          "Shared by logs and traces",
+          "{{count}} log line",
+        ],
+      },
+      {
+        name: "Traces",
+        areas: ["./Routes/Traces"],
+        sentences: [
+          "Shared by logs and traces",
+          "Shared by traces and metrics",
+          "Traces page",
+        ],
+      },
+      {
+        name: "Metrics",
+        areas: ["./Routes/Metrics"],
+        sentences: ["Metrics page", "Shared by traces and metrics"],
+      },
+    ]);
+    expect(shardsOf(planOf(bundle, { fallback: fallback }))).toEqual(
+      shardsOf(copied),
+    );
+
+    // Past one copy, both groups are one shard, which each of their areas loads.
+    const widely: LocaleAreaPlan = planOf(bundle, {
+      fallback: fallback,
+      maximumCopies: 1,
+    });
+
+    expect(shardsOf(widely)).toEqual([
+      {
+        name: "Logs",
+        areas: ["./Routes/Logs"],
+        sentences: ["Logs page", "{{count}} log line"],
+      },
+      {
+        name: "Traces",
+        areas: ["./Routes/Traces"],
+        sentences: ["Traces page"],
+      },
+      {
+        name: "Metrics",
+        areas: ["./Routes/Metrics"],
+        sentences: ["Metrics page"],
+      },
+      {
+        name: "shared-widely",
+        areas: ["./Routes/Logs", "./Routes/Traces", "./Routes/Metrics"],
+        sentences: [
+          "Shared by logs and traces",
+          "Shared by traces and metrics",
+        ],
+      },
+    ]);
+    expect(widely.shardsOfArea).toEqual(
+      new Map([
+        ["./Routes/Logs", [0, 3]],
+        ["./Routes/Traces", [1, 3]],
+        ["./Routes/Metrics", [2, 3]],
+      ]),
+    );
+    expect(widely.shardsOfSentence.get("Shared by traces and metrics")).toEqual(
+      [3],
+    );
+    expect(widely.digest).not.toBe(copied.digest);
+
+    // A group of minimumSharedBytes or more is a shard of its own, however many areas spell it.
+    const large: LocaleAreaPlan = planOf(bundle, {
+      fallback: fallback,
+      maximumCopies: 1,
+      minimumSharedBytes: 1,
+    });
+
+    expect(
+      shardsOf(large).map((shard: { name: string; areas: Array<string> }) => {
+        return [shard.name, shard.areas];
+      }),
+    ).toEqual([
+      ["Logs", ["./Routes/Logs"]],
+      ["Traces", ["./Routes/Traces"]],
+      ["Metrics", ["./Routes/Metrics"]],
+      ["shared-1", ["./Routes/Logs", "./Routes/Traces"]],
+      ["shared-2", ["./Routes/Traces", "./Routes/Metrics"]],
+    ]);
   });
 
   test("an area another module of src/App.tsx's chunk imports too loads its words with the core", () => {

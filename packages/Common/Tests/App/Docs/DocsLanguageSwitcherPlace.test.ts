@@ -3,6 +3,7 @@ import {
   getEnglishAnchorAliases,
 } from "../../../../App/FeatureSet/Docs/Utils/AnchorAliases";
 import Markdown, { MarkdownContentType } from "../../../Server/Types/Markdown";
+import { withPageScriptInline } from "./DocsPageScript";
 import { afterEach, describe, expect, test } from "@jest/globals";
 import ejs from "ejs";
 import fs from "fs";
@@ -11,7 +12,7 @@ import path from "path";
 
 /*
  * The docs' language switcher, run in jsdom from the real page script
- * (Views/Partials/Scripts.ejs) over headings as the docs' route draws them
+ * (Static/js/docs.js) over headings as the docs' route draws them
  * (the docs renderer, then Utils/AnchorAliases.ts).
  *
  * The dashboards link to a heading of the docs by its English anchor, which
@@ -109,16 +110,17 @@ function escaped(anchor: string): string {
 }
 
 function renderScripts(lang: string): string {
-  return ejs.render(
-    fs.readFileSync(SCRIPTS_TEMPLATE, "utf8"),
-    {
-      t: (key: string): string => {
-        return key;
+  return withPageScriptInline(
+    ejs.render(
+      fs.readFileSync(SCRIPTS_TEMPLATE, "utf8"),
+      {
+        t: (key: string): string => {
+          return key;
+        },
+        lang,
       },
-      nav: [],
-      lang,
-    },
-    { filename: SCRIPTS_TEMPLATE },
+      { filename: SCRIPTS_TEMPLATE },
+    ),
   );
 }
 

@@ -35,6 +35,7 @@ import MonitorMaintenanceSuppression from "Common/Server/Utils/Monitor/MonitorMa
 import MonitorMetricUtil from "Common/Server/Utils/Monitor/MonitorMetricUtil";
 import MonitorResourceContextUtil from "Common/Server/Utils/Monitor/MonitorResourceContext";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
+import { MAX_SERIES_RECORDS_PER_EVALUATION } from "Common/Server/Utils/Monitor/MonitorSeriesRollup";
 import SeriesResourceLabels from "Common/Server/Utils/Monitor/SeriesResourceLabels";
 import SeriesResourceLinker, {
   SeriesResolvedResourceIds,
@@ -66,6 +67,7 @@ import MonitorType from "Common/Types/Monitor/MonitorType";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import RollingTime from "Common/Types/RollingTime/RollingTime";
+import MetricSeriesFingerprint from "Common/Utils/Metrics/MetricSeriesFingerprint";
 import { PROMQL_METRIC_NAME_LABEL } from "Common/Utils/PromQL/PromQLAst";
 import {
   PromQLMatrixResultSeries,
@@ -1133,12 +1135,38 @@ describe("one incident per series, opened and resolved series by series", () => 
       `job-${String(count - 1).padStart(3, "0")}`,
     ]);
 
-    // Then all of them: the bound, the open one among them, and it stays open.
+    /*
+     * Then all of them: the bound, the open one among them, and it stays
+     * open. Of the 99 others, the first open their own incident and one
+     * more stands for the rest (MonitorSeriesRollup, #12327).
+     */
     await checkAt(run, 2);
-    expect(run.openIncidents).toHaveLength(PROMQL_MONITOR_MAX_SERIES);
+    const heldBack: number =
+      PROMQL_MONITOR_MAX_SERIES - 1 - MAX_SERIES_RECORDS_PER_EVALUATION;
+    const openCount: number = 1 + MAX_SERIES_RECORDS_PER_EVALUATION + 1;
+
+    expect(run.openIncidents).toHaveLength(openCount);
+    expect(run.openAlerts).toHaveLength(openCount);
     expect(openJobs(run).incidents).toContain(
       `job-${String(count - 1).padStart(3, "0")}`,
     );
+
+    for (const records of [run.openIncidents, run.openAlerts]) {
+      const rollups: Array<Incident | Alert> = records.filter(
+        (record: Incident | Alert): boolean => {
+          return MetricSeriesFingerprint.isRollupFingerprint(
+            record.seriesFingerprint,
+          );
+        },
+      );
+
+      expect(rollups).toHaveLength(1);
+      expect(rollups[0]!.rolledUpSeriesFingerprints).toHaveLength(heldBack);
+      expect(rollups[0]!.title).toBe(
+        `Queue too deep - ${heldBack} more series`,
+      );
+    }
+
     expect(run.resolved).toHaveLength(0);
     expect(
       loggedWarnings.some((line: string): boolean => {
@@ -1148,11 +1176,16 @@ describe("one incident per series, opened and resolved series by series", () => 
       }),
     ).toBe(true);
 
-    // Checked again: nothing flaps.
+    /*
+     * Checked again: nothing flaps. The series the one more incident stands
+     * for count as open, so the same are judged, and nothing more opens.
+     */
     await checkAt(run, 3);
-    expect(run.openIncidents).toHaveLength(PROMQL_MONITOR_MAX_SERIES);
-    expect(run.opened).toHaveLength(PROMQL_MONITOR_MAX_SERIES);
+    expect(run.openIncidents).toHaveLength(openCount);
+    expect(run.opened).toHaveLength(openCount);
+    expect(run.openedAlerts).toHaveLength(openCount);
     expect(run.resolved).toHaveLength(0);
+    expect(run.resolvedAlerts).toHaveLength(0);
   }, 120000);
 
   /*

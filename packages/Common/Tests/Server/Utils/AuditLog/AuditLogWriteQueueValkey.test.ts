@@ -301,6 +301,44 @@ describe("audit log entries queued on a real Valkey (#12230)", () => {
     expect((await counts())["failed"]).toBe(0);
   });
 
+  test("a bulk change's 200 entries, recorded one by one, are 2 jobs in Valkey and 2 inserts, each entry stored once (#12652)", async () => {
+    const queued: Array<AuditLog> = entries(200);
+
+    await AuditLogWriteQueue.addTogether(async (): Promise<void> => {
+      for (const entry of queued) {
+        await expect(AuditLogWriteQueue.add([entry])).resolves.toEqual([]);
+      }
+    });
+
+    expect(await counts()).toEqual(
+      expect.objectContaining({ waiting: 2, active: 0, completed: 0 }),
+    );
+
+    startWorker();
+
+    await until(async () => {
+      return insertJsonRowsMock.mock.calls.length === 2 && (await isDrained());
+    }, "a worker stored both jobs");
+
+    const stored: Array<JSONObject> = [storedBy(0), storedBy(1)]
+      .flat()
+      .sort((a: JSONObject, b: JSONObject): number => {
+        return String(a["_id"]).localeCompare(String(b["_id"]));
+      });
+    const expected: Array<JSONObject> = rowsOf(queued).sort(
+      (a: JSONObject, b: JSONObject): number => {
+        return String(a["_id"]).localeCompare(String(b["_id"]));
+      },
+    );
+
+    expect(
+      insertJsonRowsMock.mock.calls.map((call: Array<unknown>): number => {
+        return (call[0] as Array<JSONObject>).length;
+      }),
+    ).toEqual([100, 100]);
+    expect(stored).toEqual(expected);
+  });
+
   test("a job that fails every try is kept with the failed jobs, its entries in it", async () => {
     AuditLogWriteQueue.JOB_ATTEMPTS = 2;
     AuditLogWriteQueue.JOB_BACKOFF_MS = 20;

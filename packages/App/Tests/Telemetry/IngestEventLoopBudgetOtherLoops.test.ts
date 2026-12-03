@@ -22,18 +22,18 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
 
 import OtelIngestBaseService from "../../FeatureSet/Telemetry/Services/OtelIngestBaseService";
 import OtelProfilesIngestService from "../../FeatureSet/Telemetry/Services/OtelProfilesIngestService";
-import PyroscopeIngestService from "../../FeatureSet/Telemetry/Services/PyroscopeIngestService";
 import SecurityEventsIngestService from "../../FeatureSet/Telemetry/Services/SecurityEventsIngestService";
 import SessionReplayScrubService from "../../FeatureSet/Telemetry/Services/SessionReplayScrubService";
 import { decodeFirehoseRecords } from "../../FeatureSet/Telemetry/Utils/AwsFirehose/FirehoseRecords";
 import { shapeStreamedMetrics } from "../../FeatureSet/Telemetry/Utils/AwsFirehose/CloudWatchMetricStream";
+import PyroscopeProfiles from "../../FeatureSet/Telemetry/Utils/Compatible/PyroscopeProfiles";
 import LogScrubRule from "Common/Models/DatabaseModels/LogScrubRule";
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
 import OTelIngestService, {
   TelemetryServiceMetadata,
 } from "Common/Server/Services/OpenTelemetryIngestService";
 import EventLoop, { EVENT_LOOP_BUDGET_MS } from "Common/Server/Utils/EventLoop";
-import { ExpressRequest, ExpressResponse } from "Common/Server/Utils/Express";
+import { ExpressRequest } from "Common/Server/Utils/Express";
 import ThreatIntelEnricher from "Common/Server/Utils/SecurityEvent/ThreatIntel/ThreatIntelEnricher";
 import TelemetryFanInWriter from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import { JSONObject, JSONValue } from "Common/Types/JSON";
@@ -342,10 +342,14 @@ const LOOPS: Array<Loop> = [
     },
   },
   {
+    /*
+     * Translated in a translation thread since #12286: the loop is that
+     * thread's, or the request thread's where a pool of none translates.
+     */
     name: "Pyroscope pushes, sample by sample",
     oldItemsPerHandBack: 1,
     run: async (count: number, ms: number): Promise<void> => {
-      const pyroscope: Methods = PyroscopeIngestService as unknown as Methods;
+      const pyroscope: Methods = PyroscopeProfiles as unknown as Methods;
       const samples: Array<JSONObject> = [];
 
       for (let index: number = 0; index < count; index++) {
@@ -367,9 +371,6 @@ const LOOPS: Array<Loop> = [
       );
 
       jest
-        .spyOn(pyroscope as never, "extractRawBody" as never)
-        .mockReturnValue(push as never);
-      jest
         .spyOn(pyroscope as never, "decompressIfNeeded" as never)
         .mockImplementation((async (buffer: Buffer): Promise<Buffer> => {
           return buffer;
@@ -383,26 +384,13 @@ const LOOPS: Array<Loop> = [
       jest
         .spyOn(pyroscope as never, "convertPprofToOTLP" as never)
         .mockReturnValue({ resourceProfiles: [{}] } as never);
-      jest
-        .spyOn(pyroscope as never, "enqueueOrAnswerUnavailable" as never)
-        .mockResolvedValue(true as never);
-      jest
-        .spyOn(pyroscope as never, "sendPushSuccessResponse" as never)
-        .mockReturnValue(undefined as never);
 
-      await PyroscopeIngestService.ingestPyroscopePush(
-        {
-          projectId: PROJECT_ID,
-          headers: {},
-          body: Buffer.from([0]),
-        } as unknown as ExpressRequest,
-        {} as ExpressResponse,
-        (error?: unknown): void => {
-          if (error) {
-            throw error;
-          }
-        },
-      );
+      const translated: JSONObject | null =
+        await PyroscopeProfiles.translatePush(push);
+
+      expect(
+        (translated?.["resourceProfiles"] as Array<JSONValue>).length,
+      ).toBe(count);
     },
   },
   {

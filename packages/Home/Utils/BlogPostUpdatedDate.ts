@@ -38,47 +38,82 @@ export function getUtcDay(isoTime: string): string | null {
   return new Date(time).toISOString().slice(0, 10);
 }
 
+// The commits that changed one post's README.md, counted.
+export interface ReadmeChanges {
+  readmeCommits: number;
+  // The day (YYYY-MM-DD, UTC) of the newest of them that has a time, or null.
+  newestReadmeDay: string | null;
+}
+
+// The post whose README.md a file is, or null.
+export function getPostOfReadme(file: string): string | null {
+  return POST_README.exec(file)?.[1] || null;
+}
+
 /*
- * Each post's updated date (YYYY-MM-DD, UTC), by post folder, from commits
- * listed newest first as git log lists them: the day of the newest commit
- * that changed the post's README.md, for a post whose README more than one
- * commit changed.
+ * Counts a commit made on `day` (null when git gave no time) that changed a
+ * post's README. Commits can be counted in any order, so those a pull brings
+ * can be added to the ones counted before it (Utils/BlogPostHistory.ts).
+ */
+export function countReadmeChange(
+  changes: ReadmeChanges,
+  day: string | null,
+): void {
+  changes.readmeCommits++;
+
+  if (day && (!changes.newestReadmeDay || day > changes.newestReadmeDay)) {
+    changes.newestReadmeDay = day;
+  }
+}
+
+/*
+ * A post's updated date (YYYY-MM-DD, UTC) from its README's commits: the day
+ * of the newest, when more than one commit changed it; otherwise null.
+ */
+export function getUpdatedDateOfReadme(
+  changes: ReadmeChanges | undefined,
+): string | null {
+  return changes && changes.readmeCommits > 1 ? changes.newestReadmeDay : null;
+}
+
+/*
+ * Each post's updated date (YYYY-MM-DD, UTC), by post folder: the day of the
+ * newest commit that changed the post's README.md, for a post whose README
+ * more than one commit changed.
  */
 export function getUpdatedDatesOfPosts(
   commits: ReadonlyArray<BlogCommit>,
 ): Map<string, string> {
-  const readmes: Map<string, { commits: number; newestDay: string | null }> =
-    new Map();
+  const readmes: Map<string, ReadmeChanges> = new Map();
 
   for (const commit of commits) {
     const day: string | null = getUtcDay(commit.committedAt);
 
     for (const file of commit.files) {
-      const post: string | undefined = POST_README.exec(file)?.[1];
+      const post: string | null = getPostOfReadme(file);
 
       if (!post) {
         continue;
       }
 
-      const readme: { commits: number; newestDay: string | null } | undefined =
-        readmes.get(post);
+      let changes: ReadmeChanges | undefined = readmes.get(post);
 
-      if (!readme) {
-        readmes.set(post, { commits: 1, newestDay: day });
-        continue;
+      if (!changes) {
+        changes = { readmeCommits: 0, newestReadmeDay: null };
+        readmes.set(post, changes);
       }
 
-      readme.commits++;
-      // Newest first: the first commit that has a day is the newest.
-      readme.newestDay = readme.newestDay || day;
+      countReadmeChange(changes, day);
     }
   }
 
   const updatedDates: Map<string, string> = new Map();
 
-  for (const [post, readme] of readmes) {
-    if (readme.commits > 1 && readme.newestDay) {
-      updatedDates.set(post, readme.newestDay);
+  for (const [post, changes] of readmes) {
+    const updatedDate: string | null = getUpdatedDateOfReadme(changes);
+
+    if (updatedDate) {
+      updatedDates.set(post, updatedDate);
     }
   }
 

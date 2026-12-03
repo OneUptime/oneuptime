@@ -12,6 +12,7 @@ import AggregateBy, {
 import DeleteBy from "../Types/AnalyticsDatabase/DeleteBy";
 import FindBy from "../Types/AnalyticsDatabase/FindBy";
 import Query from "../Types/AnalyticsDatabase/Query";
+import RowDeletion from "../Utils/AnalyticsDatabase/RowDeletion";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import {
   getQuerySettings,
@@ -1947,8 +1948,8 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
    * materialized-view target tables.
    *
    * `MetricItemAggMV1m` and `MetricBaselineHourly` are AggregatingMergeTree
-   * tables populated by attached MVs that only fire on inserts —
-   * `ALTER ... DELETE` against the source table does not roll back the
+   * tables populated by attached MVs that only fire on inserts — a delete
+   * from the source table does not roll back the
    * previously-accumulated `sumState`/`countState` rows already in the MV
    * tables. Without a matching DELETE on each MV, dashboard widgets that
    * read from `MetricItemAggMV1m` keep counting and averaging metrics
@@ -1997,15 +1998,20 @@ export class MetricService extends AnalyticsDatabaseService<Metric> {
     for (const tableName of cascadeTargets) {
       try {
         /*
-         * Lightweight delete — see toDeleteStatement() in
-         * AnalyticsDatabaseService for the rationale (avoids the
-         * ALTER mutations queue which is capped at 1000 per table).
+         * From the rollup's local table, ON CLUSTER, as deleteBy deletes
+         * (RowDeletion): a lightweight DELETE, or the mutation where
+         * ClickHouse refuses one. The DELETE went to the Distributed table
+         * before, which ClickHouse refuses ("DELETE query is not supported
+         * for table"), so no rollup row was ever deleted (#12235).
          */
-        const statement: Statement =
-          SQL`DELETE FROM ${databaseName}.${tableName} WHERE TRUE `.append(
-            whereStatement,
-          );
-        await this.execute(statement);
+        await RowDeletion.run({
+          executor: this,
+          statements: RowDeletion.toStatements({
+            databaseName: databaseName,
+            tableName: tableName,
+            where: SQL`TRUE `.append(whereStatement),
+          }),
+        });
       } catch (err) {
         logger.error(
           `Cascade delete into ${tableName} failed; dashboard widgets reading from this MV may temporarily show stale aggregated values for the deleted entity.`,

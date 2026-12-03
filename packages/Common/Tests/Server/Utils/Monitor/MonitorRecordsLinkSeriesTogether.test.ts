@@ -35,6 +35,7 @@ import MonitorIncident from "../../../../Server/Utils/Monitor/MonitorIncident";
 import MonitorResourceContextUtil, {
   MonitorRecordResources,
 } from "../../../../Server/Utils/Monitor/MonitorResourceContext";
+import { MAX_SERIES_RECORDS_PER_EVALUATION } from "../../../../Server/Utils/Monitor/MonitorSeriesRollup";
 import OwnerRuleAssignment from "../../../../Server/Utils/Rules/OwnerRuleAssignment";
 import Includes from "../../../../Types/BaseDatabase/Includes";
 import BadDataException from "../../../../Types/Exception/BadDataException";
@@ -75,6 +76,12 @@ import {
  * linked it; the incidents and the alerts of an evaluation sharing the
  * read; nothing read for a series the pass will not open a record for; and
  * a series that fails its own read failing alone, as before.
+ *
+ * A pass opens records of their own for at most
+ * MAX_SERIES_RECORDS_PER_EVALUATION series, and one more stands for the rest
+ * (MonitorSeriesRollup, #12327): the rest open no record of their own, so
+ * nothing is read for them either, and the record standing for them links
+ * none of their resources.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -197,6 +204,28 @@ function hostIdNamed(name: string): string {
   return hosts.find((host: HostRow): boolean => {
     return host.name === name;
   })!._id;
+}
+
+// The records of the series that opened their own, in the order they opened.
+function ownRecords<T extends Alert | Incident>(records: Array<T>): Array<T> {
+  return records.filter((record: T): boolean => {
+    return record.rolledUpSeriesFingerprints === undefined;
+  });
+}
+
+// The record that stands for the series past the limit, when there is one (#12327).
+function recordsForTheRest<T extends Alert | Incident>(
+  records: Array<T>,
+): Array<T> {
+  return records.filter((record: T): boolean => {
+    return record.rolledUpSeriesFingerprints !== undefined;
+  });
+}
+
+function fingerprintsOf(series: Array<PerSeriesCriteriaMatch>): Array<string> {
+  return series.map((match: PerSeriesCriteriaMatch): string => {
+    return match.fingerprint;
+  });
 }
 
 beforeEach(() => {
@@ -359,7 +388,7 @@ function emptySummary(): MonitorEvaluationSummary {
 }
 
 describe("a grouped monitor's create pass links its series' resources in one read", () => {
-  it.each([1, 35, 700])(
+  it.each([1, 35, MAX_SERIES_RECORDS_PER_EVALUATION])(
     "%s alerts over the fleet's hosts: the Host table is read once, and each alert links its own host",
     async (count: number) => {
       const series: Array<PerSeriesCriteriaMatch> = fleet(count);
@@ -370,6 +399,7 @@ describe("a grouped monitor's create pass links its series' resources in one rea
       // Each host once, in the order the series name them.
       expect(hostReads[0]).toEqual(Array.from(new Set(series.map(hostNameOf))));
       expect(createdAlerts).toHaveLength(count);
+      expect(recordsForTheRest(createdAlerts)).toEqual([]);
 
       createdAlerts.forEach((alert: Alert, index: number): void => {
         expect(alert.seriesFingerprint).toBe(series[index]!.fingerprint);
@@ -380,18 +410,62 @@ describe("a grouped monitor's create pass links its series' resources in one rea
     },
   );
 
-  it("every incident links its own host the same way", async () => {
+  it("700 series on as many hosts: one read of the hosts of the 50 that open their own alert, each linked to its own, and the alert for the other 650 reads and links none of theirs", async () => {
+    seedHosts(700);
+    const series: Array<PerSeriesCriteriaMatch> = Array.from(
+      { length: 700 },
+      (_value: unknown, index: number) => {
+        return containerSeries(index, index);
+      },
+    );
+    const own: Array<PerSeriesCriteriaMatch> = series.slice(
+      0,
+      MAX_SERIES_RECORDS_PER_EVALUATION,
+    );
+
+    await alertPass({ series });
+
+    expect(hostReads).toEqual([own.map(hostNameOf)]);
+
+    const ownAlerts: Array<Alert> = ownRecords(createdAlerts);
+    expect(ownAlerts).toHaveLength(MAX_SERIES_RECORDS_PER_EVALUATION);
+    ownAlerts.forEach((alert: Alert, index: number): void => {
+      expect(alert.seriesFingerprint).toBe(own[index]!.fingerprint);
+      expect(hostIdsOn(alert)).toEqual([hostId(index)]);
+    });
+
+    const forTheRest: Array<Alert> = recordsForTheRest(createdAlerts);
+    expect(forTheRest).toHaveLength(1);
+    expect(forTheRest[0]!.rolledUpSeriesFingerprints).toEqual(
+      fingerprintsOf(series.slice(MAX_SERIES_RECORDS_PER_EVALUATION)),
+    );
+    expect(hostIdsOn(forTheRest[0]!)).toEqual([]);
+    // Opened after the series' own.
+    expect(createdAlerts[createdAlerts.length - 1]).toBe(forTheRest[0]);
+  });
+
+  it("every incident links its own host the same way, and the one for the rest links none of theirs", async () => {
     const series: Array<PerSeriesCriteriaMatch> = fleet(300);
 
     await incidentPass({ series });
 
     expect(hostReads).toHaveLength(1);
-    expect(createdIncidents).toHaveLength(300);
-    createdIncidents.forEach((incident: Incident, index: number): void => {
+
+    const ownIncidents: Array<Incident> = ownRecords(createdIncidents);
+    expect(ownIncidents).toHaveLength(MAX_SERIES_RECORDS_PER_EVALUATION);
+    ownIncidents.forEach((incident: Incident, index: number): void => {
+      expect(incident.seriesFingerprint).toBe(series[index]!.fingerprint);
       expect(hostIdsOn(incident)).toEqual([
         hostIdNamed(hostNameOf(series[index]!)),
       ]);
     });
+
+    const forTheRest: Array<Incident> = recordsForTheRest(createdIncidents);
+    expect(forTheRest).toHaveLength(1);
+    expect(forTheRest[0]!.rolledUpSeriesFingerprints).toEqual(
+      fingerprintsOf(series.slice(MAX_SERIES_RECORDS_PER_EVALUATION)),
+    );
+    expect(hostIdsOn(forTheRest[0]!)).toEqual([]);
   });
 
   it("the incidents and the alerts of one evaluation share the read", async () => {
@@ -403,14 +477,35 @@ describe("a grouped monitor's create pass links its series' resources in one rea
     await alertPass({ series, recordResources });
 
     expect(hostReads).toHaveLength(1);
-    expect(createdIncidents).toHaveLength(200);
-    expect(createdAlerts).toHaveLength(200);
+    // Each opens its own for the same 50 series, and one more for the same 150.
+    expect(createdIncidents).toHaveLength(
+      MAX_SERIES_RECORDS_PER_EVALUATION + 1,
+    );
+    expect(createdAlerts).toHaveLength(MAX_SERIES_RECORDS_PER_EVALUATION + 1);
 
-    for (let index: number = 0; index < 200; index++) {
-      expect(hostIdsOn(createdAlerts[index]!)).toEqual(
-        hostIdsOn(createdIncidents[index]!),
+    const ownIncidents: Array<Incident> = ownRecords(createdIncidents);
+    ownRecords(createdAlerts).forEach((alert: Alert, index: number): void => {
+      expect(alert.seriesFingerprint).toBe(
+        ownIncidents[index]!.seriesFingerprint,
       );
-    }
+      expect(hostIdsOn(alert)).toEqual(hostIdsOn(ownIncidents[index]!));
+    });
+
+    // Each record for the rest has a fingerprint of its own, and the same series.
+    const restOfAlerts: Array<Alert> = recordsForTheRest(createdAlerts);
+    const restOfIncidents: Array<Incident> =
+      recordsForTheRest(createdIncidents);
+    expect(restOfAlerts).toHaveLength(1);
+    expect(restOfIncidents).toHaveLength(1);
+    expect(restOfAlerts[0]!.seriesFingerprint).not.toBe(
+      restOfIncidents[0]!.seriesFingerprint,
+    );
+    expect(restOfAlerts[0]!.rolledUpSeriesFingerprints).toEqual(
+      fingerprintsOf(series.slice(MAX_SERIES_RECORDS_PER_EVALUATION)),
+    );
+    expect(restOfIncidents[0]!.rolledUpSeriesFingerprints).toEqual(
+      restOfAlerts[0]!.rolledUpSeriesFingerprints,
+    );
   });
 
   it("reads nothing for a series the pass opens no record for", async () => {
@@ -464,17 +559,44 @@ describe("a grouped monitor's create pass links its series' resources in one rea
       },
     });
 
-    const opened: Array<string> = createdAlerts.map((alert: Alert) => {
-      return String(alert.seriesFingerprint);
-    });
+    const opened: Array<string> = ownRecords(createdAlerts).map(
+      (alert: Alert) => {
+        return String(alert.seriesFingerprint);
+      },
+    );
     const openedHosts: Array<string> = series
       .filter((match: PerSeriesCriteriaMatch): boolean => {
         return opened.includes(match.fingerprint);
       })
       .map(hostNameOf);
 
-    expect(opened.length).toBeGreaterThan(50);
-    expect(opened.length).toBeLessThan(300);
+    // The series with no alert open, under no maintenance and no parent.
+    const alreadyOpen: Set<string> = new Set<string>(
+      openAlerts.map((alert: Alert): string => {
+        return String(alert.seriesFingerprint);
+      }),
+    );
+    const toOpen: Array<string> = fingerprintsOf(
+      series.filter((match: PerSeriesCriteriaMatch): boolean => {
+        return (
+          !alreadyOpen.has(match.fingerprint) &&
+          !suppressed.has(match.fingerprint) &&
+          !parentSpeaksFor.has(String(match.labels["resource.container.name"]))
+        );
+      }),
+    );
+
+    // More than the pass opens their own for: one alert stands for the rest (#12327).
+    expect(toOpen.length).toBeGreaterThan(
+      2 * MAX_SERIES_RECORDS_PER_EVALUATION,
+    );
+    expect(toOpen.length).toBeLessThan(300);
+    expect(opened).toEqual(toOpen.slice(0, MAX_SERIES_RECORDS_PER_EVALUATION));
+    expect(
+      recordsForTheRest(createdAlerts).map((alert: Alert) => {
+        return alert.rolledUpSeriesFingerprints;
+      }),
+    ).toEqual([toOpen.slice(MAX_SERIES_RECORDS_PER_EVALUATION)]);
     expect(hostReads).toEqual([openedHosts]);
   });
 
@@ -536,13 +658,22 @@ describe("a series that fails its own read still fails alone", () => {
 
     await alertPass({ series });
 
-    expect(createdAlerts).toHaveLength(60);
-    createdAlerts.forEach((alert: Alert, index: number): void => {
+    const ownAlerts: Array<Alert> = ownRecords(createdAlerts);
+    expect(ownAlerts).toHaveLength(MAX_SERIES_RECORDS_PER_EVALUATION);
+    ownAlerts.forEach((alert: Alert, index: number): void => {
       expect(hostIdsOn(alert)).toEqual([
         hostIdNamed(hostNameOf(series[index]!)),
       ]);
     });
-    expect(hostReads).toHaveLength(1 + 60);
+    // The failed read, then each of the 50's own; the other 10 read nothing.
+    expect(hostReads).toHaveLength(1 + MAX_SERIES_RECORDS_PER_EVALUATION);
+    expect(
+      recordsForTheRest(createdAlerts).map((alert: Alert) => {
+        return alert.rolledUpSeriesFingerprints;
+      }),
+    ).toEqual([
+      fingerprintsOf(series.slice(MAX_SERIES_RECORDS_PER_EVALUATION)),
+    ]);
     expect(logger.error).toHaveBeenCalled();
   });
 });

@@ -106,7 +106,7 @@ PostgreSQL 儲存的是您的設定和運作狀態，而不是遙測資料，因
 
 Chart 內建 **KEDA**，因此應用程式、worker、探測器和全域 Runner 可以依佇列積壓自動調整規模。請同時開啟 `keda.enabled` 和每個服務自己的 `keda.enabled`（例如 `app.keda.enabled`）。使用 `scale` 設定檔時，對於該設定檔執行的 worker、遙測寫入器和擷取層，只開啟 `keda.enabled` 就夠了：它們自己的 `keda.enabled` 預設不設定，設為 `false` 可讓其中任何一個不使用 KEDA。在尚未安裝 KEDA 的叢集上，同一次安裝會把 KEDA 一起裝好：請參閱 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服務可以改用以 CPU 或記憶體為依據的自動調整器（`autoscaling`）。
 
-應用程式的複本不需要黏性工作階段（sticky sessions）。頁面透過一個 WebSocket 開啟即時更新：只需要一次請求，之後連線會一直留在回應它的應用程式 Pod 上。在封鎖 WebSocket 的網路中，瀏覽器會改用 HTTP 長輪詢，長輪詢的所有請求都必須到達同一個應用程式 Pod，而輸入閘道會把每個請求送往任意一個 Pod：應用程式有多個複本時，這種網路中的即時更新會反覆中斷又重新連線。
+您不需要為應用程式的複本設定黏性工作階段（sticky sessions）。頁面透過一個 WebSocket 開啟即時更新：只需要一次請求，之後連線會一直留在回應它的應用程式 Pod 上。在封鎖 WebSocket 的網路中，瀏覽器會改用 HTTP 長輪詢，長輪詢的所有請求都必須到達同一個應用程式 Pod，而輸入閘道會把它們留在同一個 Pod 上：閘道對第一個請求的回應會設定 `oneuptime_realtime_route` Cookie，指出回應的應用程式 Pod，之後頁面的請求只要該 Pod 仍在執行，就會送往該 Pod。閘道透過它到應用程式的連線池做到這一點：設定 `nginx.upstreamKeepalive.enabled: false` 時，閘道會把每個請求送往任意一個應用程式 Pod，長輪詢只有在應用程式只有一個複本時才能運作。如果由您自己的 Ingress 控制器代替閘道把請求送往應用程式（`nginx.enabled: false`），請在那裡為 `/realtime` 設定以 Cookie 為基礎的親和性。
 
 ## 執行大量監控
 

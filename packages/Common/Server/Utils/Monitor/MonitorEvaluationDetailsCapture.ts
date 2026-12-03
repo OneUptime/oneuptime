@@ -91,6 +91,7 @@ export default class MonitorEvaluationDetailsCapture {
    * infrastructure criteria opens one record per series, host, disk or
    * port, and its filters' sentences describe the monitor as a whole - that
    * record's own root cause names what breached on it, so it keeps none.
+   * One that stands for many series (MonitorSeriesRollup) keeps them.
    */
   public static describesRecord(input: {
     monitorType: MonitorType | undefined;
@@ -99,7 +100,8 @@ export default class MonitorEvaluationDetailsCapture {
     if (
       !input.seriesFingerprint ||
       input.seriesFingerprint ===
-        MetricSeriesFingerprint.WholeMonitorFingerprint
+        MetricSeriesFingerprint.WholeMonitorFingerprint ||
+      MetricSeriesFingerprint.isRollupFingerprint(input.seriesFingerprint)
     ) {
       return true;
     }

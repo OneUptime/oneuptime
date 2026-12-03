@@ -195,6 +195,10 @@ Sans Group By, le même moniteur est un scalaire unique : la requête réduit to
 
 Chaque alerte par groupe suit son propre groupe. Quand l'hôte A repasse sous le seuil, son alerte se résout de son côté, et l'alerte de l'hôte B reste ouverte jusqu'à ce que l'hôte B se rétablisse. Le rétablissement d'un groupe ne ferme jamais l'alerte d'un autre.
 
+### Beaucoup de groupes à la fois
+
+Une vérification ouvre l'alerte d'un critère pour 50 groupes au plus, et son incident pour 50 au plus. Quand davantage de groupes passent en dépassement en même temps, par exemple quand un nœud tombe avec tous ses pods, les 50 premiers reçoivent la leur, et une alerte (ou un incident) de plus s'ouvre pour les autres : son titre indique pour combien de groupes elle vaut, et sa description les nomme. Tant qu'elle est ouverte, ces groupes n'ouvrent rien pour eux-mêmes, et elle se résout dès qu'aucun d'eux n'est plus en dépassement. Un groupe qui passe en dépassement plus tard reçoit la sienne, comme tout groupe.
+
 ### Chaque série dans la vue d'ensemble
 
 La **Vue d'ensemble** du moniteur liste dans **Séries** chaque série que sa dernière vérification a lue : les libellés de la série, tels que ses alertes les nomment, sa dernière valeur, les critères qu'elle satisfait et son incident ou son alerte ouverts. Une série qui conserve le statut du moniteur affiche **Conserve le statut**. Un moniteur qui a beaucoup de séries en liste 50, d'abord celles qui conservent le statut ou satisfont un critère, et indique combien il y en a.

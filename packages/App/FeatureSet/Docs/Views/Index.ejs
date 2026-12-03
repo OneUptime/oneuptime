@@ -42,7 +42,7 @@
             <span class="truncate text-sm font-medium"><%- link.title %></span>
         </div>
 
-        <%- include('./Partials/MobileNav.ejs', { nav: nav, category: category, link: link, t: t, lang: lang, supportedLanguages: typeof supportedLanguages !== 'undefined' ? supportedLanguages : null, currentPath: typeof currentPath !== 'undefined' ? currentPath : '' }) %>
+        <%- include('./Partials/MobileNav.ejs', { t: t, lang: lang, supportedLanguages: typeof supportedLanguages !== 'undefined' ? supportedLanguages : null, currentPath: typeof currentPath !== 'undefined' ? currentPath : '' }) %>
 
         <!-- Main content area: 3-column layout on xl -->
         <div class="relative z-0 mx-auto flex w-full max-w-8xl flex-auto justify-center sm:px-2 lg:px-8 xl:px-10">
@@ -106,7 +106,7 @@
     </div>
 
     <%- include('./Partials/SearchModal.ejs', { t: t, searchReport: typeof searchReport !== 'undefined' && searchReport }) %>
-    <%- include('./Partials/Scripts.ejs', { nav: nav, t: t, lang: lang }) %>
+    <%- include('./Partials/Scripts.ejs', { t: t, lang: lang }) %>
 </body>
 
 </html>

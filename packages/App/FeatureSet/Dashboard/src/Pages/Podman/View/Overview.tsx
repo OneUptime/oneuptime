@@ -27,7 +27,6 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import ResourceConnectionGuideCard from "../../../Components/ResourceConnection/ResourceConnectionGuideCard";
 import { getPodmanHostConnectionGuide } from "../../../Components/ResourceConnection/ResourceConnectionGuides";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import ResourceAiAgentStatusSummaryCard from "../../../Components/ResourceAiAgent/ResourceAiAgentStatusSummaryCard";
 import { getResourceAiAgentDescriptor } from "../../../Components/ResourceAiAgent/ResourceAiAgentDescriptors";
@@ -120,7 +119,9 @@ import useContainerHostReadings, {
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -128,6 +129,17 @@ import React, {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { formatRelativeTime } from "../../../Components/Home/HomeRelativeTime";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 interface TopContainerRow {
   name: string;
@@ -1771,11 +1783,13 @@ const PodmanHostOverview: FunctionComponent<
        * What Security Events found about it this week, for whoever
        * may read it (Components/SecurityConnections).
        */}
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.PodmanHost}
-        modelId={modelId}
-        refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.PodmanHost}
+          modelId={modelId}
+          refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
+        />
+      </Suspense>
       {renderCharts()}
       {renderTopContainers()}
       {/*

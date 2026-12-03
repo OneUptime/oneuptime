@@ -36,12 +36,19 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Pages/Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../FeatureSet/Dashboard/src/Components/AgentVersion/AgentKind";
 import {
+  HOST_COLLECTOR_BATCH,
   HOST_COLLECTOR_DISK_EXCLUSION,
   HOST_COLLECTOR_EXCLUDED_DISK_DEVICES,
   HOST_COLLECTOR_EXCLUDED_FILESYSTEM_TYPES,
   HOST_COLLECTOR_EXCLUDED_INTERFACES,
+  HOST_COLLECTOR_EXPORTER_BOUNDS,
+  HOST_COLLECTOR_MEMORY_LIMITER,
+  HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+  HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
   HOST_COLLECTOR_NETWORK_EXCLUSION,
+  HOST_COLLECTOR_PIPELINE_PROCESSORS,
   HOST_COLLECTOR_PROCESS_SERIES,
+  HOST_COLLECTOR_SENDING_QUEUE_MIB,
   WINDOWS_SECURITY_LOG_QUERY,
   WINDOWS_SECURITY_LOG_RECEIVER_SETTINGS,
   JOURNALD_SYSTEMD_EXIT_CODE_ATTRIBUTE,
@@ -1554,6 +1561,76 @@ describe("the host collector page, against the setup guide", () => {
         "Of the `Security` channel it reads, with a `query`, only the events [Security Events](/docs/telemetry/security-events) reads",
         "put `channel: Security` in place of the `query`",
       );
+    });
+
+    /*
+     * OneUptime's default bounds what the collector holds while OneUptime
+     * cannot be reached (#12446), and so does every config the page hands
+     * out (#12487), comments and all: the memory limiter first in every
+     * pipeline, at most HOST_COLLECTOR_SENDING_QUEUE_MIB of requests per
+     * signal, each retried for two minutes, and a batch every 5 seconds
+     * with no maximum, as HostReadingsScan reads each request whole.
+     */
+    it("bounds the collector's memory while OneUptime is away, as OneUptime's default does", () => {
+      const codes: Array<string> = fencesOf(HOST_PAGE)
+        .filter((fence: DocsFence): boolean => {
+          return fence.info === 'yaml title="config.yaml"';
+        })
+        .map((fence: DocsFence): string => {
+          return fence.code;
+        });
+
+      // Linux, macOS, Windows and the lean starting point.
+      expect(codes).toHaveLength(4);
+      for (const code of codes) {
+        const config: YamlNode = yamlOf(code);
+
+        expect(at(config, "processors.memory_limiter")).toEqual({
+          check_interval: "1s",
+          limit_mib: HOST_COLLECTOR_MEMORY_LIMIT_MIB,
+          spike_limit_mib: HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB,
+        });
+        expect(code).toContain(
+          `processors:\n${HOST_COLLECTOR_MEMORY_LIMITER}\n`,
+        );
+        expect(at(config, "processors.batch")).toEqual({
+          timeout: "5s",
+          send_batch_size: 1024,
+        });
+        expect(code).toContain(`\n${HOST_COLLECTOR_BATCH}\n`);
+
+        const exporter: YamlNode = (at(config, "exporters") as YamlNode)[
+          "otlphttp/oneuptime"
+        ] as YamlNode;
+        expect(at(exporter, "sending_queue")).toEqual({
+          enabled: true,
+          num_consumers: 4,
+          sizer: "bytes",
+          queue_size: HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024,
+        });
+        expect(at(exporter, "retry_on_failure.max_elapsed_time")).toBe("120s");
+        expect(code).toContain(
+          `      x-oneuptime-token: ${INGESTION_KEY_PLACEHOLDER}\n${HOST_COLLECTOR_EXPORTER_BOUNDS}\n`,
+        );
+      }
+
+      // Every pipeline the page writes, the snippets' too.
+      const pipelines: Array<string> = fencesOf(HOST_PAGE).flatMap(
+        (fence: DocsFence): Array<string> => {
+          return Array.from(
+            fence.code.matchAll(/^ +processors: \[([^\]\n]*)\]/gm),
+          ).map((match: RegExpMatchArray): string => {
+            return match[1] as string;
+          });
+        },
+      );
+      expect(pipelines.length).toBeGreaterThanOrEqual(12);
+      for (const pipeline of pipelines) {
+        expect([pipeline, pipeline.split(", ")[0]]).toEqual([
+          pipeline,
+          HOST_COLLECTOR_PIPELINE_PROCESSORS[0],
+        ]);
+      }
     });
 
     /*

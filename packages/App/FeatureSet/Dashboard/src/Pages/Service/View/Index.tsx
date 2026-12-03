@@ -32,7 +32,9 @@ import AggregationType from "Common/Types/BaseDatabase/AggregationType";
 import SeriesPoint from "Common/UI/Components/Charts/Types/SeriesPoints";
 import React, {
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -40,7 +42,6 @@ import React, {
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { OpenStackPlacementOfService } from "../../../Components/OpenStack/Part/OpenStackPlacementOfHost";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
 import ResourceOverview, {
@@ -82,6 +83,17 @@ import {
   ServiceTelemetryStatusDescription,
   describeServiceTelemetryStatus,
 } from "Common/Types/Service/ServiceTelemetryStatus";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 const DEFAULT_RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_ONE_HOUR,
@@ -798,11 +810,15 @@ const ServiceView: FunctionComponent<PageComponentProps> = (): ReactElement => {
           customFieldType={ServiceCustomField}
           resourceName="Service"
         />
-        <ResourceSecurityCard
-          kind={SecurityConnectionKind.Service}
-          modelId={modelId}
-          refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
-        />
+        <Suspense fallback={<></>}>
+          <ResourceSecurityCard
+            kind={SecurityConnectionKind.Service}
+            modelId={modelId}
+            refreshToken={
+              lastRefreshedAt ? lastRefreshedAt.getTime() : undefined
+            }
+          />
+        </Suspense>
       </div>
     </TimeRangeZoomScope>
   );

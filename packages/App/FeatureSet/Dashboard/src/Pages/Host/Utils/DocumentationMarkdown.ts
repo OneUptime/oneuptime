@@ -10,8 +10,11 @@ import {
 import { getKubernetesSetupGuide } from "../../Kubernetes/Utils/DocumentationMarkdown";
 import { HOST_COLLECTOR_VERSION } from "../../../Components/AgentVersion/AgentKind";
 import {
+  HOST_COLLECTOR_BATCH,
   HOST_COLLECTOR_DISK_EXCLUSION,
+  HOST_COLLECTOR_EXPORTER_BOUNDS,
   HOST_COLLECTOR_FILESYSTEM_EXCLUSION,
+  HOST_COLLECTOR_MEMORY_LIMITER,
   HOST_COLLECTOR_NETWORK_EXCLUSION,
   HOST_COLLECTOR_PROCESS_SERIES,
   getHostCollectorCloudDetection,
@@ -182,6 +185,31 @@ const WINDOWS_INSTALL_DIR: string = "C:\\Program Files\\otelcol-contrib";
  */
 const HOST_GUIDE_CLOUD_DETECTION_PROCESSOR: string = "resourcedetection/cloud";
 
+/*
+ * The config's metrics pipeline, with a fragment's own processor, if it has
+ * one, before the batch. The memory limit comes first, as in OneUptime's
+ * default (#12487). A fragment's pipeline replaces the config's, so it
+ * names every processor the config's does: without memory_limiter the
+ * collector's memory grows without bound again while OneUptime is away,
+ * and without the cloud's detection the host loses its link to its VM.
+ */
+function getGuidePipelineProcessors(own?: string): string {
+  const processors: Array<string> = [
+    "memory_limiter",
+    "resourcedetection",
+    HOST_GUIDE_CLOUD_DETECTION_PROCESSOR,
+    "resource",
+  ];
+
+  if (own) {
+    processors.push(own);
+  }
+
+  processors.push("batch");
+
+  return `[${processors.join(", ")}]`;
+}
+
 /**
  * The collector config every install method except Kubernetes runs, filled
  * in with the reader's OneUptime URL and ingestion key.
@@ -228,6 +256,7 @@ ${HOST_COLLECTOR_NETWORK_EXCLUSION}
 ${HOST_COLLECTOR_PROCESS_SERIES}
 
 processors:
+${HOST_COLLECTOR_MEMORY_LIMITER}
   resourcedetection:
     detectors: [system, env]
     system:
@@ -263,19 +292,20 @@ ${getHostCollectorCloudDetection(HOST_GUIDE_CLOUD_DETECTION_PROCESSOR)}
       - key: oneuptime.agent.version
         value: "${HOST_COLLECTOR_VERSION}"
         action: upsert
-  batch:
+${HOST_COLLECTOR_BATCH}
 
 exporters:
   otlphttp/oneuptime:
     endpoint: ${data.oneuptimeUrl}/otlp
     headers:
       x-oneuptime-token: ${data.apiKey}
+${HOST_COLLECTOR_EXPORTER_BOUNDS}
 
 service:
   pipelines:
     metrics:
       receivers: [hostmetrics]
-      processors: [resourcedetection, ${HOST_GUIDE_CLOUD_DETECTION_PROCESSOR}, resource, batch]
+      processors: ${getGuidePipelineProcessors()}
       exporters: [otlphttp/oneuptime]`;
 }
 
@@ -769,11 +799,12 @@ ${codeBlock(
 service:
   pipelines:
     metrics:
-      # Add systemd alongside the hostmetrics receiver. Keep
-      # resourcedetection — it is what stamps host.name onto each unit —
-      # and resource, which reports the collector's version.
+      # Add systemd alongside the hostmetrics receiver. Keep every
+      # processor the config has: memory_limiter first, resourcedetection —
+      # it is what stamps host.name onto each unit — and resource, which
+      # reports the collector's version.
       receivers: [hostmetrics, systemd]
-      processors: [resourcedetection, resource, batch]`,
+      processors: ${getGuidePipelineProcessors()}`,
 )}
 
 ${getRestartMarkdown(method)}
@@ -837,7 +868,7 @@ const HARDWARE_MOBILE_WARNING: string =
 const HARDWARE_PIPELINE: string = `service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-hardware, batch]`;
+      processors: ${getGuidePipelineProcessors("resource/oneuptime-hardware")}`;
 
 // How to read the four values on the machine itself, per OS.
 function getHardwareReadingMarkdown(method: HostInstallMethod): string {
@@ -911,7 +942,7 @@ function Format-YamlValue($value) {
 "@`,
 )}
 
-It prints one processor entry, already indented. Add it inside the \`processors:\` block your \`config.yaml\` already has — alongside \`resourcedetection:\`, \`resource:\` and \`batch:\`, not as a second \`processors:\` key — then name it in the metrics pipeline:
+It prints one processor entry, already indented. Add it inside the \`processors:\` block your \`config.yaml\` already has — alongside \`memory_limiter:\`, \`resourcedetection:\`, \`resourcedetection/cloud:\`, \`resource:\` and \`batch:\`, not as a second \`processors:\` key — then name it in the metrics pipeline:
 
 ${codeBlock("yaml", HARDWARE_PIPELINE)}
 
@@ -992,7 +1023,7 @@ ${codeBlock(
 service:
   pipelines:
     metrics:
-      processors: [resourcedetection, resource, resource/oneuptime-labels, batch]`,
+      processors: ${getGuidePipelineProcessors("resource/oneuptime-labels")}`,
 )}
 
 ${getRestartMarkdown(method)}

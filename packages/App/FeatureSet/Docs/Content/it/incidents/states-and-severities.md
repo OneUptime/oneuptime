@@ -265,6 +265,8 @@ La voce del menu laterale porta un badge rosso con un contatore che usa la stess
 
 La conseguenza pratica: uno stato personalizzato che aggiungete sopra lo stato risolto mantiene gli incidenti in questo elenco — «Mitigated» non significa «finito» — e uno che mettete dopo li toglie, come fa lo stato risolto. Avvisi ed episodi seguono la stessa regola con i propri stati, e i contatori del menu laterale, i promemoria, le pagine di stato e l'app mobile la leggono tutti.
 
+**Tutti i progetti**, in cima a questo elenco quando fate parte di più di un progetto, lo apre per tutti i progetti di cui fate parte in una volta, con il progetto di ogni incidente accanto. Anche la campanella delle notifiche e **Incidenti attivi** nella palette dei comandi lo aprono. Gli incidenti di ogni progetto seguono gli stati di quel progetto, ogni incidente si apre nel proprio progetto e vedete ciò che potreste vedere in quel progetto: niente da un progetto in cui il vostro ruolo non può leggere gli incidenti, o che richiede il single sign-on finché non accedete con esso, e un incidente privato solo se appartiene a voi o a uno dei vostri team. **Non riconosciuto** restringe l'elenco agli incidenti ancora nello stato di creazione del loro progetto. Sono quelli che la campanella conta, e la campanella apre l'elenco su di essi.
+
 ## Informare gli iscritti alla pagina di stato di un cambio di stato
 
 Un cambio di stato può avvisare gli iscritti alla vostra pagina di stato, ma passa attraverso diversi controlli. Capirli risparmia parecchie indagini del tipo «perché nessuno è stato avvisato».

@@ -16,7 +16,7 @@ and how to tell when to move up.
 | --- | --- | --- | --- | --- |
 | For | one team, a few nodes | production with high availability | high-volume telemetry | very large fleets |
 | Background jobs in their own pods (`worker`) | yes | yes | yes | yes |
-| ClickHouse writes in their own pods (`telemetryWriter`) | yes | yes | yes | yes |
+| ClickHouse writes in their own pods (`telemetryWriter`) | no | yes | yes | yes |
 | Telemetry intake in its own pods (`ingest`) | no | no | yes | yes |
 | Autoscaling (HPA), most pods per service | off | 20 | 50 | 100 |
 | Fewest pods per autoscaled service | 1 | 2 | 3 | 4 |
@@ -27,6 +27,13 @@ and how to tell when to move up.
 | Altinity ClickHouse shards x replicas, when on | 1 x 1 | 1 x 2 | 2 x 2 | 4 x 2 |
 | Dedicated queue Valkey (`valkey.queue`), new installs | no | yes | yes | yes |
 | Queue-driven tiers on KEDA, with `keda.enabled: true` | yes | yes | yes | yes |
+
+On `small`, the worker writes to ClickHouse itself. It runs as one pod that
+does not autoscale, so it already makes at most 4 inserts at once, and a
+telemetry writer would bound nothing and cost a pod. Set
+`telemetryWriter.enabled: true` to run one anyway, for example once you
+autoscale the workers
+([Telemetry writer tier](configuration.md#telemetry-writer-tier)).
 
 Each profile also sets every pod's CPU and memory, the built-in databases'
 volume sizes, ClickHouse's mark caches and Valkey's I/O threads. Any setting

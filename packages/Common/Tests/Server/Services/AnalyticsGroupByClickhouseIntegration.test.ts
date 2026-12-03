@@ -1335,13 +1335,14 @@ FROM (SELECT number, toDateTime64({start:DateTime64(3)}, 3) + toIntervalMillisec
       expect(granules!.kept).toBeLessThan(granules!.of);
     });
 
-    test("an error pattern's traces, filtered by trace id: the trace id index prunes", async () => {
+    test("an error pattern's occurrences, filtered by trace id: the trace id index prunes", async () => {
       const plan: string = await explain(
-        (LogAggregationService as any).buildErrorPatternTracesStatement({
+        (LogAggregationService as any).buildErrorPatternOccurrencesStatement({
           ...bulkWindow,
           pattern: "bulk",
           severityTexts: ["Information"],
           traceIds: ["bulk-trace-1234"],
+          bucketSizeInMinutes: 60,
         }),
       );
       const granules: { kept: number; of: number } | null = granulesKeptBy(

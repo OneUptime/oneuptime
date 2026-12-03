@@ -444,10 +444,41 @@ export const HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB: number = 64;
 export const HOST_COLLECTOR_SENDING_QUEUE_MIB: number = 32;
 
 /*
- * Stamps host.name, host.id and os.type on everything the host sends: that
- * is how OneUptime files the telemetry under the host, so every config keeps
- * it.
- *
+ * The memory limiter as the default's processors write it, two spaces in.
+ * A Collector Config without one is offered it as written here
+ * (HostCollectorMemoryBounds, #12486), and the Hosts guide's config.yaml
+ * writes it too (#12487).
+ */
+export const HOST_COLLECTOR_MEMORY_LIMITER: string = `  # Refuses new data while the collector's memory is near its limit, so an
+  # unreachable OneUptime costs this host a bounded amount of memory. Keep
+  # it first in every pipeline.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: ${HOST_COLLECTOR_MEMORY_LIMIT_MIB}
+    spike_limit_mib: ${HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB}`;
+
+/*
+ * How the default's exporter bounds what it holds while OneUptime cannot
+ * be reached, as written under the exporter, four spaces in. A Collector
+ * Config whose exporter queues without a bound is offered it as written
+ * here (HostCollectorMemoryBounds, #12486), and the Hosts guide's
+ * config.yaml writes it too (#12487).
+ */
+export const HOST_COLLECTOR_EXPORTER_BOUNDS: string = `    # While OneUptime cannot be reached, retry each request for up to two
+    # minutes and hold at most ${HOST_COLLECTOR_SENDING_QUEUE_MIB} MiB of them per signal: what arrives
+    # while that is full is dropped, rather than kept in this host's memory.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 120s
+    sending_queue:
+      enabled: true
+      num_consumers: 4
+      sizer: bytes
+      queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}`;
+
+/*
  * The batch waits up to 5 seconds to fill a request (#12446). At the
  * processor's own 200 ms, a host with a busy journal sent five requests a
  * second, each one OneUptime had to take in; now it sends one every few
@@ -455,16 +486,22 @@ export const HOST_COLLECTOR_SENDING_QUEUE_MIB: number = 32;
  * is deliberately no send_batch_max_size: it would split a scrape across
  * requests, and OneUptime reads a host's readings - its fullest disk, its
  * failed systemd units - from each request whole (HostReadingsScan), so
- * half a scrape would overwrite them with half the answer.
+ * half a scrape would overwrite them with half the answer. The Hosts
+ * guide's config.yaml batches the same way (#12487).
+ */
+export const HOST_COLLECTOR_BATCH: string = `  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
+  # lines wait. No maximum: a scrape is never split across requests.
+  batch:
+    timeout: 5s
+    send_batch_size: 1024`;
+
+/*
+ * Stamps host.name, host.id and os.type on everything the host sends: that
+ * is how OneUptime files the telemetry under the host, so every config keeps
+ * it.
  */
 const PROCESSORS: string = `processors:
-  # Refuses new data while the collector's memory is near its limit, so an
-  # unreachable OneUptime costs this host a bounded amount of memory. Keep
-  # it first in every pipeline.
-  memory_limiter:
-    check_interval: 1s
-    limit_mib: ${HOST_COLLECTOR_MEMORY_LIMIT_MIB}
-    spike_limit_mib: ${HOST_COLLECTOR_MEMORY_SPIKE_LIMIT_MIB}
+${HOST_COLLECTOR_MEMORY_LIMITER}
   # Stamps host.name, host.id and os.type: this is how OneUptime files the
   # telemetry under this host. Keep it in every pipeline.
   resource_detection:
@@ -489,11 +526,7 @@ const PROCESSORS: string = `processors:
         os.version:
           enabled: true
 ${HOST_COLLECTOR_CLOUD_DETECTION}
-  # Sends what has arrived every 5 seconds, or as soon as 1,024 readings or
-  # lines wait. No maximum: a scrape is never split across requests.
-  batch:
-    timeout: 5s
-    send_batch_size: 1024`;
+${HOST_COLLECTOR_BATCH}`;
 
 /*
  * Every pipeline's processors: the memory limit first, so it refuses data
@@ -515,19 +548,7 @@ const EXPORTERS: string = `exporters:
     endpoint: ${HOST_COLLECTOR_EXPORTER_ENDPOINT}
     headers:
       x-oneuptime-token: ${HOST_COLLECTOR_INGESTION_KEY_REFERENCE}
-    # While OneUptime cannot be reached, retry each request for up to two
-    # minutes and hold at most ${HOST_COLLECTOR_SENDING_QUEUE_MIB} MiB of them per signal: what arrives
-    # while that is full is dropped, rather than kept in this host's memory.
-    retry_on_failure:
-      enabled: true
-      initial_interval: 5s
-      max_interval: 30s
-      max_elapsed_time: 120s
-    sending_queue:
-      enabled: true
-      num_consumers: 4
-      sizer: bytes
-      queue_size: ${HOST_COLLECTOR_SENDING_QUEUE_MIB * 1024 * 1024}`;
+${HOST_COLLECTOR_EXPORTER_BOUNDS}`;
 
 function getLinuxDefaultConfig(features: HostCollectorHostFeatures): string {
   const receivers: Array<string> = [HOST_METRICS_RECEIVER];

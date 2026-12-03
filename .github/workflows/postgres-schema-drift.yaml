@@ -2114,6 +2114,9 @@ jobs:
           METRIC_TYPE_UNIQUE_NAME_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           METRIC_TYPE_UNIQUE_NAME_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           METRIC_TYPE_UNIQUE_NAME_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MONITOR_DELETE_CLEAN_UP_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MONITOR_DELETE_CLEAN_UP_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          MONITOR_DELETE_CLEAN_UP_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2147,6 +2150,7 @@ jobs:
           RUN_POSTGRES_HOLIDAY_CALENDAR_TESTS: "true"
           RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
           RUN_POSTGRES_METRIC_TYPE_UNIQUE_NAME_TESTS: "true"
+          RUN_POSTGRES_MONITOR_DELETE_CLEAN_UP_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
           RUN_POSTGRES_MONITOR_STATUS_CHANGES_AT_ONCE_TESTS: "true"
           RUN_POSTGRES_NOTIFY_ONCE_INDEX_TESTS: "true"
@@ -2174,6 +2178,7 @@ jobs:
           Tests/Server/API/ParallelListCountPostgres.test.ts
           Tests/Server/API/SelectedColumnsEveryReaderReadsPostgres.test.ts
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
+          Tests/Server/API/ActiveIncidentsAcrossProjectsPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Utils/DataObservability/TableUsageWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
@@ -2189,6 +2194,7 @@ jobs:
           Tests/Server/Services/HolidayCalendarPostgres.test.ts
           Tests/Server/Services/MonitorStatusChangesAtOncePostgres.test.ts
           Tests/Server/Services/MaintenanceMonitorsPausedTogetherPostgres.test.ts
+          Tests/Server/Services/MonitorDeleteCleanUpPostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

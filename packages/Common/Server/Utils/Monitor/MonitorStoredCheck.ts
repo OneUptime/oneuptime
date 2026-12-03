@@ -158,8 +158,9 @@ export default class MonitorStoredCheck {
   /*
    * The check as a record about one series keeps it: the series' entry of
    * each series list, and its own points in metricResult. A check with no
-   * series list, or a record with no series, is returned as it is. Copies
-   * the check's own object only; what it holds is shared, never changed.
+   * series list, or a record with no series - or one standing for many
+   * (MonitorSeriesRollup) - is returned as it is. Copies the check's own
+   * object only; what it holds is shared, never changed.
    */
   public static scopeToSeries(input: {
     check: DataToProcess;
@@ -170,6 +171,7 @@ export default class MonitorStoredCheck {
     if (
       !fingerprint ||
       fingerprint === MetricSeriesFingerprint.WholeMonitorFingerprint ||
+      MetricSeriesFingerprint.isRollupFingerprint(fingerprint) ||
       !MonitorStoredCheck.isPlainObject(input.check)
     ) {
       return input.check;

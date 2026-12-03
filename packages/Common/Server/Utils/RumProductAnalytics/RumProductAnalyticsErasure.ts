@@ -476,8 +476,10 @@ export function buildProductAnalyticsUserSessionLookup(data: {
 
 /*
  * The mutation for one filter: on the LOCAL storage table, dispatched to
- * every shard (ON CLUSTER), as the job's other deletes are - a lightweight
- * DELETE can target neither a Distributed table nor a cluster.
+ * every shard (ON CLUSTER), as the job's other deletes are. It rewrites the
+ * parts that hold the rows, so the person's events leave the disk. A
+ * lightweight DELETE would only mark them, leaving them on disk until a
+ * merge, so an erasure keeps the mutation (see RowDeletion, #12235).
  */
 export function buildProductAnalyticsDeleteStatement(data: {
   databaseName: string;

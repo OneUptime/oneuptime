@@ -5,6 +5,8 @@ import {
   SetHowToReachMeTool,
   describeLadderForPerson,
   describeLadderInEnglish,
+  describeUnverifiedWaysForModel,
+  getUnverifiedLadderChannels,
   readLadderSteps,
 } from "../../../../../Server/Utils/AI/Toolbox/SetupLadderTools";
 import {
@@ -32,7 +34,10 @@ import {
   PagingLadderStep,
   getPagingLadderCells,
 } from "../../../../../Types/NotificationRule/PagingLadder";
-import { PagingLadderMethodReference } from "../../../../../Types/NotificationRule/PagingLadderDefault";
+import {
+  PagingLadderMethodReference,
+  getPagingLadderFromDefault,
+} from "../../../../../Types/NotificationRule/PagingLadderDefault";
 import ObjectID from "../../../../../Types/ObjectID";
 import { OnCallPageChannel } from "../../../../../Types/OnCallDutyPolicy/OnCallPageChannel";
 import { NOTIFICATION_METHOD_NAMES } from "../../../../../UI/Utils/NotificationMethodUtil";
@@ -418,6 +423,147 @@ describe("approved", () => {
     ).rejects.toThrow(
       "A step names a notification method that is not verified.",
     );
+  });
+});
+
+/*
+ * A NUMBER AN ADMIN ADDED, PAGED BEFORE IT IS VERIFIED (#12627).
+ *
+ * A self-hosted server may page an SMS or call number an administrator
+ * added before its owner verifies it (#11265), and a ladder may name it
+ * since #12663. The model was still told a way not verified is left out,
+ * so it could tell the person every step goes to a verified number. Now it
+ * is told both cases, and the result names the ways that go to one.
+ */
+describe("a number an admin added, paged before it is verified", () => {
+  const pagedSms: (id: string) => PagingLadderMethodReference = (
+    id: string,
+  ): PagingLadderMethodReference => {
+    return { ...sms(id), isUsableUnverified: true };
+  };
+
+  const pagedCall: PagingLadderMethodReference = {
+    methodColumn: "userCallId",
+    methodId: CALL_ID,
+    isUsableUnverified: true,
+  };
+
+  test("the model is told what happens with the policy on and off, never that every way is verified", () => {
+    const description: string = SetHowToReachMeTool.description;
+
+    expect(description).toContain(
+      "Each way is mapped to the person's own methods of it that a page reaches: the ones they have verified and, only on a self-hosted server set to page them before they are verified (never on OneUptime Cloud), an SMS or call number an admin added for them that they have not verified yet",
+    );
+    expect(description).toContain(
+      "the result names any way that goes to one, so never say they are all verified",
+    );
+    expect(description).toContain("A way with no such method is left out");
+    // What #12663 made false: an unverified way was always left out.
+    expect(description).not.toContain(
+      "a way they have not verified is left out",
+    );
+    expect(description).not.toContain("own verified methods of it;");
+  });
+
+  test("the ways whose step goes to such a number, in the ladder's order, each once", () => {
+    const methods: Array<PagingLadderMethodReference> = [
+      sms(SMS_ID),
+      pagedSms(SECOND_SMS_ID),
+      pagedCall,
+    ];
+
+    expect(
+      getUnverifiedLadderChannels({
+        methods: methods,
+        fromDefault: getPagingLadderFromDefault({
+          defaultSteps: [
+            { channel: OnCallPageChannel.Call, notifyAfterMinutes: 5 },
+            { channel: OnCallPageChannel.SMS, notifyAfterMinutes: 0 },
+          ],
+          methods: methods,
+        }),
+      }),
+    ).toEqual([OnCallPageChannel.SMS, OnCallPageChannel.Call]);
+
+    // Every number verified, or the policy off: none.
+    expect(
+      getUnverifiedLadderChannels({
+        methods: [sms(SMS_ID)],
+        fromDefault: getPagingLadderFromDefault({
+          defaultSteps: [
+            { channel: OnCallPageChannel.SMS, notifyAfterMinutes: 0 },
+          ],
+          methods: [sms(SMS_ID)],
+        }),
+      }),
+    ).toEqual([]);
+  });
+
+  test("what the model is told of them, one way or more, and nothing for none", () => {
+    expect(describeUnverifiedWaysForModel([])).toBe("");
+    expect(describeUnverifiedWaysForModel([OnCallPageChannel.SMS])).toBe(
+      " Its SMS goes to a number an admin added that the person has not verified yet: this server pages it before it is verified, and How to Reach Me marks it Unverified. Say so, never call it verified, and suggest they verify it in Notification Methods.",
+    );
+    expect(
+      describeUnverifiedWaysForModel([
+        OnCallPageChannel.SMS,
+        OnCallPageChannel.Call,
+      ]),
+    ).toBe(
+      " Its SMS and phone call go to numbers an admin added that the person has not verified yet: this server pages them before they are verified, and How to Reach Me marks them Unverified. Say so, never call them verified, and suggest they verify them in Notification Methods.",
+    );
+  });
+
+  test("saved, the ladder names the number, and the model is told it is not verified yet", async () => {
+    personHas({ methods: [pagedSms(SMS_ID)], rules: emailRuleAtOnce() });
+    const apply: Spy = jest
+      .spyOn(PagingLadderService, "applyLadder")
+      .mockResolvedValue({
+        createdCount: 4,
+        updatedCount: 0,
+        deletedCount: 4,
+        unchangedCount: 0,
+      } as never);
+
+    const result: ToolExecutionResult = await SetHowToReachMeTool.execute(
+      TEXT_THEN_CALL,
+      ctx,
+    );
+
+    // Paged as How to Reach Me pages it: the step names the number.
+    const saved: { steps: Array<PagingLadderStep> } = apply.mock
+      .calls[0]![0] as { steps: Array<PagingLadderStep> };
+    expect(
+      saved.steps.map((step: PagingLadderStep) => {
+        return [step.methodColumn, step.methodId, step.notifyAfterMinutes];
+      }),
+    ).toEqual([["userSmsId", SMS_ID, 0]]);
+
+    expect(result.dataForLlm).toContain(
+      "Saved how pages reach the person, as their How to Reach Me ladder: SMS at once, for every incident and alert at every severity (4 rules added, 0 changed, 4 removed). Its SMS goes to a number an admin added that the person has not verified yet: this server pages it before it is verified, and How to Reach Me marks it Unverified. Say so, never call it verified, and suggest they verify it in Notification Methods.",
+    );
+    // The call, with no number a page reaches, is still left out.
+    expect(result.dataForLlm).toContain(
+      "Left out, because the person has no verified method of it yet: phone call.",
+    );
+  });
+
+  test("with every number verified - always, on OneUptime Cloud - the model is told nothing of it", async () => {
+    personHas({ methods: [sms(SMS_ID)], rules: emailRuleAtOnce() });
+    jest.spyOn(PagingLadderService, "applyLadder").mockResolvedValue({
+      createdCount: 4,
+      updatedCount: 0,
+      deletedCount: 4,
+      unchangedCount: 0,
+    } as never);
+
+    const result: ToolExecutionResult = await SetHowToReachMeTool.execute(
+      TEXT_THEN_CALL,
+      ctx,
+    );
+
+    expect(result.dataForLlm).not.toContain("an admin added");
+    expect(result.dataForLlm).not.toContain("Unverified");
   });
 });
 

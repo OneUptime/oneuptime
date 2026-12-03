@@ -401,7 +401,7 @@ The server also has Ask AI's setup actions, one call each: what you set up, rath
 - **`set_up_paging`**: in a project that pages nobody yet, its first on-call policy, which pages you and the people and teams you name for every new incident and alert
 - **`add_to_on_call_policy`**: members and teams added to an on-call policy the project has, at one of its levels or as a new level that pages them when nobody acknowledges. Someone a level pages already is not added twice. Someone invited who has not joined yet is added by the address they were invited at, and paged once they join. An address with no invitation to the project is not added
 - **`invite_people`**: people invited to the project by email. Each of them gets an invitation email in your name, and an address in the project already is not invited again. They are paged only once they join, and `add_to_on_call_policy` can add them to an on-call policy by their address before that
-- **`set_how_to_reach_me`**: how pages reach you, such as a text at once and a call after five minutes. It replaces your How to Reach Me, and uses only the methods you have verified
+- **`set_how_to_reach_me`**: how pages reach you, such as a text at once and a call after five minutes. It replaces your How to Reach Me, and uses only the methods you have verified. An SMS or call number an admin added for you counts as verified here where your server pages it before you verify it
 - **`publish_status_page`**: a public status page that shows the monitors you name
 - **`add_monitors_to_status_page`**: monitors put on a status page the project has
 - **`who_is_told`**: who is told when a monitor goes down, and what would stop them being reached. It changes nothing

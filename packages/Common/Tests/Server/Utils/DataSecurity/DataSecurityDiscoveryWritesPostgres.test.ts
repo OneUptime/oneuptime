@@ -13,7 +13,9 @@ import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
 import Queue from "../../../../Server/Infrastructure/Queue";
 import ChangeEventService from "../../../../Server/Services/ChangeEventService";
-import DataStoreAccessService from "../../../../Server/Services/DataStoreAccessService";
+import DataStoreAccessService, {
+  ACCESS_BULK_WRITE_BATCH_SIZE,
+} from "../../../../Server/Services/DataStoreAccessService";
 import DataStoreService from "../../../../Server/Services/DataStoreService";
 import CreateBy from "../../../../Server/Types/Database/CreateBy";
 import {
@@ -30,6 +32,11 @@ import DataSecurityRunner, {
   DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
   DISCOVERY_PROJECTS_PAGE_SIZE,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityRunner";
+import DataSecurityTracedAccess, {
+  TRACED_ACCESS_CREATE_BATCH_SIZE,
+  TRACED_USE_REFRESH_IN_MS,
+  TracedUse,
+} from "../../../../Server/Utils/DataSecurity/DataSecurityTracedAccess";
 import { DataSecurityScanKind } from "../../../../Server/Utils/DataSecurity/DataSecurityFindingWriter";
 import { DECLARED_STORE_DISCOVERED_FROM } from "../../../../Server/Utils/DataSecurity/DataStoreSources";
 import DeclaredDataStores from "../../../../Server/Utils/DataSecurity/DeclaredDataStores";
@@ -58,8 +65,9 @@ import { DataSource, Logger } from "typeorm";
  * page at a time, and the writes a whole sweep and a whole read make, by
  * the statements TypeORM hands Postgres and the row versions (xmin) they
  * leave. A row found again as it is gets no new version. It also runs the
- * lists of projects each schedule is queued for (#12346, #12149), and the
- * cloud connections Data Security judges due (#12626).
+ * lists of projects each schedule is queued for (#12346, #12149), the
+ * cloud connections Data Security judges due (#12626), and the access
+ * entries of the services traces show using the stores (#12492).
  *
  * Opt in with RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS=true
  * against a Postgres migrated to the current head: the Postgres Schema
@@ -621,6 +629,320 @@ describePostgres(
         expect(
           changedRows(before, await versionsOf("DataStoreAccess")),
         ).toEqual([entries[0]!.id]);
+      });
+
+      test("markUsed writes each named entry's own last use and marks it seen, in one statement; never a deleted entry or another project's (#12492)", async () => {
+        const storeId: string = await insertStore({
+          storeKey: "orders-db",
+          kind: DataStoreKind.AwsRdsInstance,
+          discoveredFrom: "Cloud read",
+        });
+        const before: Date = new Date(T0.getTime() - 3 * 60 * MINUTE_IN_MS);
+        // The project's two, one deleted, another project's, and one not named.
+        const ids: Array<string> = [];
+
+        for (let index: number = 0; index < 5; index++) {
+          const id: string = ObjectID.generate().toString();
+
+          ids.push(id);
+          await database.query(
+            `INSERT INTO "DataStoreAccess" ("_id", "projectId", "dataStoreId", "accessKey",
+               "lastUsedAt", "lastSeenAt", "updatedAt", "deletedAt")
+             VALUES ($1, $2, $3, $4, $5, $5, $5, $6)`,
+            [
+              id,
+              (index === 3 ? otherProjectId : projectId).toString(),
+              storeId,
+              `key-${index}`,
+              before,
+              index === 2 ? T0 : null,
+            ],
+          );
+        }
+
+        const versions: Map<string, string> =
+          await versionsOf("DataStoreAccess");
+
+        statementLog.statements = [];
+
+        await DataStoreAccessService.markUsed({
+          projectId,
+          uses: ids
+            .slice(0, 4)
+            .map(
+              (
+                id: string,
+                index: number,
+              ): { dataStoreAccessId: ObjectID; lastUsedAt: Date } => {
+                return {
+                  dataStoreAccessId: new ObjectID(id),
+                  lastUsedAt: new Date(T0.getTime() - index * MINUTE_IN_MS),
+                };
+              },
+            ),
+          seenAt: T0,
+        });
+
+        expect(statementLog.writesTo("DataStoreAccess")).toHaveLength(1);
+        expect(
+          changedRows(versions, await versionsOf("DataStoreAccess")).sort(),
+        ).toEqual([ids[0]!, ids[1]!].sort());
+
+        const rows: Array<{
+          lastUsedAt: Date;
+          lastSeenAt: Date;
+          updatedAt: Date;
+        }> = await database.query(
+          `SELECT "lastUsedAt", "lastSeenAt", "updatedAt" FROM "DataStoreAccess" ORDER BY "accessKey"`,
+        );
+
+        expect(
+          rows.map(
+            (row: {
+              lastUsedAt: Date;
+              lastSeenAt: Date;
+              updatedAt: Date;
+            }): Array<unknown> => {
+              return [
+                row.lastUsedAt.toISOString(),
+                row.lastSeenAt.toISOString(),
+                row.updatedAt.getTime() > before.getTime(),
+              ];
+            },
+          ),
+        ).toEqual([
+          [T0.toISOString(), T0.toISOString(), true],
+          [
+            new Date(T0.getTime() - MINUTE_IN_MS).toISOString(),
+            T0.toISOString(),
+            true,
+          ],
+          [before.toISOString(), before.toISOString(), false],
+          [before.toISOString(), before.toISOString(), false],
+          [before.toISOString(), before.toISOString(), false],
+        ]);
+      });
+
+      test("markUsed of more than a thousand entries writes them all, a thousand a statement (#12492)", async () => {
+        const storeId: string = await insertStore({
+          storeKey: "orders-db",
+          kind: DataStoreKind.AwsRdsInstance,
+          discoveredFrom: "Cloud read",
+        });
+        const ids: Array<string> = Array.from({ length: 2_500 }, (): string => {
+          return ObjectID.generate().toString();
+        });
+
+        await database.query(
+          `INSERT INTO "DataStoreAccess" ("_id", "projectId", "dataStoreId", "accessKey")
+           SELECT "id", $2, $3, 'key-' || "id"::text FROM unnest($1::uuid[]) AS "ids"("id")`,
+          [ids, projectId.toString(), storeId],
+        );
+        statementLog.statements = [];
+
+        await DataStoreAccessService.markUsed({
+          projectId,
+          uses: ids.map(
+            (id: string): { dataStoreAccessId: ObjectID; lastUsedAt: Date } => {
+              return { dataStoreAccessId: new ObjectID(id), lastUsedAt: T0 };
+            },
+          ),
+          seenAt: T0,
+        });
+
+        expect(statementLog.writesTo("DataStoreAccess")).toHaveLength(
+          Math.ceil(2_500 / ACCESS_BULK_WRITE_BATCH_SIZE),
+        );
+        expect(
+          (
+            await database.query(
+              `SELECT count(*)::int AS count FROM "DataStoreAccess" WHERE "lastUsedAt" = $1 AND "lastSeenAt" = $1`,
+              [T0],
+            )
+          )[0].count,
+        ).toBe(2_500);
+      });
+    });
+
+    describe("the services seen using the stores (#12492)", () => {
+      const STORES: number = 2_000;
+      let storeIds: Array<string>;
+
+      beforeEach(async () => {
+        storeIds = Array.from({ length: STORES }, (): string => {
+          return ObjectID.generate().toString();
+        });
+        await database.query(
+          `INSERT INTO "DataStore" ("_id", "projectId", "storeKey", "kind", "name",
+             "discoveredFrom", "isArchived", "updatedAt")
+           SELECT "id", $2, 'db-' || "n", $3, 'db-' || "n", 'Service map', false, $4
+           FROM unnest($1::uuid[]) WITH ORDINALITY AS "stores"("id", "n")`,
+          [storeIds, projectId.toString(), DataStoreKind.AwsRdsInstance, T0],
+        );
+        statementLog.statements = [];
+      });
+
+      function serviceIdOf(index: number): ObjectID {
+        return new ObjectID(
+          `66666666-6666-4666-8666-${String(index).padStart(12, "0")}`,
+        );
+      }
+
+      // Service n calls store n; the map last saw each call at `seenAt`.
+      function usesOf(seenAt: Date): Array<TracedUse> {
+        return storeIds.map((storeId: string, index: number): TracedUse => {
+          return {
+            dataStoreId: new ObjectID(storeId),
+            serviceId: serviceIdOf(index),
+            serviceName: `service-${index}`,
+            seenAt,
+          };
+        });
+      }
+
+      async function sync(uses: Array<TracedUse>): Promise<void> {
+        await DataSecurityTracedAccess.sync({ projectId, uses, now: clock });
+      }
+
+      async function countOf(
+        where: string,
+        values: Array<unknown>,
+      ): Promise<number> {
+        return (
+          await database.query(
+            `SELECT count(*)::int AS count FROM "DataStoreAccess" WHERE ${where}`,
+            values,
+          )
+        )[0].count;
+      }
+
+      test("a service map of 2,000 services each using a store is made 500 entries a statement", async () => {
+        await sync(usesOf(T0));
+
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(TRACED_ACCESS_CREATE_BATCH_SIZE).toBe(500);
+        expect(statementLog.writesTo("DataStoreAccess")).toHaveLength(
+          STORES / TRACED_ACCESS_CREATE_BATCH_SIZE,
+        );
+        expect(
+          await countOf(
+            `"isSeenInTraces" = true AND "lastUsedAt" = $1 AND "lastSeenAt" = $1 AND "firstSeenAt" = $1
+             AND "grantedVia" = 'Seen in traces' AND "principalName" LIKE 'service-%' AND "deletedAt" IS NULL`,
+            [T0],
+          ),
+        ).toBe(STORES);
+      });
+
+      test("an evaluation that finds the service map as it was writes no entry: was an UPDATE each (#12492)", async () => {
+        await sync(usesOf(T0));
+
+        const made: Map<string, string> = await versionsOf("DataStoreAccess");
+
+        // Ten minutes on, the map saw every call again.
+        clock = new Date(T0.getTime() + 10 * MINUTE_IN_MS);
+        statementLog.statements = [];
+
+        await sync(usesOf(clock));
+
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(statementLog.writesTo("DataStoreAccess")).toEqual([]);
+        // The read of the entries, a page of up to 5,000.
+        expect(statementLog.rowStatements()).toHaveLength(1);
+        expect(changedRows(made, await versionsOf("DataStoreAccess"))).toEqual(
+          [],
+        );
+      });
+
+      test("an hour on, every entry's last use is written, a thousand a statement; half a day on, the same map marks them seen, a thousand a statement", async () => {
+        await sync(usesOf(T0));
+
+        // An hour on, the map saw every call an hour after the entry's last use.
+        const usedAt: Date = new Date(T0.getTime() + TRACED_USE_REFRESH_IN_MS);
+
+        clock = new Date(usedAt.getTime() + MINUTE_IN_MS);
+        statementLog.statements = [];
+
+        await sync(usesOf(usedAt));
+
+        expect(errorSpy).not.toHaveBeenCalled();
+        expect(statementLog.writesTo("DataStoreAccess")).toHaveLength(
+          STORES / ACCESS_BULK_WRITE_BATCH_SIZE,
+        );
+        expect(
+          await countOf(`"lastUsedAt" = $1 AND "lastSeenAt" = $2`, [
+            usedAt,
+            clock,
+          ]),
+        ).toBe(STORES);
+
+        // Half a day on, the map as it was: only marked seen.
+        clock = new Date(
+          clock.getTime() + ACCESS_SEEN_REFRESH_IN_MS + MINUTE_IN_MS,
+        );
+        statementLog.statements = [];
+
+        await sync(usesOf(usedAt));
+
+        expect(statementLog.writesTo("DataStoreAccess")).toHaveLength(
+          STORES / ACCESS_BULK_WRITE_BATCH_SIZE,
+        );
+        expect(
+          await countOf(`"lastUsedAt" = $1 AND "lastSeenAt" = $2`, [
+            usedAt,
+            clock,
+          ]),
+        ).toBe(STORES);
+      });
+
+      test("a service that starts using a store is added, and one that stops is removed; no other entry is written", async () => {
+        await sync(usesOf(T0));
+
+        const gone: string = (
+          await database.query(
+            `SELECT "_id"::text AS "_id" FROM "DataStoreAccess" WHERE "principalName" = 'service-0'`,
+          )
+        )[0]._id;
+        const before: Map<string, string> = await versionsOf("DataStoreAccess");
+
+        // Service 0 no longer calls store 0; a new service does.
+        clock = new Date(T0.getTime() + 10 * MINUTE_IN_MS);
+        statementLog.statements = [];
+
+        await sync([
+          ...usesOf(T0).slice(1),
+          {
+            dataStoreId: new ObjectID(storeIds[0]!),
+            serviceId: serviceIdOf(STORES),
+            serviceName: "billing",
+            seenAt: clock,
+          },
+        ]);
+
+        expect(errorSpy).not.toHaveBeenCalled();
+
+        const added: string = (
+          await database.query(
+            `SELECT "_id"::text AS "_id" FROM "DataStoreAccess" WHERE "principalName" = 'billing'`,
+          )
+        )[0]._id;
+        const live: Array<{ principalName: string }> = await database.query(
+          `SELECT "principalName" FROM "DataStoreAccess" WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL`,
+          [storeIds[0]],
+        );
+
+        expect(live).toEqual([{ principalName: "billing" }]);
+        expect(await countOf(`"deletedAt" IS NULL`, [])).toBe(STORES);
+        expect(
+          changedRows(before, await versionsOf("DataStoreAccess")).filter(
+            (id: string): boolean => {
+              return id !== added && id !== gone;
+            },
+          ),
+        ).toEqual([]);
+        // One INSERT, and the removal: never a statement an entry.
+        expect(
+          statementLog.writesTo("DataStoreAccess").length,
+        ).toBeLessThanOrEqual(3);
       });
     });
 

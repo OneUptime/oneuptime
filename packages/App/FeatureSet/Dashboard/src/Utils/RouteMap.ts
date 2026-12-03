@@ -11454,16 +11454,23 @@ export class RouteUtil {
     props?: {
       modelId?: ObjectID | string | undefined;
       subModelId?: ObjectID | string | undefined;
+      /*
+       * The project the record is in, when it need not be the open one: a
+       * list across projects (Active Incidents) links each row into its
+       * own project. Left out, the open project.
+       */
+      projectId?: ObjectID | string | undefined;
     },
   ): Route {
     // populate projectid
-    const projectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
+    const projectId: ObjectID | string | null =
+      props?.projectId || ProjectUtil.getCurrentProjectId();
     const tempRoute: Route = new Route(route.toString());
 
     if (projectId) {
       route = tempRoute.addRouteParam(
         RouteParams.ProjectID,
-        projectId?.toString(),
+        projectId.toString(),
       );
     }
 

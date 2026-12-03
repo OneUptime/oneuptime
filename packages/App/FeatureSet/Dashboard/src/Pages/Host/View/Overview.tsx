@@ -26,7 +26,6 @@ import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import ResourceConnectionGuideCard from "../../../Components/ResourceConnection/ResourceConnectionGuideCard";
 import { getHostConnectionGuide } from "../../../Components/ResourceConnection/ResourceConnectionGuides";
 import ResourceActivityCards from "../../../Components/ResourceActivity/ResourceActivityCards";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import { OpenStackPlacementOfHost } from "../../../Components/OpenStack/Part/OpenStackPlacementOfHost";
 import { HostCloudMachineCard } from "../../../Components/Cloud/CloudHostLinkCards";
 import { SecurityConnectionKind } from "Common/Types/SecurityCase/SecurityConnection";
@@ -152,7 +151,9 @@ import ValueFormatter from "Common/Utils/ValueFormatter";
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
@@ -167,6 +168,17 @@ import {
   formatReaderFigure,
   getDateDisplayLanguage,
 } from "Common/Types/DateLanguage";
+
+/*
+ * What Security Events found about the record downloads when its card
+ * draws (#12636), as a monitor's does (#12616): the card's API reads the
+ * setup model, which brings the detection rule library with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 // What a Degraded or Unhealthy host's pill opens (ResourceHealthPill).
 export const HOST_HEALTH_WORDS: ResourceHealthDialogWords = {
@@ -2298,11 +2310,13 @@ const HostOverview: FunctionComponent<
        * (#11013): what it costs and how its size fits are on its page.
        */}
       <HostCloudMachineCard hostId={modelId} />
-      <ResourceSecurityCard
-        kind={SecurityConnectionKind.Host}
-        modelId={modelId}
-        refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
-      />
+      <Suspense fallback={<></>}>
+        <ResourceSecurityCard
+          kind={SecurityConnectionKind.Host}
+          modelId={modelId}
+          refreshToken={lastRefreshedAt ? lastRefreshedAt.getTime() : undefined}
+        />
+      </Suspense>
       {renderCharts()}
       <div className="mb-6">{renderCrossLinks()}</div>
       {renderMounts()}

@@ -16,11 +16,17 @@ import {
   ResponderSourceValue,
   UserReadinessWire,
   getCoverageGaps,
+  getMethodByChannel,
   getStatusShortLabel,
   countByStatus,
+  isPagedUnverifiedMethod,
   parseReadinessPage,
   ReadinessPageWire,
 } from "../../Components/OnCallPolicy/Readiness/ReadinessTypes";
+import {
+  UNVERIFIED,
+  UNVERIFIED_BUT_PAGED_REASON,
+} from "../../Components/NotificationRule/PagingLadder/PagingLadderParts";
 import StatTile, {
   StatTileGrid,
 } from "../../Components/OnCallPolicy/Readiness/StatTile";
@@ -64,7 +70,8 @@ import Filter from "Common/UI/Components/Filters/Types/Filter";
 import FilterData from "Common/UI/Components/Filters/Types/FilterData";
 import Icon from "Common/UI/Components/Icon/Icon";
 import NotificationMethodUtil from "Common/UI/Utils/NotificationMethodUtil";
-import Pill from "Common/UI/Components/Pill/Pill";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ActionButtonSchema from "Common/UI/Components/ActionButton/ActionButtonSchema";
@@ -525,33 +532,36 @@ export interface ChannelMeterProps {
 
 /*
  * Seven segments, one per channel, always all seven drawn and always in the
- * same order. Filled means a verified method; the hollow amber segment means
- * the method exists but was never verified, which is the state that surprises
- * people most often. Because the positions are fixed, a row of grey reads as
- * "nothing will reach this person" at a glance, and a reader stops needing the
- * tooltip after the second row.
+ * same order. Filled green means a verified method. Filled blue means a
+ * number an administrator added that this server pages before it is
+ * verified (#11265): a page reaches it, as the status beside the meter
+ * counts, so it is drawn as reaching the responder, and its line in the
+ * tooltip marks it Unverified in How to Reach Me's tone for it, with why it
+ * is paged all the same (#12627). The hollow amber segment means the method
+ * exists but was never verified and nothing is sent to it, which is the
+ * state that surprises people most often. Because the positions are fixed,
+ * a row of grey reads as "nothing will reach this person" at a glance, and
+ * a reader stops needing the tooltip after the second row.
  */
 const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
   props: ChannelMeterProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const methodsByChannel: Dictionary<ReadinessMethodWire> = {};
-
-  for (const method of props.methods) {
-    const existing: ReadinessMethodWire | undefined =
-      methodsByChannel[method.methodType];
-
-    // A verified method always wins the segment over an unverified one.
-    if (!existing || (!existing.isVerified && method.isVerified)) {
-      methodsByChannel[method.methodType] = method;
-    }
-  }
+  const methodsByChannel: Dictionary<ReadinessMethodWire> = getMethodByChannel(
+    props.methods,
+  );
 
   const verifiedCount: number = CHANNEL_ORDER.filter(
     (channel: string): boolean => {
       return Boolean(methodsByChannel[channel]?.isVerified);
     },
   ).length;
+
+  const hasPagedUnverified: boolean = CHANNEL_ORDER.some(
+    (channel: string): boolean => {
+      return isPagedUnverifiedMethod(methodsByChannel[channel]);
+    },
+  );
 
   const tooltipContent: ReactElement = (
     <div className="min-w-40 text-xs">
@@ -583,34 +593,61 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
                  */}
                 {NotificationMethodUtil.getMethodName(translator, channel)}
               </span>
-              <span className="text-gray-500">
-                {method
-                  ? method.isVerified
-                    ? method.maskedIdentifier
-                    : channel === READINESS_METHOD_TYPE_PUSH
-                      ? /*
-                         * A push device is verified when it is registered:
-                         * one that is not stopped receiving notifications,
-                         * and is registered again rather than verified.
-                         */
-                        translator.translateTemplate(
-                          "{{identifier}} (not receiving notifications)",
-                          {
-                            identifier: method.maskedIdentifier,
-                          },
-                        )
-                      : translator.translateTemplate(
-                          "{{identifier}} (unverified)",
-                          {
-                            identifier: method.maskedIdentifier,
-                          },
-                        )
-                  : translator.translateText("Not set up")}
-              </span>
+              {method && isPagedUnverifiedMethod(method) ? (
+                /*
+                 * Paged before it is verified: its number, read left to
+                 * right in every language, and Unverified as How to Reach
+                 * Me marks it - the line under the list says why it is
+                 * paged all the same.
+                 */
+                <span
+                  className="flex items-center gap-1 text-gray-500"
+                  data-testid="readiness-channel-paged-unverified"
+                >
+                  <PhoneNumberText phoneNumber={method.maskedIdentifier} />
+                  <Pill
+                    text={UNVERIFIED}
+                    tone={PillTone.Info}
+                    size={PillSize.Small}
+                  />
+                </span>
+              ) : (
+                <span className="text-gray-500">
+                  {method
+                    ? method.isVerified
+                      ? method.maskedIdentifier
+                      : channel === READINESS_METHOD_TYPE_PUSH
+                        ? /*
+                           * A push device is verified when it is registered:
+                           * one that is not stopped receiving notifications,
+                           * and is registered again rather than verified.
+                           */
+                          translator.translateTemplate(
+                            "{{identifier}} (not receiving notifications)",
+                            {
+                              identifier: method.maskedIdentifier,
+                            },
+                          )
+                        : translator.translateTemplate(
+                            "{{identifier}} (unverified)",
+                            {
+                              identifier: method.maskedIdentifier,
+                            },
+                          )
+                    : translator.translateText("Not set up")}
+                </span>
+              )}
             </li>
           );
         })}
       </ul>
+      {hasPagedUnverified ? (
+        <p className="mt-1.5 max-w-60 text-gray-600">
+          {translator.translateText(UNVERIFIED_BUT_PAGED_REASON)}
+        </p>
+      ) : (
+        <></>
+      )}
     </div>
   );
 
@@ -628,16 +665,25 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
             methodsByChannel[channel];
 
           let segmentClassName: string = "bg-gray-200";
+          let reach: string = "none";
 
           if (method?.isVerified) {
             segmentClassName = "bg-emerald-500";
+            reach = "verified";
+          } else if (isPagedUnverifiedMethod(method)) {
+            // Reached, in the Info tone How to Reach Me marks it Unverified in.
+            segmentClassName = "bg-blue-500";
+            reach = "paged-unverified";
           } else if (method) {
             segmentClassName = "bg-white ring-1 ring-inset ring-amber-400";
+            reach = "unverified";
           }
 
           return (
             <span
               key={`segment-${channel}`}
+              data-channel={channel}
+              data-reach={reach}
               className={`h-4 w-1.5 rounded-sm ${segmentClassName}`}
             />
           );
@@ -774,18 +820,32 @@ interface ResponderRow {
   coveredCount: number;
   coverageCellCount: number;
   verifiedChannelCount: number;
+  /*
+   * Channels a page reaches only through a number an administrator added
+   * that this server pages before it is verified (#11265, #12627).
+   */
+  pagedUnverifiedChannelCount: number;
+  /** Every channel a page reaches, as the status counts them: what Channels sorts by. */
+  reachedChannelCount: number;
 }
 
 const buildResponderRow: (readiness: UserReadinessWire) => ResponderRow = (
   readiness: UserReadinessWire,
 ): ResponderRow => {
   const gapCount: number = getCoverageGaps(readiness).length;
+  const methodsByChannel: Dictionary<ReadinessMethodWire> = getMethodByChannel(
+    readiness.methods,
+  );
 
   const verifiedChannelCount: number = CHANNEL_ORDER.filter(
     (channel: string): boolean => {
-      return readiness.methods.some((method: ReadinessMethodWire): boolean => {
-        return method.methodType === channel && method.isVerified;
-      });
+      return Boolean(methodsByChannel[channel]?.isVerified);
+    },
+  ).length;
+
+  const pagedUnverifiedChannelCount: number = CHANNEL_ORDER.filter(
+    (channel: string): boolean => {
+      return isPagedUnverifiedMethod(methodsByChannel[channel]);
     },
   ).length;
 
@@ -809,6 +869,8 @@ const buildResponderRow: (readiness: UserReadinessWire) => ResponderRow = (
     coveredCount: readiness.coverage.length - gapCount,
     coverageCellCount: readiness.coverage.length,
     verifiedChannelCount: verifiedChannelCount,
+    pagedUnverifiedChannelCount: pagedUnverifiedChannelCount,
+    reachedChannelCount: verifiedChannelCount + pagedUnverifiedChannelCount,
   };
 };
 
@@ -1637,14 +1699,19 @@ const OnCallReadinessPage: FunctionComponent<
     },
     {
       title: "Channels",
-      key: "verifiedChannelCount",
+      // Sorted by what reaches the responder, as the status counts it (#12627).
+      key: "reachedChannelCount",
       type: FieldType.Element,
       hideOnMobile: true,
       getElement: (row: ResponderRow): ReactElement => {
         return <ChannelMeter methods={row.readiness.methods} />;
       },
       getExportValue: (row: ResponderRow): string => {
-        return `${row.verifiedChannelCount} of ${CHANNEL_ORDER.length} verified`;
+        const verified: string = `${row.verifiedChannelCount} of ${CHANNEL_ORDER.length} verified`;
+
+        return row.pagedUnverifiedChannelCount > 0
+          ? `${verified}, ${row.pagedUnverifiedChannelCount} more paged before verification`
+          : verified;
       },
     },
     {
@@ -2195,6 +2262,28 @@ const OnCallReadinessPage: FunctionComponent<
                           </span>
                           {method.isVerified ? (
                             <Pill text="Verified" tone={PillTone.Success} />
+                          ) : isPagedUnverifiedMethod(method) ? (
+                            /*
+                             * A number an administrator added that this
+                             * server pages before it is verified (#11265):
+                             * Unverified, in How to Reach Me's tone for it,
+                             * with why it is paged all the same (#12627).
+                             */
+                            <span
+                              className="inline-flex"
+                              data-testid="readiness-method-paged-unverified"
+                            >
+                              <Pill
+                                text={UNVERIFIED}
+                                tone={PillTone.Info}
+                                tooltip={UNVERIFIED_BUT_PAGED_REASON}
+                              />
+                              <span className="sr-only">
+                                {translator.translateText(
+                                  UNVERIFIED_BUT_PAGED_REASON,
+                                )}
+                              </span>
+                            </span>
                           ) : method.methodType ===
                             READINESS_METHOD_TYPE_PUSH ? (
                             /*

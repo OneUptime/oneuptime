@@ -250,6 +250,22 @@ describe("the setup tools are listed", () => {
   });
 
   /*
+   * A number an admin added is paged before it is verified where a
+   * self-hosted server allows it (#11265), and a ladder may name it since
+   * #12663. The agent was still told only verified methods are used, so it
+   * could call every step verified: now it is told both cases (#12627).
+   */
+  it("set_how_to_reach_me says what a way reaches with the self-hosted policy on and off", () => {
+    const description: string = listed("set_how_to_reach_me").description;
+
+    expect(description).toContain(
+      "Each way reaches their own methods of it that a page reaches: the verified ones and, only on a self-hosted server set to page them before they are verified (never on OneUptime Cloud), an SMS or call number an admin added that they have not verified yet, which the result names.",
+    );
+    expect(description).toContain("A way with none is left out");
+    expect(description).not.toContain("their own verified methods of it:");
+  });
+
+  /*
    * What a second identical call does, said where an agent reads it
    * before it retries (#10041): nothing twice.
    */

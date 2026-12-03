@@ -248,6 +248,8 @@ import MaterializeSecurityScanArrivalIndexes from "./MaterializeSecurityScanArri
 import DefaultAttributeKeysToMapKeys from "./DefaultAttributeKeysToMapKeys";
 import AddIconsToNetworkDeviceRoles from "./AddIconsToNetworkDeviceRoles";
 import DropTraceByIdAndExceptionGroupProjections from "./DropTraceByIdAndExceptionGroupProjections";
+import TightenRumSessionIdBloomFilter from "./TightenRumSessionIdBloomFilter";
+import LetLightweightDeletesRebuildProjections from "./LetLightweightDeletesRebuildProjections";
 
 // This is the order in which the migrations will be run. Add new migrations to the end of the array.
 
@@ -1959,6 +1961,13 @@ const DataMigrations: Array<DataMigrationBase> = [
    */
   new AddIconsToNetworkDeviceRoles(),
   /*
+   * Builds idx_session_id_v2, the session headers' bloom filter of sessionId
+   * at 0.1% (#12537), for the parts an install already has, in the
+   * background, and leaves idx_session_id beside it. Boot schema-sync adds
+   * the definition first; idempotent. Before the two slots kept last.
+   */
+  new TightenRumSessionIdBloomFilter(),
+  /*
    * Drops proj_trace_by_id from SpanItemV3Local and proj_exception_group
    * from ExceptionItemV3Local (#12231): no read can use either, and every
    * insert, merge and delete built them. Metadata at once; ClickHouse
@@ -1966,6 +1975,14 @@ const DataMigrations: Array<DataMigrationBase> = [
    * data. Idempotent. Before the two slots kept last.
    */
   new DropTraceByIdAndExceptionGroupProjections(),
+  /*
+   * Lets a lightweight DELETE delete rows from the tables with projections
+   * (#12235): lightweight_mutation_projection_mode = 'rebuild' on the log,
+   * span, product analytics event and security event tables, ON CLUSTER,
+   * where the server has the setting (24.8 has not). Metadata only;
+   * idempotent. Before the two slots kept last.
+   */
+  new LetLightweightDeletesRebuildProjections(),
   /*
    * Names the account whose sign-in read each incident call transcript an
    * earlier release read from Zoom, Google Meet or Microsoft Teams

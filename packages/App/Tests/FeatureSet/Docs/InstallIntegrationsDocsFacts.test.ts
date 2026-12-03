@@ -161,6 +161,9 @@ const SOURCES: Record<string, string> = {
   chartKedaScaledObjects: `${CHART}/templates/keda-scaledobjects.yaml`,
   kedaGuide: "HelmChart/Docs/Keda.md",
   chartApp: `${CHART}/templates/app.yaml`,
+  chartAppHeadlessService: `${CHART}/templates/app-headless-service.yaml`,
+  chartNginx: `${CHART}/templates/nginx.yaml`,
+  chartIngress: `${CHART}/templates/ingress.yaml`,
   chartProbe: `${CHART}/templates/probe.yaml`,
   chartManifest: `${CHART}/Chart.yaml`,
   cnpgScheduledBackup: `${CHART}/templates/postgresql-cnpg-scheduledbackup.yaml`,
@@ -2779,6 +2782,51 @@ describe("Sizing & Capacity Planning, against the Helm chart", () => {
       "On a cluster that has no KEDA yet, the same install brings it: see the chart's [KEDA guide](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md).",
     );
     expect(page).not.toContain("extra pass");
+  });
+
+  /*
+   * A page's live updates over HTTP long-polling, with more than one app pod
+   * (#12595): engine.io answers them only on the pod that holds the page's
+   * session. The gateway's /realtime pool keeps them on one by the cookie its
+   * answers set, and reaches each pod by the headless Service the chart hands
+   * it. That pool is one of the gateway's pools to the app, on unless
+   * nginx.upstreamKeepalive.enabled is false. With nginx.enabled false, the
+   * chart's Ingress sends requests to the app Service itself.
+   */
+  it("the gateway keeps a long-polling page on one app pod by the cookie the page names, through the pools the chart turns on", () => {
+    const ingressConfig: string = readSource("ingressConfig");
+
+    expect(ingressConfig).toContain("upstream backend_app_realtime {");
+    expect(ingressConfig).toContain(
+      "    sticky cookie oneuptime_realtime_route path=/realtime httponly samesite=lax;\n",
+    );
+    expect(ingressConfig).toContain(
+      "proxy_pass ${BACKEND_APP_REALTIME_TARGET};",
+    );
+    expect(readSource("ingressTemplates")).toContain(
+      'export BACKEND_APP_REALTIME_TARGET="http://\\$realtime_backend"',
+    );
+
+    expect(valueAt(values, "nginx.upstreamKeepalive.enabled")).toBe(true);
+    expect(readSource("chartNginx")).toContain(
+      "- name: SERVER_APP_REALTIME_HOSTNAME\n              value: {{ $.Release.Name }}-app-headless.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}\n",
+    );
+    expect(readSource("chartAppHeadlessService")).toContain(
+      "  clusterIP: None\n",
+    );
+    expect(readSource("chartIngress")).toContain(
+      '{{- $defaultServiceName := ternary (printf "%s-nginx" .Release.Name) (printf "%s-app" .Release.Name) .Values.nginx.enabled }}',
+    );
+
+    expect(page).toContain(
+      "its answer to the first sets the `oneuptime_realtime_route` cookie, which names the app pod that answered, and the page's later requests go to that pod for as long as it runs.",
+    );
+    expect(page).toContain(
+      "It does so through its connection pools to the app: with `nginx.upstreamKeepalive.enabled: false`, it sends each request to any app pod, and long-polling works with one app replica only.",
+    );
+    expect(page).toContain(
+      "If your own ingress controller sends requests to the app in the gateway's place (`nginx.enabled: false`), give `/realtime` cookie affinity there.",
+    );
   });
 
   it("both operators are bundled, start as single instances, and take the keys the page names", () => {

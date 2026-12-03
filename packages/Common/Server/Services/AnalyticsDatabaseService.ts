@@ -33,6 +33,10 @@ import ModelPermission, {
 } from "../Types/AnalyticsDatabase/ModelPermission";
 import Select from "../Types/AnalyticsDatabase/Select";
 import UpdateBy from "../Types/AnalyticsDatabase/UpdateBy";
+import RowDeletion, {
+  RowDeletionKind,
+  RowDeletionStatements,
+} from "../Utils/AnalyticsDatabase/RowDeletion";
 import { SQL, Statement } from "../Utils/AnalyticsDatabase/Statement";
 import StatementGenerator from "../Utils/AnalyticsDatabase/StatementGenerator";
 import {
@@ -3362,7 +3366,9 @@ export default class AnalyticsDatabaseService<
     return { statement, columns: select.columns };
   }
 
-  public toDeleteStatement(deleteBy: DeleteBy<TBaseModel>): Statement {
+  public toDeleteStatement(
+    deleteBy: DeleteBy<TBaseModel>,
+  ): RowDeletionStatements {
     if (!this.database) {
       this.useDefaultDatabase();
     }
@@ -3373,32 +3379,26 @@ export default class AnalyticsDatabaseService<
     );
 
     /*
-     * Lightweight `DELETE FROM` cannot target a Distributed table and does not
-     * accept `ON CLUSTER`, so deletes are an `ALTER TABLE <local> ON CLUSTER …
-     * DELETE` mutation dispatched to every shard (and replicated within each
-     * shard via Keeper). ALTER ... DELETE mutations are bounded by
-     * `number_of_mutations_to_throw` (default 1000) — but deletes are rare here
-     * (retention is handled by TTL), so the queue does not accumulate.
+     * Both statements that delete the rows, on the local storage table, ON
+     * CLUSTER: a lightweight DELETE, which marks them, and the ALTER ...
+     * DELETE mutation, which rewrites their parts - for a table that refuses
+     * the first (RowDeletion, #12235). Deletes are rare here (retention is
+     * TTL's), so neither fills the mutation queue (number_of_mutations_to_throw).
      */
-    /* eslint-disable prettier/prettier */
-    const localTableName: string = getStorageTableName(this.model.tableName);
-    const statement: Statement = SQL`
-            ALTER TABLE ${databaseName}.${localTableName}`
-      .append(onClusterClause())
-      .append(
-        SQL`
-            DELETE WHERE TRUE `,
-      )
-      .append(whereStatement);
+    const statements: RowDeletionStatements = RowDeletion.toStatements({
+      databaseName: databaseName,
+      tableName: this.model.tableName,
+      where: SQL`TRUE `.append(whereStatement),
+    });
 
     logger.debug(`${this.model.tableName} Delete Statement`, {
       tableName: this.model.tableName,
     } as LogAttributes);
-    logger.debug(statement, {
+    logger.debug(statements.lightweight, {
       tableName: this.model.tableName,
     } as LogAttributes);
 
-    return statement;
+    return statements;
   }
 
   @CaptureSpan()
@@ -3456,14 +3456,21 @@ export default class AnalyticsDatabaseService<
         (select as any)[tenantColumnName] = true;
       }
 
-      const deleteStatement: Statement = this.toDeleteStatement(beforeDeleteBy);
+      const deleteStatements: RowDeletionStatements =
+        this.toDeleteStatement(beforeDeleteBy);
 
-      await this.execute(deleteStatement);
+      const deletedBy: RowDeletionKind = await RowDeletion.run({
+        executor: this,
+        statements: deleteStatements,
+      });
 
-      logger.debug(`${this.model.tableName} Delete Statement executed`, {
-        tableName: this.model.tableName,
-      } as LogAttributes);
-      logger.debug(deleteStatement, {
+      logger.debug(
+        `${this.model.tableName} Delete Statement executed (${deletedBy})`,
+        {
+          tableName: this.model.tableName,
+        } as LogAttributes,
+      );
+      logger.debug(deleteStatements[deletedBy], {
         tableName: this.model.tableName,
       } as LogAttributes);
     } catch (error) {

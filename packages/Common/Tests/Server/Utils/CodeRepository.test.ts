@@ -541,6 +541,77 @@ describe("CodeRepositoryUtil", () => {
       expect(args[args.length - 1]).toBe("posts");
     });
 
+    /*
+     * Home's blog reads its history whole once, and after a pull only the
+     * commits the pull brought (Home/Utils/BlogPost.ts, #12142).
+     */
+    it("lists only the commits between two commits, before the pathspec", async () => {
+      const from: string = "aaaa1111";
+      const to: string = "bbbb2222cccc3333dddd4444eeee5555ffff6666";
+
+      await CodeRepositoryUtil.getCommitAuthorsWithFiles({
+        repoPath: REPO_PATH,
+        path: "posts",
+        fromCommitHash: from,
+        toCommitHash: to,
+      });
+
+      expect(lastCall().args).toEqual([
+        "log",
+        "--no-merges",
+        `--pretty=format:${RECORD}%an${UNIT}%ae${UNIT}%cI`,
+        "--name-only",
+        `${from}..${to}`,
+        "--",
+        "posts",
+      ]);
+    });
+
+    it("lists the commits that lead to a commit, or from one to HEAD", async () => {
+      await CodeRepositoryUtil.getCommitAuthorsWithFiles({
+        repoPath: REPO_PATH,
+        toCommitHash: "bbbb2222",
+      });
+
+      expect(lastCall().args.slice(4)).toEqual(["bbbb2222"]);
+
+      await CodeRepositoryUtil.getCommitAuthorsWithFiles({
+        repoPath: REPO_PATH,
+        fromCommitHash: "aaaa1111",
+      });
+
+      expect(lastCall().args.slice(4)).toEqual(["aaaa1111..HEAD"]);
+    });
+
+    it.each([
+      "--output=/etc/passwd",
+      "-p",
+      "HEAD",
+      "main",
+      "abc",
+      "abcd1234 --stat",
+      "aaaa1111..bbbb2222",
+      "",
+    ])(
+      "refuses %p as a commit to list from or to, so no option reaches git",
+      async (notAHash: string) => {
+        for (const commits of [
+          { fromCommitHash: notAHash, toCommitHash: "bbbb2222" },
+          { fromCommitHash: "aaaa1111", toCommitHash: notAHash },
+          { toCommitHash: notAHash },
+        ]) {
+          await expect(
+            CodeRepositoryUtil.getCommitAuthorsWithFiles({
+              repoPath: REPO_PATH,
+              ...commits,
+            }),
+          ).rejects.toThrow("Not a commit hash");
+        }
+
+        expect(executeCommandFileMock).not.toHaveBeenCalled();
+      },
+    );
+
     it("raises the output buffer past the default", async () => {
       executeCommandFileMock.mockResolvedValue("" as never);
 
@@ -764,6 +835,98 @@ describe("CodeRepositoryUtil", () => {
         ]) {
           await expect(
             CodeRepositoryUtil.getFilesChangedBetweenCommits({
+              repoPath: REPO_PATH,
+              ...commits,
+            }),
+          ).rejects.toThrow("Not a commit hash");
+        }
+
+        expect(executeCommandFileMock).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  describe("isAncestorCommit", () => {
+    const OLD: string = "aaaa1111aaaa1111aaaa1111aaaa1111aaaa1111";
+    const NEW: string = "bbbb2222bbbb2222bbbb2222bbbb2222bbbb2222";
+
+    it("asks git for the newest commit both descend from", async () => {
+      executeCommandFileMock.mockResolvedValue(`${OLD}\n` as never);
+
+      await expect(
+        CodeRepositoryUtil.isAncestorCommit({
+          repoPath: REPO_PATH,
+          ancestorCommitHash: OLD,
+          commitHash: NEW,
+        }),
+      ).resolves.toBe(true);
+
+      expect(lastCall().args).toEqual(["merge-base", OLD, NEW]);
+      expect(lastCall().cwd).toBe(REPO_PATH);
+    });
+
+    it("is true for an abbreviated ancestor, in either case", async () => {
+      executeCommandFileMock.mockResolvedValue(`${OLD}\n` as never);
+
+      await expect(
+        CodeRepositoryUtil.isAncestorCommit({
+          repoPath: REPO_PATH,
+          ancestorCommitHash: "AAAA1111",
+          commitHash: NEW,
+        }),
+      ).resolves.toBe(true);
+    });
+
+    // A history rewritten from a commit before the one asked about.
+    it("is false when the newest commit both descend from is another", async () => {
+      executeCommandFileMock.mockResolvedValue(
+        "cccc3333cccc3333cccc3333cccc3333cccc3333\n" as never,
+      );
+
+      await expect(
+        CodeRepositoryUtil.isAncestorCommit({
+          repoPath: REPO_PATH,
+          ancestorCommitHash: OLD,
+          commitHash: NEW,
+        }),
+      ).resolves.toBe(false);
+    });
+
+    it("is false when git names none", async () => {
+      executeCommandFileMock.mockResolvedValue("" as never);
+
+      await expect(
+        CodeRepositoryUtil.isAncestorCommit({
+          repoPath: REPO_PATH,
+          ancestorCommitHash: OLD,
+          commitHash: NEW,
+        }),
+      ).resolves.toBe(false);
+    });
+
+    it("rejects when git cannot say", async () => {
+      executeCommandFileMock.mockRejectedValue(
+        new Error(`fatal: Not a valid commit name ${OLD}`) as never,
+      );
+
+      await expect(
+        CodeRepositoryUtil.isAncestorCommit({
+          repoPath: REPO_PATH,
+          ancestorCommitHash: OLD,
+          commitHash: NEW,
+        }),
+      ).rejects.toThrow("Not a valid commit name");
+    });
+
+    it.each(["--all", "HEAD", "main", "abc", "abcd1234 --stat", ""])(
+      "refuses %p as a commit, so no option reaches git",
+      async (notAHash: string) => {
+        for (const commits of [
+          { ancestorCommitHash: notAHash, commitHash: NEW },
+          { ancestorCommitHash: OLD, commitHash: notAHash },
+        ]) {
+          await expect(
+            CodeRepositoryUtil.isAncestorCommit({
               repoPath: REPO_PATH,
               ...commits,
             }),

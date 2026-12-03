@@ -195,6 +195,10 @@ Utan Group By är samma monitor en enda skalär: frågan slår ihop alla värdar
 
 Varje larm per grupp följer sin egen grupp. När värd A sjunker under tröskelvärdet igen löses dess larm av sig själv, och larmet för värd B förblir öppen tills värd B återhämtar sig. Att en grupp återhämtar sig stänger aldrig en annan grupps larm.
 
+### Många grupper på en gång
+
+En kontroll öppnar ett kriteriums larm för högst 50 grupper och dess incident för högst 50. När fler grupper hamnar över tröskelvärdet samtidigt, som när en nod går ner med alla sina poddar, får de första 50 sitt eget, och ett larm (eller en incident) till öppnas för resten: titeln säger hur många grupper det står för, och beskrivningen namnger dem. Medan det är öppet öppnar de grupperna inget eget, och det löses så snart ingen av dem är över tröskelvärdet längre. En grupp som hamnar över tröskelvärdet senare får sitt eget, som varje grupp.
+
 ### Varje serie i översikten
 
 Monitorns **Översikt** listar i **Serier** varje serie som den senaste kontrollen läste: seriens etiketter, så som dess larm namnger dem, dess senaste värde, de kriterier den uppfyller och dess öppna incident eller larm. En serie som håller monitorns status visar **Håller statusen**. En monitor med många serier listar 50 av dem, de som håller statusen eller uppfyller ett kriterium först, och säger hur många det finns.

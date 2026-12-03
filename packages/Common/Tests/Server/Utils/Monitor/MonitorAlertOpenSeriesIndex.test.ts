@@ -18,6 +18,7 @@ import NetworkDeviceOwnerUserService from "../../../../Server/Services/NetworkDe
 import logger from "../../../../Server/Utils/Logger";
 import MonitorAlert from "../../../../Server/Utils/Monitor/MonitorAlert";
 import MonitorResourceContextUtil from "../../../../Server/Utils/Monitor/MonitorResourceContext";
+import { MAX_SERIES_RECORDS_PER_EVALUATION } from "../../../../Server/Utils/Monitor/MonitorSeriesRollup";
 import OwnerRuleAssignment from "../../../../Server/Utils/Rules/OwnerRuleAssignment";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorEvaluationSummary from "../../../../Types/Monitor/MonitorEvaluationSummary";
@@ -25,6 +26,7 @@ import MonitorType from "../../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../../Types/ObjectID";
 import { PerSeriesCriteriaMatch } from "../../../../Types/Probe/ProbeApiIngestResponse";
 import ProbeMonitorResponse from "../../../../Types/Probe/ProbeMonitorResponse";
+import MetricSeriesFingerprint from "../../../../Utils/Metrics/MetricSeriesFingerprint";
 import { mockProjectStates } from "../../TestingUtils/Services/ProjectStatesHelper";
 import { SeededRandom, seededRandom } from "../../../Helpers/SeededRandom";
 import {
@@ -212,12 +214,25 @@ async function createPass(input: {
   });
 }
 
+// The series that opened an alert of their own.
 function createdFingerprints(): Array<string> {
   return createdAlerts
+    .filter((alert: Alert): boolean => {
+      return !MetricSeriesFingerprint.isRollupFingerprint(
+        alert.seriesFingerprint,
+      );
+    })
     .map((alert: Alert): string => {
       return String(alert.seriesFingerprint);
     })
     .sort();
+}
+
+// Those the one alert past the limit stands for (MonitorSeriesRollup, #12327).
+function rolledUpFingerprints(): Array<string> {
+  return createdAlerts.flatMap((alert: Alert): Array<string> => {
+    return alert.rolledUpSeriesFingerprints || [];
+  });
 }
 
 describe("the alert create pass, over a grouped criteria's series", () => {
@@ -286,15 +301,25 @@ describe("the alert create pass, over a grouped criteria's series", () => {
 
     await createPass({ series, openAlerts, summary });
 
+    // The series with none open, in their order.
+    const toOpen: Array<string> = series
+      .map((match: PerSeriesCriteriaMatch): string => {
+        return match.fingerprint;
+      })
+      .filter((fingerprint: string): boolean => {
+        return !firstOpenBySeries.has(fingerprint);
+      });
+
+    /*
+     * The first of them open their own, and one more alert stands for the
+     * rest (#12327).
+     */
+    expect(toOpen.length).toBeGreaterThan(MAX_SERIES_RECORDS_PER_EVALUATION);
     expect(createdFingerprints()).toEqual(
-      series
-        .map((match: PerSeriesCriteriaMatch): string => {
-          return match.fingerprint;
-        })
-        .filter((fingerprint: string): boolean => {
-          return !firstOpenBySeries.has(fingerprint);
-        })
-        .sort(),
+      toOpen.slice(0, MAX_SERIES_RECORDS_PER_EVALUATION).sort(),
+    );
+    expect(rolledUpFingerprints()).toEqual(
+      toOpen.slice(MAX_SERIES_RECORDS_PER_EVALUATION),
     );
 
     const skipped: Map<string, string> = new Map();

@@ -357,11 +357,9 @@ describe("the longest search the docs page reports", () => {
       "fs",
     ) as typeof FileSystem;
     const realPath: typeof Path = jest.requireActual("path") as typeof Path;
+    // The page script every docs page links (#12600).
     const scripts: string = realFs.readFileSync(
-      realPath.resolve(
-        __dirname,
-        "../../../FeatureSet/Docs/Views/Partials/Scripts.ejs",
-      ),
+      realPath.resolve(__dirname, "../../../FeatureSet/Docs/Static/js/docs.js"),
       "utf8",
     );
 

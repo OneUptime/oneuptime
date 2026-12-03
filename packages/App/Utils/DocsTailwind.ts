@@ -15,9 +15,10 @@ import path from "path";
  * APIReference/views/partials/head.ejs - which the runtime still uses where
  * the stylesheet is not built (`npm run dev`). DocsTailwind.test.ts holds the
  * two to the same values. Its content is every file whose words can become a
- * class on the site's pages: the views and the scripts in them, the
- * TypeScript that writes markup, the docs' Markdown and the shared partials
- * the views include.
+ * class on the site's pages: the views and the scripts in them, the docs'
+ * page scripts (Docs/Static/js, which open and close the drawer, #12600),
+ * the TypeScript that writes markup, the docs' Markdown and the shared
+ * partials the views include.
  */
 export interface DocsTailwindSite {
   name: string;
@@ -111,6 +112,7 @@ export const DocsTailwindSites: ReadonlyArray<DocsTailwindSite> = [
       content: {
         files: [
           path.join(DOCS, "Views", "**", "*.ejs"),
+          path.join(DOCS, "Static", "js", "**", "*.js"),
           path.join(DOCS, "**", "*.ts"),
           path.join(DOCS, "Content", "**", "*.md"),
           path.join(SHARED_PARTIALS, "**", "*.ejs"),

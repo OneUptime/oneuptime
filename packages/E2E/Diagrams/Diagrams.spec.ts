@@ -60,7 +60,7 @@ const DEFAULT_THEME_FILL: RegExp = /#ececff/i;
 
 /*
  * The docs draw in their own colours, on mermaid's "base" theme
- * (Docs/Views/Partials/Head.ejs): a box's fill, light and dark.
+ * (Docs/Static/js/diagrams.js): a box's fill, light and dark.
  */
 const DOCS_LIGHT_FILL: RegExp = /#eef2ff/i;
 const DOCS_DARK_FILL: RegExp = /#1e1b4b/i;
@@ -1014,7 +1014,7 @@ test.describe("the docs", () => {
       })
       .toMatch(DOCS_DARK_FILL);
 
-    // What the docs' theme switch does (Docs/Views/Partials/Scripts.ejs).
+    // What the docs' theme switch does (Docs/Static/js/docs.js).
     await page.evaluate(() => {
       document.documentElement.classList.remove("dark");
       window.dispatchEvent(new Event("docs:themechange"));

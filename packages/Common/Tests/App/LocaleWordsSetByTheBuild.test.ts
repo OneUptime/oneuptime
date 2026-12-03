@@ -50,6 +50,8 @@ interface FrenchPage {
   i18n: I18nInstance;
   // What the loader was asked for: a language, or a language and an area.
   loaded: Array<string>;
+  // Each language's words as the loader handed them, in order.
+  handed: Array<Record<string, unknown>>;
   // Opens an area of the Dashboard, as App.tsx does (withLocaleArea).
   openArea: (area: string) => Promise<void>;
 }
@@ -77,6 +79,7 @@ async function loadFrenchFrom(
   const utils: string = path.join(FEATURE_SETS, frontend, "src", "Utils");
   const loaderModule: string = path.join(utils, "I18nLocaleLoader");
   const loaded: Array<string> = [];
+  const handed: Array<Record<string, unknown>> = [];
 
   window.localStorage.clear();
   setBrowserLanguages(["fr-FR", "fr"]);
@@ -91,9 +94,12 @@ async function loadFrenchFrom(
       return {
         ...(jest.requireActual(loaderModule) as Record<string, unknown>),
         loadLocale: async (code: string): Promise<LoadedLocale> => {
-          loaded.push(code);
+          const resource: Record<string, unknown> = { [KEY]: WRITTEN };
 
-          return { resource: { [KEY]: WRITTEN }, noBreakSpacesSet };
+          loaded.push(code);
+          handed.push(resource);
+
+          return { resource, noBreakSpacesSet };
         },
         loadLocaleArea: async (
           code: string,
@@ -145,7 +151,7 @@ async function loadFrenchFrom(
     await instance.changeLanguage("fr");
   }
 
-  return { i18n: instance, loaded, openArea };
+  return { i18n: instance, loaded, handed, openArea };
 }
 
 const drawn: (i18n: I18nInstance, key: string) => string = (
@@ -184,6 +190,19 @@ describe.each(["Dashboard", "AdminDashboard"])(
       expect(page.loaded).toEqual(["fr"]);
       expect(drawn(page.i18n, KEY)).toBe(SET);
     });
+
+    /*
+     * #12588: i18next copied the words a backend handed it, 18 to 32 ms
+     * for a Dashboard language's core before the first render. They are
+     * the language's bundle as the loader handed them now
+     * (Common/UI/Utils/WordsKeptAsLoaded).
+     */
+    test("keeps a language the build set as the very words the loader handed, not a copy", async () => {
+      const page: FrenchPage = await loadFrenchFrom(frontend, true);
+
+      expect(page.handed).toHaveLength(1);
+      expect(page.i18n.store.data["fr"]!["translation"]).toBe(page.handed[0]);
+    });
   },
 );
 
@@ -203,6 +222,18 @@ describe("the Dashboard's areas", () => {
     expect(page.loaded).toEqual(["fr", `fr ${AREA}`]);
     expect(drawn(page.i18n, AREA_KEY)).toBe(AREA_WRITTEN);
     expect(drawn(page.i18n, KEY)).toBe(WRITTEN);
+  });
+
+  test("join the core's words where the loader handed them, which stay the language's (#12588)", async () => {
+    const page: FrenchPage = await loadFrenchFrom("Dashboard", true);
+
+    await page.openArea(AREA);
+
+    expect(page.i18n.store.data["fr"]!["translation"]).toBe(page.handed[0]);
+    expect(page.handed[0]).toEqual({
+      [KEY]: WRITTEN,
+      [AREA_KEY]: AREA_WRITTEN,
+    });
   });
 
   test("get words the build did not set, set", async () => {

@@ -48,6 +48,7 @@ import LogAggregationService, {
   AnalyticsTimeseriesRow,
   AnalyticsTopItem,
   AnalyticsTableRow,
+  ErrorPatternDetail,
   ErrorPatternFilters,
   ErrorPatternTimelineRequest,
   TopErrorPattern,
@@ -2532,31 +2533,48 @@ router.post(
         ...traceFilters,
       };
 
-      if (chartType === "timeseries") {
-        const data: Array<TraceAnalyticsTimeseriesRow> =
-          await TraceAggregationService.getAnalyticsTimeseries(request);
+      /*
+       * Kept for the window's snapped slot, as the histograms are (#12265):
+       * a dashboard's Trace Chart and Trace Table widgets read this on every
+       * refresh tick for every viewer, and a service's, a cloud app's or a
+       * RUM app's overview for everyone who opens it. The key is the request
+       * after read-access scoping, resource scopes and hashed addresses, so
+       * a reader with a narrower scope gets a key of their own. A read that
+       * runs out of time throws (INTERACTIVE_READ_TIME_LIMIT) rather than
+       * answer part of the window, so nothing partial is kept.
+       */
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: `telemetry-traces-analytics-${chartType}`,
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          if (chartType === "timeseries") {
+            const data: Array<TraceAnalyticsTimeseriesRow> =
+              await TraceAggregationService.getAnalyticsTimeseries(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-          ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
-        });
-      }
+            return {
+              data: data as unknown as JSONObject,
+              ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+            };
+          }
 
-      if (chartType === "toplist") {
-        const data: Array<TraceAnalyticsTopItem> =
-          await TraceAggregationService.getAnalyticsTopList(request);
+          if (chartType === "toplist") {
+            const data: Array<TraceAnalyticsTopItem> =
+              await TraceAggregationService.getAnalyticsTopList(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-        });
-      }
+            return { data: data as unknown as JSONObject };
+          }
 
-      const data: Array<TraceAnalyticsTableRow> =
-        await TraceAggregationService.getAnalyticsTable(request);
+          const data: Array<TraceAnalyticsTableRow> =
+            await TraceAggregationService.getAnalyticsTable(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        data: data as unknown as JSONObject,
+          return { data: data as unknown as JSONObject };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -4144,32 +4162,48 @@ router.post(
         request,
       );
 
-      if (chartType === "timeseries") {
-        const data: Array<AnalyticsTimeseriesRow> =
-          await LogAggregationService.getAnalyticsTimeseries(request);
+      /*
+       * Kept for the window's snapped slot, as the log histogram is
+       * (#12265): the Logs analytics view, Logs Insights and a dashboard's
+       * log charts read this for every viewer, on every refresh. The key is
+       * the request after read-access scoping and hashed addresses, so a
+       * reader with a narrower scope gets a key of their own. A read that
+       * runs out of time throws (INTERACTIVE_READ_TIME_LIMIT), so nothing
+       * partial is kept.
+       */
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: `telemetry-logs-analytics-${chartType}`,
+        projectId: databaseProps.tenantId,
+        startTime,
+        endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          if (chartType === "timeseries") {
+            const data: Array<AnalyticsTimeseriesRow> =
+              await LogAggregationService.getAnalyticsTimeseries(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-          ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
-        });
-      }
+            return {
+              data: data as unknown as JSONObject,
+              ...dayBarTimezoneField(bucketSizeInMinutes, timezone),
+            };
+          }
 
-      if (chartType === "toplist") {
-        const data: Array<AnalyticsTopItem> =
-          await LogAggregationService.getAnalyticsTopList(request);
+          if (chartType === "toplist") {
+            const data: Array<AnalyticsTopItem> =
+              await LogAggregationService.getAnalyticsTopList(request);
 
-        return Response.sendJsonObjectResponse(req, res, {
-          data: data as unknown as JSONObject,
-        });
-      }
+            return { data: data as unknown as JSONObject };
+          }
 
-      // table
-      const data: Array<AnalyticsTableRow> =
-        await LogAggregationService.getAnalyticsTable(request);
+          // table
+          const data: Array<AnalyticsTableRow> =
+            await LogAggregationService.getAnalyticsTable(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        data: data as unknown as JSONObject,
+          return { data: data as unknown as JSONObject };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -4291,12 +4325,24 @@ router.post(
         limit: typeof body["limit"] === "number" ? body["limit"] : undefined,
       };
 
-      const patterns: Array<TopErrorPattern> =
-        await LogAggregationService.getTopErrorPatterns(request);
+      // Kept for the window's snapped minute, as the histograms are (#12267).
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-logs-error-patterns",
+        projectId: databaseProps.tenantId,
+        startTime: window.startTime,
+        endTime: window.endTime,
+        keyPayload: request,
+        work: async (): Promise<JSONObject> => {
+          const patterns: Array<TopErrorPattern> =
+            await LogAggregationService.getTopErrorPatterns(request);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        patterns: patterns as unknown as JSONObject,
+          return {
+            patterns: patterns as unknown as JSONObject,
+          };
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }
@@ -4309,10 +4355,11 @@ router.post(
  * have in common, which resources and traces carry it, and a handful of
  * raw lines.
  *
- * The six aggregations run concurrently and each degrades to an empty
- * result on its own failure. A correlation panel is supplementary
- * information — one slow or unlucky sub-query should cost the user that
- * section, not the whole page.
+ * Three reads, run at once (LogAggregationService.getErrorPatternDetail):
+ * the pattern's occurrences, the patterns that fired alongside it, and its
+ * newest lines. Each degrades its sections to empty on its own failure. A
+ * correlation panel is supplementary information — one slow or unlucky
+ * sub-query should cost the user that section, not the whole page.
  */
 router.post(
   "/telemetry/logs/error-pattern-correlation",
@@ -4371,50 +4418,44 @@ router.post(
         limit: typeof body["limit"] === "number" ? body["limit"] : undefined,
       };
 
-      const degradeToEmpty: <T>(
-        promise: Promise<Array<T>>,
-      ) => Promise<Array<T>> = async <T>(
-        promise: Promise<Array<T>>,
-      ): Promise<Array<T>> => {
-        try {
-          return await promise;
-        } catch {
-          return [];
-        }
-      };
+      /*
+       * Kept for the window's snapped minute, as the histograms are
+       * (#12267): a reader who opens the pattern again, or another reader
+       * who opens it, is answered without a read. Not kept when a read
+       * failed, so an empty section is not answered again.
+       */
+      const detailKept: { complete: boolean } = { complete: true };
 
-      const [timeline, coOccurring, attributes, resources, traces, samples] =
-        await Promise.all([
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternTimeline(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternCoOccurrences(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternAttributes(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternResources(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternTraces(detailRequest),
-          ),
-          degradeToEmpty(
-            LogAggregationService.getErrorPatternSamples(detailRequest),
-          ),
-        ]);
+      const responseBody: JSONObject = await runWithTelemetryWindowCache({
+        namespace: "telemetry-logs-error-pattern-detail",
+        projectId: databaseProps.tenantId,
+        startTime: window.startTime,
+        endTime: window.endTime,
+        keyPayload: detailRequest,
+        work: async (): Promise<JSONObject> => {
+          const detail: ErrorPatternDetail =
+            await LogAggregationService.getErrorPatternDetail(detailRequest);
 
-      return Response.sendJsonObjectResponse(req, res, {
-        pattern,
-        bucketSizeInMinutes,
-        timeline: timeline as unknown as JSONObject,
-        coOccurringPatterns: coOccurring as unknown as JSONObject,
-        attributes: attributes as unknown as JSONObject,
-        resources: resources as unknown as JSONObject,
-        traces: traces as unknown as JSONObject,
-        samples: samples as unknown as JSONObject,
+          detailKept.complete = detail.failedReads.length === 0;
+
+          return {
+            pattern,
+            bucketSizeInMinutes,
+            timeline: detail.timeline as unknown as JSONObject,
+            coOccurringPatterns:
+              detail.coOccurringPatterns as unknown as JSONObject,
+            attributes: detail.attributes as unknown as JSONObject,
+            resources: detail.resources as unknown as JSONObject,
+            traces: detail.traces as unknown as JSONObject,
+            samples: detail.samples as unknown as JSONObject,
+          };
+        },
+        shouldCache: (): boolean => {
+          return detailKept.complete;
+        },
       });
+
+      return Response.sendJsonObjectResponse(req, res, responseBody);
     } catch (err: unknown) {
       next(err);
     }

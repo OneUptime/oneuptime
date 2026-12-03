@@ -47,11 +47,17 @@ import Exception from "Common/Types/Exception/Exception";
 import InstallationHealthUtil, {
   InstallationHealthAnswer,
   InstallationHealthFacts,
+  InstallationHealthFinding,
   InstallationHealthFindingId,
   InstallationHealthLevel,
   InstallationHealthProbeBehind,
 } from "Common/Types/InstallationHealth/InstallationHealth";
 import ProbeService from "Common/Server/Services/ProbeService";
+import ProbeDevicePollCapacityReader from "Common/Server/Utils/Probe/ProbeDevicePollCapacityReader";
+import {
+  ProbeDevicePollCapacity,
+  ProbeDevicePollCapacityVerdict,
+} from "Common/Types/Probe/ProbeDevicePollCapacity";
 import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
@@ -419,6 +425,54 @@ describe("the facts", () => {
       `${InstallationHealthFindingId.GlobalProbeDevicesBehind}-33333333-3333-4333-8333-333333333333`,
       `${InstallationHealthFindingId.GlobalProbeBehind}-44444444-4444-4444-8444-444444444444`,
     ]);
+  });
+
+  test("a global probe behind on its network devices comes with what it needs to keep up, so its finding says what to set (#11880)", async () => {
+    const devices: Probe = new Probe();
+    devices.id = new ObjectID("55555555-5555-4555-8555-555555555555");
+    devices.name = "Probe-5";
+    devices.connectionStatus = ProbeConnectionStatus.Connected;
+    devices.devicePollsLateSince = new Date("2026-11-18T09:01:00.000Z");
+    devices.devicePollsLastLateAt = new Date("2026-11-18T09:04:00.000Z");
+
+    jest.spyOn(ProbeService, "findBy").mockResolvedValue([devices] as never);
+
+    const capacity: ProbeDevicePollCapacity = {
+      verdict: ProbeDevicePollCapacityVerdict.NeedsMore,
+      deviceCount: 6000,
+      pollsDuePerMinute: 1200,
+      pollsPerMinute: 6000 / 31,
+      suggestedCopies: 5,
+      suggestedPollsAtOnceEach: 195,
+    };
+    // eslint-disable-next-line @typescript-eslint/typedef
+    const read = jest
+      .spyOn(ProbeDevicePollCapacityReader, "read")
+      .mockResolvedValue(capacity);
+
+    const behind: Array<InstallationHealthProbeBehind> =
+      await readGlobalProbesBehind();
+
+    expect(behind).toEqual([
+      {
+        id: "55555555-5555-4555-8555-555555555555",
+        name: "Probe-5",
+        since: "2026-11-18T09:01:00.000Z",
+        work: ProbeBehindWork.DevicePolls,
+        capacity: capacity,
+      },
+    ]);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0]![0].probe).toBe(devices);
+
+    const finding: InstallationHealthFinding =
+      InstallationHealthUtil.probeFindings({
+        globalProbesBehind: behind,
+      } as InstallationHealthFacts)[0]!;
+
+    expect(finding.fixSentence).toContain(
+      "set the probe's replicaCount to 5 and its networkDevicePollConcurrency to 195 in the Helm values",
+    );
   });
 
   test("App replicas that refuse the probes their work are a finding to fix, naming them, and a behind global probe is then not told to be resized (#11322, #11323)", async () => {
