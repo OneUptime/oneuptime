@@ -10,6 +10,7 @@ import { QueueJob, QueueName } from "Common/Server/Infrastructure/Queue";
 import QueueWorker from "Common/Server/Infrastructure/QueueWorker";
 import { DisableQueueWorkers } from "Common/Server/EnvironmentConfig";
 import RunbookRuleEngineService from "Common/Server/Services/RunbookRuleEngineService";
+import { Service as RunnerJobServiceClass } from "Common/Server/Services/RunnerJobService";
 import FeatureSet from "Common/Server/Types/FeatureSet";
 import Express, {
   ExpressApplication,
@@ -137,6 +138,17 @@ const RunbookFeatureSet: FeatureSet = {
       );
 
       /*
+       * A run parks while its step's job waits on a Runner (#12161): the
+       * job's result, which a Runner sends here in every role, queues the
+       * run again.
+       */
+      RunnerJobServiceClass.registerRunbookStepJobFinishedListener(
+        async (data: { runbookExecutionId: ObjectID }) => {
+          await QueueRunbook.addExecutionToQueue(data);
+        },
+      );
+
+      /*
        * Job process. Skipped in the "api" role (DISABLE_QUEUE_WORKERS=true) —
        * the dedicated worker deployment drains the Runbook queue. The
        * execution enqueuer registered above stays active so rule-triggered
@@ -165,22 +177,22 @@ const RunbookFeatureSet: FeatureSet = {
             concurrency: RUNBOOK_CONCURRENCY,
             drainDelay: 15,
             /*
-             * A runbook execution occupies its job for the whole run, and a
-             * single step may now be configured to wait up to an hour for an
-             * agent and run for another hour. BullMQ renews the lock while the
-             * process is alive, so this is not a cap on job length — it is how
-             * long after a Worker dies before the job is treated as stalled and
-             * handed to another Worker. 120s avoids spurious stall redelivery
-             * during GC/CPU spikes while still recovering a crashed pod within
-             * two minutes (#11749).
+             * A run holds its job while it runs its steps, but not while a
+             * step's job waits on a Runner: it parks then (#12161). An HTTP or
+             * AI step still runs here, an hour at most. BullMQ renews the lock
+             * while the process is alive, so this is not a cap on job length —
+             * it is how long after a Worker dies before the job is treated as
+             * stalled and handed to another Worker. 120s avoids spurious stall
+             * redelivery during GC/CPU spikes while still recovering a crashed
+             * pod within two minutes (#11749).
              */
             lockDuration: 120_000,
             /*
              * Default is 1, which spends the execution's only recovery on the
              * first restart — a rolling deploy that bounces this pod twice
-             * during an hour-long step would drop the run on the floor. Three
-             * covers an ordinary deploy while still bounding a job that stalls
-             * because of something about the job itself. Past that the
+             * during an hour-long HTTP step would drop the run on the floor.
+             * Three covers an ordinary deploy while still bounding a job that
+             * stalls because of something about the job itself. Past that the
              * TimeoutStuckExecutions sweep fails the execution with a reason.
              */
             maxStalledCount: 3,

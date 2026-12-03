@@ -51,9 +51,10 @@ export const UNBOUNDED_STEP_ALLOWANCE_IN_MS: number =
   MAX_STEP_EXECUTION_TIMEOUT_IN_MS;
 
 /*
- * The longest a single step can legitimately occupy its Worker. Agent steps
+ * The longest a single step can legitimately stay Running. Agent steps
  * spend the claim window waiting for an agent to pick the job up and the
- * execution window actually running, so they get both.
+ * execution window actually running, so they get both - with their run
+ * parked meanwhile, holding no Worker (#12161).
  */
 export function getStepMaxRuntimeInMs(step: RunbookStep): number {
   switch (step.type) {
