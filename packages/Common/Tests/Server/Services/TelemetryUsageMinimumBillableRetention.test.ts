@@ -262,8 +262,8 @@ describe("staging bills telemetry kept under 7 days as 7 days", () => {
     mockIsBillingEnabled = true;
 
     jest
-      .spyOn(PayAsYouGoBillingService, "isLiveAuthorizationFor")
-      .mockReturnValue(true);
+      .spyOn(PayAsYouGoBillingService, "canUsePayAsYouGo")
+      .mockResolvedValue(true);
     jest
       .spyOn(PayAsYouGoBillingService, "getTelemetryBillingStartDate")
       .mockResolvedValue(undefined as never);

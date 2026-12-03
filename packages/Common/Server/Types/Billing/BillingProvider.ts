@@ -5,6 +5,7 @@
  */
 import type Stripe from "stripe";
 import type { LiveUsageAuthorization } from "./LiveUsageAuthorization";
+import type { MeteredReportAuthorization } from "./MeteredReportAuthorization";
 import type SubscriptionPlan from "../../../Types/Billing/SubscriptionPlan";
 import type SubscriptionStatus from "../../../Types/Billing/SubscriptionStatus";
 import type Dictionary from "../../../Types/Dictionary";
@@ -40,6 +41,14 @@ export interface MeteredPlanReportOptions {
   // The metered subscription to report to, when it is not the project's yet.
   meteredPlanSubscriptionId?: string | undefined;
   beforeUsageWrite?: BeforeUsageWrite | undefined;
+  /*
+   * The daily report's live check of the project's payment setup, made once
+   * for all of the project's plans. A plan handed one for this project, and
+   * still inside the live check's reuse window, acts on it instead of
+   * checking again (PayAsYouGoBillingService.isMeteredReportAuthorizationFor);
+   * without one, it checks live, as it always did.
+   */
+  authorization?: MeteredReportAuthorization | undefined;
 }
 
 // What a usage write to the payment provider is handed.

@@ -106,8 +106,8 @@ describe("stageTelemetryUsageForProject bills session replay at the replay reten
     mockIsBillingEnabled = true;
 
     jest
-      .spyOn(PayAsYouGoBillingService, "isLiveAuthorizationFor")
-      .mockReturnValue(true);
+      .spyOn(PayAsYouGoBillingService, "canUsePayAsYouGo")
+      .mockResolvedValue(true);
     jest
       .spyOn(PayAsYouGoBillingService, "getTelemetryBillingStartDate")
       .mockResolvedValue(undefined as never);

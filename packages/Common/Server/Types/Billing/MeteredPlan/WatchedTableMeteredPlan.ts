@@ -140,7 +140,10 @@ export default class WatchedTableMeteredPlan extends ServerMeteredPlan {
     }
 
     const liveAuthorization: LiveUsageAuthorization | null =
-      await PayAsYouGoBillingService.authorizeUsageNow(projectId);
+      await PayAsYouGoBillingService.authorizeUsageForReport(
+        projectId,
+        options?.authorization,
+      );
 
     if (!liveAuthorization) {
       return;

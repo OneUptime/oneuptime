@@ -255,6 +255,25 @@ jest.mock("Common/Server/Types/Billing/MeteredPlan/AllMeteredPlans", () => {
   return { __esModule: true, ...mockPlans };
 });
 
+/*
+ * What the report reads besides the plans, faked so that the services
+ * behind them are never loaded: the telemetry plan class it tells the
+ * telemetry plans by, and the waiver of a refused project's usage.
+ */
+jest.mock(
+  "Common/Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan",
+  () => {
+    return { __esModule: true, default: class TelemetryMeteredPlan {} };
+  },
+);
+
+jest.mock("Common/Server/Services/TelemetryUsageBillingService", () => {
+  return {
+    __esModule: true,
+    default: { waiveUnreportedUsageBilling: jest.fn() },
+  };
+});
+
 const mockLoggerError: jest.Mock = jest.fn();
 
 jest.mock("Common/Server/Utils/Logger", () => {
@@ -274,6 +293,8 @@ jest.mock("Common/Server/Utils/Logger", () => {
 // The job import comes last: registering the cron is its side effect.
 import "../../../../Server/Billing/Jobs/ReportTelemetryMeteredPlan";
 import { SemaphoreLockTimeoutError } from "Common/Server/Infrastructure/Semaphore";
+import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
+import type { MeteredReportAuthorization } from "Common/Server/Types/Billing/MeteredReportAuthorization";
 
 const PROJECT_A: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const PROJECT_B: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -334,6 +355,14 @@ describe("MeteredPlan:ReportTelemetryMeteredPlan", () => {
     jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation(() => {
       return new Date(currentTime.getTime());
     });
+
+    // Every project may pay as it goes, and its telemetry takes no cutoff.
+    jest
+      .spyOn(PayAsYouGoBillingService, "canUsePayAsYouGo")
+      .mockResolvedValue(true);
+    jest
+      .spyOn(PayAsYouGoBillingService, "getTelemetryBillingStartDate")
+      .mockResolvedValue(undefined);
   });
 
   afterEach(() => {
@@ -358,7 +387,12 @@ describe("MeteredPlan:ReportTelemetryMeteredPlan", () => {
     ]);
   });
 
-  test("hands each plan nothing but the run's write pacing", async () => {
+  test("hands each plan its project's one payment check and the run's write pacing", async () => {
+    const canUse: jest.SpyInstance = jest.spyOn(
+      PayAsYouGoBillingService,
+      "canUsePayAsYouGo",
+    );
+
     await runJob();
 
     const options: Record<string, unknown> = mockPlans[
@@ -368,8 +402,24 @@ describe("MeteredPlan:ReportTelemetryMeteredPlan", () => {
       unknown
     >;
 
-    expect(Object.keys(options)).toEqual(["beforeUsageWrite"]);
+    expect(Object.keys(options).sort()).toEqual([
+      "authorization",
+      "beforeUsageWrite",
+    ]);
     expect(typeof options["beforeUsageWrite"]).toBe("function");
+
+    // One check a project, not one a plan: two projects, two checks.
+    expect(canUse).toHaveBeenCalledTimes(2);
+
+    for (const plan of Object.values(mockPlans)) {
+      for (const call of plan.reportQuantityToBillingProvider.mock.calls) {
+        const authorization: MeteredReportAuthorization = (
+          call[1] as { authorization: MeteredReportAuthorization }
+        ).authorization;
+        expect(authorization.projectId).toBe((call[0] as ObjectID).toString());
+        expect(authorization.liveAuthorization).not.toBeNull();
+      }
+    }
   });
 
   test("reads only the projects with a plan and active subscriptions, with no plan read per project", async () => {

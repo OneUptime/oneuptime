@@ -9,6 +9,8 @@ import ObjectID from "../../Types/ObjectID";
 import { getAllEnvVars } from "../EnvironmentConfig";
 import InMemoryTTLCache from "../Infrastructure/InMemoryTTLCache";
 import type { LiveUsageAuthorization } from "../Types/Billing/LiveUsageAuthorization";
+import type { MeteredReportAuthorization } from "../Types/Billing/MeteredReportAuthorization";
+import logger from "../Utils/Logger";
 import BillingService from "./BillingService";
 import ProjectService from "./ProjectService";
 import PromoCodeService from "./PromoCodeService";
@@ -69,7 +71,7 @@ const LIVE_AUTHORIZATION_REUSE_WINDOW_IN_MS: number =
  * exported here as it always was, for the services, plans and tests that
  * read it from this service.
  */
-export type { LiveUsageAuthorization };
+export type { LiveUsageAuthorization, MeteredReportAuthorization };
 
 export class Service {
   private authorizedProjects: InMemoryTTLCache<
@@ -217,6 +219,84 @@ export class Service {
   }
 
   /**
+   * The daily metered report's one live check of a project, for all of its
+   * plans: whether it may incur usage charges and, when it may, its
+   * telemetry billing cutoff. The plans act on it instead of each checking
+   * again (MeteredReportAuthorization says why).
+   *
+   * Handed one that still answers for the project, it returns that one and
+   * reads nothing, so a report asks before each plan and checks again only
+   * once the last check has aged out. A provider failure propagates, as
+   * authorizeUsageNow's does.
+   */
+  public async authorizeMeteredReport(
+    projectId: ObjectID,
+    handed?: MeteredReportAuthorization | undefined,
+  ): Promise<MeteredReportAuthorization> {
+    if (this.isMeteredReportAuthorizationFor(handed, projectId)) {
+      return handed;
+    }
+
+    const decidedAt: number = Date.now();
+
+    const liveAuthorization: LiveUsageAuthorization | null =
+      await this.authorizeUsageNow(projectId);
+
+    return {
+      projectId: projectId.toString(),
+      decidedAt: decidedAt,
+      liveAuthorization: liveAuthorization,
+      telemetryBillingStartsAt: liveAuthorization
+        ? await this.getTelemetryBillingStartDate(projectId)
+        : undefined,
+    };
+  }
+
+  /**
+   * Whether a report's authorization still answers for this project: made
+   * for it, and inside the live check's reuse window. A refusal ages out the
+   * same way, so a card added a minute ago is honoured by the project's next
+   * plan rather than at the next day's report.
+   */
+  public isMeteredReportAuthorizationFor(
+    authorization: MeteredReportAuthorization | undefined,
+    projectId: ObjectID,
+  ): authorization is MeteredReportAuthorization {
+    if (!authorization || authorization.projectId !== projectId.toString()) {
+      return false;
+    }
+
+    if (
+      authorization.liveAuthorization &&
+      !this.isLiveAuthorizationFor(authorization.liveAuthorization, projectId)
+    ) {
+      return false;
+    }
+
+    const ageInMs: number = Date.now() - authorization.decidedAt;
+
+    return ageInMs >= 0 && ageInMs <= LIVE_AUTHORIZATION_REUSE_WINDOW_IN_MS;
+  }
+
+  /**
+   * The live check a plan's usage write is made on: the report's, when the
+   * plan was handed one that still answers for the project, or a new one.
+   * Unlike authorizeMeteredReport, it reads no billing cutoff: a plan that
+   * bills no telemetry - active monitors, on every monitor create and delete
+   * - has no use for one.
+   */
+  public async authorizeUsageForReport(
+    projectId: ObjectID,
+    handed?: MeteredReportAuthorization | undefined,
+  ): Promise<LiveUsageAuthorization | null> {
+    if (this.isMeteredReportAuthorizationFor(handed, projectId)) {
+      return handed.liveAuthorization;
+    }
+
+    return await this.authorizeUsageNow(projectId);
+  }
+
+  /**
    * Forget everything cached about a project's authorization and billing
    * agreement. Called when the payment methods on file are re-read and when
    * one is removed, so a card added a moment ago is honoured on the next
@@ -268,6 +348,7 @@ export class Service {
       id: projectId,
       select: {
         paymentProviderCustomerId: true,
+        meteredBillingStartsAt: true,
       },
       props: { isRoot: true, ignoreHooks: true },
     });
@@ -277,9 +358,12 @@ export class Service {
       );
     }
 
-    const authorizedAt: Date = await BillingService.getMeteredBillingStartDate(
-      project.paymentProviderCustomerId,
-    );
+    const authorizedAt: Date =
+      this.toStoredDate(project.meteredBillingStartsAt) ||
+      (await this.readAndKeepMeteredBillingStartDate({
+        projectId: projectId,
+        customerId: project.paymentProviderCustomerId,
+      }));
 
     /*
      * Daily aggregates cannot separate pre-card and post-card usage. Forgive
@@ -438,6 +522,58 @@ export class Service {
     this.inFlightNoCutoffChecks.set(cacheKey, checkPromise);
 
     return await checkPromise;
+  }
+
+  /*
+   * The moment of a project's first authorized billing pass: write-once
+   * metadata on its payment-provider customer, which getMeteredBillingStartDate
+   * stamps the first time and reads every time after. Every report of every
+   * paying project used to ask the provider for it again, six times and once
+   * more per staged day (#12351). Kept on the project once read, so only the
+   * first read, or one whose copy could not be written, goes to the provider.
+   *
+   * Written only while the project has none, as the provider's is, so two
+   * first reads at once keep the first.
+   */
+  private async readAndKeepMeteredBillingStartDate(data: {
+    projectId: ObjectID;
+    customerId: string;
+  }): Promise<Date> {
+    const startsAt: Date = await BillingService.getMeteredBillingStartDate(
+      data.customerId,
+    );
+
+    try {
+      await ProjectService.updateColumnsByIdWithoutHooks({
+        id: data.projectId,
+        data: {
+          meteredBillingStartsAt: startsAt,
+        },
+        // Once: a project another report kept the start of keeps that one.
+        expectedData: {
+          meteredBillingStartsAt: null,
+        } as any,
+        // Bookkeeping, not a change anyone made to the project.
+        skipUpdateDateColumn: true,
+      });
+    } catch (err) {
+      logger.warn(
+        `Could not keep the metered billing start of project ${data.projectId.toString()}; it is read from the payment provider again next time.`,
+      );
+      logger.warn(err);
+    }
+
+    return startsAt;
+  }
+
+  private toStoredDate(value: Date | string | undefined): Date | undefined {
+    if (!value) {
+      return undefined;
+    }
+
+    const date: Date = value instanceof Date ? value : new Date(value);
+
+    return Number.isFinite(date.getTime()) ? date : undefined;
   }
 
   private async findBillingSetup(projectId: ObjectID): Promise<Project | null> {

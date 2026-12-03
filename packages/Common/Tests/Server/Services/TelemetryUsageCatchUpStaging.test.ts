@@ -40,6 +40,8 @@ import TelemetryUsageBillingService, {
   TELEMETRY_USAGE_STAGING_LOOKBACK_IN_DAYS,
 } from "../../../Server/Services/TelemetryUsageBillingService";
 import TelemetryUsageBilling from "../../../Models/DatabaseModels/TelemetryUsageBilling";
+import type { LiveUsageAuthorization } from "../../../Server/Types/Billing/LiveUsageAuthorization";
+import type { MeteredReportAuthorization } from "../../../Server/Types/Billing/MeteredReportAuthorization";
 import OneUptimeDate from "../../../Types/Date";
 import ProductType from "../../../Types/MeteredPlan/ProductType";
 import ObjectID from "../../../Types/ObjectID";
@@ -57,6 +59,27 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 const PROJECT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
 );
+
+const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+  "22222222-2222-4222-8222-222222222222",
+);
+
+// The daily report's check of the project, made a moment ago.
+function reportAuthorization(
+  telemetryBillingStartsAt: Date | undefined,
+): MeteredReportAuthorization {
+  const decidedAt: number = Date.now();
+
+  return {
+    projectId: PROJECT_ID.toString(),
+    decidedAt: decidedAt,
+    liveAuthorization: {
+      projectId: PROJECT_ID.toString(),
+      decidedAt: decidedAt,
+    } as LiveUsageAuthorization,
+    telemetryBillingStartsAt: telemetryBillingStartsAt,
+  };
+}
 
 // A billing run at its usual 08:00 UTC.
 const NOW: Date = new Date("2026-10-23T08:00:00.000Z");
@@ -146,17 +169,15 @@ describe("stageUnstagedTelemetryUsageForProject", () => {
     ]);
   });
 
-  test("passes the report's live authorization to every day it stages", async () => {
+  test("passes the report's authorization to every day it stages", async () => {
     daysWithLogs = ["2026-10-18", "2026-10-22"];
-    const liveAuthorization: never = {
-      projectId: PROJECT_ID.toString(),
-      decidedAt: Date.now(),
-    } as never;
+    const authorization: MeteredReportAuthorization =
+      reportAuthorization(undefined);
 
     await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
       projectId: PROJECT_ID,
       productType: ProductType.Logs,
-      liveAuthorization: liveAuthorization,
+      authorization: authorization,
     });
 
     expect(stage).toHaveBeenCalledTimes(2);
@@ -166,7 +187,7 @@ describe("stageUnstagedTelemetryUsageForProject", () => {
         expect.objectContaining({
           projectId: PROJECT_ID,
           productType: ProductType.Logs,
-          liveAuthorization: liveAuthorization,
+          authorization: authorization,
         }),
       );
     }
@@ -305,7 +326,7 @@ describe("stageUnstagedTelemetryUsageForProject", () => {
     await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
       projectId: PROJECT_ID,
       productType: ProductType.Logs,
-      billingStartsAt: new Date("2026-10-20T00:00:00.000Z"),
+      authorization: reportAuthorization(new Date("2026-10-20T00:00:00.000Z")),
     });
 
     // The cutoff day itself is billed, as stageTelemetryUsageForProject bills it.
@@ -329,13 +350,58 @@ describe("stageUnstagedTelemetryUsageForProject", () => {
     await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
       projectId: PROJECT_ID,
       productType: ProductType.Logs,
-      billingStartsAt: new Date("2026-10-23T00:00:00.000Z"),
+      authorization: reportAuthorization(new Date("2026-10-23T00:00:00.000Z")),
     });
 
     expect(findBy).not.toHaveBeenCalled();
     expect(logDays).not.toHaveBeenCalled();
     expect(stage).not.toHaveBeenCalled();
   });
+
+  test.each([
+    [
+      "another project's",
+      (): MeteredReportAuthorization => {
+        return {
+          ...reportAuthorization(new Date("2026-10-20T00:00:00.000Z")),
+          projectId: OTHER_PROJECT_ID.toString(),
+          liveAuthorization: {
+            projectId: OTHER_PROJECT_ID.toString(),
+            decidedAt: Date.now(),
+          } as LiveUsageAuthorization,
+        };
+      },
+    ],
+    [
+      "an aged",
+      (): MeteredReportAuthorization => {
+        return {
+          ...reportAuthorization(new Date("2026-10-20T00:00:00.000Z")),
+          decidedAt: Date.now() - 60_001,
+        };
+      },
+    ],
+  ])(
+    "drops no day by %s authorization, and hands it to none",
+    async (_label: string, make: () => MeteredReportAuthorization) => {
+      daysWithLogs = ["2026-10-17", "2026-10-22"];
+
+      await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
+        projectId: PROJECT_ID,
+        productType: ProductType.Logs,
+        authorization: make(),
+      });
+
+      // Each day checks the project live and reads its cutoff itself.
+      expect(stagedUsageDates).toEqual([
+        utcMidnight("2026-10-17").toISOString(),
+        utcMidnight("2026-10-22").toISOString(),
+      ]);
+      for (const call of stage.mock.calls) {
+        expect(call[0].authorization).toBeUndefined();
+      }
+    },
+  );
 });
 
 describe("the catch-up reads the tables each product's usage scan reads", () => {

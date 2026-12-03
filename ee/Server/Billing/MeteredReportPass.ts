@@ -5,9 +5,13 @@ import OneUptimeDate from "Common/Types/Date";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import GlobalCache from "Common/Server/Infrastructure/GlobalCache";
+import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
 import ProjectService from "Common/Server/Services/ProjectService";
+import TelemetryUsageBillingService from "Common/Server/Services/TelemetryUsageBillingService";
 import type { BeforeUsageWrite } from "Common/Server/Types/Billing/BillingProvider";
+import type { MeteredReportAuthorization } from "Common/Server/Types/Billing/MeteredReportAuthorization";
 import ServerMeteredPlan from "Common/Server/Types/Billing/MeteredPlan/ServerMeteredPlan";
+import TelemetryMeteredPlan from "Common/Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan";
 import Query from "Common/Server/Types/Database/Query";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import logger from "Common/Server/Utils/Logger";
@@ -408,6 +412,21 @@ const recordPlanReport: (
  * that day of those products was never billed. A plan that fails is logged
  * and the next one reported. False only when `shouldStop` stopped it before
  * its last plan.
+ *
+ * The project's payment setup is checked once for all of its plans, with
+ * its billing cutoff, and each plan is handed that check
+ * (MeteredReportAuthorization). Each plan used to check on its own: 28
+ * Stripe reads to learn that a Free project has no card, and six of a
+ * paying project's write-once cutoff (#12351). It is checked again only
+ * before a plan that starts after the last check has aged out.
+ *
+ * A project that may not incur usage charges has no telemetry to stage or
+ * report: the unreported usage of all its products is waived in one
+ * statement, and its telemetry plans are not run. Its other plans are:
+ * active monitoring still counts its monitors.
+ *
+ * A check that fails - Stripe down, past its own retries - ends the
+ * project's report for this pass; the next pass reports what it left.
  */
 export const reportMeteredPlansOfProject: (data: {
   projectId: ObjectID;
@@ -420,6 +439,9 @@ export const reportMeteredPlansOfProject: (data: {
   shouldStop: () => boolean;
   beforeUsageWrite?: BeforeUsageWrite | undefined;
 }): Promise<boolean> => {
+  let authorization: MeteredReportAuthorization | undefined = undefined;
+  let isUnauthorizedUsageWaived: boolean = false;
+
   for (const plan of data.plans) {
     if (data.shouldStop()) {
       return false;
@@ -428,7 +450,36 @@ export const reportMeteredPlansOfProject: (data: {
     const productType: string = String(plan.getProductType());
 
     try {
+      authorization = await PayAsYouGoBillingService.authorizeMeteredReport(
+        data.projectId,
+        authorization,
+      );
+    } catch (error) {
+      recordPlanReport(productType, "error");
+      logger.error(
+        `${METERED_REPORT_JOB_NAME} Could not check the payment setup of project ${data.projectId.toString()}, so none of its usage is reported until the next pass: ${error}`,
+      );
+      return true;
+    }
+
+    try {
+      if (
+        !authorization.liveAuthorization &&
+        plan instanceof TelemetryMeteredPlan
+      ) {
+        if (!isUnauthorizedUsageWaived) {
+          await TelemetryUsageBillingService.waiveUnreportedUsageBilling({
+            projectId: data.projectId,
+          });
+          isUnauthorizedUsageWaived = true;
+        }
+
+        recordPlanReport(productType, "success");
+        continue;
+      }
+
       await plan.reportQuantityToBillingProvider(data.projectId, {
+        authorization: authorization,
         beforeUsageWrite: data.beforeUsageWrite,
       });
       recordPlanReport(productType, "success");

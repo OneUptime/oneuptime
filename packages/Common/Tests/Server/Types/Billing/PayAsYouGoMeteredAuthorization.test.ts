@@ -2,7 +2,7 @@ import "../../../../Server/Types/Billing/MeteredPlan/AllMeteredPlans";
 import ActiveMonitoringMeteredPlan from "../../../../Server/Types/Billing/MeteredPlan/ActiveMonitoringMeteredPlan";
 import TelemetryMeteredPlan from "../../../../Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan";
 import PayAsYouGoBillingService, {
-  LiveUsageAuthorization,
+  MeteredReportAuthorization,
 } from "../../../../Server/Services/PayAsYouGoBillingService";
 import BillingService from "../../../../Server/Services/BillingService";
 import ProjectService from "../../../../Server/Services/ProjectService";
@@ -243,6 +243,63 @@ describe("metered billing payment protection", () => {
       });
     });
 
+    it("acts on the report's check, with no live check of its own", async () => {
+      const authorization: MeteredReportAuthorization =
+        await PayAsYouGoBillingService.authorizeMeteredReport(PROJECT_ID);
+      canUse.mockClear();
+      const plan: ActiveMonitoringMeteredPlan =
+        new ActiveMonitoringMeteredPlan();
+
+      await plan.reportQuantityToBillingProvider(PROJECT_ID, {
+        authorization,
+      });
+
+      expect(canUse).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledTimes(1);
+      expect(
+        (report.mock.calls[0]![3] as { liveAuthorization: unknown })
+          .liveAuthorization,
+      ).toBe(authorization.liveAuthorization);
+    });
+
+    it("still counts the monitors of a project the report was refused for, and bills none", async () => {
+      canUse.mockResolvedValue(false);
+      const refusal: MeteredReportAuthorization =
+        await PayAsYouGoBillingService.authorizeMeteredReport(PROJECT_ID);
+      canUse.mockClear();
+
+      await new ActiveMonitoringMeteredPlan().reportQuantityToBillingProvider(
+        PROJECT_ID,
+        { authorization: refusal },
+      );
+
+      expect(refreshCount).toHaveBeenCalledWith(PROJECT_ID);
+      expect(canUse).not.toHaveBeenCalled();
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it("checks live once the report's check has aged out", async () => {
+      const now: jest.SpyInstance = getJestSpyOn(Date, "now").mockReturnValue(
+        100_000,
+      );
+      const authorization: MeteredReportAuthorization =
+        await PayAsYouGoBillingService.authorizeMeteredReport(PROJECT_ID);
+      canUse.mockClear();
+      now.mockReturnValue(160_001);
+
+      await new ActiveMonitoringMeteredPlan().reportQuantityToBillingProvider(
+        PROJECT_ID,
+        { authorization },
+      );
+
+      expect(canUse).toHaveBeenCalledTimes(1);
+      expect(canUse).toHaveBeenCalledWith(PROJECT_ID, { useCache: false });
+      expect(
+        (report.mock.calls[0]![3] as { liveAuthorization: unknown })
+          .liveAuthorization,
+      ).not.toBe(authorization.liveAuthorization);
+    });
+
     it("propagates a payment-provider outage without reporting monitors", async () => {
       canUse.mockRejectedValue(new Error("Provider unavailable"));
       await expect(
@@ -323,14 +380,18 @@ describe("metered billing payment protection", () => {
       expect(waive.mock.invocationCallOrder[0]).toBeLessThan(
         stage.mock.invocationCallOrder[0]!,
       );
-      // The cutoff read once here spares staging a provider read per day.
-      expect(stage).toHaveBeenCalledWith(
-        expect.objectContaining({
-          projectId: PROJECT_ID,
-          productType: ProductType.Logs,
-          billingStartsAt: CUTOFF,
+      // The cutoff read once here spares staging a read per day.
+      expect(stage).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        productType: ProductType.Logs,
+        authorization: expect.objectContaining({
+          projectId: PROJECT_ID.toString(),
+          liveAuthorization: expect.objectContaining({
+            projectId: PROJECT_ID.toString(),
+          }),
+          telemetryBillingStartsAt: CUTOFF,
         }),
-      );
+      });
       expect(report).toHaveBeenCalledWith("sub_metered", plan, 125, {
         liveAuthorization: expect.objectContaining({
           projectId: PROJECT_ID.toString(),
@@ -378,13 +439,86 @@ describe("metered billing payment protection", () => {
       expect(canUse).toHaveBeenCalledWith(PROJECT_ID, { useCache: false });
 
       const liveAuthorization: unknown =
-        staging.mock.calls[0]![0].liveAuthorization;
+        staging.mock.calls[0]![0].authorization.liveAuthorization;
       expect(liveAuthorization).toEqual(
         expect.objectContaining({ projectId: PROJECT_ID.toString() }),
       );
       expect(report).toHaveBeenCalledWith("sub_metered", plan, 125, {
         liveAuthorization,
       });
+    });
+
+    it("acts on the report's check and cutoff, with no read of its own", async () => {
+      const billingStart: jest.SpyInstance = getJestSpyOn(
+        PayAsYouGoBillingService,
+        "getTelemetryBillingStartDate",
+      ).mockResolvedValue(CUTOFF);
+      const authorization: MeteredReportAuthorization =
+        await PayAsYouGoBillingService.authorizeMeteredReport(PROJECT_ID);
+      canUse.mockClear();
+      billingStart.mockClear();
+
+      await plan.reportQuantityToBillingProvider(PROJECT_ID, {
+        authorization,
+      });
+
+      expect(canUse).not.toHaveBeenCalled();
+      expect(billingStart).not.toHaveBeenCalled();
+      expect(waive).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        productType: ProductType.Logs,
+        before: CUTOFF,
+      });
+      expect(stage).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        productType: ProductType.Logs,
+        authorization: authorization,
+      });
+      expect(
+        (report.mock.calls[0]![3] as { liveAuthorization: unknown })
+          .liveAuthorization,
+      ).toBe(authorization.liveAuthorization);
+    });
+
+    it("waives only its own product when handed the report's refusal", async () => {
+      canUse.mockResolvedValue(false);
+      const refusal: MeteredReportAuthorization =
+        await PayAsYouGoBillingService.authorizeMeteredReport(PROJECT_ID);
+      canUse.mockClear();
+      plan.productType = ProductType.Traces;
+
+      await plan.reportQuantityToBillingProvider(PROJECT_ID, {
+        authorization: refusal,
+      });
+
+      expect(canUse).not.toHaveBeenCalled();
+      expect(waive).toHaveBeenCalledTimes(1);
+      expect(waive).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        productType: ProductType.Traces,
+      });
+      expect(stage).not.toHaveBeenCalled();
+      expect(report).not.toHaveBeenCalled();
+    });
+
+    it("checks for itself when handed another project's check", async () => {
+      const authorization: MeteredReportAuthorization =
+        await PayAsYouGoBillingService.authorizeMeteredReport(OTHER_PROJECT_ID);
+      canUse.mockClear();
+
+      await plan.reportQuantityToBillingProvider(PROJECT_ID, {
+        authorization,
+      });
+
+      expect(canUse).toHaveBeenCalledTimes(1);
+      expect(canUse).toHaveBeenCalledWith(PROJECT_ID, { useCache: false });
+      expect(stage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          authorization: expect.objectContaining({
+            projectId: PROJECT_ID.toString(),
+          }),
+        }),
+      );
     });
 
     it("bills the usage that did stage when a day fails to stage, then reports the failure", async () => {
@@ -512,30 +646,84 @@ describe("metered billing payment protection", () => {
       );
     });
 
-    describe("with a live authorization from the report", () => {
+    describe("with the report's authorization", () => {
+      let billingStart: jest.SpyInstance;
+
       const authorize: (
         projectId: ObjectID,
-      ) => Promise<LiveUsageAuthorization> = async (
+      ) => Promise<MeteredReportAuthorization> = async (
         projectId: ObjectID,
-      ): Promise<LiveUsageAuthorization> => {
-        const liveAuthorization: LiveUsageAuthorization | null =
-          await PayAsYouGoBillingService.authorizeUsageNow(projectId);
-        expect(liveAuthorization).not.toBeNull();
+      ): Promise<MeteredReportAuthorization> => {
+        const authorization: MeteredReportAuthorization =
+          await PayAsYouGoBillingService.authorizeMeteredReport(projectId);
+        expect(authorization.liveAuthorization).not.toBeNull();
         canUse.mockClear();
-        return liveAuthorization!;
+        billingStart.mockClear();
+        return authorization;
       };
 
-      it("skips its own live check for this project's fresh authorization", async () => {
-        const liveAuthorization: LiveUsageAuthorization =
+      beforeEach(() => {
+        billingStart = getJestSpyOn(
+          PayAsYouGoBillingService,
+          "getTelemetryBillingStartDate",
+        ).mockResolvedValue(CUTOFF);
+      });
+
+      it("skips its own live check and cutoff read for this project's fresh authorization", async () => {
+        const authorization: MeteredReportAuthorization =
           await authorize(PROJECT_ID);
         await TelemetryUsageBillingService.stageTelemetryUsageForProject({
           projectId: PROJECT_ID,
           productType: ProductType.Logs,
           usageDate: CUTOFF,
-          liveAuthorization,
+          authorization,
         });
         expect(canUse).not.toHaveBeenCalled();
+        expect(billingStart).not.toHaveBeenCalled();
         expect(aggregation).toHaveBeenCalledTimes(1);
+      });
+
+      it.each(["2026-09-07T12:00:00Z", "2026-09-08T23:59:59Z"])(
+        "stages nothing before the cutoff it is handed, reading none (%s)",
+        async (usageDate: string) => {
+          const authorization: MeteredReportAuthorization =
+            await authorize(PROJECT_ID);
+          await TelemetryUsageBillingService.stageTelemetryUsageForProject({
+            projectId: PROJECT_ID,
+            productType: ProductType.Logs,
+            usageDate: new Date(usageDate),
+            authorization,
+          });
+          expect(billingStart).not.toHaveBeenCalled();
+          expect(aggregation).not.toHaveBeenCalled();
+          expect(exceptionAggregation).not.toHaveBeenCalled();
+        },
+      );
+
+      it("waives, with no live check, when the report was refused", async () => {
+        canUse.mockResolvedValue(false);
+        const refusal: MeteredReportAuthorization =
+          await PayAsYouGoBillingService.authorizeMeteredReport(PROJECT_ID);
+        expect(refusal.liveAuthorization).toBeNull();
+        canUse.mockClear();
+        const waive: jest.SpyInstance = getJestSpyOn(
+          TelemetryUsageBillingService,
+          "waiveUnreportedUsageBilling",
+        ).mockResolvedValue(undefined);
+
+        await TelemetryUsageBillingService.stageTelemetryUsageForProject({
+          projectId: PROJECT_ID,
+          productType: ProductType.Logs,
+          usageDate: CUTOFF,
+          authorization: refusal,
+        });
+
+        expect(canUse).not.toHaveBeenCalled();
+        expect(waive).toHaveBeenCalledWith({
+          projectId: PROJECT_ID,
+          productType: ProductType.Logs,
+        });
+        expect(aggregation).not.toHaveBeenCalled();
       });
 
       it("checks live when called without one", async () => {
@@ -548,7 +736,7 @@ describe("metered billing payment protection", () => {
       });
 
       it("checks live, and waives, when handed another project's authorization", async () => {
-        const liveAuthorization: LiveUsageAuthorization =
+        const authorization: MeteredReportAuthorization =
           await authorize(OTHER_PROJECT_ID);
         canUse.mockResolvedValue(false);
         const waive: jest.SpyInstance = getJestSpyOn(
@@ -559,7 +747,7 @@ describe("metered billing payment protection", () => {
           projectId: PROJECT_ID,
           productType: ProductType.Logs,
           usageDate: CUTOFF,
-          liveAuthorization,
+          authorization,
         });
         expect(canUse).toHaveBeenCalledTimes(1);
         expect(canUse).toHaveBeenCalledWith(PROJECT_ID, { useCache: false });
@@ -572,16 +760,17 @@ describe("metered billing payment protection", () => {
         const now: jest.SpyInstance = getJestSpyOn(Date, "now").mockReturnValue(
           100_000,
         );
-        const liveAuthorization: LiveUsageAuthorization =
+        const authorization: MeteredReportAuthorization =
           await authorize(PROJECT_ID);
         now.mockReturnValue(160_001);
         await TelemetryUsageBillingService.stageTelemetryUsageForProject({
           projectId: PROJECT_ID,
           productType: ProductType.Logs,
           usageDate: CUTOFF,
-          liveAuthorization,
+          authorization,
         });
         expect(canUse).toHaveBeenCalledWith(PROJECT_ID, { useCache: false });
+        expect(billingStart).toHaveBeenCalledWith(PROJECT_ID);
       });
     });
 
@@ -669,6 +858,25 @@ describe("metered billing payment protection", () => {
       expect(Object.keys(args.data)).toEqual(["totalCostInUSD"]);
       expect(args.data.totalCostInUSD.value).toBe(0);
       expect(args.skip).toBe(0);
+      expect(args.query.productType).toBe(ProductType.Logs);
+    });
+
+    it("zeroes every product's unreported cost in one statement when no product is named", async () => {
+      const update: jest.SpyInstance = getJestSpyOn(
+        TelemetryUsageBillingService,
+        "updateBy",
+      ).mockResolvedValueOnce(42);
+      await TelemetryUsageBillingService.waiveUnreportedUsageBilling({
+        projectId: PROJECT_ID,
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+      const args: any = update.mock.calls[0]![0];
+      expect(Object.keys(args.query).sort()).toEqual(
+        ["isReportedToBillingProvider", "projectId", "totalCostInUSD"].sort(),
+      );
+      expect(args.query.projectId).toEqual(PROJECT_ID);
+      expect(args.query.isReportedToBillingProvider).toBe(false);
+      expect(args.data.totalCostInUSD.value).toBe(0);
     });
   });
 });

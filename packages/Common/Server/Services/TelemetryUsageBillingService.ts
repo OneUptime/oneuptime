@@ -86,7 +86,7 @@ import {
   getTelemetryUsageRetentionInDays,
 } from "../../Types/Telemetry/TelemetryUsage";
 import PayAsYouGoBillingService, {
-  LiveUsageAuthorization,
+  MeteredReportAuthorization,
 } from "./PayAsYouGoBillingService";
 import { TelemetryUsageAttributeFilter } from "./AnalyticsDatabaseService";
 import {
@@ -301,17 +301,24 @@ export class Service extends DatabaseService<Model> {
     });
   }
 
+  /*
+   * Zero the cost of a project's usage that was never reported: of one
+   * product, or of every product when none is named - what the daily report
+   * does in one statement for a project that may not incur usage charges,
+   * instead of one a product (#12351). Usage before `before` only, when it
+   * is given.
+   */
   public async waiveUnreportedUsageBilling(data: {
     projectId: ObjectID;
-    productType: ProductType;
-    before?: Date;
+    productType?: ProductType | undefined;
+    before?: Date | undefined;
   }): Promise<void> {
     let updated: number;
     do {
       updated = await this.updateBy({
         query: {
           projectId: data.projectId,
-          productType: data.productType,
+          ...(data.productType ? { productType: data.productType } : {}),
           isReportedToBillingProvider: false,
           totalCostInUSD: QueryHelper.greaterThan(0),
           ...(data.before
@@ -346,29 +353,39 @@ export class Service extends DatabaseService<Model> {
   public async stageUnstagedTelemetryUsageForProject(data: {
     projectId: ObjectID;
     productType: ProductType;
-    liveAuthorization?: LiveUsageAuthorization | undefined;
     /*
-     * The project's telemetry billing cutoff, when the caller has already
-     * read it. Days before it are never billed, so they are dropped here
-     * instead of each asking the payment provider for the cutoff again;
-     * stageTelemetryUsageForProject still enforces it either way.
+     * The report's live check of the project's payment setup and the
+     * billing cutoff read with it (MeteredReportAuthorization). While it
+     * answers for the project, days before the cutoff are dropped here, and
+     * each day is staged on it instead of reading both again: the cutoff
+     * used to be read from the payment provider once more for every day
+     * staged (#12351). stageTelemetryUsageForProject enforces both either
+     * way.
      */
-    billingStartsAt?: Date | undefined;
+    authorization?: MeteredReportAuthorization | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
       return;
     }
 
+    const authorization: MeteredReportAuthorization | undefined =
+      PayAsYouGoBillingService.isMeteredReportAuthorizationFor(
+        data.authorization,
+        data.projectId,
+      )
+        ? data.authorization
+        : undefined;
+
     await this.stageUnstagedDays({
       projectId: data.projectId,
       productType: data.productType,
-      earliestDay: data.billingStartsAt,
+      earliestDay: authorization?.telemetryBillingStartsAt,
       stageDay: async (usageDay: Date): Promise<void> => {
         await this.stageTelemetryUsageForProject({
           projectId: data.projectId,
           productType: data.productType,
           usageDate: usageDay,
-          liveAuthorization: data.liveAuthorization,
+          authorization: authorization,
         });
       },
     });
@@ -632,28 +649,38 @@ export class Service extends DatabaseService<Model> {
     projectId: ObjectID;
     productType: ProductType;
     usageDate?: Date;
-    liveAuthorization?: LiveUsageAuthorization | undefined;
+    authorization?: MeteredReportAuthorization | undefined;
   }): Promise<void> {
     if (!IsBillingEnabled) {
       return;
     }
 
     /*
-     * A report that has just authorized this project live passes that answer
-     * down instead of having it read again. Anything else - a direct call, a
-     * token made for another project, one that has aged out - checks live,
-     * exactly as every staging call did before.
+     * A report that has just authorized this project live, and read its
+     * billing cutoff with it, passes both down instead of having them read
+     * again. Anything else - a direct call, an authorization made for
+     * another project, one that has aged out - checks live and reads the
+     * cutoff, exactly as every staging call did before.
      */
-    if (
-      !PayAsYouGoBillingService.isLiveAuthorizationFor(
-        data.liveAuthorization,
+    const authorization: MeteredReportAuthorization | undefined =
+      PayAsYouGoBillingService.isMeteredReportAuthorizationFor(
+        data.authorization,
         data.projectId,
-      ) &&
-      !(await PayAsYouGoBillingService.canUsePayAsYouGo(data.projectId, {
-        useCache: false,
-      }))
-    ) {
-      await this.waiveUnreportedUsageBilling(data);
+      )
+        ? data.authorization
+        : undefined;
+
+    const isAuthorized: boolean = authorization
+      ? Boolean(authorization.liveAuthorization)
+      : await PayAsYouGoBillingService.canUsePayAsYouGo(data.projectId, {
+          useCache: false,
+        });
+
+    if (!isAuthorized) {
+      await this.waiveUnreportedUsageBilling({
+        projectId: data.projectId,
+        productType: data.productType,
+      });
       return;
     }
 
@@ -664,10 +691,11 @@ export class Service extends DatabaseService<Model> {
           -1,
         );
 
-    const billingStartsAt: Date | undefined =
-      await PayAsYouGoBillingService.getTelemetryBillingStartDate(
-        data.projectId,
-      );
+    const billingStartsAt: Date | undefined = authorization
+      ? authorization.telemetryBillingStartsAt
+      : await PayAsYouGoBillingService.getTelemetryBillingStartDate(
+          data.projectId,
+        );
     if (
       billingStartsAt &&
       OneUptimeDate.getStartOfDay(usageDate, "UTC").getTime() <

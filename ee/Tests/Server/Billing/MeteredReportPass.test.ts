@@ -1,5 +1,5 @@
 import ObjectID from "Common/Types/ObjectID";
-import { beforeEach, describe, expect, test } from "@jest/globals";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
  * The daily metered usage report is a pass over every project that its
@@ -67,6 +67,23 @@ jest.mock("Common/Server/Services/ProjectService", () => {
   };
 });
 
+/*
+ * The usage of a project that may not incur charges is waived in one
+ * statement. Faked, so the services its staging reads are never loaded.
+ */
+const mockWaive: jest.Mock = jest.fn();
+
+jest.mock("Common/Server/Services/TelemetryUsageBillingService", () => {
+  return {
+    __esModule: true,
+    default: {
+      waiveUnreportedUsageBilling: (...args: Array<unknown>): unknown => {
+        return mockWaive(...args);
+      },
+    },
+  };
+});
+
 const mockLoggerWarn: jest.Mock = jest.fn();
 const mockLoggerError: jest.Mock = jest.fn();
 
@@ -104,7 +121,12 @@ import MeteredReportPass, {
   serializePassState,
 } from "../../../Server/Billing/MeteredReportPass";
 import ServerMeteredPlan from "Common/Server/Types/Billing/MeteredPlan/ServerMeteredPlan";
+import TelemetryMeteredPlan from "Common/Server/Types/Billing/MeteredPlan/TelemetryMeteredPlan";
+import type { MeteredReportAuthorization } from "Common/Server/Types/Billing/MeteredReportAuthorization";
+import PayAsYouGoBillingService from "Common/Server/Services/PayAsYouGoBillingService";
 import { SubscriptionStatusUtil } from "Common/Types/Billing/SubscriptionStatus";
+import ProductType from "Common/Types/MeteredPlan/ProductType";
+import { getJestSpyOn } from "Common/Tests/Spy";
 
 // Project ids in Postgres's uuid order (byte order: the lowercase text order).
 function makeProjectIds(count: number): Array<string> {
@@ -242,7 +264,20 @@ const settle: () => Promise<void> = (): Promise<void> => {
 
 const MS_PER_PROJECT: number = 600;
 
+// A paying project's telemetry billing cutoff.
+const CUTOFF: Date = new Date("2026-09-09T00:00:00.000Z");
+
 describe("MeteredReportPass", () => {
+  /*
+   * The project's payment setup as the real PayAsYouGoBillingService reads
+   * it, with its two reads stubbed: may the project incur usage charges,
+   * and from when is its telemetry billed. Everything about when a check is
+   * reused is the service's own.
+   */
+  let canUse: jest.SpyInstance;
+  let billingStart: jest.SpyInstance;
+  const waive: jest.Mock = mockWaive;
+
   beforeEach(() => {
     mockCache.clear();
     mockCacheState.isDown = false;
@@ -251,6 +286,20 @@ describe("MeteredReportPass", () => {
     mockLoggerWarn.mockClear();
     mockLoggerError.mockClear();
     MeteredReportPass.resetProjectsLeftForTests();
+    canUse = getJestSpyOn(
+      PayAsYouGoBillingService,
+      "canUsePayAsYouGo",
+    ).mockResolvedValue(true);
+    billingStart = getJestSpyOn(
+      PayAsYouGoBillingService,
+      "getTelemetryBillingStartDate",
+    ).mockResolvedValue(CUTOFF);
+    waive.mockReset();
+    waive.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   describe("over a fleet of 10,000 projects, with a fake clock", () => {
@@ -1190,7 +1239,7 @@ describe("MeteredReportPass", () => {
       "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
     );
 
-    test("are reported in order, each handed the run's write pacing", async () => {
+    test("are reported in order, each handed the project's payment check and the run's write pacing", async () => {
       const calls: Array<{ productType: string; options: unknown }> = [];
       const beforeUsageWrite: () => Promise<void> =
         async (): Promise<void> => {};
@@ -1206,11 +1255,297 @@ describe("MeteredReportPass", () => {
         }),
       ).resolves.toBe(true);
 
+      const authorization: unknown = (
+        calls[0]!.options as { authorization: unknown }
+      ).authorization;
+
       expect(calls).toEqual([
-        { productType: "Logs", options: { beforeUsageWrite } },
-        { productType: "Metrics", options: { beforeUsageWrite } },
-        { productType: "Traces", options: { beforeUsageWrite } },
+        { productType: "Logs", options: { authorization, beforeUsageWrite } },
+        {
+          productType: "Metrics",
+          options: { authorization, beforeUsageWrite },
+        },
+        {
+          productType: "Traces",
+          options: { authorization, beforeUsageWrite },
+        },
       ]);
+      expect(authorization).toEqual({
+        projectId: PROJECT.toString(),
+        decidedAt: expect.any(Number),
+        liveAuthorization: expect.objectContaining({
+          projectId: PROJECT.toString(),
+        }),
+        telemetryBillingStartsAt: CUTOFF,
+      });
+    });
+
+    test("share one check of the project's payment setup and its billing cutoff (#12351)", async () => {
+      const calls: Array<{ productType: string; options: unknown }> = [];
+      const authorizeUsageNow: jest.SpyInstance = getJestSpyOn(
+        PayAsYouGoBillingService,
+        "authorizeUsageNow",
+      );
+
+      await reportMeteredPlansOfProject({
+        projectId: PROJECT,
+        plans: makePlans(
+          [
+            "Logs",
+            "Metrics",
+            "Traces",
+            "Active Monitoring",
+            "Profiles",
+            "Session Replay",
+            "Security Events",
+          ],
+          calls,
+        ),
+        shouldStop: (): boolean => {
+          return false;
+        },
+      });
+
+      expect(calls).toHaveLength(7);
+      expect(authorizeUsageNow).toHaveBeenCalledTimes(1);
+      expect(canUse).toHaveBeenCalledTimes(1);
+      expect(canUse).toHaveBeenCalledWith(PROJECT, { useCache: false });
+      expect(billingStart).toHaveBeenCalledTimes(1);
+
+      const token: unknown = await authorizeUsageNow.mock.results[0]!.value;
+      expect(token).not.toBeNull();
+
+      for (const call of calls) {
+        const authorization: MeteredReportAuthorization = (
+          call.options as { authorization: MeteredReportAuthorization }
+        ).authorization;
+        expect(authorization.liveAuthorization).toBe(token);
+      }
+    });
+
+    test("check again, once, before a plan that starts after the last check has aged out", async () => {
+      const now: jest.SpyInstance = getJestSpyOn(Date, "now").mockReturnValue(
+        1_000_000,
+      );
+      const handed: Array<MeteredReportAuthorization> = [];
+
+      const plans: Array<ServerMeteredPlan> = [
+        "Logs",
+        "Metrics",
+        "Traces",
+        "Active Monitoring",
+      ].map((productType: string): ServerMeteredPlan => {
+        return {
+          getProductType: (): string => {
+            return productType;
+          },
+          reportQuantityToBillingProvider: async (
+            _projectId: ObjectID,
+            options: { authorization: MeteredReportAuthorization },
+          ): Promise<void> => {
+            handed.push(options.authorization);
+
+            // Metrics stages a week of catch-up: 61 s.
+            if (productType === "Metrics") {
+              now.mockReturnValue(1_061_000);
+            }
+          },
+        } as unknown as ServerMeteredPlan;
+      });
+
+      await reportMeteredPlansOfProject({
+        projectId: PROJECT,
+        plans: plans,
+        shouldStop: (): boolean => {
+          return false;
+        },
+      });
+
+      expect(canUse).toHaveBeenCalledTimes(2);
+      expect(billingStart).toHaveBeenCalledTimes(2);
+      expect(handed[1]).toBe(handed[0]);
+      expect(handed[2]).not.toBe(handed[1]);
+      expect(handed[2]!.decidedAt).toBe(1_061_000);
+      expect(handed[3]).toBe(handed[2]);
+    });
+
+    test("of a project that may not incur charges: every product's usage is waived in one statement, and only the plans that bill no telemetry run", async () => {
+      canUse.mockResolvedValue(false);
+      const calls: Array<{ productType: string; options: unknown }> = [];
+
+      const telemetryPlans: Array<TelemetryMeteredPlan> = [
+        ProductType.Logs,
+        ProductType.Metrics,
+        ProductType.Traces,
+      ].map((productType: ProductType): TelemetryMeteredPlan => {
+        return new TelemetryMeteredPlan({
+          productType: productType,
+          unitCostInUSD: 0.1,
+        });
+      });
+      const telemetryReports: Array<jest.SpyInstance> = telemetryPlans.map(
+        (plan: TelemetryMeteredPlan): jest.SpyInstance => {
+          return getJestSpyOn(
+            plan,
+            "reportQuantityToBillingProvider",
+          ).mockResolvedValue(undefined);
+        },
+      );
+      const activeMonitoring: ServerMeteredPlan = makePlans(
+        ["Active Monitoring"],
+        calls,
+      )[0]!;
+
+      await expect(
+        reportMeteredPlansOfProject({
+          projectId: PROJECT,
+          plans: [
+            telemetryPlans[0]!,
+            telemetryPlans[1]!,
+            activeMonitoring,
+            telemetryPlans[2]!,
+          ],
+          shouldStop: (): boolean => {
+            return false;
+          },
+        }),
+      ).resolves.toBe(true);
+
+      expect(canUse).toHaveBeenCalledTimes(1);
+      expect(billingStart).not.toHaveBeenCalled();
+      expect(waive).toHaveBeenCalledTimes(1);
+      expect(waive).toHaveBeenCalledWith({ projectId: PROJECT });
+
+      for (const report of telemetryReports) {
+        expect(report).not.toHaveBeenCalled();
+      }
+
+      // Active monitoring still counts the project's monitors, and bills none.
+      expect(calls).toHaveLength(1);
+      expect(
+        (calls[0]!.options as { authorization: MeteredReportAuthorization })
+          .authorization.liveAuthorization,
+      ).toBeNull();
+      expect(mockLoggerError).not.toHaveBeenCalled();
+    });
+
+    test("of a project that may pay as it goes: no usage is waived here, and the telemetry plans run", async () => {
+      const telemetryPlan: TelemetryMeteredPlan = new TelemetryMeteredPlan({
+        productType: ProductType.Logs,
+        unitCostInUSD: 0.1,
+      });
+      const report: jest.SpyInstance = getJestSpyOn(
+        telemetryPlan,
+        "reportQuantityToBillingProvider",
+      ).mockResolvedValue(undefined);
+
+      await reportMeteredPlansOfProject({
+        projectId: PROJECT,
+        plans: [telemetryPlan],
+        shouldStop: (): boolean => {
+          return false;
+        },
+      });
+
+      expect(waive).not.toHaveBeenCalled();
+      expect(report).toHaveBeenCalledTimes(1);
+    });
+
+    test("a waive that fails is logged with its plan, and the next telemetry plan waives again", async () => {
+      canUse.mockResolvedValue(false);
+      waive.mockRejectedValueOnce(new Error("Database unavailable"));
+      const calls: Array<{ productType: string; options: unknown }> = [];
+
+      const telemetryPlans: Array<TelemetryMeteredPlan> = [
+        ProductType.Logs,
+        ProductType.Metrics,
+      ].map((productType: ProductType): TelemetryMeteredPlan => {
+        return new TelemetryMeteredPlan({
+          productType: productType,
+          unitCostInUSD: 0.1,
+        });
+      });
+
+      await reportMeteredPlansOfProject({
+        projectId: PROJECT,
+        plans: [
+          telemetryPlans[0]!,
+          telemetryPlans[1]!,
+          ...makePlans(["Active Monitoring"], calls),
+        ],
+        shouldStop: (): boolean => {
+          return false;
+        },
+      });
+
+      expect(waive).toHaveBeenCalledTimes(2);
+      expect(mockLoggerError).toHaveBeenCalledTimes(1);
+      expect(String(mockLoggerError.mock.calls[0]![0])).toContain(
+        "Database unavailable",
+      );
+      expect(calls).toHaveLength(1);
+    });
+
+    test("a check that fails ends the project's report, logged, for the next pass to make", async () => {
+      canUse.mockRejectedValue(new Error("Stripe is down"));
+      const calls: Array<{ productType: string; options: unknown }> = [];
+
+      await expect(
+        reportMeteredPlansOfProject({
+          projectId: PROJECT,
+          plans: makePlans(["Logs", "Metrics", "Traces"], calls),
+          shouldStop: (): boolean => {
+            return false;
+          },
+        }),
+      ).resolves.toBe(true);
+
+      // Checked once, not once a plan.
+      expect(canUse).toHaveBeenCalledTimes(1);
+      expect(calls).toHaveLength(0);
+      expect(mockLoggerError).toHaveBeenCalledTimes(1);
+
+      const message: string = String(mockLoggerError.mock.calls[0]![0]);
+      expect(message).toContain(PROJECT.toString());
+      expect(message).toContain("Stripe is down");
+    });
+
+    test("a check made again that fails stops the plans after it", async () => {
+      const now: jest.SpyInstance = getJestSpyOn(Date, "now").mockReturnValue(
+        1_000_000,
+      );
+      const calls: Array<string> = [];
+
+      const plans: Array<ServerMeteredPlan> = ["Logs", "Metrics", "Traces"].map(
+        (productType: string): ServerMeteredPlan => {
+          return {
+            getProductType: (): string => {
+              return productType;
+            },
+            reportQuantityToBillingProvider: async (): Promise<void> => {
+              calls.push(productType);
+
+              // Logs outlasts the check, and Stripe goes down meanwhile.
+              now.mockReturnValue(1_061_000);
+              canUse.mockRejectedValue(new Error("Stripe is down"));
+            },
+          } as unknown as ServerMeteredPlan;
+        },
+      );
+
+      await expect(
+        reportMeteredPlansOfProject({
+          projectId: PROJECT,
+          plans: plans,
+          shouldStop: (): boolean => {
+            return false;
+          },
+        }),
+      ).resolves.toBe(true);
+
+      expect(calls).toEqual(["Logs"]);
+      expect(canUse).toHaveBeenCalledTimes(2);
+      expect(mockLoggerError).toHaveBeenCalledTimes(1);
     });
 
     test("one that fails is logged, with its project, and the next is reported", async () => {

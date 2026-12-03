@@ -35,10 +35,14 @@ export default class ActiveMonitoringMeteredPlan extends ServerMeteredPlan {
      * This runs on every monitor create and delete, so each live check here
      * is a payment-provider read on a request path. Check once, and hand the
      * answer to the usage write instead of letting it read the same payment
-     * setup again a moment later.
+     * setup again a moment later. The daily report has checked already, for
+     * all of the project's plans, and hands that check in.
      */
     const liveAuthorization: LiveUsageAuthorization | null =
-      await PayAsYouGoBillingService.authorizeUsageNow(projectId);
+      await PayAsYouGoBillingService.authorizeUsageForReport(
+        projectId,
+        options?.authorization,
+      );
 
     if (!liveAuthorization) {
       return;

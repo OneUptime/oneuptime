@@ -18,6 +18,7 @@ import PayAsYouGoBillingService, {
   LiveUsageAuthorization,
 } from "../../../Services/PayAsYouGoBillingService";
 import type { MeteredPlanReportOptions } from "../BillingProvider";
+import type { MeteredReportAuthorization } from "../MeteredReportAuthorization";
 
 export default class TelemetryMeteredPlan extends ServerMeteredPlan {
   private _productType!: ProductType;
@@ -90,13 +91,20 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
     options?: MeteredPlanReportOptions,
   ): Promise<void> {
     /*
-     * One live read of the payment setup for the whole report. Staging and the
-     * usage write each used to repeat it seconds later, for every product type
-     * of every project in the billing pass; they are handed this one instead,
-     * and still check live when it is not for this project or has aged out.
+     * One live read of the payment setup, and of the billing cutoff, for the
+     * whole report. The daily report reads them once for all of a project's
+     * plans and hands them to each (MeteredReportAuthorization); handed none,
+     * or one that no longer answers for this project, the plan reads its
+     * own. Staging and the usage write are handed the same answer, and still
+     * check live once it is not for this project or has aged out.
      */
+    const authorization: MeteredReportAuthorization =
+      await PayAsYouGoBillingService.authorizeMeteredReport(
+        projectId,
+        options?.authorization,
+      );
     const liveAuthorization: LiveUsageAuthorization | null =
-      await PayAsYouGoBillingService.authorizeUsageNow(projectId);
+      authorization.liveAuthorization;
 
     if (!liveAuthorization) {
       await TelemetryUsageBillingService.waiveUnreportedUsageBilling({
@@ -107,7 +115,7 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
     }
 
     const billingStartsAt: Date | undefined =
-      await PayAsYouGoBillingService.getTelemetryBillingStartDate(projectId);
+      authorization.telemetryBillingStartsAt;
     if (billingStartsAt) {
       await TelemetryUsageBillingService.waiveUnreportedUsageBilling({
         projectId: projectId,
@@ -127,8 +135,7 @@ export default class TelemetryMeteredPlan extends ServerMeteredPlan {
       await TelemetryUsageBillingService.stageUnstagedTelemetryUsageForProject({
         projectId: projectId,
         productType: this.productType,
-        liveAuthorization: liveAuthorization,
-        billingStartsAt: billingStartsAt,
+        authorization: authorization,
       });
     } catch (error) {
       stagingError = error;

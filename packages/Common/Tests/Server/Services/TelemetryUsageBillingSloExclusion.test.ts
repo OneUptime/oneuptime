@@ -193,8 +193,8 @@ describe("stageTelemetryUsageForProject skips excluded entity types", () => {
     mockIsBillingEnabled = true;
 
     jest
-      .spyOn(PayAsYouGoBillingService, "isLiveAuthorizationFor")
-      .mockReturnValue(true);
+      .spyOn(PayAsYouGoBillingService, "canUsePayAsYouGo")
+      .mockResolvedValue(true);
     jest
       .spyOn(PayAsYouGoBillingService, "getTelemetryBillingStartDate")
       .mockResolvedValue(undefined as never);
@@ -459,8 +459,8 @@ describe("stageTelemetryUsageForProject excludes the budget and product analytic
     mockIsBillingEnabled = true;
 
     jest
-      .spyOn(PayAsYouGoBillingService, "isLiveAuthorizationFor")
-      .mockReturnValue(true);
+      .spyOn(PayAsYouGoBillingService, "canUsePayAsYouGo")
+      .mockResolvedValue(true);
     jest
       .spyOn(PayAsYouGoBillingService, "getTelemetryBillingStartDate")
       .mockResolvedValue(undefined as never);

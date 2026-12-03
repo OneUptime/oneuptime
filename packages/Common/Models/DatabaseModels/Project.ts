@@ -549,6 +549,34 @@ export default class Project extends TenantModel {
   public paymentProviderMeteredSubscriptionStatus?: SubscriptionStatus =
     undefined;
 
+  /*
+   * When the project's first authorized telemetry billing pass ran: its
+   * usage is billed from the next UTC day on. Written once on the payment
+   * provider's customer (BillingService.getMeteredBillingStartDate), and kept
+   * here once read, so the daily usage report reads it from this row and not
+   * from the provider (PayAsYouGoBillingService.getTelemetryBillingStartDate,
+   * #12351). Internal, like the owner notice flags: no one reads or writes it
+   * through the API.
+   */
+  @ColumnAccessControl({
+    create: [],
+    read: [],
+    update: [],
+  })
+  @TableColumn({
+    required: false,
+    hideColumnInDocumentation: true,
+    type: TableColumnType.Date,
+    title: "Metered Billing Starts At",
+    description:
+      "Internal: when the project's first authorized telemetry billing pass ran, as its payment provider's customer records it. Its telemetry is billed from the next UTC day on.",
+  })
+  @Column({
+    nullable: true,
+    type: ColumnType.Date,
+  })
+  public meteredBillingStartsAt?: Date = undefined;
+
   @ColumnAccessControl({
     create: [Permission.User],
     read: [
