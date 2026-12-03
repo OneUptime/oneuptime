@@ -113,6 +113,8 @@ import Metric from "../../../Models/AnalyticsModels/Metric";
 import MetricType from "../../../Models/DatabaseModels/MetricType";
 import Service from "../../../Models/DatabaseModels/Service";
 import Includes from "../../../Types/BaseDatabase/Includes";
+import Search from "../../../Types/BaseDatabase/Search";
+import Wildcard from "../../../Types/BaseDatabase/Wildcard";
 import ObjectID from "../../../Types/ObjectID";
 import TimeRange from "../../../Types/Time/TimeRange";
 import ProjectUtil from "../../../UI/Utils/Project";
@@ -689,5 +691,152 @@ describe("resolveMetricsServiceToken", () => {
       }),
     );
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
+  });
+});
+
+/*
+ * #12599: the project-wide list matched its names on the reader's filters as
+ * they are, but read the rows' sparklines through sanitizeAttributeFilters,
+ * which dropped two operators on one key (`@k:a* @k:*b`, an array) and a
+ * value typed as `""`. A row listed for the pods matching both globs drew
+ * its name's series across the whole project, and nothing said so. Every
+ * list now reads its sparklines under the filters its names were matched on.
+ */
+describe("the list's sparklines read the filters its names were matched on (#12599)", () => {
+  /*
+   * The mock's own call list is an array of the test runner's, not of the
+   * page's: the answers are copied into arrays of the page's, so that
+   * toStrictEqual compares what was sent, not where the list came from.
+   */
+
+  // What the name match filtered by, a read at a time.
+  function nameMatchAttributes(): Array<unknown> {
+    return [
+      ...analyticsGetListMock.mock.calls
+        .filter((call: Array<unknown>): boolean => {
+          return (call[0] as ListArgs).modelType === Metric;
+        })
+        .map((call: Array<unknown>): unknown => {
+          return (call[0] as ListArgs).query["attributes"];
+        }),
+    ];
+  }
+
+  // What the rows' sparklines filtered by, a read at a time.
+  function sparklineAttributes(): Array<unknown> {
+    return [
+      ...aggregateMock.mock.calls.map((call: Array<unknown>): unknown => {
+        return (call[0] as { aggregateBy: { query: Record<string, unknown> } })
+          .aggregateBy.query["attributes"];
+      }),
+    ];
+  }
+
+  function searchFor(text: string): string {
+    return `?search=${encodeURIComponent(text)}`;
+  }
+
+  // The reader types into the search bar and presses Enter.
+  async function typeAndSubmit(text: string): Promise<void> {
+    await act(async () => {
+      viewerProps.onSearchChange(text);
+    });
+    await act(async () => {
+      viewerProps.onSearchSubmit();
+    });
+    await settle();
+  }
+
+  test("two operators on one key: the sparklines read both, as the name match did", async () => {
+    await openAt(searchFor("@k8s.pod.name:web-* @k8s.pod.name:*-eu"));
+
+    const filters: Record<string, unknown> = {
+      "k8s.pod.name": [new Wildcard(["web-*"]), new Wildcard(["*-eu"])],
+    };
+    expect(nameMatchAttributes()).toStrictEqual([filters]);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineMetricReads()).toBe(METRIC_NAMES.length);
+    expect(sparklineAttributes()).toStrictEqual([filters]);
+  });
+
+  test("a value typed as empty: the sparklines read it, as the name match did", async () => {
+    await openAt(searchFor('@deployment.environment:""'));
+
+    const filters: Record<string, unknown> = { "deployment.environment": "" };
+    expect(nameMatchAttributes()).toStrictEqual([filters]);
+    expect(sparklineAttributes()).toStrictEqual([filters]);
+  });
+
+  test("both at once, beside a plain filter and a contains on other keys", async () => {
+    await openAt(
+      searchFor(
+        '@k8s.pod.name:web-* @k8s.pod.name:*-eu @deployment.environment:"" @service.version:1.4.2 @process.owner:~svc',
+      ),
+    );
+
+    const filters: Record<string, unknown> = {
+      "k8s.pod.name": [new Wildcard(["web-*"]), new Wildcard(["*-eu"])],
+      "deployment.environment": "",
+      "service.version": "1.4.2",
+      "process.owner": new Search("svc"),
+    };
+    expect(nameMatchAttributes()).toStrictEqual([filters]);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineAttributes()).toStrictEqual([filters]);
+  });
+
+  test("a plain filter reads as it did", async () => {
+    await openAt(searchFor("@deployment.environment:production"));
+
+    const filters: Record<string, unknown> = {
+      "deployment.environment": "production",
+    };
+    expect(nameMatchAttributes()).toStrictEqual([filters]);
+    expect(sparklineAttributes()).toStrictEqual([filters]);
+  });
+
+  test("a filter typed once the page is open: the new sparklines read what the new match read", async () => {
+    await openAt("");
+    expect(nameMatchReads()).toBe(0);
+    expect(sparklineAttributes()).toStrictEqual([undefined]);
+
+    analyticsGetListMock.mockClear();
+    aggregateMock.mockClear();
+    await typeAndSubmit(
+      '@k8s.pod.name:web-* @k8s.pod.name:*-eu @deployment.environment:""',
+    );
+
+    const filters: Record<string, unknown> = {
+      "k8s.pod.name": [new Wildcard(["web-*"]), new Wildcard(["*-eu"])],
+      "deployment.environment": "",
+    };
+    expect(nameMatchAttributes()).toStrictEqual([filters]);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineAttributes()).toStrictEqual([filters]);
+  });
+
+  test("a host's tab: the reader's filters beside the host's, on the match and the sparklines alike", async () => {
+    await mount(
+      <MetricsViewer
+        attributeFilters={{ "resource.host.name": "web-01" }}
+        entityKeysFilter={["host:web-01"]}
+        disableUrlSync={true}
+      />,
+    );
+
+    analyticsGetListMock.mockClear();
+    aggregateMock.mockClear();
+    await typeAndSubmit(
+      '@process.command:java* @process.command:*server @deployment.environment:""',
+    );
+
+    const filters: Record<string, unknown> = {
+      "process.command": [new Wildcard(["java*"]), new Wildcard(["*server"])],
+      "deployment.environment": "",
+      "resource.host.name": "web-01",
+    };
+    expect(nameMatchAttributes()).toStrictEqual([filters]);
+    expect(sparklineReads()).toBe(1);
+    expect(sparklineAttributes()).toStrictEqual([filters]);
   });
 });
