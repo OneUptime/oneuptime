@@ -300,6 +300,10 @@ beforeEach(() => {
     limit: 10,
   } as never);
   jest.spyOn(ModelAPI, "count").mockResolvedValue(0);
+  // The status strip over the list counts in one grouped read (#12436).
+  jest
+    .spyOn(ModelAPI, "countByGroup")
+    .mockResolvedValue({ groups: [], hasMore: false });
 
   /*
    * The table builds its row link off the current route. In the app the router

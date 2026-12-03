@@ -71,6 +71,14 @@ export interface StatusPageData {
    */
   hasCustomCode?: boolean | undefined;
   /*
+   * The classes that code writes (StatusPageCustomCodeClasses, #12502):
+   * where the status page app's stylesheet holds every one, the page links
+   * it alone. Null, or not set, where only the runtime can tell what the
+   * code styles - it has JavaScript, or HTML that can run script - or the
+   * lookup did not say.
+   */
+  customCodeClasses?: Array<string> | null | undefined;
+  /*
    * The address the page was found by, on a domain of its own; not set on a
    * preview link, which names the page by its id. The page's HTML tells the
    * app which page it is at this address (StatusPageBootstrap, #12396).
@@ -150,6 +158,7 @@ export const getStatusPageData: (
 
     let seoData: JSONObject | null = null;
     let hasCustomCode: boolean = false;
+    let customCodeClasses: Array<string> | null = null;
     let isOpenToEveryone: boolean = false;
 
     const seoResult:
@@ -158,6 +167,7 @@ export const getStatusPageData: (
           data: JSONObject;
           statusPageId: ObjectID;
           hasCustomCode?: boolean | undefined;
+          customCodeClasses?: Array<string> | null | undefined;
           isOpenToEveryone?: boolean | undefined;
         }
       | { status: "not_found" }
@@ -178,6 +188,9 @@ export const getStatusPageData: (
     if (seoResult.status === "ok") {
       seoData = seoResult.data || null;
       hasCustomCode = seoResult.hasCustomCode === true;
+      customCodeClasses = Array.isArray(seoResult.customCodeClasses)
+        ? seoResult.customCodeClasses
+        : null;
       isOpenToEveryone = seoResult.isOpenToEveryone === true;
     }
 
@@ -218,6 +231,7 @@ export const getStatusPageData: (
       ),
       defaultLanguage: (seoData?.["defaultLanguage"] as string | null) || null,
       hasCustomCode: hasCustomCode,
+      customCodeClasses: customCodeClasses,
       host: isPreview ? undefined : statusPageIdOrDomain,
       isOpenToEveryone: isOpenToEveryone,
     };
@@ -229,23 +243,52 @@ export const getStatusPageData: (
 };
 
 /*
+ * Whether the status page app's stylesheet styles every class a page's own
+ * code writes (#12502): it holds each of them. False where either is not
+ * known - the code has JavaScript, or HTML that can run script, or no
+ * stylesheet was read.
+ */
+export const stylesheetHoldsCustomCodeClasses: (data: {
+  customCodeClasses: Array<string> | null | undefined;
+  stylesheetClasses: ReadonlySet<string> | null;
+}) => boolean = (data: {
+  customCodeClasses: Array<string> | null | undefined;
+  stylesheetClasses: ReadonlySet<string> | null;
+}): boolean => {
+  const stylesheetClasses: ReadonlySet<string> | null = data.stylesheetClasses;
+
+  if (!Array.isArray(data.customCodeClasses) || !stylesheetClasses) {
+    return false;
+  }
+
+  return data.customCodeClasses.every((className: string): boolean => {
+    return stylesheetClasses.has(className);
+  });
+};
+
+/*
  * Whether a status page's HTML loads Tailwind's runtime in place of the
  * stylesheet the status page app's build compiled (#12407). The build has
  * every class OneUptime's code writes. A page's own header and footer HTML,
  * and its JavaScript, may write any class, which only the runtime styles -
  * and they run only on the page's own domain, where its customizations are
- * served (canServeStatusPageCustomizations), never in a preview. A page
- * whose lookup failed may be such a page, on a domain of its own: it loads
- * the runtime, as every page did before.
+ * served (canServeStatusPageCustomizations), never in a preview. Where the
+ * stylesheet holds every class the page's HTML writes, and the page has no
+ * JavaScript, the stylesheet styles it as the runtime would, and the page
+ * links it alone (#12502). A page whose lookup failed may be one with code,
+ * on a domain of its own: it loads the runtime, as every page did before.
  */
 export const statusPageLoadsTailwindRuntime: (data: {
   req: ExpressRequest;
   statusPageData: StatusPageData | PublicPageNotFound | null;
   isPreviewPage: boolean;
+  // The classes the status page app's stylesheet styles; null where none was read.
+  getStylesheetClasses: () => ReadonlySet<string> | null;
 }) => Promise<boolean> = async (data: {
   req: ExpressRequest;
   statusPageData: StatusPageData | PublicPageNotFound | null;
   isPreviewPage: boolean;
+  getStylesheetClasses: () => ReadonlySet<string> | null;
 }): Promise<boolean> => {
   if (data.isPreviewPage || data.statusPageData === PUBLIC_PAGE_NOT_FOUND) {
     return false;
@@ -260,6 +303,15 @@ export const statusPageLoadsTailwindRuntime: (data: {
   }
 
   if (data.statusPageData.hasCustomCode !== true) {
+    return false;
+  }
+
+  if (
+    stylesheetHoldsCustomCodeClasses({
+      customCodeClasses: data.statusPageData.customCodeClasses,
+      stylesheetClasses: data.getStylesheetClasses(),
+    })
+  ) {
     return false;
   }
 

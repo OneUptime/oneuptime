@@ -98,6 +98,7 @@ import {
   createFrontendTailwindStylesheetLocator,
   FrontendTailwindStylesheet,
   FrontendTailwindStylesheetLocator,
+  getFrontendTailwindStylesheetClasses,
 } from "./FrontendTailwindStylesheet";
 import {
   createFrontendEntryScriptLocator,
@@ -165,13 +166,13 @@ interface RenderFrontendOptions {
 const tailwindStylesheets: Map<string, FrontendTailwindStylesheetLocator> =
   new Map<string, FrontendTailwindStylesheetLocator>();
 
-const getTailwindStylesheetHref: (frontend: {
+const locateTailwindStylesheet: (frontend: {
   routePrefix: string;
   publicPath: string;
-}) => string | null = (frontend: {
+}) => FrontendTailwindStylesheet | null = (frontend: {
   routePrefix: string;
   publicPath: string;
-}): string | null => {
+}): FrontendTailwindStylesheet | null => {
   let locate: FrontendTailwindStylesheetLocator | undefined =
     tailwindStylesheets.get(frontend.publicPath);
 
@@ -183,9 +184,34 @@ const getTailwindStylesheetHref: (frontend: {
     tailwindStylesheets.set(frontend.publicPath, locate);
   }
 
-  const stylesheet: FrontendTailwindStylesheet | null = locate();
+  return locate();
+};
+
+const getTailwindStylesheetHref: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => string | null = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): string | null => {
+  const stylesheet: FrontendTailwindStylesheet | null =
+    locateTailwindStylesheet(frontend);
 
   return stylesheet ? stylesheet.href : null;
+};
+
+// The classes a frontend's stylesheet styles (#12502); null where none was built or read.
+const getTailwindStylesheetClasses: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => ReadonlySet<string> | null = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): ReadonlySet<string> | null => {
+  const stylesheet: FrontendTailwindStylesheet | null =
+    locateTailwindStylesheet(frontend);
+
+  return stylesheet ? getFrontendTailwindStylesheetClasses(stylesheet) : null;
 };
 
 /*
@@ -252,13 +278,20 @@ const StatusPageFrontendConfig: FrontendConfig = {
      * A page whose own code - header or footer HTML, or JavaScript - is
      * served here may write any Tailwind class, which only the runtime
      * styles: it loads the runtime, as every page did before the
-     * stylesheet was built (#12407).
+     * stylesheet was built (#12407), unless the stylesheet holds every
+     * class its HTML writes and it has no JavaScript (#12502).
      */
     const tailwindRuntimeVariables: JSONObject =
       (await statusPageLoadsTailwindRuntime({
         req: req,
         statusPageData: statusPageData,
         isPreviewPage: isPreviewPage,
+        getStylesheetClasses: (): ReadonlySet<string> | null => {
+          return getTailwindStylesheetClasses({
+            routePrefix: "/status-page",
+            publicPath: StatusPagePublicPath,
+          });
+        },
       }))
         ? { tailwindStylesheetHref: null }
         : {};

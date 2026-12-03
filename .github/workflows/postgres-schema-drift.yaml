@@ -2079,6 +2079,17 @@ jobs:
         run: >-
           node --max-old-space-size=4096 node_modules/.bin/jest --runInBand Tests/Server/Utils/Monitor/ProbeResultsBurstPostgres.test.ts -t "#11386: (one worker a probe|a probe whose round passes)" --forceExit
 
+      - name: Test when a network site's rollup is next due, and how few of a quiet estate's 5,000 sites a sweep rolls up
+        if: matrix.shard == 8
+        working-directory: packages/Common
+        env:
+          RUN_POSTGRES_NETWORK_SITE_ROLLUP_DUE_TESTS: "true"
+          NETWORK_SITE_ROLLUP_DUE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          NETWORK_SITE_ROLLUP_DUE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          NETWORK_SITE_ROLLUP_DUE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+        run: >-
+          node --max-old-space-size=4096 node_modules/.bin/jest --runInBand Tests/Server/Services/NetworkSiteRollupDuePostgres.test.ts --forceExit
+
       # ─── Shard 9 ────────────────────────────────────────────────────────
 
       - name: Run shard 9 Common Postgres suites
@@ -2094,12 +2105,21 @@ jobs:
           FIND_ALL_BY_KEYSET_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           FIND_ALL_BY_KEYSET_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          MAINTENANCE_MONITORS_PAUSED_TOGETHER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          METRIC_TYPE_UNIQUE_NAME_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          METRIC_TYPE_UNIQUE_NAME_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          METRIC_TYPE_UNIQUE_NAME_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           MONITOR_STATUS_CHANGES_AT_ONCE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_STATUS_CHANGES_AT_ONCE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_STATUS_CHANGES_AT_ONCE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          NOTIFY_ONCE_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          NOTIFY_ONCE_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          NOTIFY_ONCE_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           ON_CALL_POLICIES_START_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           ON_CALL_POLICIES_START_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           ON_CALL_POLICIES_START_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2121,8 +2141,11 @@ jobs:
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
+          RUN_POSTGRES_MAINTENANCE_MONITORS_PAUSED_TOGETHER_TESTS: "true"
+          RUN_POSTGRES_METRIC_TYPE_UNIQUE_NAME_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
           RUN_POSTGRES_MONITOR_STATUS_CHANGES_AT_ONCE_TESTS: "true"
+          RUN_POSTGRES_NOTIFY_ONCE_INDEX_TESTS: "true"
           RUN_POSTGRES_ON_CALL_POLICIES_START_TESTS: "true"
           RUN_POSTGRES_PARALLEL_LIST_COUNT_TESTS: "true"
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
@@ -2154,10 +2177,13 @@ jobs:
           Tests/Server/Services/DeleteWorkflowEventsPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/DropRedundantIndexesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/IndexesOnMarkdownAndCiphertextPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/MergeDuplicateMetricTypesAndAddUniqueNamePostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/IndexOnlyRowsStillToNotifyPostgres.test.ts
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts
           Tests/Server/Services/MonitorStatusChangesAtOncePostgres.test.ts
+          Tests/Server/Services/MaintenanceMonitorsPausedTogetherPostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

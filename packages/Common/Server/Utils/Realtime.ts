@@ -24,6 +24,9 @@ import HeldPermissionsUtil, {
 import ModelEventType from "../../Types/Realtime/ModelEventType";
 import ListenToModelEventJSON from "../../Types/Realtime/ListenToModelEventJSON";
 import EventName from "../../Types/Realtime/EventName";
+import ListenToModelEventOutcome, {
+  ListenToModelEventAnswer,
+} from "../../Types/Realtime/ListenToModelEventOutcome";
 import CaptureSpan from "./Telemetry/CaptureSpan";
 import {
   NO_READER_ACCESS,
@@ -104,22 +107,29 @@ const answerWith: <T>(answer: unknown, reply: T) => T = <T>(
 };
 
 // What became of one ListenToModelEvent (or ListenToProjectUsage) request.
-export enum ListenToModelEventOutcome {
-  Joined = "Joined",
-  /*
-   * No access token, one that no longer decodes, a blocked user's, or a
-   * session that has ended. The client was told.
-   */
-  AuthenticationRequired = "AuthenticationRequired",
-  // The project requires an SSO sign-in the handshake does not carry. The client was told.
-  SsoRequired = "SsoRequired",
-  // A valid session without access to this tenant or model.
-  NotAuthorized = "NotAuthorized",
-  // The request itself was malformed.
-  InvalidRequest = "InvalidRequest",
-  // Something failed while authorizing (for example the permission cache).
-  Failed = "Failed",
-}
+export { ListenToModelEventOutcome };
+
+/*
+ * Answers a join with its outcome, when the page asked for an answer
+ * (#12589). A page that knows it is in a room does not ask for it again for
+ * each part of it that listens there, and asks again only when this was not
+ * Joined.
+ */
+const answerJoin: (
+  answer: unknown,
+  outcome: ListenToModelEventOutcome,
+) => void = (answer: unknown, outcome: ListenToModelEventOutcome): void => {
+  try {
+    answerWith<ListenToModelEventAnswer>(answer, { outcome: outcome });
+  } catch (err) {
+    /*
+     * socket.io's acknowledgement throws nothing, a closed connection's
+     * included. Were it to, the promise it is answered from would reject
+     * with nobody to hear it, which ends the process.
+     */
+    logger.error(err);
+  }
+};
 
 // One event waiting for delivery: its record, and the resource it belongs to.
 interface PendingModelEvent {
@@ -407,22 +417,39 @@ export default abstract class Realtime {
          * goes back to the client, and the subscription it asked for simply
          * never happens. handleListenToModelEventRequest settles every outcome
          * itself; the catch is a backstop, not the error handling.
+         *
+         * A page that asks for an answer gets the outcome (#12589), the
+         * backstop's included.
          */
-        socket.on(EventName.ListenToModalEvent, (data: JSONObject): void => {
-          Realtime.handleListenToModelEventRequest(socket, data).catch(
-            (err: unknown) => {
-              logger.error(err);
-            },
-          );
-        });
+        socket.on(
+          EventName.ListenToModalEvent,
+          (data: JSONObject, answer?: unknown): void => {
+            Realtime.handleListenToModelEventRequest(socket, data).then(
+              (outcome: ListenToModelEventOutcome): void => {
+                answerJoin(answer, outcome);
+              },
+              (err: unknown): void => {
+                logger.error(err);
+                answerJoin(answer, ListenToModelEventOutcome.Failed);
+              },
+            );
+          },
+        );
 
-        socket.on(EventName.ListenToProjectUsage, (data: JSONObject): void => {
-          Realtime.handleListenToProjectUsageRequest(socket, data).catch(
-            (err: unknown) => {
-              logger.error(err);
-            },
-          );
-        });
+        socket.on(
+          EventName.ListenToProjectUsage,
+          (data: JSONObject, answer?: unknown): void => {
+            Realtime.handleListenToProjectUsageRequest(socket, data).then(
+              (outcome: ListenToModelEventOutcome): void => {
+                answerJoin(answer, outcome);
+              },
+              (err: unknown): void => {
+                logger.error(err);
+                answerJoin(answer, ListenToModelEventOutcome.Failed);
+              },
+            );
+          },
+        );
 
         /*
          * Nothing on the page listens to the room any more (#12410): the
@@ -1147,6 +1174,13 @@ export default abstract class Realtime {
         await socket.leave(room);
       }
     }
+
+    /*
+     * The page is told which project's rooms it is no longer in (#12589):
+     * it asks for a room it knows it is in only once, and would otherwise
+     * not ask for these again.
+     */
+    socket.emit(EventName.ProjectRoomsLeft, { tenantId: tenantId });
 
     if (decision.refusal === RealtimeJoinRefusal.SsoRequired) {
       socket.emit(EventName.SsoAuthorizationRequired, { tenantId: tenantId });

@@ -28,6 +28,14 @@ import {
 export const DOCKER_AGENT_IMAGE: string = "oneuptime/docker-agent:release";
 export const DOCKER_AGENT_CONTAINER_NAME: string = "oneuptime-docker-agent";
 
+/*
+ * The collector container's memory limit, as the agent's docker-compose.yml
+ * and install.sh give it (#12456): a quarter above the memory limiter's
+ * limit_mib, so the limiter sheds load first and this stops a collector that
+ * cannot keep up before it takes the host's memory (#12618).
+ */
+export const DOCKER_AGENT_MEMORY_LIMIT: string = "640m";
+
 // The OneUptime AI agent, which runs beside the collector.
 export const DOCKER_AI_AGENT_IMAGE: string =
   "oneuptime/resource-ai-agent:release";
@@ -130,6 +138,7 @@ export function getDockerRunCommand(data: {
     `  --name ${DOCKER_AGENT_CONTAINER_NAME}`,
     "  --user 0:0",
     "  --restart unless-stopped",
+    `  --memory ${DOCKER_AGENT_MEMORY_LIMIT}`,
     "  -v /var/run/docker.sock:/var/run/docker.sock:ro",
     "  -v /var/lib/docker/containers:/var/lib/docker/containers:ro",
     `  -e ONEUPTIME_URL="${data.oneuptimeUrl}"`,
@@ -154,6 +163,7 @@ export function getDockerComposeFile(data: {
     image: ${DOCKER_AGENT_IMAGE}
     container_name: ${DOCKER_AGENT_CONTAINER_NAME}
     user: "0:0"
+    mem_limit: ${DOCKER_AGENT_MEMORY_LIMIT}
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro

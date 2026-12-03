@@ -111,13 +111,17 @@ describe("buildDatabaseEndpointSql", () => {
   });
 
   test("reads CLIENT spans of one project inside the window", () => {
-    expect(sql).toContain("FROM oneuptime.SpanItemV3");
+    expect(sql).toContain("FROM SpanItemV3 ");
     expect(sql).toContain(`WHERE projectId = '${PROJECT_ID}'`);
     expect(sql).toContain(`AND startTime >= ${WINDOW.startSql}`);
     expect(sql).toContain(`AND startTime < ${WINDOW.endSql}`);
     expect(sql).toContain("AND kind = 'SPAN_KIND_CLIENT'");
     expect(sql).not.toContain("SPAN_KIND_SERVER");
     expect(sql).not.toContain("SPAN_KIND_PRODUCER");
+  });
+
+  test("names the table without a database, so it reads CLICKHOUSE_DATABASE's (#12647)", () => {
+    expect(sql).not.toContain(".SpanItemV3");
   });
 
   test("keeps only spans that name a database system and an address", () => {

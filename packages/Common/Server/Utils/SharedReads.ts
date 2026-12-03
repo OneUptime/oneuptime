@@ -43,6 +43,10 @@ import { AsyncLocalStorage } from "async_hooks";
  *     reads again: one failed read costs the messages waiting on it at that
  *     moment, as it always did, not the rest of the pass. A read for
  *     everybody that fails leaves each to read their own, as before.
+ *   - Not what the pass itself changes. A person whose rows the pass writes
+ *     - the setting a notification seeds for them as it tells them - reads
+ *     their own for it from then on (forgetPerson), so they are handed what
+ *     was written, not what was read for everybody before it.
  *   - For as long as the pass runs - the seconds a level takes to page its
  *     people, or a notification to reach its owners - so what changes while
  *     it runs reaches the messages of the next pass, never later. Open it
@@ -60,6 +64,8 @@ interface Pass {
    */
   people: ReadonlyArray<string>;
   peopleNamed: ReadonlySet<string>;
+  // By key, the people who read their own for it: the pass wrote theirs.
+  readingTheirOwn: Map<string, Set<string>>;
 }
 
 const passes: AsyncLocalStorage<Pass> = new AsyncLocalStorage<Pass>();
@@ -94,6 +100,7 @@ export class SharedReadsPass {
       reads: new Map<string, Promise<unknown>>(),
       people: Array.from(named),
       peopleNamed: named,
+      readingTheirOwn: new Map<string, Set<string>>(),
     };
   }
 
@@ -171,10 +178,11 @@ export default class SharedReads {
    * `readForOne` would answer for them.
    *
    * Everywhere else - outside a pass, in a pass that names nobody, for a
-   * person the pass does not name - each reads their own (`readForOne`), as
-   * before. So does everybody in the pass when `readForPeople` cannot read
-   * all of them - it answers undefined (its rows ran up to its limit) or
-   * fails - and it is not tried again in that pass.
+   * person the pass does not name, for one whose rows of `key` the pass
+   * wrote (forgetPerson) - each reads their own (`readForOne`), as before.
+   * So does everybody in the pass when `readForPeople` cannot read all of
+   * them - it answers undefined (its rows ran up to its limit) or fails -
+   * and it is not tried again in that pass.
    */
   public static async forPerson<T>(data: {
     key: string;
@@ -188,7 +196,11 @@ export default class SharedReads {
     const pass: Pass | undefined = passes.getStore();
     const userId: string = data.userId.toString().toLowerCase();
 
-    if (!pass || !pass.peopleNamed.has(userId)) {
+    if (
+      !pass ||
+      !pass.peopleNamed.has(userId) ||
+      pass.readingTheirOwn.get(data.key)?.has(userId)
+    ) {
       return await data.readForOne();
     }
 
@@ -234,6 +246,30 @@ export default class SharedReads {
     }
 
     return everybodys.has(userId) ? (everybodys.get(userId) as T) : data.nobody;
+  }
+
+  /*
+   * The pass wrote rows of `userId` that `key` reads - a setting it seeded
+   * for them - or may have: what it read of them for everybody is no longer
+   * so, and they read their own for `key` from now on, read or not yet.
+   * Outside a pass, nothing to forget.
+   */
+  public static forgetPerson(data: {
+    key: string;
+    userId: { toString: () => string };
+  }): void {
+    const pass: Pass | undefined = passes.getStore();
+    const userId: string = data.userId.toString().toLowerCase();
+
+    if (!pass || !userId) {
+      return;
+    }
+
+    const readingTheirOwn: Set<string> =
+      pass.readingTheirOwn.get(data.key) || new Set<string>();
+
+    readingTheirOwn.add(userId);
+    pass.readingTheirOwn.set(data.key, readingTheirOwn);
   }
 
   /*

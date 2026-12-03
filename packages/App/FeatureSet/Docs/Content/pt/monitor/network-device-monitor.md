@@ -1046,7 +1046,7 @@ No histórico de traps, um trap SNMPv3 diz o que chegou, ao lado do OID e dos va
 
 Os traps são associados pelo inventário de dispositivos:
 
-1. Um trap chega ao receptor de uma sonda e é encaminhado ao OneUptime.
+1. Um trap chega ao receptor de uma sonda, que espera até um segundo por outros e os encaminha juntos ao OneUptime, na ordem em que os recebeu.
 2. O OneUptime procura os dispositivos de rede atribuídos a essa sonda cujo nome do host, ou um dos **Outros endereços**, é o endereço IP de origem do trap, ou cujo nome DNS resolve para ele.
 3. O trap é registrado no histórico de traps do dispositivo, e cada monitor de dispositivo de rede de um dispositivo correspondente o avalia contra os seus critérios, normalmente um filtro **Trap SNMP recebido (OID do trap)**. Em um servidor auto-hospedado com a ingestão de telemetria desligada (`DISABLE_TELEMETRY_INGESTION=true`), os traps não são registrados, mas os monitores continuam avaliando-os e abrindo incidentes e alertas.
 

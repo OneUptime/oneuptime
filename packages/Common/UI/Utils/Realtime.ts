@@ -13,6 +13,9 @@ import SocketIO, { Socket } from "socket.io-client";
 import ModelEventType from "../../Types/Realtime/ModelEventType";
 import ListenToModelEventJSON from "../../Types/Realtime/ListenToModelEventJSON";
 import EventName from "../../Types/Realtime/EventName";
+import ListenToModelEventOutcome, {
+  ListenToModelEventAnswer,
+} from "../../Types/Realtime/ListenToModelEventOutcome";
 import {
   parsePostmortemDocumentEvent,
   PostmortemDocumentEvent,
@@ -128,6 +131,11 @@ interface RealtimeSubscription {
   handler: (data: JSONObject) => void;
 }
 
+// A join sent and not answered yet: the project of its room, lower-cased.
+interface PendingJoin {
+  project: string;
+}
+
 export default abstract class Realtime {
   /*
    * The least time between two refresh-and-reconnects. A reconnect with a
@@ -178,6 +186,31 @@ export default abstract class Realtime {
   private static pendingLeaves: Map<string, ReturnType<typeof setTimeout>> =
     new Map();
 
+  /*
+   * How long a join waits for the server's answer (#12589). A server that
+   * gives none (an older release, during a rolling deploy) leaves the room
+   * unknown when this runs out, and the next listener asks for it again, as
+   * every listener did before.
+   */
+  public static readonly JOIN_ANSWER_TIMEOUT_IN_MS: number = 10 * 1000;
+
+  /*
+   * The rooms the server answered this connection's join of with Joined,
+   * each with its project, lower-cased as room names write it (#12589). A
+   * listener to one of them asks the server for nothing: the socket is in
+   * it. Forgotten when the room is left, when the server says the socket
+   * left the project's rooms, and with the connection.
+   */
+  private static joinedRooms: Map<string, string> = new Map();
+
+  /*
+   * The rooms whose join waits for the server's answer, each with that join.
+   * A listener meanwhile waits for that answer rather than asking again. An
+   * answer to a join that is no longer the room's (the room left, the
+   * connection replaced) says nothing about the room now.
+   */
+  private static pendingJoins: Map<string, PendingJoin> = new Map();
+
   private static isRecoveringAuthentication: boolean = false;
 
   private static lastAuthenticationRecoveryAt: number | null = null;
@@ -219,13 +252,27 @@ export default abstract class Realtime {
     // Initial connect and every reconnect: the new connection is in no rooms.
     socket.on("connect", (): void => {
       this.forgetPendingLeaves();
+      this.forgetJoins();
       this.resubscribeAll();
     });
 
     socket.on(
       EventName.AuthenticationRequired,
       (payload: JSONObject | undefined): void => {
+        // The session ended ({}): the socket has left every room.
+        if (!payload || typeof payload !== "object" || !payload["tenantId"]) {
+          this.forgetJoins();
+        }
+
         this.onAuthenticationRequired(payload);
+      },
+    );
+
+    // Who may open a project changed, and the socket left its rooms.
+    socket.on(
+      EventName.ProjectRoomsLeft,
+      (left: JSONObject | undefined): void => {
+        this.forgetJoinsOfProject(left);
       },
     );
 
@@ -240,6 +287,8 @@ export default abstract class Realtime {
     socket.on(
       EventName.SsoAuthorizationRequired,
       (refused: JSONObject | undefined): void => {
+        // A refused join, or the project's rooms left: none of them is joined.
+        this.forgetJoinsOfProject(refused);
         this.onSsoAuthorizationRequired(refused);
       },
     );
@@ -606,14 +655,9 @@ export default abstract class Realtime {
      * 'connect' handler sends every registered subscription, this one
      * included. Emitting now as well would have socket.io buffer this one and
      * send it a second time on connect.
-     *
-     * Asked even when another subscription holds the room: the server does
-     * not answer a join, so this is how one it refused or could not decide
-     * (its permission cache down, say) is asked again, as it always was. A
-     * join of a room the socket is in changes nothing.
      */
     if (this.socket.connected) {
-      this.socket.emit(joinEvent, request);
+      this.join(subscription);
     }
 
     // Stop listening to the event.
@@ -671,9 +715,97 @@ export default abstract class Realtime {
           return;
         }
 
+        // Left: the next listener there asks to join it again.
+        this.forgetJoin(roomId);
         this.socket.emit(subscription.leaveEvent, subscription.request);
       }, this.ROOM_LEAVE_DELAY_IN_MS),
     );
+  }
+
+  /*
+   * Asks the server to join the subscription's room, unless the socket is in
+   * it (the server answered Joined) or a join of it waits for its answer
+   * (#12589). Every part of a page that listens in a room asked for it once
+   * each before, and each join cost the server a full decision of who may
+   * hear the room, to change nothing.
+   *
+   * Asked again after any other answer: one refused, or one the server
+   * could not decide (its permission cache down, say), is asked again by the
+   * next listener, as it always was. The same goes when no answer comes in
+   * JOIN_ANSWER_TIMEOUT_IN_MS (a server that answers no join).
+   */
+  private static join(subscription: RealtimeSubscription): void {
+    const roomId: string = subscription.roomId;
+
+    if (this.joinedRooms.has(roomId) || this.pendingJoins.has(roomId)) {
+      return;
+    }
+
+    // This join, by identity: the room's for as long as its answer means something.
+    const pendingJoin: PendingJoin = {
+      project: String(subscription.request.tenantId).toLowerCase(),
+    };
+    this.pendingJoins.set(roomId, pendingJoin);
+
+    this.socket
+      .timeout(this.JOIN_ANSWER_TIMEOUT_IN_MS)
+      .emit(
+        subscription.joinEvent,
+        subscription.request,
+        (error: Error | null, answer?: ListenToModelEventAnswer): void => {
+          // The room left, or the connection replaced, since it was asked.
+          if (this.pendingJoins.get(roomId) !== pendingJoin) {
+            return;
+          }
+
+          this.pendingJoins.delete(roomId);
+
+          if (
+            !error &&
+            answer &&
+            answer.outcome === ListenToModelEventOutcome.Joined
+          ) {
+            this.joinedRooms.set(roomId, pendingJoin.project);
+          }
+        },
+      );
+  }
+
+  // The room's join, answered or waiting, is forgotten: the room is asked for again.
+  private static forgetJoin(roomId: string): void {
+    this.joinedRooms.delete(roomId);
+    this.pendingJoins.delete(roomId);
+  }
+
+  // A new connection is in no room, and an ended session left them all.
+  private static forgetJoins(): void {
+    this.joinedRooms.clear();
+    this.pendingJoins.clear();
+  }
+
+  // The socket is in no room of the project the payload names (tenantId).
+  private static forgetJoinsOfProject(payload: JSONObject | undefined): void {
+    const tenantId: unknown =
+      payload && typeof payload === "object" ? payload["tenantId"] : undefined;
+
+    if (typeof tenantId !== "string" || !tenantId) {
+      return;
+    }
+
+    const project: string = tenantId.toLowerCase();
+
+    for (const [roomId, roomProject] of Array.from(this.joinedRooms)) {
+      if (roomProject === project) {
+        this.joinedRooms.delete(roomId);
+      }
+    }
+
+    // A join still waiting may have been decided before the change: its answer is not kept.
+    for (const [roomId, pendingJoin] of Array.from(this.pendingJoins)) {
+      if (pendingJoin.project === project) {
+        this.pendingJoins.delete(roomId);
+      }
+    }
   }
 
   // The room's leave, if one is waiting, is not asked.
@@ -696,22 +828,10 @@ export default abstract class Realtime {
     this.pendingLeaves.clear();
   }
 
+  // Every room a subscription holds, asked for once (join keeps each to one).
   private static resubscribeAll(): void {
-    // The server's join is idempotent, so identical requests go once.
-    const sentRequests: Set<string> = new Set();
-
     for (const subscription of this.subscriptions) {
-      const requestKey: string = `${subscription.joinEvent}|${JSON.stringify(
-        subscription.request,
-      )}`;
-
-      if (sentRequests.has(requestKey)) {
-        continue;
-      }
-
-      sentRequests.add(requestKey);
-
-      this.socket.emit(subscription.joinEvent, subscription.request);
+      this.join(subscription);
     }
   }
 

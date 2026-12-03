@@ -6,7 +6,6 @@ import NetworkSiteService from "Common/Server/Services/NetworkSiteService";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import logger from "Common/Server/Utils/Logger";
 import NetworkSiteRollupQueue from "Common/Server/Utils/NetworkSite/NetworkSiteRollupQueue";
-import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 
@@ -15,7 +14,7 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  * rollups no event recomputes: a device going stale changes a site's answer
  * with nothing but the passage of time.
  *
- * What is pinned here (issues #8103 and #12526):
+ * What is pinned here (issues #8103, #12526 and #12374):
  *
  *   - ONE SWEEP AT A TIME. RunCron runs one copy of the job at a time
  *     (CronLock), and the job keeps its own Redis mutex beside that lease:
@@ -24,17 +23,23 @@ import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
  *     leave two open timeline rows for one transition. Taken without
  *     queueing, released even when the sweep throws; a held lock skips the
  *     tick.
- *   - THE SWEEP ROLLS NO SITE UP ITSELF. It marks each project's stale sites
+ *   - THE SWEEP ROLLS NO SITE UP ITSELF. It marks each project's due sites
  *     due for the project's rollup job (NetworkSiteRollupQueue), which rolls
  *     them up a few seconds later, one job at a time per project: a sweep
  *     that rolled a site up while the job did could write its transition
  *     twice, and open a second alert that orphaned the first.
  *   - A PROJECT WHOSE SITES CANNOT BE MARKED has them rolled up here, each by
- *     itself, the oldest first; one broken site never starves the rest.
+ *     itself, the longest due first; one broken site never starves the rest.
  *   - A SWEEP STOPS AT ITS DEADLINE, between projects and between the sites
  *     it rolls up itself: its time limit, or its lease lost. The sites it did
- *     not reach are still the oldest and lead the next sweep.
- *   - NEVER-ROLLED-UP SITES FIRST.
+ *     not reach are still due and lead the next sweep.
+ *   - ONLY THE SITES DUE (#12374): those never rolled up first, then those
+ *     whose next rollup is due (NetworkSiteService.findSitesDueForRollup),
+ *     at most 500, as of the sweep's start. It used to take every site not
+ *     rolled up in ten minutes.
+ *   - EACH BY ITSELF (#12374): the job rolls each up without the sites above
+ *     it, which read the same subtree and are due by the same moment on
+ *     their own - not the estate's root, over every device, on every run.
  */
 
 type CronHandler = (deadline?: JobDeadline) => Promise<void>;
@@ -80,7 +85,7 @@ jest.mock("Common/Server/Services/NetworkSiteService", () => {
   return {
     __esModule: true,
     default: {
-      findBy: jest.fn(),
+      findSitesDueForRollup: jest.fn(),
       recomputeRollupForSite: jest.fn(),
     },
   };
@@ -101,10 +106,10 @@ import "../../../../FeatureSet/Workers/Jobs/NetworkSite/RecomputeStaleRollups";
 const JOB_NAME: string = "NetworkSite:RecomputeStaleRollups";
 
 const siteService: {
-  findBy: jest.Mock;
+  findSitesDueForRollup: jest.Mock;
   recomputeRollupForSite: jest.Mock;
 } = NetworkSiteService as unknown as {
-  findBy: jest.Mock;
+  findSitesDueForRollup: jest.Mock;
   recomputeRollupForSite: jest.Mock;
 };
 const rollupQueue: { markDue: jest.Mock } =
@@ -121,8 +126,8 @@ const SWEEP_MUTEX: SemaphoreMutex = {
 } as unknown as SemaphoreMutex;
 
 const NEVER_ROLLED_UP_ID: string = "11111111-1111-4111-8111-111111111111";
-const STALE_A_ID: string = "22222222-2222-4222-8222-222222222222";
-const STALE_B_ID: string = "33333333-3333-4333-8333-333333333333";
+const DUE_A_ID: string = "22222222-2222-4222-8222-222222222222";
+const DUE_B_ID: string = "33333333-3333-4333-8333-333333333333";
 
 const PROJECT_A_ID: string = "aaaaaaaa-0000-4000-8000-000000000001";
 const PROJECT_B_ID: string = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -142,25 +147,26 @@ function site(
 }
 
 /*
- * The job asks two questions: the sites never rolled up first, then the
- * stalest. `answers` is [neverRolledUp, stale].
+ * The sites the service says are due, in its order: those never rolled up,
+ * then the longest due. `answers` is [neverRolledUp, due].
  */
 function sitePages(answers: [Array<NetworkSite>, Array<NetworkSite>]): void {
-  siteService.findBy
-    .mockResolvedValueOnce(answers[0])
-    .mockResolvedValueOnce(answers[1]);
+  siteService.findSitesDueForRollup.mockResolvedValueOnce([
+    ...answers[0],
+    ...answers[1],
+  ]);
 }
 
 // Three sites of one project.
 function threeSites(): void {
-  sitePages([[site(NEVER_ROLLED_UP_ID)], [site(STALE_A_ID), site(STALE_B_ID)]]);
+  sitePages([[site(NEVER_ROLLED_UP_ID)], [site(DUE_A_ID), site(DUE_B_ID)]]);
 }
 
-// The never-rolled-up site and the second stale one in project B, the other in A.
+// The never-rolled-up site and the second due one in project B, the other in A.
 function threeSitesOfTwoProjects(): void {
   sitePages([
     [site(NEVER_ROLLED_UP_ID, PROJECT_B_ID)],
-    [site(STALE_A_ID, PROJECT_A_ID), site(STALE_B_ID, PROJECT_B_ID)],
+    [site(DUE_A_ID, PROJECT_A_ID), site(DUE_B_ID, PROJECT_B_ID)],
   ]);
 }
 
@@ -205,7 +211,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   semaphore.lock.mockResolvedValue(SWEEP_MUTEX);
   semaphore.release.mockResolvedValue(undefined);
-  siteService.findBy.mockResolvedValue([]);
+  siteService.findSitesDueForRollup.mockResolvedValue([]);
   siteService.recomputeRollupForSite.mockResolvedValue(undefined);
   rollupQueue.markDue.mockResolvedValue(true);
 });
@@ -258,14 +264,16 @@ describe("one sweep at a time", () => {
 
     await runSweep(new JobDeadline());
 
-    expect(siteService.findBy).not.toHaveBeenCalled();
+    expect(siteService.findSitesDueForRollup).not.toHaveBeenCalled();
     expect(rollupQueue.markDue).not.toHaveBeenCalled();
     expect(siteService.recomputeRollupForSite).not.toHaveBeenCalled();
     expect(semaphore.release).not.toHaveBeenCalled();
   });
 
   it("releases the lock even when the sweep throws", async () => {
-    siteService.findBy.mockRejectedValue(new Error("database is on fire"));
+    siteService.findSitesDueForRollup.mockRejectedValue(
+      new Error("database is on fire"),
+    );
 
     await expect(runSweep()).rejects.toThrow("database is on fire");
 
@@ -274,48 +282,59 @@ describe("one sweep at a time", () => {
 });
 
 describe("which sites a sweep marks due, and for which job", () => {
-  it("asks for the sites never rolled up first, then the stalest, each with its project", async () => {
+  it("asks only for the sites due, at most 500, as of when it starts, and marks them in that order", async () => {
     threeSites();
 
+    const before: number = Date.now();
     await runSweep();
+    const after: number = Date.now();
 
-    const [neverRolledUp, stale] = siteService.findBy.mock.calls.map(
-      (call: Array<unknown>) => {
-        return call[0] as {
-          query: Record<string, unknown>;
-          select: Record<string, unknown>;
-          sort: Record<string, unknown>;
-        };
-      },
-    );
+    expect(siteService.findSitesDueForRollup).toHaveBeenCalledTimes(1);
 
-    expect(neverRolledUp!.query["lastRollupAt"]).toBeDefined();
-    expect(neverRolledUp!.sort).toEqual({ createdAt: SortOrder.Ascending });
-    expect(stale!.sort).toEqual({ lastRollupAt: SortOrder.Ascending });
-    expect(neverRolledUp!.select).toEqual({ _id: true, projectId: true });
-    expect(stale!.select).toEqual({ _id: true, projectId: true });
+    const asked: { limit: number; now: Date } = siteService
+      .findSitesDueForRollup.mock.calls[0]![0] as {
+      limit: number;
+      now: Date;
+    };
+
+    expect(asked.limit).toBe(500);
+    expect(asked.now).toBeInstanceOf(Date);
+    expect(asked.now.getTime()).toBeGreaterThanOrEqual(before);
+    expect(asked.now.getTime()).toBeLessThanOrEqual(after);
 
     expect(markedDue()).toEqual([
-      `${PROJECT_A_ID}: ${NEVER_ROLLED_UP_ID}, ${STALE_A_ID}, ${STALE_B_ID}`,
+      `${PROJECT_A_ID}: ${NEVER_ROLLED_UP_ID}, ${DUE_A_ID}, ${DUE_B_ID}`,
     ]);
   });
 
-  it("marks each project's sites due once, the oldest first, the projects in the order their oldest site comes", async () => {
+  it("marks each project's sites due once, the longest due first, the projects in the order their first site comes", async () => {
     threeSitesOfTwoProjects();
 
     await runSweep();
 
     expect(markedDue()).toEqual([
-      `${PROJECT_B_ID}: ${NEVER_ROLLED_UP_ID}, ${STALE_B_ID}`,
-      `${PROJECT_A_ID}: ${STALE_A_ID}`,
+      `${PROJECT_B_ID}: ${NEVER_ROLLED_UP_ID}, ${DUE_B_ID}`,
+      `${PROJECT_A_ID}: ${DUE_A_ID}`,
     ]);
   });
 
   /*
-   * The regression of #12526: the sweep rolled each stale site up itself,
+   * The regression of #12526: the sweep rolled each due site up itself,
    * beside the project's rollup job, and the two could roll one site up at
    * once.
    */
+  it("marks each site to be rolled up by itself, not with the sites above it", async () => {
+    threeSitesOfTwoProjects();
+
+    await runSweep();
+
+    expect(rollupQueue.markDue).toHaveBeenCalledTimes(2);
+
+    for (const call of rollupQueue.markDue.mock.calls) {
+      expect((call[0] as { alone?: boolean }).alone).toBe(true);
+    }
+  });
+
   it("rolls no site up itself: the project's rollup job does", async () => {
     threeSitesOfTwoProjects();
 
@@ -325,7 +344,7 @@ describe("which sites a sweep marks due, and for which job", () => {
     expect(siteService.recomputeRollupForSite).not.toHaveBeenCalled();
   });
 
-  it("marks nothing when no site is stale", async () => {
+  it("marks nothing when no site is due", async () => {
     await runSweep();
 
     expect(rollupQueue.markDue).not.toHaveBeenCalled();
@@ -335,22 +354,22 @@ describe("which sites a sweep marks due, and for which job", () => {
 });
 
 describe("a project whose sites cannot be marked due", () => {
-  it("has its sites rolled up here, the oldest first, and leaves the other projects' to their jobs", async () => {
+  it("has its sites rolled up here, the longest due first, and leaves the other projects' to their jobs", async () => {
     threeSitesOfTwoProjects();
     cannotMark(PROJECT_B_ID);
 
     await runSweep();
 
     expect(rollupQueue.markDue).toHaveBeenCalledTimes(2);
-    expect(recomputedSiteIds()).toEqual([NEVER_ROLLED_UP_ID, STALE_B_ID]);
+    expect(recomputedSiteIds()).toEqual([NEVER_ROLLED_UP_ID, DUE_B_ID]);
   });
 
   it("rolls a site with no project up here", async () => {
-    sitePages([[site(NEVER_ROLLED_UP_ID, null)], [site(STALE_A_ID)]]);
+    sitePages([[site(NEVER_ROLLED_UP_ID, null)], [site(DUE_A_ID)]]);
 
     await runSweep();
 
-    expect(markedDue()).toEqual([`${PROJECT_A_ID}: ${STALE_A_ID}`]);
+    expect(markedDue()).toEqual([`${PROJECT_A_ID}: ${DUE_A_ID}`]);
     expect(recomputedSiteIds()).toEqual([NEVER_ROLLED_UP_ID]);
   });
 
@@ -372,7 +391,7 @@ describe("a sweep stops at its deadline", () => {
   /*
    * The time limit ran out while the first project was marked: the sweep
    * stops before the next one and releases its lock; the sites it did not
-   * reach are still the oldest, so they lead the next sweep.
+   * reach are still due, the longest due first, so they lead the next sweep.
    */
   it("stops before the next project once the deadline has passed, and leaves the rest", async () => {
     threeSitesOfTwoProjects();
@@ -387,7 +406,7 @@ describe("a sweep stops at its deadline", () => {
     await runSweep(deadline);
 
     expect(markedDue()).toEqual([
-      `${PROJECT_B_ID}: ${NEVER_ROLLED_UP_ID}, ${STALE_B_ID}`,
+      `${PROJECT_B_ID}: ${NEVER_ROLLED_UP_ID}, ${DUE_B_ID}`,
     ]);
     expect(siteService.recomputeRollupForSite).not.toHaveBeenCalled();
     expect(semaphore.release).toHaveBeenCalledWith(SWEEP_MUTEX);

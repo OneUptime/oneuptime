@@ -1046,7 +1046,7 @@ In de trapgeschiedenis zegt een SNMPv3-trap wat er binnenkwam, naast zijn OID en
 
 Traps worden gekoppeld via de apparaatinventaris:
 
-1. Een trap komt aan bij de ontvanger van een sonde en wordt doorgestuurd naar OneUptime.
+1. Een trap komt aan bij de ontvanger van een sonde, die tot een seconde op andere wacht en ze samen doorstuurt naar OneUptime, in de volgorde waarin hij ze ontving.
 2. OneUptime zoekt de netwerkapparaten die aan die sonde zijn toegewezen en waarvan de hostnaam, of een van de **Overige adressen**, het bron-IP-adres van de trap is, of waarvan de DNS-naam naar dat adres wordt omgezet.
 3. De trap wordt vastgelegd in de trapgeschiedenis van het apparaat, en elke netwerkapparaat-monitor op een passend apparaat beoordeelt hem tegen zijn criteria, meestal een filter **SNMP-trap ontvangen (trap-OID)**. Op een zelf gehoste server met telemetrie-inname uitgeschakeld (`DISABLE_TELEMETRY_INGESTION=true`) worden traps niet vastgelegd, maar de monitors beoordelen ze nog steeds en openen incidenten en waarschuwingen.
 

@@ -891,11 +891,13 @@ function findImmutableLocation(serverBlock) {
   });
 }
 
-// Inter, split by script and named for its content, the same on every host (#12399).
+// Inter, split by script (#12399), and Vazirmatn, its Arabic-script face
+// (#12653): named for their content, the same on every host, in one location.
 const INTER_SUBSETS_ADDRESS = "/oneuptime-assets/fonts/inter/";
+const ARABIC_SCRIPT_FONT_ADDRESS = "/oneuptime-assets/fonts/vazirmatn/";
 
-function isInterSubsetsLocation(location) {
-  return location.spec.includes(INTER_SUBSETS_ADDRESS);
+function isProductFontsLocation(location) {
+  return location.spec.startsWith('~ "^/oneuptime-assets/fonts/');
 }
 
 test("all three server blocks serve far-future immutable caching for hashed chunks, versioned assets and Inter's subsets", () => {
@@ -928,7 +930,7 @@ test("all three server blocks serve far-future immutable caching for hashed chun
       "missing versioned-asset immutable location",
     );
     assert.ok(
-      locations.some(isInterSubsetsLocation),
+      locations.some(isProductFontsLocation),
       "missing Inter's subsets' immutable location",
     );
   }
@@ -1028,7 +1030,7 @@ test("every immutable location keeps its files at the ingress, as long as the Ap
       assert.deepEqual(
         getDirectives(location.body, "proxy_cache_key"),
         [
-          isInterSubsetsLocation(location)
+          isProductFontsLocation(location)
             ? 'proxy_cache_key "$uri";'
             : 'proxy_cache_key "$host$uri";',
         ],
@@ -1281,7 +1283,7 @@ test("Inter's subsets: on every host, only a subset's own name, from the App, wi
 
   for (const serverBlock of serverBlocks) {
     const location = getLocationBlocks(serverBlock.body).find(
-      isInterSubsetsLocation,
+      isProductFontsLocation,
     );
 
     assert.ok(location, "every server block keeps Inter's subsets");
@@ -1345,7 +1347,7 @@ test("Inter's subsets: on every host, only a subset's own name, from the App, wi
   // On the plain-HTTP status-page server, the same redirect to https as its other files.
   const [plainHttp] = serverBlocks;
   const plainHttpLocation = getLocationBlocks(plainHttp.body).find(
-    isInterSubsetsLocation,
+    isProductFontsLocation,
   );
 
   assert.ok(
@@ -1353,6 +1355,85 @@ test("Inter's subsets: on every host, only a subset's own name, from the App, wi
       "if ($billing_enabled = true) {\n            return 301 https://$host$request_uri;",
     ),
   );
+});
+
+test("Vazirmatn: on every host, only its own content-named file, from the App, in the location that keeps Inter's (#12653)", () => {
+  const files = fs.readdirSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Static",
+      "Vendor",
+      "fonts",
+      "vazirmatn",
+    ),
+  );
+  const partial = fs.readFileSync(
+    path.join(
+      NGINX_DIRECTORY,
+      "..",
+      "Common",
+      "Server",
+      "Views",
+      "Partials",
+      "ArabicScriptFontFace.ejs",
+    ),
+    "utf8",
+  );
+  const named = [
+    ...partial.matchAll(
+      /url\('(\/oneuptime-assets\/fonts\/vazirmatn\/[^']+)'\)/g,
+    ),
+  ].map((match) => {
+    return match[1];
+  });
+
+  assert.equal(files.length, 1, files.join(", "));
+  assert.equal(named.length, 2, "the partial names the file, twice");
+
+  for (const serverBlock of serverBlocks) {
+    const location = getLocationBlocks(serverBlock.body).find(
+      isProductFontsLocation,
+    );
+
+    assert.ok(location, "every server block keeps the product's fonts");
+
+    const pattern = new RegExp(locationRegexSource(location.spec));
+
+    for (const address of [
+      ...named,
+      `${ARABIC_SCRIPT_FONT_ADDRESS}${files[0]}`,
+    ]) {
+      assert.ok(pattern.test(address), `should match ${address}`);
+      // Nothing earlier in the server takes it first.
+      assert.equal(
+        resolveLocation(getLocationBlocks(serverBlock.body), address).spec,
+        location.spec,
+        address,
+      );
+    }
+
+    for (const address of [
+      // Its address before it was named for its content, and the frontends'.
+      "/oneuptime-assets/fonts/VazirmatnArabicVariable.woff2",
+      "/status-page/assets/fonts/VazirmatnArabicVariable.woff2",
+      // Names that are not its own: no hash, another case, another script.
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84A382E46C.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-latin.84a382e46c.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2.map",
+      // Each font in the other's folder.
+      "/oneuptime-assets/fonts/inter/vazirmatn-arabic.84a382e46c.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/inter-latin.ef869de818.woff2",
+      "/oneuptime-assets/fonts/vazirmatn/",
+      // Not at the root.
+      "/status-page/oneuptime-assets/fonts/vazirmatn/vazirmatn-arabic.84a382e46c.woff2",
+    ]) {
+      assert.ok(!pattern.test(address), `should NOT match ${address}`);
+    }
+  }
 });
 
 test("the immutable regex matches content-hashed chunks only", () => {

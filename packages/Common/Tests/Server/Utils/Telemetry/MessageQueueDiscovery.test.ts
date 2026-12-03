@@ -320,10 +320,13 @@ describe("buildMessagingSpanDiscoverySql", () => {
     expect(sql).toContain(`WHERE projectId = '${PROJECT_ID}'`);
     expect(sql).toContain(`AND startTime >= ${WINDOW.startSql}`);
     expect(sql).toContain(`AND startTime < ${WINDOW.endSql}`);
-    // The real-ClickHouse suite redirects the table with one replace.
-    expect(sql.split("oneuptime.SpanItemV3").length - 1).toBe(1);
-    expect(sql).toContain("FROM oneuptime.SpanItemV3");
+    expect(sql.split("SpanItemV3").length - 1).toBe(1);
+    expect(sql).toContain("FROM SpanItemV3 ");
     expect(sql).not.toContain("MetricItemV3");
+  });
+
+  test("names the table without a database, so it reads CLICKHOUSE_DATABASE's (#12647)", () => {
+    expect(sql).not.toContain(".SpanItemV3");
   });
 
   test("reads every span ingest may key: any stored kind but SERVER, a missing one included", () => {
@@ -347,9 +350,7 @@ describe("buildMessagingSpanDiscoverySql", () => {
       "ifNull(kind",
       "GROUP BY kind",
     ]);
-    expect(sql).toContain(
-      "rotation FROM oneuptime.SpanItemV3 WHERE projectId =",
-    );
+    expect(sql).toContain("rotation FROM SpanItemV3 WHERE projectId =");
     expect(sql).toContain("cityHash64(toUnixTimestamp64Milli(");
     expect(sql).toContain("), ifNull(kind, ''), a0, a1,");
   });
@@ -1306,9 +1307,13 @@ describe("buildMessagingMetricDiscoverySql", () => {
 
   test("reads one project's metric table, naming it once", () => {
     expect(sql).toContain(`WHERE projectId = '${PROJECT_ID}'`);
-    expect(sql.split("oneuptime.MetricItemV3").length - 1).toBe(1);
-    expect(sql).toContain("FROM oneuptime.MetricItemV3");
+    expect(sql.split("MetricItemV3").length - 1).toBe(1);
+    expect(sql).toContain("FROM MetricItemV3 ");
     expect(sql).not.toContain("SpanItemV3");
+  });
+
+  test("names the table without a database, so it reads CLICKHOUSE_DATABASE's (#12647)", () => {
+    expect(sql).not.toContain(".MetricItemV3");
   });
 
   test("reads exactly the curated broker metrics and the messaging client metrics, as stored", () => {
@@ -1499,9 +1504,8 @@ describe("buildMessagingMetricProjectsSql", () => {
 
   test("lists the projects whose broker or client metrics the metric query would read", () => {
     expect(sql).toContain(`/* ${MESSAGE_QUEUE_METRIC_PROJECTS_SQL_MARKER} */`);
-    expect(sql).toContain(
-      "SELECT DISTINCT projectId FROM oneuptime.MetricItemV3",
-    );
+    expect(sql).toContain("SELECT DISTINCT projectId FROM MetricItemV3 ");
+    expect(sql).not.toContain(".MetricItemV3");
     expect(inTuple(sql, "WHERE name IN (")).toEqual([
       ...MESSAGE_QUEUE_DISCOVERY_METRIC_NAMES,
     ]);

@@ -1736,14 +1736,8 @@ export default class TelemetryQueueService {
     receivedAt?: Date | undefined;
   }): Promise<void> {
     try {
-      const probeData: ProbeIngestJobData = {
-        jobType: "snmp-trap",
-        snmpTrap: {
-          probeId: data.probeId.toString(),
-          snmpTrap: data.snmpTrap,
-        },
-        ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
-      };
+      const probeData: ProbeIngestJobData =
+        TelemetryQueueService.getSnmpTrapJobData(data);
 
       const sourceIpAddress: string | undefined =
         TelemetryQueueService.getTrapSender(data.snmpTrap);
@@ -1763,11 +1757,8 @@ export default class TelemetryQueueService {
         return;
       }
 
-      const jobData: TelemetryIngestJobData = {
-        type: TelemetryType.ProbeIngest,
-        ingestionTimestamp: OneUptimeDate.getCurrentDate(),
-        probeIngest: probeData,
-      };
+      const jobData: TelemetryIngestJobData =
+        TelemetryQueueService.getSnmpTrapJobDataWithoutSender(probeData);
 
       const jobId: string = `probe-snmp-trap-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
 
@@ -1790,6 +1781,123 @@ export default class TelemetryQueueService {
   }
 
   /*
+   * Queues the traps of a batch one probe received (POST
+   * /probe/snmp-trap/batch, #12315) as addSnmpTrapIngestJob queues one
+   * trap, in fewer round trips: each sender's traps are pushed onto its list
+   * in one push, in the order the probe took them, every sender's push goes
+   * in one pipeline, and the jobs - one per sender, deduplicated as each
+   * trap's was - in one bulk add. So a storm's fifty traps from one device
+   * cost one push and one job, not fifty of each. A trap with no source
+   * address is queued on its own, as before.
+   */
+  public static async addSnmpTrapIngestJobs(data: {
+    probeId: ObjectID;
+    snmpTraps: Array<JSONObject>;
+    // When the ingest API received the batch, as for one trap.
+    receivedAt?: Date | undefined;
+  }): Promise<void> {
+    if (data.snmpTraps.length === 0) {
+      return;
+    }
+
+    try {
+      const probeId: string = data.probeId.toString();
+      const receivedAt: Date =
+        data.receivedAt || OneUptimeDate.getCurrentDate();
+
+      // Each sender's traps, in order; a Map keeps the senders in order too.
+      const trapsBySender: Map<string, Array<ProbeIngestJobData>> = new Map<
+        string,
+        Array<ProbeIngestJobData>
+      >();
+      const trapsWithoutSender: Array<ProbeIngestJobData> = [];
+
+      for (const snmpTrap of data.snmpTraps) {
+        const probeData: ProbeIngestJobData =
+          TelemetryQueueService.getSnmpTrapJobData({
+            probeId: data.probeId,
+            snmpTrap: snmpTrap,
+            receivedAt: receivedAt,
+          });
+
+        const sourceIpAddress: string | undefined =
+          TelemetryQueueService.getTrapSender(snmpTrap);
+
+        if (!sourceIpAddress) {
+          trapsWithoutSender.push(probeData);
+          continue;
+        }
+
+        const senderTraps: Array<ProbeIngestJobData> =
+          trapsBySender.get(sourceIpAddress) || [];
+        senderTraps.push(probeData);
+        trapsBySender.set(sourceIpAddress, senderTraps);
+      }
+
+      // Stored BEFORE any job is added: every job that runs finds its traps.
+      await SnmpTrapPendingStore.pushMany(
+        Array.from(trapsBySender.entries()).map(
+          ([sourceIpAddress, payloads]: [
+            string,
+            Array<ProbeIngestJobData>,
+          ]) => {
+            return {
+              probeId: probeId,
+              sourceIpAddress: sourceIpAddress,
+              payloads: payloads,
+            };
+          },
+        ),
+      );
+
+      const jobs: Array<QueueBulkJobInput> = [];
+
+      for (const sourceIpAddress of trapsBySender.keys()) {
+        const sender: { probeId: string; sourceIpAddress: string } = {
+          probeId: probeId,
+          sourceIpAddress: sourceIpAddress,
+        };
+
+        jobs.push({
+          jobId: `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: TelemetryQueueService.getSnmpTrapBatchJobData(
+            sender,
+          ) as unknown as JSONObject,
+          options: {
+            deduplication:
+              TelemetryQueueService.getSnmpTrapBatchJobDeduplication(sender),
+          },
+        });
+      }
+
+      for (const probeData of trapsWithoutSender) {
+        jobs.push({
+          jobId: `probe-snmp-trap-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: TelemetryQueueService.getSnmpTrapJobDataWithoutSender(
+            probeData,
+          ) as unknown as JSONObject,
+        });
+      }
+
+      // Every one a probe-ingest job, routed as one trap's is.
+      await Queue.addJobs(
+        getQueueNameForTelemetryType(TelemetryType.ProbeIngest),
+        jobs,
+      );
+
+      logger.debug(
+        `Added ${jobs.length} SNMP trap job(s) for a batch of ${data.snmpTraps.length} trap(s) from probe ${probeId}`,
+      );
+    } catch (error) {
+      logger.error(`Error adding a batch of SNMP trap ingestion jobs:`);
+      logger.error(error);
+      throw error;
+    }
+  }
+
+  /*
    * Queues the job that processes a sender's waiting traps - unless one is
    * waiting already, which will process them. Added while the sender's job
    * is running, it is queued after it (keepLastIfActive), so a trap pushed
@@ -1799,7 +1907,48 @@ export default class TelemetryQueueService {
     probeId: string;
     sourceIpAddress: string;
   }): Promise<void> {
-    const jobData: TelemetryIngestJobData = {
+    const jobData: TelemetryIngestJobData =
+      TelemetryQueueService.getSnmpTrapBatchJobData(data);
+
+    const jobId: string = `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+
+    await Queue.addJob(
+      getQueueNameForTelemetryType(jobData.type),
+      jobId,
+      "ProcessTelemetry",
+      jobData as unknown as JSONObject,
+      {
+        skipExistenceCheck: true,
+        deduplication:
+          TelemetryQueueService.getSnmpTrapBatchJobDeduplication(data),
+      },
+    );
+
+    logger.debug(`Added SNMP trap batch job: ${jobId}`);
+  }
+
+  // A trap as its sender's list - or its own job - carries it.
+  private static getSnmpTrapJobData(data: {
+    probeId: ObjectID;
+    snmpTrap: JSONObject;
+    receivedAt?: Date | undefined;
+  }): ProbeIngestJobData {
+    return {
+      jobType: "snmp-trap",
+      snmpTrap: {
+        probeId: data.probeId.toString(),
+        snmpTrap: data.snmpTrap,
+      },
+      ingestionTimestamp: data.receivedAt || OneUptimeDate.getCurrentDate(),
+    };
+  }
+
+  // The data of the job that processes a sender's waiting traps.
+  private static getSnmpTrapBatchJobData(data: {
+    probeId: string;
+    sourceIpAddress: string;
+  }): TelemetryIngestJobData {
+    return {
       type: TelemetryType.ProbeIngest,
       ingestionTimestamp: OneUptimeDate.getCurrentDate(),
       probeIngest: {
@@ -1811,24 +1960,31 @@ export default class TelemetryQueueService {
         },
       },
     };
+  }
 
-    const jobId: string = `probe-snmp-trap-batch-${OneUptimeDate.getCurrentDateAsUnixNano()}-${ObjectID.generate().toString()}`;
+  /*
+   * One job per sender: added while the sender's job waits, it is dropped;
+   * while it runs, it is queued after it (keepLastIfActive).
+   */
+  private static getSnmpTrapBatchJobDeduplication(data: {
+    probeId: string;
+    sourceIpAddress: string;
+  }): { id: string; keepLastIfActive: boolean } {
+    return {
+      id: TelemetryQueueService.getSnmpTrapDeduplicationId(data),
+      keepLastIfActive: true,
+    };
+  }
 
-    await Queue.addJob(
-      getQueueNameForTelemetryType(jobData.type),
-      jobId,
-      "ProcessTelemetry",
-      jobData as unknown as JSONObject,
-      {
-        skipExistenceCheck: true,
-        deduplication: {
-          id: TelemetryQueueService.getSnmpTrapDeduplicationId(data),
-          keepLastIfActive: true,
-        },
-      },
-    );
-
-    logger.debug(`Added SNMP trap batch job: ${jobId}`);
+  // The data of the job of a trap with no source address to key a list by.
+  private static getSnmpTrapJobDataWithoutSender(
+    probeData: ProbeIngestJobData,
+  ): TelemetryIngestJobData {
+    return {
+      type: TelemetryType.ProbeIngest,
+      ingestionTimestamp: OneUptimeDate.getCurrentDate(),
+      probeIngest: probeData,
+    };
   }
 
   public static getSnmpTrapDeduplicationId(data: {

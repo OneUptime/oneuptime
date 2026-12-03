@@ -160,8 +160,75 @@ async function moveInto(
 
 let changeMonitorStatus: jest.SpyInstance;
 let monitorUpdateOneById: jest.SpyInstance;
+let monitorUpdateBy: jest.SpyInstance;
 let eventRead: jest.SpyInstance;
 let uptimeMarks: jest.SpyInstance;
+
+interface MonitorWrite {
+  monitorIds: Array<string>;
+  data: Dictionary<unknown>;
+  limit: number;
+  props: Dictionary<unknown>;
+}
+
+/*
+ * The monitors a write of many names: QueryHelper's uuid[] operator, a
+ * TypeORM Raw carrying them as its one named parameter.
+ */
+function idsOfQuery(queryValue: unknown): Array<string> {
+  const parameters: Record<string, unknown> | undefined = (
+    queryValue as { objectLiteralParameters?: Record<string, unknown> }
+  )?.objectLiteralParameters;
+
+  const values: Array<unknown> | undefined = Object.values(
+    parameters || {},
+  ).find((parameter: unknown): boolean => {
+    return Array.isArray(parameter);
+  }) as Array<unknown> | undefined;
+
+  return (values || []).map((value: unknown): string => {
+    return String(value);
+  });
+}
+
+// Each write of the monitors' flag, in order.
+function monitorWrites(): Array<MonitorWrite> {
+  return monitorUpdateBy.mock.calls.map(
+    (call: Array<unknown>): MonitorWrite => {
+      const updateBy: {
+        query: Dictionary<unknown>;
+        data: Dictionary<unknown>;
+        limit: number;
+        props: Dictionary<unknown>;
+      } = call[0] as {
+        query: Dictionary<unknown>;
+        data: Dictionary<unknown>;
+        limit: number;
+        props: Dictionary<unknown>;
+      };
+
+      return {
+        monitorIds: idsOfQuery(updateBy.query["_id"]),
+        data: updateBy.data,
+        limit: updateBy.limit,
+        props: updateBy.props,
+      };
+    },
+  );
+}
+
+// Distinct monitor ids, as many as asked for.
+function manyMonitorIds(count: number): Array<string> {
+  const monitorIds: Array<string> = [];
+
+  for (let index: number = 0; index < count; index++) {
+    monitorIds.push(
+      `0193c0de-7a7a-4ccc-8eee-${index.toString(16).padStart(12, "0")}`,
+    );
+  }
+
+  return monitorIds;
+}
 
 beforeEach(() => {
   storedEvent = null;
@@ -256,6 +323,15 @@ beforeEach(() => {
   monitorUpdateOneById = jest
     .spyOn(MonitorService, "updateOneById")
     .mockResolvedValue(undefined as never);
+
+  // The flag that stops probing, written for many monitors at once (#12190).
+  monitorUpdateBy = jest
+    .spyOn(MonitorService, "updateBy")
+    .mockImplementation((async (updateBy: {
+      query: Dictionary<unknown>;
+    }): Promise<number> => {
+      return idsOfQuery(updateBy.query["_id"]).length;
+    }) as never);
 
   changeMonitorStatus = jest
     .spyOn(MonitorService, "changeMonitorStatus")
@@ -360,18 +436,94 @@ describe("the move into an event's ongoing state", () => {
 
     await moveInto("ongoing");
 
-    expect(monitorUpdateOneById).toHaveBeenCalledTimes(2);
-
-    for (const call of monitorUpdateOneById.mock.calls) {
-      expect((call[0] as { data: Dictionary<unknown> }).data).toEqual({
-        disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
-      });
-    }
+    // Both in one write (#12190), as root: none written on its own.
+    expect(monitorWrites()).toEqual([
+      {
+        monitorIds: [MONITOR_A, MONITOR_B],
+        data: {
+          disableActiveMonitoringBecauseOfScheduledMaintenanceEvent: true,
+        },
+        limit: 2,
+        props: { isRoot: true },
+      },
+    ]);
+    expect(monitorUpdateOneById).not.toHaveBeenCalled();
 
     // The flag first, then the status.
-    expect(monitorUpdateOneById.mock.invocationCallOrder[1]!).toBeLessThan(
+    expect(monitorUpdateBy.mock.invocationCallOrder[0]!).toBeLessThan(
       changeMonitorStatus.mock.invocationCallOrder[0]!,
     );
+  });
+
+  test("an event on many monitors stops probing them in one write a thousand, not one a monitor (#12190)", async () => {
+    // One past a write's worth.
+    const monitorIds: Array<string> = manyMonitorIds(1001);
+
+    storeEvent({
+      monitorStatusId: STATUS_PICKED_WHEN_SCHEDULED,
+      monitors: monitorIds,
+    });
+
+    await moveInto("ongoing");
+
+    const writes: Array<MonitorWrite> = monitorWrites();
+
+    expect(
+      writes.map((write: MonitorWrite): number => {
+        return write.monitorIds.length;
+      }),
+    ).toEqual([1000, 1]);
+
+    // Every monitor once, in the event's order.
+    expect(
+      writes.flatMap((write: MonitorWrite): Array<string> => {
+        return write.monitorIds;
+      }),
+    ).toEqual(monitorIds);
+
+    for (const write of writes) {
+      expect(write.limit).toBe(write.monitorIds.length);
+    }
+
+    expect(monitorUpdateOneById).not.toHaveBeenCalled();
+
+    // Every write before the status, and before their time is worked out.
+    expect(monitorUpdateBy.mock.invocationCallOrder[1]!).toBeLessThan(
+      changeMonitorStatus.mock.invocationCallOrder[0]!,
+    );
+    expect(monitorUpdateBy.mock.invocationCallOrder[1]!).toBeLessThan(
+      uptimeMarks.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("a monitor listed twice is written once", async () => {
+    storeEvent({
+      monitorStatusId: STATUS_PICKED_WHEN_SCHEDULED,
+      monitors: [MONITOR_A, MONITOR_B, MONITOR_A.toUpperCase()],
+    });
+
+    await moveInto("ongoing");
+
+    expect(
+      monitorWrites().map((write: MonitorWrite): Array<string> => {
+        return write.monitorIds;
+      }),
+    ).toEqual([[MONITOR_A, MONITOR_B]]);
+  });
+
+  test("a failed write of the flag is passed on, as each monitor's own write's was", async () => {
+    monitorUpdateBy.mockRejectedValue(new Error("connection reset") as never);
+
+    storeEvent({
+      monitorStatusId: STATUS_PICKED_WHEN_SCHEDULED,
+      monitors: [MONITOR_A, MONITOR_B],
+    });
+
+    await expect(moveInto("ongoing")).rejects.toThrow("connection reset");
+
+    // Nothing after it ran: not the status, not their time.
+    expect(changeMonitorStatus).not.toHaveBeenCalled();
+    expect(uptimeMarks).not.toHaveBeenCalled();
   });
 
   test("works out what the monitors' time counts as last, once they are paused and in the event's status (#11301)", async () => {
@@ -386,7 +538,7 @@ describe("the move into an event's ongoing state", () => {
     expect(changeMonitorStatus.mock.invocationCallOrder[0]!).toBeLessThan(
       uptimeMarks.mock.invocationCallOrder[0]!,
     );
-    expect(monitorUpdateOneById.mock.invocationCallOrder[1]!).toBeLessThan(
+    expect(monitorUpdateBy.mock.invocationCallOrder[0]!).toBeLessThan(
       uptimeMarks.mock.invocationCallOrder[0]!,
     );
   });
@@ -398,7 +550,11 @@ describe("the move into an event's ongoing state", () => {
 
     expect(changeMonitorStatus).not.toHaveBeenCalled();
     // Probing still stops.
-    expect(monitorUpdateOneById).toHaveBeenCalledTimes(1);
+    expect(
+      monitorWrites().map((write: MonitorWrite): Array<string> => {
+        return write.monitorIds;
+      }),
+    ).toEqual([[MONITOR_A]]);
     // And their time is worked out: left out, with no status of the event's.
     expect(monitorsMarked()).toEqual([[MONITOR_A]]);
   });
@@ -425,6 +581,7 @@ describe("the move into an event's ongoing state", () => {
      * Nor pauses the monitors: the event is not in that state now. It used
      * to - for good, in an event that was over.
      */
+    expect(monitorUpdateBy).not.toHaveBeenCalled();
     expect(monitorUpdateOneById).not.toHaveBeenCalled();
     expect(uptimeMarks).not.toHaveBeenCalled();
   });
@@ -440,6 +597,7 @@ describe("the move into an event's ongoing state", () => {
     expect(
       ScheduledMaintenanceStateTimelineService.enableActiveMonitoringForMonitors,
     ).not.toHaveBeenCalled();
+    expect(monitorUpdateBy).not.toHaveBeenCalled();
     expect(monitorUpdateOneById).not.toHaveBeenCalled();
   });
 

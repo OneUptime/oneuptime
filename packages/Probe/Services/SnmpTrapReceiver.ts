@@ -6,6 +6,11 @@ import {
   PROBE_SNMP_TRAP_RECEIVER_PORT,
 } from "../Config";
 import ProbeAPIRequest from "../Utils/ProbeAPIRequest";
+import ProbeUploadBody from "../Utils/ProbeUploadBody";
+import SnmpTrapForwarder, {
+  MAX_SNMP_TRAPS_WAITING_TO_FORWARD,
+  SnmpTrapBatchAnswer,
+} from "../Utils/Snmp/SnmpTrapForwarder";
 import { toSnmpWalkRow } from "../Utils/Snmp/SnmpWalkRowFormatter";
 import RecentInforms from "../Utils/Snmp/V3/RecentInforms";
 import SnmpEngine, { ResolvedSnmpEngineId } from "../Utils/Snmp/V3/SnmpEngine";
@@ -29,7 +34,7 @@ import {
   SnmpTrapReceiverUser,
   SnmpTrapRefusalReason,
 } from "Common/Types/Probe/SnmpTrapReceiver";
-import API from "Common/Utils/API";
+import API, { RequestOptions } from "Common/Utils/API";
 import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import logger from "Common/Server/Utils/Logger";
 // Repairs net-snmp's DES privacy on OpenSSL 3 — must load with net-snmp.
@@ -88,9 +93,9 @@ const V1_GENERIC_TRAP_OIDS: Record<number, string> = {
 const SNMP_TRAP_OID_VARBIND: string = "1.3.6.1.6.3.1.1.4.1.0";
 
 /*
- * Bound each trap forward so a hung ingest cannot leave POSTs pending
- * indefinitely under a trap storm (same bound the NetFlow/syslog forwards
- * use).
+ * Bound each forward - a batch of traps, or one trap - so a hung ingest
+ * cannot leave POSTs pending indefinitely under a trap storm (same bound the
+ * NetFlow/syslog forwards use).
  */
 const FORWARD_REQUEST_TIMEOUT_MS: number = 30000;
 
@@ -125,7 +130,10 @@ export interface SnmpTrapListenerSettings {
   transports: Array<SnmpTransport>;
   engineId: Buffer;
   rateLimitPerMinute: number;
-  // Where a trap goes once taken: OneUptime's /probe/snmp-trap, or a test.
+  /*
+   * Where a trap goes once taken: the forwarder, which sends it on to
+   * OneUptime in a batch (SnmpTrapReceiver.start), or a test.
+   */
   forward: (trap: SnmpTrap) => Promise<void>;
   now?: (() => number) | undefined;
   usersLoadWaitMs?: number | undefined;
@@ -721,6 +729,7 @@ export default class SnmpTrapReceiver {
     }
 
     const engine: ResolvedSnmpEngineId = SnmpTrapReceiver.getEngine();
+    const forwarder: SnmpTrapForwarder = SnmpTrapReceiver.createForwarder();
 
     SnmpTrapReceiver.listener = new SnmpTrapListener({
       port: PROBE_SNMP_TRAP_RECEIVER_PORT,
@@ -733,7 +742,11 @@ export default class SnmpTrapReceiver {
       transports: ["udp4", "udp6"],
       engineId: engine.engineId,
       rateLimitPerMinute: PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE,
-      forward: SnmpTrapReceiver.forwardToOneUptime,
+      // Sent on in batches, in order (SnmpTrapForwarder, #12315).
+      forward: (trap: SnmpTrap): Promise<void> => {
+        forwarder.add(trap);
+        return Promise.resolve();
+      },
     });
 
     SnmpTrapReceiver.listener.start();
@@ -787,6 +800,62 @@ export default class SnmpTrapReceiver {
     return SnmpTrapReceiver.engine;
   }
 
+  /*
+   * What the receiver hands every trap it takes: it sends them to
+   * /probe/snmp-trap/batch together, or one at a time to /probe/snmp-trap
+   * while OneUptime has no batch route. As many as a minute of the rate
+   * limit may wait while OneUptime is slow, and never fewer than
+   * MAX_SNMP_TRAPS_WAITING_TO_FORWARD.
+   */
+  private static createForwarder(): SnmpTrapForwarder {
+    return new SnmpTrapForwarder({
+      sendBatch: SnmpTrapReceiver.forwardBatchToOneUptime,
+      sendOne: SnmpTrapReceiver.forwardToOneUptime,
+      maxWaiting: Math.max(
+        MAX_SNMP_TRAPS_WAITING_TO_FORWARD,
+        PROBE_SNMP_TRAP_RATE_LIMIT_PER_MINUTE,
+      ),
+    });
+  }
+
+  /*
+   * Sends a batch of traps (SnmpTrapForwarder), gzip-compressed from 8 KB
+   * (ProbeUploadBody), with the tries and the time one trap gets. A
+   * OneUptime older than this probe has no such route: it answers 404 (or
+   * 405), and the batch's traps are sent one at a time instead.
+   */
+  private static async forwardBatchToOneUptime(
+    traps: Array<SnmpTrap>,
+  ): Promise<SnmpTrapBatchAnswer> {
+    const ingestUrl: URL = URL.fromString(PROBE_INGEST_URL.toString()).addRoute(
+      "/probe/snmp-trap/batch",
+    );
+
+    const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await ProbeUploadBody.post({
+        url: ingestUrl,
+        body: {
+          ...ProbeAPIRequest.getDefaultRequestBody(),
+          snmpTraps: traps as unknown as Array<JSONObject>,
+        },
+        holds: "SNMP traps",
+        options: SnmpTrapReceiver.getForwardRequestOptions(ingestUrl),
+      });
+
+    if (response instanceof HTTPErrorResponse) {
+      if (response.statusCode === 404 || response.statusCode === 405) {
+        return SnmpTrapBatchAnswer.NoBatchRoute;
+      }
+
+      // Thrown, as for one trap (forwardToOneUptime): logged, and let go.
+      throw new Error(
+        `OneUptime did not record a batch of ${traps.length} trap(s): it answered HTTP ${response.statusCode}${response.message ? ` (${response.message})` : ""}.`,
+      );
+    }
+
+    return SnmpTrapBatchAnswer.Taken;
+  }
+
   private static async forwardToOneUptime(trap: SnmpTrap): Promise<void> {
     /*
      * Build the URL from a fresh copy of PROBE_INGEST_URL — Route.addRoute
@@ -805,40 +874,44 @@ export default class SnmpTrapReceiver {
           ...ProbeAPIRequest.getDefaultRequestBody(),
           snmpTrap: trap as unknown as JSONObject,
         },
-        options: {
-          ...ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
-            timeout: FORWARD_REQUEST_TIMEOUT_MS,
-          }),
-          retries: FORWARD_REQUEST_RETRIES,
-          exponentialBackoff: true,
-          retryOnlyOnRetryableErrors: true,
-          /*
-           * The retries get no more time, waits included, than one attempt
-           * does. An attempt that timed out may have been queued all the
-           * same - OneUptime took the trap and was slow to say so - and
-           * sending it again would record it twice. Such an attempt has used
-           * up the budget by itself, so it is never sent again. A failure
-           * that comes back fast - a 503, a connection refused while
-           * OneUptime restarts - leaves nearly all of the budget, and is
-           * retried.
-           */
-          totalTimeoutInMs: FORWARD_REQUEST_TIMEOUT_MS,
-        },
+        options: SnmpTrapReceiver.getForwardRequestOptions(ingestUrl),
       });
 
     /*
      * An error answer is returned, not thrown: OneUptime did not record the
      * trap. Before this was checked, a 503 passed for a recorded trap and the
      * trap was lost without a word. Thrown here, it is logged where every
-     * failed forward is (forward()). A trap that still fails is not kept to
-     * send again: under a trap storm that would grow memory without bound
-     * while OneUptime is unreachable.
+     * failed forward is (SnmpTrapForwarder). A trap that still fails is not
+     * kept to send again: under a trap storm that would grow memory without
+     * bound while OneUptime is unreachable.
      */
     if (response instanceof HTTPErrorResponse) {
       throw new Error(
         `OneUptime did not record the trap ${trap.trapOid} from ${trap.sourceIpAddress}: it answered HTTP ${response.statusCode}${response.message ? ` (${response.message})` : ""}.`,
       );
     }
+  }
+
+  // How a forward - a batch, or one trap - is sent, and tried again.
+  private static getForwardRequestOptions(ingestUrl: URL): RequestOptions {
+    return {
+      ...ProbeAPIRequest.getDefaultRequestOptions(ingestUrl, {
+        timeout: FORWARD_REQUEST_TIMEOUT_MS,
+      }),
+      retries: FORWARD_REQUEST_RETRIES,
+      exponentialBackoff: true,
+      retryOnlyOnRetryableErrors: true,
+      /*
+       * The retries get no more time, waits included, than one attempt
+       * does. An attempt that timed out may have been queued all the same -
+       * OneUptime took the traps and was slow to say so - and sending them
+       * again would record them twice. Such an attempt has used up the
+       * budget by itself, so it is never sent again. A failure that comes
+       * back fast - a 503, a connection refused while OneUptime restarts -
+       * leaves nearly all of the budget, and is retried.
+       */
+      totalTimeoutInMs: FORWARD_REQUEST_TIMEOUT_MS,
+    };
   }
 
   public static parseNotification(notification: JSONObject): SnmpTrap | null {

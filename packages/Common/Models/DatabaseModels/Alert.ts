@@ -108,6 +108,15 @@ import NotificationRuleWorkspaceChannel from "../../Types/Workspace/Notification
   ],
 })
 @CrudApiEndpoint(new Route("/alert"))
+/*
+ * The alerts whose owners are not yet told of their creation, by when they
+ * were created, as findCreatedNotificationsDue reads them: only those - the
+ * index stays a few pages however many alerts were told of before
+ * (#12215).
+ */
+@Index(["createdAt", "_id"], {
+  where: '"isOwnerNotifiedOfAlertCreation" = false AND "deletedAt" IS NULL',
+})
 @Entity({
   name: "Alert",
 })
@@ -2232,7 +2241,6 @@ export default class Alert extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,

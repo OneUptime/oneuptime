@@ -186,6 +186,14 @@ export const createMermaidAssetsHandler: CreateMermaidAssetsHandlerFunction = (
 export const INTER_SUBSET_FILE_PATTERN: RegExp =
   /[\\/]fonts[\\/]inter[\\/]inter-[a-z-]+\.[0-9a-f]{10}\.woff2$/;
 
+/*
+ * Vazirmatn, Inter's face for Arabic and Persian letters
+ * (Views/Partials/ArabicScriptFontFace.ejs, #12653): one file for every part
+ * of the product, named for its content like Inter's subsets.
+ */
+export const ARABIC_SCRIPT_FONT_FILE_PATTERN: RegExp =
+  /[\\/]fonts[\\/]vazirmatn[\\/]vazirmatn-arabic\.[0-9a-f]{10}\.woff2$/;
+
 export const IMMUTABLE_CACHE_CONTROL: string = `public, max-age=${IMMUTABLE_CACHE_MAX_AGE_MILLISECONDS / 1000}, immutable`;
 
 /*
@@ -196,7 +204,10 @@ export const setVendorAssetHeaders: (
   res: ExpressResponse,
   filePath: string,
 ) => void = (res: ExpressResponse, filePath: string): void => {
-  if (INTER_SUBSET_FILE_PATTERN.test(filePath)) {
+  if (
+    INTER_SUBSET_FILE_PATTERN.test(filePath) ||
+    ARABIC_SCRIPT_FONT_FILE_PATTERN.test(filePath)
+  ) {
     res.setHeader("Cache-Control", IMMUTABLE_CACHE_CONTROL);
   }
 };

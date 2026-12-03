@@ -1046,7 +1046,7 @@ Inform 都会得到确认，v2c 和 v3 都一样。因确认丢失而重发的 I
 
 Trap 通过设备清单进行匹配：
 
-1. Trap 到达探测器的接收器，并被转发给 OneUptime。
+1. Trap 到达探测器的接收器，接收器最多等待一秒以收集其他 trap，然后按接收顺序将它们一起转发给 OneUptime。
 2. OneUptime 查找分配给该探测器、且主机名或某个**其他地址**是 Trap 源 IP 地址，或 DNS 名称解析到该地址的网络设备。
 3. Trap 会记录到设备的 Trap 历史中，匹配设备上的每个 网络设备 监视器都会根据其条件（通常是 **收到的 SNMP Trap（Trap OID）** 过滤器）评估它。在关闭了遥测数据摄取的自托管服务器上（`DISABLE_TELEMETRY_INGESTION=true`），Trap 不会被记录，但监视器仍会评估它们并产生事件和警报。
 

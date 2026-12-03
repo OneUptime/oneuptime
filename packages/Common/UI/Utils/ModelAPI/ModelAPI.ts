@@ -19,6 +19,10 @@ import MoveInListUtil, {
   MoveInListResult,
   getMoveInListRoute,
 } from "../../../Types/Database/MoveInList";
+import {
+  COUNT_BY_GROUP_ROUTE,
+  CountByGroupResult,
+} from "../../../Types/Database/CountByGroup";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import ListChangesUtil, {
   ListChanges,
@@ -516,6 +520,65 @@ export default class ModelAPI {
     if (result.isSuccess()) {
       // A number, or an answer the page could not read (#8413): never undefined.
       return AnswerReader.getCount(result);
+    }
+
+    this.checkStatusCode(result);
+
+    throw result;
+  }
+
+  /*
+   * How many of the records a query matches there are of each value of a
+   * few columns, in one read (POST <path>/count-by-group, #12436): a strip
+   * of tiles over a list - its monitors by status, and paused or not -
+   * where it asked one count a tile. Asked with the reader's own
+   * permissions, as a count is.
+   */
+  public static async countByGroup<TBaseModel extends BaseModel>(data: {
+    modelType: { new (): TBaseModel };
+    query: Query<TBaseModel>;
+    // The columns, by their names on the model: from 1 to 3.
+    groupBy: Array<Extract<keyof TBaseModel, string>>;
+    requestOptions?: RequestOptions | undefined;
+  }): Promise<CountByGroupResult> {
+    const model: TBaseModel = new data.modelType();
+    const apiPath: Route | null = model.getCrudApiPath();
+
+    if (!apiPath) {
+      throw new BadDataException(
+        "This model does not support count operations.",
+      );
+    }
+
+    const apiUrl: URL =
+      data.requestOptions?.overrideRequestUrl ||
+      URL.fromURL(APP_API_URL).addRoute(apiPath).addRoute(COUNT_BY_GROUP_ROUTE);
+
+    const headers: Dictionary<string> = this.getCommonHeaders(
+      data.requestOptions,
+    );
+
+    if (data.requestOptions && data.requestOptions.isMultiTenantRequest) {
+      headers["is-multi-tenant-query"] = "true";
+    }
+
+    const result: HTTPResponse<JSONObject> | HTTPErrorResponse =
+      await this.getApiClientForRequest(data.requestOptions).fetch<JSONObject>({
+        method: HTTPMethod.POST,
+        url: apiUrl,
+        data: {
+          query: JSONFunctions.serialize(data.query as JSONObject),
+          groupBy: [...data.groupBy],
+        },
+        headers,
+        ...(data.requestOptions?.apiRequestOptions
+          ? { options: data.requestOptions.apiRequestOptions }
+          : {}),
+      });
+
+    if (result.isSuccess()) {
+      // The groups, or an answer the page could not read (#8413).
+      return AnswerReader.getCountByGroup(result);
     }
 
     this.checkStatusCode(result);

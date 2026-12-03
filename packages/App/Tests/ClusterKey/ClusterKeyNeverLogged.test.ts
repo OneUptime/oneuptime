@@ -132,6 +132,28 @@ function startProcess(clusterKey: string, port: number): Process {
           return false;
         }) as never);
 
+      /*
+       * An email the Notification service never took is tried again, with
+       * backoff, for 30 seconds (NotificationServiceRetry, 14d8d1bedaf): to an
+       * address nothing listens on, it would fail only as the test runs out
+       * of time. Here the same rule tries it as many times, waiting a tenth of
+       * a second at most, so it fails within a second, and is logged as it
+       * would be after 30.
+       */
+      const NotificationServiceRetry: AnyModule = require_(
+        "Common/Server/Utils/Notification/NotificationServiceRetry",
+      );
+      const retryOptions: AnyModule =
+        NotificationServiceRetry.getNotificationServiceRetryOptions();
+
+      jest
+        .spyOn(NotificationServiceRetry, "getNotificationServiceRetryOptions")
+        .mockReturnValue({
+          ...retryOptions,
+          maxBackoffInMs: 100,
+          totalTimeoutInMs: 2000,
+        } as never);
+
       started = {
         logger: require_("Common/Server/Utils/Logger").default,
         ClusterKeyAuthorization: require_(
@@ -238,6 +260,16 @@ async function waitFor(condition: () => boolean): Promise<void> {
 
   throw new Error("Timed out waiting for the condition.");
 }
+
+/*
+ * The first process loads, and compiles, the services' whole module graph:
+ * on a cold cache and a busy machine, for longer than a test may take (116 s
+ * here). Loaded once before the tests, each process after it takes a second
+ * or two.
+ */
+beforeAll(() => {
+  startProcess("a key only this warm-up uses", 1);
+}, 600000);
 
 describe.each(
   OPERATOR_CLUSTER_KEYS.filter((configuration: ClusterKeyConfiguration) => {

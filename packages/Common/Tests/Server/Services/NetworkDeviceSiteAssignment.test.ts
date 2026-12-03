@@ -642,6 +642,10 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
     expect(markedSiteIds(markDue)).toEqual([SITE_A_ID.toString()]);
   });
 
+  /*
+   * A description is none of them, and nothing a site's rollup reads
+   * either: a polling interval is (#12374, NetworkDeviceRollupInputWrites).
+   */
   it("does nothing for updates that touch neither the site nor an identity column", async () => {
     const rollupSpy: jest.SpyInstance = jest.spyOn(
       NetworkSiteService,
@@ -653,7 +657,7 @@ describe("NetworkDeviceService.onUpdateSuccess (site maintenance)", () => {
     );
 
     await (NetworkDeviceService as any).onUpdateSuccess(
-      makeOnUpdate({ data: { pollingIntervalInMinutes: 10 } }),
+      makeOnUpdate({ data: { description: "Rack 4, top" } }),
       [DEVICE_ID],
     );
 
@@ -715,7 +719,8 @@ describe("NetworkDeviceService.onBeforeUpdate (previous-site capture)", () => {
       NetworkDeviceService as any
     ).onBeforeUpdate({
       query: { _id: DEVICE_ID.toString() },
-      data: { pollingIntervalInMinutes: 10 },
+      // Nothing a site's rollup reads either (#12374): a polling interval is.
+      data: { description: "Rack 4, top" },
       props: { isRoot: true },
     } as unknown as UpdateBy<NetworkDevice>);
 

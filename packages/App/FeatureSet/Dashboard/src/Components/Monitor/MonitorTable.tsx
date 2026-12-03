@@ -25,6 +25,7 @@ import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import {
   ModalTableBulkDefaultActions,
+  ModelTableRead,
   SaveFilterProps,
 } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
@@ -67,9 +68,7 @@ import MonitorTemplate from "Common/Models/DatabaseModels/MonitorTemplate";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import React, {
   FunctionComponent,
-  MutableRefObject,
   ReactElement,
-  useRef,
   useState,
   useEffect,
 } from "react";
@@ -219,9 +218,6 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
   });
 
   const currentProjectId: ObjectID | null = ProjectUtil.getCurrentProjectId();
-
-  const [summaryRefreshCount, setSummaryRefreshCount] = useState<number>(0);
-  const hasFetchedTableRef: MutableRefObject<boolean> = useRef<boolean>(false);
 
   const {
     getTelemetryForMonitor,
@@ -836,7 +832,12 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           facetSelections={facetSelections || {}}
           facetOperators={facetOperators || {}}
           onTileClick={onSummaryTileClick}
-          refreshToken={`${props.refreshToggle || ""}-${templateChangeToggle}-${summaryRefreshCount}`}
+          /*
+           * Read again when the page asks, or the monitors' template
+           * changed. As monitors change it reads again on its own, at most
+           * every 30 s: not with the table's reads below (#12436).
+           */
+          refreshToken={`${props.refreshToggle || ""}-${templateChangeToggle}`}
         />
       ) : (
         <></>
@@ -925,20 +926,22 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
         currentFacetState={facetSaveState}
         onFacetStateRestored={restoreFacetState}
         query={mergeFiltersIntoQuery(scopedQuery)}
-        onFetchSuccess={(data: Array<Monitor>) => {
-          onResourcesFetched(data);
+        /*
+         * The rows' owners and probe readings. A read the list makes to
+         * keep itself current, of the same rows, keeps those on show while
+         * they are recent (#12431, #12436): such a read is the list's own
+         * request alone, where it was eight or nine.
+         */
+        onFetchSuccess={(
+          data: Array<Monitor>,
+          _totalCount: number,
+          read?: ModelTableRead,
+        ) => {
+          onResourcesFetched(data, { isBackground: read?.isBackground });
 
           if (!isArchivedView) {
-            onMonitorsFetched(data);
+            onMonitorsFetched(data, { isBackground: read?.isBackground });
           }
-
-          if (hasFetchedTableRef.current) {
-            setSummaryRefreshCount((count: number): number => {
-              return count + 1;
-            });
-          }
-
-          hasFetchedTableRef.current = true;
         }}
         createEditModalWidth={ModalWidth.Large}
         cardProps={{

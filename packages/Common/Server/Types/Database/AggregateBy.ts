@@ -1,4 +1,5 @@
 import Query from "./Query";
+import Select from "./Select";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import SortOrder from "../../../Types/BaseDatabase/SortOrder";
@@ -81,4 +82,11 @@ export default interface AggregateBy<TBaseModel extends BaseModel> {
   // Bound values for the `:name` placeholders used by the expressions above.
   parameters?: Dictionary<string | number | boolean | Date | null> | undefined;
   useReadReplica?: boolean | undefined;
+  /*
+   * The columns the read hands back, checked as a list read's select is: a
+   * caller who may not read one of them is refused. A grouped count names
+   * the columns it groups on (countByGroup, #12436), whose values it
+   * answers with; a server read of its own leaves it out.
+   */
+  readColumns?: Select<TBaseModel> | undefined;
 }

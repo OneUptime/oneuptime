@@ -37,6 +37,12 @@ import logger, { LogAttributes } from "../Logger";
  * a rollup policy edited, a maintenance window starting or ending, and the
  * stale-rollup sweep's sites. So only the project's job rolls its sites up.
  *
+ * The stale-rollup sweep's sites are marked to be rolled up each by itself
+ * (#12374): a site is due for the sweep when its own subtree's answer can
+ * change with no event (NetworkSite.nextRollupDueAt), and every site above
+ * it reads that subtree too, so each of them is due by then on its own. A
+ * change marks its site and the sites above it, which all read the change.
+ *
  * Durable: a change marks its sites before it returns. The sites a job
  * takes stay in Valkey until it has rolled them up, so a worker that stops
  * part way leaves them for the job BullMQ runs again, and a job out of time
@@ -52,7 +58,8 @@ export const NETWORK_SITE_ROLLUP_JOB: string =
 /*
  * Two sets per project: the ids of the sites whose rollups are due, and
  * those the project's job took and is rolling up. The project id is the
- * keys' hash tag, so the commands that read both run on one shard.
+ * keys' hash tag, so the commands that read both run on one shard. The
+ * same two again for the sites to be rolled up each by itself (#12374).
  */
 const KEY_PREFIX: string = "network-site-rollup:";
 
@@ -84,6 +91,20 @@ export default class NetworkSiteRollupQueue {
     return `${KEY_PREFIX}{${projectId.toString()}}:taken`;
   }
 
+  /*
+   * The sites to be rolled up each by itself, not with the sites above it
+   * (#12374), and those of them the project's job took. Keys of their own,
+   * so a worker from before them never takes one: it leaves them for the
+   * job of a worker that knows them.
+   */
+  public static getDueAloneKey(projectId: ObjectID | string): string {
+    return `${KEY_PREFIX}{${projectId.toString()}}:due-alone`;
+  }
+
+  public static getTakenAloneKey(projectId: ObjectID | string): string {
+    return `${KEY_PREFIX}{${projectId.toString()}}:taken-alone`;
+  }
+
   // One rollup job at a time per project.
   public static getDeduplicationId(projectId: ObjectID | string): string {
     return `network-site-rollup-${projectId.toString()}`;
@@ -94,10 +115,15 @@ export default class NetworkSiteRollupQueue {
    * when the sites are to be rolled up where they changed: Valkey or the
    * queue could not take them. A mark left behind then is rolled up by the
    * project's next job as well, which is only once too many. Never throws.
+   *
+   * `alone`: each site is rolled up by itself, not with the sites above it
+   * (the stale-rollup sweep's, #12374). A site marked both ways is rolled up
+   * once, with the sites above it.
    */
   public static async markDue(data: {
     projectId: ObjectID;
     siteIds: Array<ObjectID>;
+    alone?: boolean | undefined;
   }): Promise<boolean> {
     if (data.siteIds.length === 0) {
       return true;
@@ -113,7 +139,9 @@ export default class NetworkSiteRollupQueue {
       projectId: data.projectId.toString(),
     };
 
-    const dueKey: string = this.getDueKey(data.projectId);
+    const dueKey: string = data.alone
+      ? this.getDueAloneKey(data.projectId)
+      : this.getDueKey(data.projectId);
 
     try {
       await client
@@ -212,23 +240,60 @@ export default class NetworkSiteRollupQueue {
   }
 
   /*
+   * Takes every site due in the project to be rolled up by itself (markDue
+   * with `alone`, #12374), as takeDueSites takes the others: they stay
+   * taken until finish(). Throws when Valkey cannot be read.
+   */
+  public static async takeDueSitesAlone(
+    projectId: ObjectID,
+  ): Promise<Array<ObjectID>> {
+    const dueKey: string = this.getDueAloneKey(projectId);
+    const takenKey: string = this.getTakenAloneKey(projectId);
+
+    const results: Array<[Error | null, unknown]> | null =
+      await this.getClientOrThrow()
+        .multi()
+        .sunionstore(takenKey, takenKey, dueKey)
+        .del(dueKey)
+        .expire(takenKey, this.KEY_TTL_SECONDS)
+        .smembers(takenKey)
+        .exec();
+
+    this.throwIfAnyCommandFailed(results);
+
+    const siteIds: Array<string> = (results![3]![1] as Array<string>) || [];
+
+    return siteIds.map((siteId: string): ObjectID => {
+      return new ObjectID(siteId);
+    });
+  }
+
+  /*
    * The project's job is done with the sites it took: those it did not
-   * reach, out of time, are due again, for the next job. Throws when Valkey
-   * cannot be written; the sites then stay taken, for the next job.
+   * reach, out of time, are due again, for the next job - each as it was
+   * marked, with the sites above it or by itself. Throws when Valkey cannot
+   * be written; the sites then stay taken, for the next job.
    */
   public static async finish(data: {
     projectId: ObjectID;
     notReached: Array<ObjectID>;
+    notReachedAlone?: Array<ObjectID> | undefined;
   }): Promise<void> {
-    const dueKey: string = this.getDueKey(data.projectId);
     const transaction: ReturnType<ClientType["multi"]> =
       this.getClientOrThrow().multi();
 
-    if (data.notReached.length > 0) {
+    for (const [dueKey, siteIds] of [
+      [this.getDueKey(data.projectId), data.notReached],
+      [this.getDueAloneKey(data.projectId), data.notReachedAlone || []],
+    ] as Array<[string, Array<ObjectID>]>) {
+      if (siteIds.length === 0) {
+        continue;
+      }
+
       transaction
         .sadd(
           dueKey,
-          ...data.notReached.map((siteId: ObjectID): string => {
+          ...siteIds.map((siteId: ObjectID): string => {
             return siteId.toString();
           }),
         )
@@ -236,7 +301,12 @@ export default class NetworkSiteRollupQueue {
     }
 
     this.throwIfAnyCommandFailed(
-      await transaction.del(this.getTakenKey(data.projectId)).exec(),
+      await transaction
+        .del(
+          this.getTakenKey(data.projectId),
+          this.getTakenAloneKey(data.projectId),
+        )
+        .exec(),
     );
   }
 

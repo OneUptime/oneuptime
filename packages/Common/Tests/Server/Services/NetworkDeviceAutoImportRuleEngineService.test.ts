@@ -799,14 +799,15 @@ describe("NetworkDeviceAutoImportRuleEngineService.processCompletedScan", () => 
      * The compare-and-set is over the run state this pass READ, not over the
      * literal "Completed" it used to pin: a scan that is still sweeping is
      * importable now (issue #3599), and its status is exactly what changes
-     * when its run ends. The two host counters ride along because they are
-     * what a running scan's partial uploads move, so a partial landing between
-     * the read and the stamp is caught the way a completion is.
+     * when its run ends. The version and the responded count ride along
+     * because they are what a running scan's uploads of hosts move, so hosts
+     * landing between the read and the stamp are caught the way a completion
+     * is.
      */
     expect(updateCall.expectedData).toEqual({
       status: "Completed",
       completedAt: RECENT_COMPLETED_AT,
-      scannedHostCount: null,
+      version: null,
       respondedHostCount: null,
     });
   });
@@ -3481,8 +3482,8 @@ describe("re-import after deleting discovered devices or monitors (issue #3560)"
  */
 describe("auto-import from a scan that is still sweeping (issue #3599)", () => {
   /*
-   * A scan mid-sweep: no completedAt (the run has not ended), and the two
-   * host counters its partial uploads have been moving.
+   * A scan mid-sweep: no completedAt (the run has not ended), and the
+   * version and counters its partial uploads have been moving.
    */
   function makeInProgressScan(
     overrides: Record<string, unknown> = {},
@@ -3490,6 +3491,7 @@ describe("auto-import from a scan that is still sweeping (issue #3599)", () => {
     return makeScan({
       status: "In Progress",
       completedAt: undefined,
+      version: 7,
       scannedHostCount: 4096,
       respondedHostCount: 12,
       ...overrides,
@@ -3548,10 +3550,10 @@ describe("auto-import from a scan that is still sweeping (issue #3599)", () => {
    *
    * A running scan's status and completedAt do not change between uploads, so
    * they cannot by themselves tell "the results I evaluated" from "the results
-   * that landed while I was evaluating". The host counters can, and they are
-   * what a partial upload moves.
+   * that landed while I was evaluating". The row's version can: every upload
+   * that carries hosts moves it on (issue #12375).
    */
-  it("guards the stamp on the run state it actually read, counters included", async () => {
+  it("guards the stamp on the run state it actually read, its version included", async () => {
     scanFindOneByMock.mockResolvedValue(
       makeInProgressScan({ discoveredDevices: [makeHost()] }),
     );
@@ -3564,13 +3566,35 @@ describe("auto-import from a scan that is still sweeping (issue #3599)", () => {
     expect(stamp.expectedData).toEqual({
       status: "In Progress",
       completedAt: null,
-      scannedHostCount: 4096,
+      version: 7,
       respondedHostCount: 12,
     });
   });
 
-  // The counters are only a version token if they are actually read.
-  it("selects the counters it guards on", async () => {
+  /*
+   * Not the swept-address count (issue #12375). Every progress report moves
+   * it, hosts or none, and a report of progress alone changes nothing the
+   * pass evaluated: held to that count, the stamp of a pass that one landed
+   * during missed, and the next tick evaluated the same hosts again.
+   */
+  it("never holds the stamp to the swept-address count, which a report of progress alone moves", async () => {
+    scanFindOneByMock.mockResolvedValue(
+      makeInProgressScan({ discoveredDevices: [makeHost()] }),
+    );
+    ruleFindByMock.mockResolvedValue([makeRule()]);
+
+    await processScan();
+
+    const stamp: any = scanUpdateMock.mock.calls[0]![0];
+
+    expect(Object.keys(stamp.expectedData)).not.toContain("scannedHostCount");
+    expect(
+      scanFindOneByMock.mock.calls[0]![0].select.scannedHostCount,
+    ).toBeUndefined();
+  });
+
+  // The token is only a token if it is actually read.
+  it("selects what it guards on", async () => {
     scanFindOneByMock.mockResolvedValue(makeInProgressScan());
     ruleFindByMock.mockResolvedValue([makeRule()]);
 
@@ -3578,7 +3602,7 @@ describe("auto-import from a scan that is still sweeping (issue #3599)", () => {
 
     const select: any = scanFindOneByMock.mock.calls[0]![0].select;
 
-    expect(select.scannedHostCount).toBe(true);
+    expect(select.version).toBe(true);
     expect(select.respondedHostCount).toBe(true);
     expect(select.status).toBe(true);
     expect(select.completedAt).toBe(true);

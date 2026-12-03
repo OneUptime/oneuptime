@@ -374,7 +374,12 @@ describe("InfrastructureStatus.checkStatusWithRetry", () => {
       expect(linesAboveDebug()).toEqual(NOTHING_ABOVE_DEBUG);
     });
 
-    test("a datastore that does not answer is logged at error at every attempt, by its name", async () => {
+    /*
+     * The error it throws is its caller's to log. Every caller is a status
+     * route, which answers with it, and Response.sendErrorResponse logs it
+     * there by its name. Logged here too, a failed probe wrote it twice.
+     */
+    test("a datastore that does not answer is logged at error at every attempt, by its name, and the error it throws is left to its caller", async () => {
       postgres.mockResolvedValue(false);
 
       await expect(
@@ -387,7 +392,6 @@ describe("InfrastructureStatus.checkStatusWithRetry", () => {
         "Error checking infrastructure status (attempt 2 of 3)",
         "DatabaseNotConnectedException: Postgres is not connected",
         "Error checking infrastructure status (attempt 3 of 3)",
-        "DatabaseNotConnectedException: Postgres is not connected",
       ]);
       // The error says it; no line at info says it again first.
       expect(linesAt("info")).toEqual([]);
@@ -401,7 +405,7 @@ describe("InfrastructureStatus.checkStatusWithRetry", () => {
 
         await expect(
           InfrastructureStatus.checkStatusWithRetry({
-            retryCount: 1,
+            retryCount: 2,
             checkRedisStatus: datastore === "Valkey",
             checkPostgresStatus: false,
             checkClickhouseStatus: datastore === "Clickhouse",
@@ -409,8 +413,9 @@ describe("InfrastructureStatus.checkStatusWithRetry", () => {
         ).rejects.toThrow(`${datastore} is not connected`);
 
         expect(linesAt("error").map(asText)).toEqual([
-          "Error checking infrastructure status (attempt 1 of 1)",
+          "Error checking infrastructure status (attempt 1 of 2)",
           `DatabaseNotConnectedException: ${datastore} is not connected`,
+          "Error checking infrastructure status (attempt 2 of 2)",
         ]);
         expect(linesAt("info")).toEqual([]);
       },
@@ -444,16 +449,41 @@ describe("InfrastructureStatus.checkStatusWithRetry", () => {
       await expect(
         InfrastructureStatus.checkStatusWithRetry({
           ...POSTGRES_ONLY,
-          retryCount: 1,
+          retryCount: 2,
           checkTimeoutMs: 20,
         }),
       ).rejects.toThrow("Postgres status check timed out.");
 
       expect(linesAt("error").map(asText)).toEqual([
-        "Error checking infrastructure status (attempt 1 of 1)",
+        "Error checking infrastructure status (attempt 1 of 2)",
         "DatabaseNotConnectedException: Postgres status check timed out.",
+        "Error checking infrastructure status (attempt 2 of 2)",
       ]);
       expect(linesAt("info")).toEqual([]);
+    });
+
+    /*
+     * A pause that outlasts the probe's budget (an event loop too busy to
+     * wake it on time) ends the retries: the error of the attempt before it
+     * is the one thrown, so it is its caller's to log, not logged here too.
+     */
+    test("an attempt not retried because its pause outlasted the budget is left to its caller to log", async () => {
+      postgres.mockResolvedValue(false);
+      const startedAt: number = Date.now();
+
+      sleep.mockImplementation(async (): Promise<void> => {
+        jest.spyOn(Date, "now").mockReturnValue(startedAt + 60 * 1000);
+      });
+
+      await expect(
+        InfrastructureStatus.checkStatusWithRetry(POSTGRES_ONLY),
+      ).rejects.toThrow("Postgres is not connected");
+
+      expect(postgres).toHaveBeenCalledTimes(1);
+      expect(sleep).toHaveBeenCalledTimes(1);
+      expect(linesAt("error").map(asText)).toEqual([
+        "Error checking infrastructure status (attempt 1 of 3)",
+      ]);
     });
   });
 });

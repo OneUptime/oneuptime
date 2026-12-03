@@ -20,7 +20,10 @@ import path from "path";
  *   their types, which it reads from decorator metadata, relations), and the
  *   same migrations;
  * - stack traces name the same TypeScript files, lines and columns;
- * - every module's read of a file beside it (__dirname) finds that file;
+ * - the image's next step, Common's OpenAPISpecPrebuild.js (#12497), builds
+ *   the OpenAPI spec from that JavaScript, where the App reads it;
+ * - every module's read of a file beside it (__dirname) finds that file,
+ *   the spec that step wrote included;
  * - Common's services, the whole of its server graph, load without a
  *   TypeScript file, ts-node or TypeScript's compiler;
  * - the Enterprise loader loads a compiled ee/ entry (Server/Index.js),
@@ -58,6 +61,7 @@ let copyRoot: string = "";
 let appCopy: string = "";
 let commonCopy: string = "";
 let compileRun: SpawnSyncReturns<string> | null = null;
+let prebuildRun: SpawnSyncReturns<string> | null = null;
 
 function copySources(from: string, to: string): void {
   fs.cpSync(from, to, {
@@ -171,6 +175,16 @@ beforeAll(() => {
     ],
     { cwd: appCopy },
   );
+
+  /*
+   * The image's next step (packages/App/Dockerfile.tpl): the whole OpenAPI
+   * spec, built from the JavaScript just compiled, into
+   * Common/build/openapi-spec, which the App reads (#12497).
+   */
+  prebuildRun = node(
+    [path.join(commonCopy, "Server", "Utils", "OpenAPISpecPrebuild.js")],
+    { cwd: appCopy },
+  );
 }, 900000);
 
 afterAll(() => {
@@ -210,6 +224,16 @@ describe("the App and Common, compiled as their image compiles them", () => {
         path.join(appCopy, "FeatureSet", "Dashboard", "src", "Index.js"),
       ),
     ).toBe(false);
+  });
+
+  test("the image's next step builds the OpenAPI spec from that JavaScript, where the App reads it", () => {
+    expect({
+      status: prebuildRun?.status,
+      stderr: prebuildRun?.stderr,
+    }).toEqual({ status: 0, stderr: "" });
+    expect(prebuildRun?.stdout).toContain(
+      `Wrote the OpenAPI spec to ${path.join(commonCopy, "build", "openapi-spec", "spec.json.gz")} (`,
+    );
   });
 
   test("every module is the JavaScript ts-node runs for it", () => {

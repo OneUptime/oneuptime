@@ -661,3 +661,79 @@ describe.each(["DockerAgent", "PodmanAgent"])(
     });
   },
 );
+
+/*
+ * The collectors an install without Docker runs as systemd services
+ * (#12618): the VMware agent's, and the OpenStack agent's and its logs and
+ * traces profiles'. Each is bounded as its compose service is: GOMEMLIMIT at
+ * the memory limiter's limit_mib, and MemoryMax a quarter above it. The
+ * OpenStack agent's own limiter is OPENSTACK_AGENT_MEMORY_LIMIT_MIB, which a
+ * very large cloud raises, so its unit has no fixed MemoryMax, as its compose
+ * service has no mem_limit (#12617).
+ */
+function nativeCollectorUnits() {
+  return fs
+    .readdirSync(path.join(REPO_ROOT, "agents"))
+    .flatMap((agent) => {
+      const directory = path.join(REPO_ROOT, "agents", agent, "systemd");
+
+      if (!fs.existsSync(directory)) {
+        return [];
+      }
+
+      return fs
+        .readdirSync(directory)
+        .map((name) => {
+          return `agents/${agent}/systemd/${name}`;
+        })
+        .filter((file) => {
+          return /^ExecStart=\S*\/otelcol-contrib /m.test(readRepoFile(file));
+        });
+    })
+    .sort();
+}
+
+function unitValues(unit, key) {
+  return unit
+    .split("\n")
+    .filter((line) => {
+      return line.startsWith(`${key}=`);
+    })
+    .map((line) => {
+      return line.slice(key.length + 1);
+    });
+}
+
+const NATIVE_COLLECTOR_UNITS = nativeCollectorUnits();
+
+test("every collector an install without Docker runs is found", () => {
+  expect(NATIVE_COLLECTOR_UNITS).toEqual([
+    "agents/OpenStackAgent/systemd/oneuptime-openstack-agent-native.service",
+    "agents/OpenStackAgent/systemd/oneuptime-openstack-logs-native.service",
+    "agents/OpenStackAgent/systemd/oneuptime-openstack-traces-native.service",
+    "agents/VMwareAgent/systemd/oneuptime-vmware-agent-native.service",
+  ]);
+});
+
+describe.each(NATIVE_COLLECTOR_UNITS)("%s", (file) => {
+  const unit = readRepoFile(file);
+  // The config it runs, which the install puts beside the collector.
+  const config = `${file.split("/systemd/")[0]}/${path.posix.basename(
+    /--config=(\S+)/.exec(unitValues(unit, "ExecStart")[0])[1],
+  )}`;
+  const limit = String(
+    yaml.load(readRepoFile(config)).processors.memory_limiter.limit_mib,
+  );
+
+  test("GOMEMLIMIT is the memory limiter's limit, and MemoryMax a quarter above it", () => {
+    if (/^\$\{env:[A-Z_]+\}$/.test(limit)) {
+      expect(unitValues(unit, "MemoryMax")).toEqual([]);
+      return;
+    }
+
+    expect(unitValues(unit, "Environment")).toContain(`GOMEMLIMIT=${limit}MiB`);
+    expect(unitValues(unit, "MemoryMax")).toEqual([
+      `${(Number(limit) * 5) / 4}M`,
+    ]);
+  });
+});

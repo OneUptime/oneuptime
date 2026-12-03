@@ -39,13 +39,14 @@ export type InvestigationNotStartedCode =
    */
   | "resolved_before_investigation"
   /*
-   * An alert of a signal OneUptime AI was already investigating: another
-   * alert of the same monitor, from the same criteria and series, whose
+   * An alert OneUptime AI was already investigating alike: another alert
+   * of the same monitor and criteria - of the same series (#12350) or of
+   * another (#12573) - or of the same alert episode (#12573), whose
    * investigation was queued or running when this one was created. The
    * alert joined that investigation instead of starting one of its own
-   * (Server/Utils/AI/SRE/InvestigationCoverage, #12350): its report is
-   * posted on this alert's timeline too, and this alert's auto remediation
-   * waits for it. Alerts only, and only ever recorded at creation.
+   * (Server/Utils/AI/SRE/InvestigationCoverage): its report is posted on
+   * this alert's timeline too, and this alert's auto remediation waits for
+   * it. Alerts only, and only ever recorded at creation.
    */
   | "covered_by_investigation"
   | "daily_budget_exhausted"

@@ -287,14 +287,14 @@ const unescapeGoString = (literal) => {
   return out;
 };
 
-/** The router's routes, in order, as [output, expr]. */
-const routerRoutes = () => {
+/** A router's routes, in order, as [output, expr]. */
+const routerRoutes = (id = "severity-router") => {
   const lines = configMapLines();
   const start = lines.findIndex((line) => {
-    return line.trim() === "id: severity-router";
+    return line.trim() === `id: ${id}`;
   });
 
-  assert.notEqual(start, -1, `no severity-router in ${CONFIGMAP_PATH}`);
+  assert.notEqual(start, -1, `no ${id} in ${CONFIGMAP_PATH}`);
 
   const routes = [];
 
@@ -333,35 +333,74 @@ const routePattern = (expr) => {
   return unescapeGoString(match[1]);
 };
 
-test("the readers are the chain's routes, in the chain's order, with its patterns", () => {
+/*
+ * The readers after the router's default, in the order the chain tries them:
+ * each a regex_parser that reads the whole line once, and a router after it
+ * whose first route hands what it read to the severity parser and whose
+ * default goes on to the next (issue #12463). Ends at the router with the
+ * stdout fallback, as [readers, that router's other routes].
+ */
+const wholeLineReaders = () => {
+  const readers = [];
+  let next = fieldOfOperator("severity-router", "default");
+
+  for (;;) {
+    const check = fieldOfOperator(next, "output");
+    const routes = routerRoutes(check);
+
+    readers.push(next);
+    assert.deepEqual(
+      routes[0],
+      ["severity-parser", 'attributes["severity_text"] != ""'],
+      `${check} checks what ${next} read`,
+    );
+
+    if (routes.length > 1) {
+      return [readers, routes.slice(1)];
+    }
+
+    next = fieldOfOperator(check, "default");
+  }
+};
+
+test("the readers are the chain's readers, in the chain's order, with its patterns", () => {
   const routes = routerRoutes();
+  const [afterTheRouter, lastRoutes] = wholeLineReaders();
 
   // The chain's first route reads a level the user's own operators wrote
   // (logs.extraOperators, issue #11225), which this mode has none of: the
-  // API log tailer runs no collector operators. Its last route is its stdout
-  // fallback, which this mode does not have either: it cannot tell stdout
+  // API log tailer runs no collector operators. Its stdout fallback, after
+  // its last reader, this mode does not have either: it cannot tell stdout
   // from stderr.
   assert.deepEqual(routes[0], [
     "severity-parser",
     'attributes["severity_text"] != nil',
   ]);
   assert.deepEqual(
-    routes.slice(1).map(([output]) => {
-      return output;
-    }),
-    [...READER_IDS, "add-fallback-severity"],
+    [
+      ...routes.slice(1).map(([output]) => {
+        return output;
+      }),
+      ...afterTheRouter,
+    ],
+    READER_IDS,
   );
+  assert.deepEqual(lastRoutes, [
+    ["add-fallback-severity", 'attributes["log.iostream"] != "stderr"'],
+  ]);
 
   for (const reader of SEVERITY_READERS) {
-    const [, expr] = routes.find(([output]) => {
+    const route = routes.find(([output]) => {
       return output === reader.id;
     });
 
-    assert.equal(
-      routePattern(expr),
-      reader.pattern.replace("(?P<severity_text>", "("),
-      `the route to ${reader.id}`,
-    );
+    if (route) {
+      assert.equal(
+        routePattern(route[1]),
+        reader.pattern.replace("(?P<severity_text>", "("),
+        `the route to ${reader.id}`,
+      );
+    }
 
     if (reader.level) {
       assert.equal(

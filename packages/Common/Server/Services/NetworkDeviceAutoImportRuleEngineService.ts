@@ -474,12 +474,13 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
           status: true,
           completedAt: true,
           /*
-           * The two counters a running scan's partial uploads move. They are
-           * not read for anything; they are the version token stampScan's
-           * compare-and-set uses to tell "the results I evaluated" from "the
-           * results that landed while I was evaluating".
+           * What a running scan's uploads of hosts move: its version, and
+           * the count of hosts that responded. They are not read for
+           * anything; they are the token stampScan's compare-and-set uses to
+           * tell "the results I evaluated" from "the results that landed
+           * while I was evaluating".
            */
-          scannedHostCount: true,
+          version: true,
           respondedHostCount: true,
           autoImportProcessedAt: true,
           /*
@@ -1069,8 +1070,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
             projectId: true,
             status: true,
             completedAt: true,
-            // The version token stampScan's compare-and-set uses; see there.
-            scannedHostCount: true,
+            // The token stampScan's compare-and-set uses; see there.
+            version: true,
             respondedHostCount: true,
             // The claim marker: see the skip below.
             statusMessage: true,
@@ -3731,8 +3732,8 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
    * a device was deleted (DiscoveredHostRegistration).
    *
    * The CAS defends against exactly one concurrent writer — the ingest
-   * endpoint, which rewrites completedAt with a final upload and the host
-   * counters with a partial one.
+   * endpoint, which rewrites completedAt with a final upload, and moves the
+   * row's version on with every partial upload that carries hosts.
    */
   private async stampScan(data: {
     scan: NetworkDeviceDiscoveryScan;
@@ -3769,19 +3770,22 @@ class NetworkDeviceAutoImportRuleEngineServiceClass {
         status: data.scan.status ?? null,
         completedAt: data.scan.completedAt || null,
         /*
-         * The counters a running scan's partial uploads move, so a partial
-         * landing between the read and this write is caught the way a
-         * completion is: the stamp misses, the marker stays NULL, and the
-         * next tick processes the newer host list.
+         * What a running scan's uploads of hosts move, so hosts landing
+         * between the read and this write are caught the way a completion
+         * is: the stamp misses, the marker stays NULL, and the next tick
+         * processes the newer host list.
          *
-         * Not a perfect version token for an in-progress scan — the
-         * ICMP-filtered fallback pass finds hosts without advancing
-         * scannedHostCount, so two partials can carry both counts unchanged.
-         * The consequence is bounded and self-healing: one batch of hosts
-         * waits for the next partial upload (which clears the marker again),
-         * and the run's final result clears it unconditionally.
+         * The version, moved on by every partial upload that carries hosts
+         * and by nothing a sweep sends without them (issue #12375). This
+         * used to be the two host counts, and the swept-address count moves
+         * with every progress report. A report of progress alone, which
+         * changes no host and clears no marker, therefore made the stamp
+         * miss, and the pass ran again a minute later over the same hosts.
+         * And two host lists with the same counts (a host whose hardware
+         * identity arrived, the ICMP-filtered fallback pass) slipped past
+         * them, to wait for the next upload. A version slips past neither.
          */
-        scannedHostCount: data.scan.scannedHostCount ?? null,
+        version: data.scan.version ?? null,
         respondedHostCount: data.scan.respondedHostCount ?? null,
         ...(data.isWaitingForFirstReport
           ? { statusMessage: DISCOVERY_SCAN_STARTED_MESSAGE }

@@ -98,6 +98,7 @@ export enum DeviceHealthGroupAlias {
   HasDownInterfaces = "hasDownInterfaces",
   DeviceCount = "deviceCount",
   InterfacesDownTotal = "interfacesDownTotal",
+  FreshUntilInMs = "freshUntilInMs",
 }
 
 /*
@@ -232,6 +233,48 @@ export const INTERFACES_DOWN_AGGREGATE: AggregateColumn = {
 export const DEVICE_HEALTH_AGGREGATES: Array<AggregateColumn> = [
   DEVICE_COUNT_AGGREGATE,
   INTERFACES_DOWN_AGGREGATE,
+];
+
+/*
+ * When the freshness fallback next changes a bucket's answer, in epoch
+ * milliseconds (#12374).
+ *
+ * Staleness is the one fact the rollup reads that the passing of time alone
+ * changes, and only in the branch the IsStale column is guarded by: a device
+ * with no recorded poll outcome that has been seen reads as up until its
+ * last contact plus its window has passed, then as down, and no event says
+ * so. This is the earliest such moment among the bucket's devices that have
+ * not reached it yet: NULL when none is in that branch, or every one already
+ * reads as stale. Built from the expressions the IsStale column reads, so
+ * the moment it names is the one after which that column reads true.
+ *
+ * In milliseconds as numeric, never as an interval: a window is derived from
+ * an unbounded `pollingIntervalInMinutes`, and interval arithmetic on an
+ * absurd one would abort the statement (see the IsStale column). A moment
+ * past what a Date holds is read as none (parseDeviceHealthGroup).
+ */
+export const DEVICE_FRESH_UNTIL_AGGREGATE: AggregateColumn = {
+  expression: `MIN(
+    CASE WHEN ${column("isReachable")} IS NULL
+              AND ${column("lastSeenAt")} IS NOT NULL
+              AND ${LAST_CONTACT_AT_SQL} IS NOT NULL
+              AND EXTRACT(
+                EPOCH FROM (:${DEVICE_HEALTH_NOW_PARAMETER}::timestamptz - ${LAST_CONTACT_AT_SQL})
+              ) / 60 <= ${STALE_WINDOW_IN_MINUTES_SQL}
+    THEN EXTRACT(EPOCH FROM ${LAST_CONTACT_AT_SQL}) * 1000
+      + ${STALE_WINDOW_IN_MINUTES_SQL} * 60000
+    END
+  )`,
+  alias: DeviceHealthGroupAlias.FreshUntilInMs,
+};
+
+/*
+ * What a site rollup selects (NetworkSiteService.recomputeRollupForSite):
+ * every health grouping's aggregates, and when each bucket next goes stale.
+ */
+export const DEVICE_ROLLUP_AGGREGATES: Array<AggregateColumn> = [
+  ...DEVICE_HEALTH_AGGREGATES,
+  DEVICE_FRESH_UNTIL_AGGREGATE,
 ];
 
 /*
@@ -428,10 +471,39 @@ export interface DeviceHealthGroup {
   deviceCount: number;
   // Sum of `interfacesDown` over the bucket's devices.
   interfacesDownTotal: number;
+  /*
+   * When the first of the bucket's devices on the freshness fallback goes
+   * stale (DEVICE_FRESH_UNTIL_AGGREGATE): null when none will. Only on a
+   * read that selects it - a site rollup's (DEVICE_ROLLUP_AGGREGATES).
+   */
+  freshUntil?: Date | null | undefined;
+}
+
+// The latest moment a Date can hold, in milliseconds.
+const MAX_DATE_IN_MS: number = 8.64e15;
+
+// When a bucket next goes stale, as its row says: null for none, or one past what a Date holds.
+function readFreshUntil(row: AggregateRow): Date | null {
+  const value: string | number | boolean | Date | null | undefined =
+    row[DeviceHealthGroupAlias.FreshUntilInMs];
+  // Postgres sends numeric as text; an empty one is no moment, not the epoch.
+  const inMs: number =
+    typeof value === "number"
+      ? value
+      : typeof value === "string" && value.trim() !== ""
+        ? Number(value)
+        : Number.NaN;
+
+  if (!Number.isFinite(inMs) || inMs < 0 || inMs > MAX_DATE_IN_MS) {
+    return null;
+  }
+
+  // Never a moment before the one Postgres named: the device is fresh up to it.
+  return new Date(Math.ceil(inMs));
 }
 
 export function parseDeviceHealthGroup(row: AggregateRow): DeviceHealthGroup {
-  return {
+  const group: DeviceHealthGroup = {
     siteId: AggregateResultUtil.toStringOrNull(
       row,
       DeviceHealthGroupAlias.SiteId,
@@ -470,6 +542,13 @@ export function parseDeviceHealthGroup(row: AggregateRow): DeviceHealthGroup {
       DeviceHealthGroupAlias.InterfacesDownTotal,
     ),
   };
+
+  // Only a read that selected it says it; every other bucket stays as it was.
+  if (DeviceHealthGroupAlias.FreshUntilInMs in row) {
+    group.freshUntil = readFreshUntil(row);
+  }
+
+  return group;
 }
 
 /*

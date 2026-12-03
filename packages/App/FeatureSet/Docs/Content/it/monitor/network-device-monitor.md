@@ -1046,7 +1046,7 @@ Nella cronologia dei trap, un trap SNMPv3 dice cosa è arrivato, accanto al suo 
 
 I trap vengono abbinati tramite l'inventario dei dispositivi:
 
-1. Un trap arriva al ricevitore di una sonda e viene inoltrato a OneUptime.
+1. Un trap arriva al ricevitore di una sonda, che attende fino a un secondo altri trap e li inoltra insieme a OneUptime, nell'ordine in cui li ha ricevuti.
 2. OneUptime cerca i dispositivi di rete assegnati a quella sonda il cui hostname, o uno dei cui **Altri indirizzi**, è l'indirizzo IP di origine del trap, o il cui nome DNS si risolve in esso.
 3. Il trap viene registrato nella cronologia dei trap del dispositivo, e ogni monitor del dispositivo di rete su un dispositivo corrispondente lo valuta rispetto ai suoi criteri, di solito un filtro **Trap SNMP ricevuta (OID della trap)**. Su un server self-hosted con l'acquisizione della telemetria disattivata (`DISABLE_TELEMETRY_INGESTION=true`), i trap non vengono registrati, ma i monitor li valutano ancora e aprono incidenti e avvisi.
 

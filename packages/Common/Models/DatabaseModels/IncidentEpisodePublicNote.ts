@@ -626,6 +626,11 @@ export default class IncidentEpisodePublicNote extends BaseModel {
   public shouldStatusPageSubscribersBeNotifiedOnNoteCreated?: boolean =
     undefined;
 
+  /*
+   * Not indexed (#12215): nothing reads it - no job tells an episode's
+   * owners of its public notes - so it stays false on every row, and an
+   * index of the rows still to tell of would hold every row.
+   */
   @ColumnAccessControl({
     create: [],
     read: [
@@ -640,7 +645,6 @@ export default class IncidentEpisodePublicNote extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.Boolean,
     computed: true,

@@ -6,7 +6,8 @@
   Tests/Telemetry/SessionReplayListPageFirstClickhouse.test.ts (issue #12248),
   Tests/Telemetry/SecurityRealTimeCountingClickhouse.test.ts and
   Tests/Telemetry/SecurityNewValueHistoryClickhouse.test.ts (issue #12528),
-  and Tests/Workers/SessionReplayPinnedSessionsClickhouse.test.ts (issue #12559).
+  Tests/Workers/SessionReplayPinnedSessionsClickhouse.test.ts (issue #12559),
+  and Tests/Telemetry/RumProductAnalyticsSessionUsersClickhouse.test.ts (issue #12241).
   Three more at the end, not of shards each a database of its own, are for
   Tests/Workers/TablesOnEveryHostClickhouse.test.ts (issue #12138).
 
@@ -146,6 +147,26 @@
                 </replica>
             </shard>
         </session_replay_pin_two_shards>
+        <product_analytics_session_users_two_shards>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                    <user>default</user>
+                    <password>test</password>
+                    <default_database>product_analytics_session_users_shard_1</default_database>
+                </replica>
+            </shard>
+            <shard>
+                <replica>
+                    <host>localhost</host>
+                    <port>9000</port>
+                    <user>default</user>
+                    <password>test</password>
+                    <default_database>product_analytics_session_users_shard_2</default_database>
+                </replica>
+            </shard>
+        </product_analytics_session_users_two_shards>
         <!--
           For Tests/Workers/TablesOnEveryHostClickhouse.test.ts (#12138): two
           hosts, by two names of this server, that so have the same tables;
