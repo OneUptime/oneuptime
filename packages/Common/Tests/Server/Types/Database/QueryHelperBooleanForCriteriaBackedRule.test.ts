@@ -999,45 +999,25 @@ describe("DatabaseService translates a boolean isEnabled on relation-only rules"
         const queries: Array<CapturedQuery> = takeCapturedQueries();
 
         /*
-         * The rows are read before they are deleted with every column, the
-         * rule's lists among them, for the audit log's record of what was
-         * deleted (AuditLogCoverage audits these rules).
+         * The rows are read before they are deleted with every column of
+         * their own, for the audit log's record of what was deleted
+         * (AuditLogCoverage audits these rules). The records they relate
+         * to - the rule's lists among them - are read by id after the
+         * rows, not joined (RelatedIdsRead, #12187): one statement, no
+         * relation joined and no page of ids before it, located by the
+         * quoted predicate. It finds none, so nothing related is read.
          */
         expect(new modelType().enableAuditLogOn?.delete).toBe(true);
-
-        if (readsListsApart(modelType)) {
-          /*
-           * Two lists or more are read apart from the rows (PagedFind,
-           * #12185): the rows in one statement, paged in its own SQL with
-           * no list joined, located by the quoted predicate. It finds
-           * none, so no list is read.
-           */
-          expect(queries).toHaveLength(1);
-          expect(queries[0]!.sql).toMatch(
-            new RegExp(
-              `^SELECT "${escapeRegExp(alias)}"\\."_id" AS "${escapeRegExp(alias)}__id", `,
-            ),
-          );
-          expect(queries[0]!.sql).toContain("LIMIT 10 OFFSET 0");
-          expect(queries[0]!.sql).not.toContain("DISTINCT");
-          expect(listJoinTablesIn(queries[0]!.sql, modelType)).toBe(0);
-        } else {
-          /*
-           * A read that joins one list with a limit is paged in two
-           * statements: the page of ids, from the table itself as the
-           * filter and order need no join (PagedFind), then the rows of
-           * those ids with their list. Both locate the rows with the
-           * quoted predicate.
-           */
-          expect(queries).toHaveLength(2);
-          expect(queries[0]!.sql).toMatch(
-            new RegExp(
-              `^SELECT "${escapeRegExp(alias)}"\\."_id" AS "${escapeRegExp(alias)}__id" FROM "${escapeRegExp(alias)}" "${escapeRegExp(alias)}" WHERE `,
-            ),
-          );
-          expect(queries[0]!.sql).not.toContain("JOIN");
-          expect(queries[1]!.sql).toContain("LEFT JOIN");
-        }
+        expect(queries).toHaveLength(1);
+        expect(queries[0]!.sql).toMatch(
+          new RegExp(
+            `^SELECT "${escapeRegExp(alias)}"\\."_id" AS "${escapeRegExp(alias)}__id", `,
+          ),
+        );
+        expect(queries[0]!.sql).toContain("LIMIT 10 OFFSET 0");
+        expect(queries[0]!.sql).not.toContain("DISTINCT");
+        expect(queries[0]!.sql).not.toContain("JOIN");
+        expect(listJoinTablesIn(queries[0]!.sql, modelType)).toBe(0);
 
         for (const query of queries) {
           expectEffectiveEnabledPredicate(query, {

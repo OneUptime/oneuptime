@@ -2001,10 +2001,14 @@ jobs:
           READ_REPLICA_ROUTING_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           READ_REPLICA_ROUTING_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           READ_REPLICA_ROUTING_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RELATED_IDS_READ_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          RELATED_IDS_READ_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          RELATED_IDS_READ_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
           RUN_POSTGRES_READ_REPLICA_ROUTING_TESTS: "true"
+          RUN_POSTGRES_RELATED_IDS_READ_TESTS: "true"
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/API/MonitorListTelemetryPostgres.test.ts
@@ -2012,6 +2016,7 @@ jobs:
           Tests/Server/API/SsoAwaitedProjectReadsPostgres.test.ts
           Tests/Server/Utils/DataSecurity/DataSecurityDiscoveryWritesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/RelatedIdsReadPostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

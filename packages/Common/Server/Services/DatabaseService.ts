@@ -3,6 +3,10 @@ import PostgresAppInstance from "../Infrastructure/PostgresDatabase";
 import PagedFind from "../Infrastructure/Postgres/PagedFind";
 import CappedCount from "../Infrastructure/Postgres/CappedCount";
 import ReadReplicaRouting from "../Infrastructure/Postgres/ReadReplicaRouting";
+import RelatedIdsRead, {
+  RelatedIdsPlan,
+  RelatedIdsPlanned,
+} from "../Infrastructure/Postgres/RelatedIdsRead";
 import ClusterKeyAuthorization from "../Middleware/ClusterKeyAuthorization";
 import AggregateBy, {
   AggregateColumn,
@@ -11737,16 +11741,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       );
 
       /*
-       * If audit logging on delete is enabled, fetch all scalar columns so we
-       * can record a full snapshot of the record before it is deleted.
+       * If audit logging on delete is enabled, every column of the rows, for
+       * a full snapshot of each in the audit log before it is deleted - the
+       * rows they relate to read by id, without joins. See the helper.
        */
-      if (this.getModel().enableAuditLogOn?.delete) {
-        const allColumns: Array<string> =
-          this.getModel().getTableColumns().columns;
-        for (const columnName of allColumns) {
-          (select as any)[columnName] = true;
-        }
-      }
+      const relatedIdsOfSnapshot: RelatedIdsPlan | null = this.getModel()
+        .enableAuditLogOn?.delete
+        ? this.addAuditSnapshotColumnsToDeleteSelect(select)
+        : null;
 
       const items: Array<TBaseModel> = await this._findBy({
         query: beforeDeleteBy.query,
@@ -11758,6 +11760,10 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
           ignoreHooks: true,
         },
       });
+
+      if (relatedIdsOfSnapshot) {
+        await this.readRelatedIdsOfAuditSnapshot(items, relatedIdsOfSnapshot);
+      }
 
       rowsOfDelete = items;
 
@@ -11970,6 +11976,106 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         return this.getTenantIdsOfRows(rowsOfDelete);
       });
     }
+  }
+
+  /*
+   * What an audited delete reads of its rows for their snapshot in the
+   * audit log (recordDeleteInAuditLog): every column. The rows' own
+   * columns, their foreign keys among them, in the read; the rows they
+   * relate to, by id, right after it without joining them (RelatedIdsRead,
+   * #12187), as the joins gave them - joined, a Monitor's 8 to-one
+   * relations and 18 lists took 10-20 ms of its delete, Postgres planning
+   * the joins. A relation RelatedIdsRead cannot read is selected in the
+   * read, as every relation was, and so is every relation when the
+   * repository has no TypeORM metadata to plan by (a test's). Returns what
+   * RelatedIdsRead reads after the read, or null for nothing.
+   */
+  private addAuditSnapshotColumnsToDeleteSelect(
+    select: Select<TBaseModel>,
+  ): RelatedIdsPlan | null {
+    const model: TBaseModel = this.getModel();
+    const selectRecord: Dictionary<unknown> =
+      select as unknown as Dictionary<unknown>;
+    const relations: Array<string> = [];
+
+    for (const column of model.getTableColumns().columns) {
+      if (model.isEntityColumn(column)) {
+        relations.push(column);
+      } else {
+        selectRecord[column] = true;
+      }
+    }
+
+    let metadata: EntityMetadata | undefined = undefined;
+
+    try {
+      metadata = this.getRepository().metadata;
+    } catch {
+      metadata = undefined;
+    }
+
+    if (
+      relations.length === 0 ||
+      !metadata ||
+      typeof metadata.findRelationWithPropertyPath !== "function"
+    ) {
+      for (const column of relations) {
+        selectRecord[column] = true;
+      }
+
+      return null;
+    }
+
+    const planned: RelatedIdsPlanned = RelatedIdsRead.plan({
+      metadata: metadata,
+      relations: relations,
+      isSelectable: (propertyName: string): boolean => {
+        return (
+          model.isTableColumn(propertyName) &&
+          !model.isEntityColumn(propertyName)
+        );
+      },
+    });
+
+    for (const column of planned.notReadById) {
+      selectRecord[column] = true;
+    }
+
+    // Read by id instead of joined, whatever else selected it.
+    for (const column of planned.readById) {
+      delete selectRecord[column];
+    }
+
+    for (const column of planned.foreignKeys) {
+      selectRecord[column] = true;
+    }
+
+    return planned.readById.length > 0 ? planned.plan : null;
+  }
+
+  /*
+   * The rows an audited delete's rows relate to, read by id right after the
+   * rows themselves (addAuditSnapshotColumnsToDeleteSelect), and given to
+   * each row as the joins gave them (RelatedIdsRead). Reads only, sent
+   * where the rows' read went.
+   */
+  private async readRelatedIdsOfAuditSnapshot(
+    items: Array<TBaseModel>,
+    plan: RelatedIdsPlan,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    const repository: Repository<TBaseModel> = this.getRepository();
+
+    await RelatedIdsRead.read({
+      manager: repository.manager,
+      metadata: repository.metadata,
+      records: items,
+      plan: plan,
+      withDeleted: false,
+    });
   }
 
   /*

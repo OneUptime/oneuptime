@@ -907,7 +907,7 @@ export default class PagedFind {
   }
 
   // A table's path, escaped as TypeORM escapes it (QueryBuilder.getTableName).
-  private static escapeTablePath(driver: Driver, tablePath: string): string {
+  public static escapeTablePath(driver: Driver, tablePath: string): string {
     return tablePath
       .split(".")
       .map((part: string): string => {
