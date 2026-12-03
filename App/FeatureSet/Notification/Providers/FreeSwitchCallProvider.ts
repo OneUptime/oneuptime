@@ -17,6 +17,7 @@ import net from "net";
 import http from "http";
 import https from "https";
 import fs from "fs";
+import crypto from "crypto";
 import { exec } from "child_process";
 import { promisify } from "util";
 
@@ -170,13 +171,12 @@ export default class FreeSwitchCallProvider implements ICallProvider {
       const body: string = JSON.stringify({
         text: message,
         model_id: "eleven_multilingual_v2",
-        output_format: "pcm_22050",
       });
 
       const req: http.ClientRequest = https.request(
         {
           hostname: "api.elevenlabs.io",
-          path: `/v1/text-to-speech/${voiceId}`,
+          path: `/v1/text-to-speech/${voiceId}?output_format=pcm_22050`,
           method: "POST",
           headers: {
             "xi-api-key": apiKey,
@@ -187,7 +187,7 @@ export default class FreeSwitchCallProvider implements ICallProvider {
         },
         (res: http.IncomingMessage) => {
           if (res.statusCode !== 200) {
-            logger.debug(`ElevenLabs TTS HTTP ${res.statusCode}`, {
+            logger.error(`ElevenLabs TTS HTTP ${res.statusCode}`, {
               service: "notification",
             });
             res.resume();
@@ -214,8 +214,17 @@ export default class FreeSwitchCallProvider implements ICallProvider {
         },
       );
 
-      req.on("error", () => resolve(false));
+      req.on("error", (err: Error) => {
+        logger.error("ElevenLabs TTS request error", {
+          service: "notification",
+          error: err.message,
+        });
+        resolve(false);
+      });
       req.on("timeout", () => {
+        logger.error("ElevenLabs TTS request timeout", {
+          service: "notification",
+        });
         req.destroy();
         resolve(false);
       });
@@ -228,6 +237,8 @@ export default class FreeSwitchCallProvider implements ICallProvider {
     const piperHost: string = this.config.piperHost || "oneuptime-piper-tts";
     const piperPort: number = this.config.piperPort || 5002;
     const audioDir: string = "/tmp/oneuptime_audio";
+    const msgHash: string = crypto.createHash("md5").update(message).digest("hex");
+    const cachedPath: string = `${audioDir}/cache_${msgHash}.wav`;
     const audioPath: string = `${audioDir}/call_${Date.now()}.wav`;
 
     try {
@@ -236,9 +247,17 @@ export default class FreeSwitchCallProvider implements ICallProvider {
       // ignore
     }
 
+    // Return cached audio if available
+    if (fs.existsSync(cachedPath) && fs.statSync(cachedPath).size > 0) {
+      logger.debug(`TTS cache hit for message hash ${msgHash}`, {
+        service: "notification",
+      });
+      return cachedPath;
+    }
+
     // Try ElevenLabs TTS first (external API, no local resources)
-    if (await this.generateElevenLabsAudio(message, audioPath)) {
-      return audioPath;
+    if (await this.generateElevenLabsAudio(message, cachedPath)) {
+      return cachedPath;
     }
 
     logger.debug("ElevenLabs TTS unavailable, trying Piper", {
@@ -282,11 +301,11 @@ export default class FreeSwitchCallProvider implements ICallProvider {
         req.end();
       });
 
-      fs.writeFileSync(audioPath, new Uint8Array(audio));
-      logger.debug(`Piper TTS audio saved to ${audioPath}`, {
+      fs.writeFileSync(cachedPath, new Uint8Array(audio));
+      logger.debug(`Piper TTS audio saved to ${cachedPath}`, {
         service: "notification",
       });
-      return audioPath;
+      return cachedPath;
     } catch (_piperErr) {
       logger.debug("Piper TTS unavailable, trying espeak fallback", {
         service: "notification",
@@ -308,15 +327,15 @@ export default class FreeSwitchCallProvider implements ICallProvider {
       }
 
       const escaped: string = message.replace(/"/g, '\\"');
-      await execAsync(`espeak ${voiceFlag} -w "${audioPath}" "${escaped}"`, {
+      await execAsync(`espeak ${voiceFlag} -w "${cachedPath}" "${escaped}"`, {
         timeout: 15000,
       });
 
-      if (fs.existsSync(audioPath)) {
-        logger.debug(`espeak TTS audio saved to ${audioPath}`, {
+      if (fs.existsSync(cachedPath)) {
+        logger.debug(`espeak TTS audio saved to ${cachedPath}`, {
           service: "notification",
         });
-        return audioPath;
+        return cachedPath;
       }
     } catch (_espeakErr) {
       logger.error("espeak TTS failed", {
