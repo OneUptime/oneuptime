@@ -546,6 +546,8 @@ Legg på `docker-compose.low-ram.yml` for å begrense beholderminne, justere Pos
 COMPOSE_FILE=docker-compose.yml:docker-compose.low-ram.yml npm start
 ```
 
+Overlegget holder `ingress` på 512 MiB og nginx i den på to workers i stedet for én per kjerne, så den trenger ikke mer minne på en server med flere kjerner. For et annet antall setter du `NGINX_WORKER_PROCESSES` i `config.env` og kjører kommandoen ovenfor igjen: hver worker bruker omtrent 7 MiB, og med fire brukte `ingress` 359 MiB på versjon 18.3.0.
+
 ### Skalerings-overlegg og valgfrie profiler (servere med 16+ GB)
 
 Legg på `docker-compose.scale.yml` for å øke minnegrensene for PostgreSQL, ClickHouse og Valkey og valgfritt skille ut dedikerte `worker`-, `telemetry-writer`- og `pgbouncer`-lag med Docker Compose-profiler:

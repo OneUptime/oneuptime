@@ -4,6 +4,7 @@ import AnalyticsTableEngine from "../../Types/AnalyticsDatabase/AnalyticsTableEn
 import AnalyticsTableName from "../../Types/AnalyticsDatabase/AnalyticsTableName";
 import { retentionTtlRoundedUpToEventDay } from "../../Types/AnalyticsDatabase/RetentionTtl";
 import { attributeValuesSkipIndex } from "../../Types/AnalyticsDatabase/AttributeValueIndex";
+import { arrivalSecondsSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 import AnalyticsTableColumn, {
   SkipIndexType,
 } from "../../Types/AnalyticsDatabase/TableColumn";
@@ -1508,6 +1509,12 @@ export default class Span extends AnalyticsBaseModel {
        */
       ttlExpression: retentionTtlRoundedUpToEventDay("startTime"),
       defaultSortColumn: "startTime",
+      /*
+       * The seconds each granule's spans arrived in (ArrivalIndex): the
+       * trace scan of "Your OneUptime data" reads, every minute, the spans
+       * that arrived since its last turn, whenever they started (#12358).
+       */
+      createdAtSkipIndex: arrivalSecondsSkipIndex(),
     });
   }
 

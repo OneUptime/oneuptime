@@ -12,6 +12,7 @@ import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import { NETWORK_FLOW_RETENTION_IN_DAYS } from "../../Types/NetFlow/NetworkFlowRetention";
 import { fixedRetentionTtlRoundedUpToDay } from "../../Types/AnalyticsDatabase/RetentionTtl";
+import { ingestedAtSkipIndex } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 
 /*
  * One network flow a device reported - in NetFlow v5, NetFlow v9, IPFIX or
@@ -302,6 +303,12 @@ export default class NetworkFlow extends AnalyticsBaseModel {
       description: "When the server ingested this flow record",
       required: true,
       type: TableColumnType.DateTime64,
+      /*
+       * Each granule's earliest and latest (ArrivalIndex): the flow scan of
+       * "Your OneUptime data" reads the flows ingested in each window,
+       * whenever they started (#12358).
+       */
+      skipIndex: ingestedAtSkipIndex(),
       accessControl: {
         read: readPermissions,
         create: createPermissions,

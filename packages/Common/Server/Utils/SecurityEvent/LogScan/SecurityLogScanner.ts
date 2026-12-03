@@ -15,7 +15,9 @@ import SecurityLogFormat, {
   SECURITY_LOG_FORMAT_ATTRIBUTE,
   readLastFoundAtByFormat,
 } from "../../../../Types/SecurityEvent/SecurityLogFormat";
-import LogService from "../../../Services/LogService";
+import LogService, {
+  SECURITY_LOG_SCAN_ORDER_COLUMNS,
+} from "../../../Services/LogService";
 import OTelIngestService, {
   TelemetryServiceMetadata,
 } from "../../../Services/OpenTelemetryIngestService";
@@ -55,6 +57,13 @@ import SecurityLogCases, {
 } from "../../SecurityCase/SecurityLogCases";
 import RefusedTelemetryReader from "../RefusedTelemetryReader";
 import {
+  ArrivalPlace,
+  PartialWindowPlace,
+  keepPartialWindowPlace,
+  readPageEnd,
+  readPartialWindowPlace,
+} from "../ArrivalPaging";
+import {
   SecurityProjectWatermark,
   SecurityProjectsStatement,
   buildLogScanProjectsStatement,
@@ -83,11 +92,13 @@ import {
  * reads the same way again. Only lines that hold a security record's words
  * leave the database (SECURITY_LOG_PREFILTER).
  *
- * Every candidate line is read. A scan reads at most
- * LOG_SCAN_MAX_LINES_PER_RUN of them, for as long as its turn has time:
- * one that stops part way through a window keeps its place there - the
- * window, and how many of its lines it had read - and the next scan goes on
- * from the line after. A project that fell more than
+ * Every candidate line is read, a page at a time, each page from the line
+ * after the last one the page before read - never from an offset into the
+ * window, which read the whole window up to it again (#12358). A scan reads
+ * at most LOG_SCAN_MAX_LINES_PER_RUN of them, for as long as its turn has
+ * time: one that stops part way through a window keeps its place there -
+ * the window, how many of its lines it had read and the last of them - and
+ * the next scan goes on from the line after. A project that fell more than
  * LOG_SCAN_MAX_BACKLOG_IN_HOURS behind (the scan was off, the workers were
  * down) starts again from there, and its result says which logs it skipped.
  *
@@ -150,7 +161,13 @@ export const LOG_SCAN_MAX_BACKLOG_IN_HOURS: number = 24;
 // Logs written this long before they arrived are not read.
 export const LOG_SCAN_LATE_LOG_WINDOW_IN_MINUTES: number = 60;
 
-export interface SecurityLogScanResult {
+/*
+ * Where a scan that reached its budget part way through a window stopped
+ * (PartialWindowPlace): the window, how many of its candidate lines were
+ * read, and the last of them, after which the next scan goes on. Empty
+ * when the scan reached the present.
+ */
+export interface SecurityLogScanResult extends PartialWindowPlace {
   logsRead: number;
   eventsFound: number;
   // Events found, by SecurityLogFormat.
@@ -171,13 +188,6 @@ export interface SecurityLogScanResult {
   skippedBacklog: boolean;
   skippedFrom: string;
   skippedTo: string;
-  /*
-   * The window the scan stopped in, and how many of its candidate lines it
-   * had read: the next scan goes on from the line after. Empty when the scan
-   * reached the present.
-   */
-  partialWindowStart: string;
-  partialWindowProcessed: number;
   scannedFrom: string;
   scannedTo: string;
   /*
@@ -208,12 +218,6 @@ function readAttributes(value: JSONValue | undefined): JSONObject {
 
 function readText(value: JSONValue | undefined): string | undefined {
   return typeof value === "string" && value ? value : undefined;
-}
-
-function readNumber(value: JSONValue | undefined): number {
-  const number: number = typeof value === "number" ? value : Number(value);
-
-  return Number.isFinite(number) && number > 0 ? Math.trunc(number) : 0;
 }
 
 export default class SecurityLogScanner {
@@ -338,13 +342,11 @@ export default class SecurityLogScanner {
 
     /*
      * A scan that stopped part way through a window goes on from the line
-     * after the last one it read.
+     * after the last one it read (#12358).
      */
     const previous: JSONObject = source.lastScanResult || {};
-    let skipInWindow: number =
-      previous["partialWindowStart"] === cursor.toISOString()
-        ? readNumber(previous["partialWindowProcessed"])
-        : 0;
+    let resumeAt: { after: ArrivalPlace | null; processed: number } =
+      readPartialWindowPlace(previous, cursor);
 
     let skippedFrom: string = "";
     let skippedTo: string = "";
@@ -353,7 +355,7 @@ export default class SecurityLogScanner {
       skippedFrom = cursor.toISOString();
       skippedTo = oldestAllowed.toISOString();
       cursor = oldestAllowed;
-      skipInWindow = 0;
+      resumeAt = { after: null, processed: 0 };
     }
 
     // When each kind was last found, carried from the scans before.
@@ -388,6 +390,8 @@ export default class SecurityLogScanner {
       skippedTo,
       partialWindowStart: "",
       partialWindowProcessed: 0,
+      partialWindowLastArrivedAt: "",
+      partialWindowLastKeys: [],
       scannedFrom: cursor.toISOString(),
       scannedTo: cursor.toISOString(),
       refusedTelemetry: refused.refusals,
@@ -419,7 +423,14 @@ export default class SecurityLogScanner {
         ? OneUptimeDate.addRemoveSeconds(cursor, LOG_SCAN_WINDOW_IN_SECONDS)
         : until;
 
-      let offset: number = skipInWindow;
+      // The last of the window's lines read, and how many were.
+      let after: ArrivalPlace | null = resumeAt.after;
+      let processed: number = resumeAt.processed;
+      /*
+       * A place a scan from before #12358 kept as a count alone: the
+       * window's first page passes over that many lines, once.
+       */
+      let offset: number = after ? 0 : processed;
 
       for (;;) {
         if (
@@ -427,8 +438,11 @@ export default class SecurityLogScanner {
           !lease.hasTimeLeft()
         ) {
           // Out of this scan's budget: the next goes on from this line.
-          result.partialWindowStart = cursor.toISOString();
-          result.partialWindowProcessed = offset;
+          keepPartialWindowPlace(result, {
+            windowStart: cursor,
+            processed,
+            after,
+          });
           stopped = true;
           break;
         }
@@ -443,6 +457,7 @@ export default class SecurityLogScanner {
               -LOG_SCAN_LATE_LOG_WINDOW_IN_MINUTES,
             ),
             limit: LOG_SCAN_PAGE_SIZE,
+            after,
             offset,
           });
 
@@ -537,17 +552,24 @@ export default class SecurityLogScanner {
           }
         }
 
-        offset += rows.length;
+        processed += rows.length;
+        offset = 0;
 
         if (rows.length < LOG_SCAN_PAGE_SIZE) {
           // The window is read to its end.
           break;
         }
 
+        // Where the next page starts: after the last line of this one.
+        after = readPageEnd(rows, SECURITY_LOG_SCAN_ORDER_COLUMNS, "log line");
+
         if (!(await lease.keep())) {
           // Another scan may have the project now: stop at this line.
-          result.partialWindowStart = cursor.toISOString();
-          result.partialWindowProcessed = offset;
+          keepPartialWindowPlace(result, {
+            windowStart: cursor,
+            processed,
+            after,
+          });
           stopped = true;
           break;
         }
@@ -558,7 +580,7 @@ export default class SecurityLogScanner {
       }
 
       cursor = windowEnd;
-      skipInWindow = 0;
+      resumeAt = { after: null, processed: 0 };
       result.windows += 1;
       result.scannedTo = cursor.toISOString();
     }

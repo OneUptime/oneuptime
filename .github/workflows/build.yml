@@ -645,6 +645,26 @@ jobs:
           image: oneuptime-nginx:ci
           name: nginx
 
+      # docker-compose.low-ram.yml held the ingress to 256m, which it could
+      # not start in: the kernel killed it within seconds, and nothing had run
+      # the image under the limit (#12494). Start the image as the overlay
+      # starts it, under its memory limit, and check it stays up with the two
+      # nginx workers the overlay holds it to
+      # (Tests/Ops/IngressLowRamRuntime.test.js).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image under the low-RAM overlay's memory limit
+        run: cd Tests/Ops && RUN_INGRESS_IMAGE_RUNTIME_TESTS=1 INGRESS_IMAGE=oneuptime-nginx:ci npx jest --config ./jest.config.json IngressLowRamRuntime
+
   # The Docker agent image (agents/DockerAgent): the OpenTelemetry Collector's
   # image and a config file. Built for the Vulnerability gate alone, as the
   # ingress above is.
