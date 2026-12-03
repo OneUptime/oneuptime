@@ -590,6 +590,195 @@ describe("a record held on one server", () => {
   });
 });
 
+/*
+ * A new incident's or alert's create chain hands what is left of it - its
+ * Created message among it - to a job that may run on another App server
+ * (RecordCreatedFollowUp, #12323). The server that made the record hands
+ * its hold over (handOver), and the job lets the held messages go wherever
+ * it runs (postHeld). Before, the job's postHeld let nothing go on a
+ * server that did not hold the record, and every message waited until the
+ * hold ran out, five minutes after the record was made.
+ */
+describe("a create chain that hands its hold over to a job (#12323)", () => {
+  beforeEach(() => {
+    connect(serverA);
+    connect(serverB);
+  });
+
+  test("REGRESSION (#12323): the job, on the other server, posts Incident Created and lets go: what both servers said follows it, in order, each once - not once the hold runs out", async () => {
+    const incident: WorkspaceRecord = newIncident();
+    const channel: Channel = new Channel();
+
+    await serverA.first.hold(incident);
+    await serverA.first.keep({
+      record: incident,
+      post: channel.message("A: Added team Platform as the owner"),
+    });
+    await serverB.first.keep({
+      record: incident,
+      post: channel.message("B: Added Valeria as Incident Commander"),
+    });
+
+    await serverA.first.handOver(incident);
+
+    // Said where the incident was made, once it was handed over: it waits too.
+    await serverA.first.keep({
+      record: incident,
+      post: channel.message("A: Paged the Platform on-call policy"),
+    });
+
+    await pause(300);
+    expect(channel.posts).toEqual([]);
+
+    // The job.
+    await channel.message("B: Incident INC-42 Created")();
+    await serverB.first.postHeld(incident);
+    await channel.waitFor(4, 5000);
+    await pause(100);
+
+    expect(channel.posts).toEqual([
+      "B: Incident INC-42 Created",
+      "A: Added team Platform as the owner",
+      "B: Added Valeria as Incident Commander",
+      "A: Paged the Platform on-call policy",
+    ]);
+    expect(serverA.first.isHeld(incident)).toBe(false);
+  });
+
+  test("the server that made the record goes on saying it holds the line: past STALLED_AFTER_MS, nothing goes before Incident Created", async () => {
+    connect(serverA, { stalledAfterMs: 300 });
+    connect(serverB, { stalledAfterMs: 300 });
+
+    const incident: WorkspaceRecord = newIncident();
+    const channel: Channel = new Channel();
+
+    await serverA.first.hold(incident);
+    await serverB.first.keep({
+      record: incident,
+      post: channel.message("B: Added Valeria as Incident Commander"),
+    });
+
+    await serverA.first.handOver(incident);
+
+    // Over three times as long as a holder may say nothing.
+    await pause(1000);
+    expect(channel.posts).toEqual([]);
+
+    await channel.message("B: Incident INC-42 Created")();
+    await serverB.first.postHeld(incident);
+    await channel.waitFor(2, 5000);
+
+    expect(channel.posts).toEqual([
+      "B: Incident INC-42 Created",
+      "B: Added Valeria as Incident Commander",
+    ]);
+  });
+
+  test("the job runs where the record was made: its postHeld there lets everything go", async () => {
+    const incident: WorkspaceRecord = newIncident();
+    const channel: Channel = new Channel();
+
+    await serverA.first.hold(incident);
+    await serverA.first.keep({
+      record: incident,
+      post: channel.message("A: Added team Platform as the owner"),
+    });
+    await serverB.first.keep({
+      record: incident,
+      post: channel.message("B: Added Valeria as Incident Commander"),
+    });
+
+    await serverA.first.handOver(incident);
+
+    await channel.message("A: Incident INC-42 Created")();
+    await serverA.first.postHeld(incident);
+    await channel.waitFor(3, 5000);
+
+    expect(channel.posts).toEqual([
+      "A: Incident INC-42 Created",
+      "A: Added team Platform as the owner",
+      "B: Added Valeria as Incident Commander",
+    ]);
+  });
+
+  test("a job that never lets go: the hold still goes once it has lasted HELD_FOR_AT_MOST_MS", async () => {
+    connect(serverA, { heldForAtMostMs: 500 });
+    connect(serverB, { heldForAtMostMs: 500 });
+
+    const incident: WorkspaceRecord = newIncident();
+    const channel: Channel = new Channel();
+
+    await serverA.first.hold(incident);
+    await serverA.first.keep({
+      record: incident,
+      post: channel.message("A: kept"),
+    });
+    await serverB.first.keep({
+      record: incident,
+      post: channel.message("B: kept"),
+    });
+
+    await serverA.first.handOver(incident);
+
+    await pause(200);
+    expect(channel.posts).toEqual([]);
+
+    await channel.waitFor(2, 5000);
+
+    expect(channel.posts).toEqual(["A: kept", "B: kept"]);
+  });
+
+  test("a message Valkey could not take as it was made joins the line as the hold is handed over, and follows Incident Created", async () => {
+    const incident: WorkspaceRecord = newIncident();
+    const channel: Channel = new Channel();
+
+    await serverA.first.hold(incident);
+
+    disconnect(serverA);
+    expect(
+      await serverA.first.keep({
+        record: incident,
+        post: channel.message("A: Added team Platform as the owner"),
+      }),
+    ).toBe(true);
+    connect(serverA);
+
+    await serverA.first.handOver(incident);
+
+    await pause(200);
+    expect(channel.posts).toEqual([]);
+
+    await channel.message("B: Incident INC-42 Created")();
+    await serverB.first.postHeld(incident);
+    await channel.waitFor(2, 5000);
+
+    expect(channel.posts).toEqual([
+      "B: Incident INC-42 Created",
+      "A: Added team Platform as the owner",
+    ]);
+  });
+
+  test("a hold only the server that made the record sees - Valkey had no line for it - goes as it is handed over: no other server could let it go", async () => {
+    disconnect(serverA);
+
+    const incident: WorkspaceRecord = newIncident();
+    const channel: Channel = new Channel();
+
+    await serverA.first.hold(incident);
+    expect(await inspector.exists(lineKeyOf(incident))).toBe(0);
+    await serverA.first.keep({
+      record: incident,
+      post: channel.message("A: kept here"),
+    });
+
+    connect(serverA);
+    await serverA.first.handOver(incident);
+
+    expect(channel.posts).toEqual(["A: kept here"]);
+    expect(serverA.first.isHeld(incident)).toBe(false);
+  });
+});
+
 describe("nothing waits for good", () => {
   test("the holder's chain stops short of its Created message: what it lets go as it stops goes, on every server", async () => {
     connect(serverA);

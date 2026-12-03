@@ -22,7 +22,10 @@ import { describe, expect, test } from "@jest/globals";
  *     handed over (StartingStageUtil.fromCarryForward), and onBeforeCreate
  *     reads it from the state service (getStartingStage), never with an
  *     order comparison of its own;
- *   - every awaited step of onCreateSuccess is listed below as running for
+ *   - every awaited step of onCreateSuccess - and of the methods that run
+ *     the rest of an incident's or alert's steps, where it was made or in
+ *     its follow-up job, every step of one whose server stopped first among
+ *     them (RecordCreatedFollowUp, #12323) - is listed below as running for
  *     every record, as decided by isOngoing, as handed isOngoing to decide
  *     on itself, or as the on-call fan-out; a step that is in none of the
  *     lists fails here, so a new step has to be decided for a record
@@ -53,6 +56,13 @@ const SERVICES_DIRECTORY: string = path.resolve(
 
 interface ServiceSteps {
   file: string;
+  /*
+   * The methods a create's steps run in: onCreateSuccess, then those that
+   * run the rest of them, where the record was made or in its follow-up job
+   * (RecordCreatedFollowUp, #12323) - and every step of a record whose
+   * server stopped before handing them over.
+   */
+  stepMethods: Array<string>;
   // Steps that run for every record, whatever state it starts in, and why.
   always: Record<string, string>;
   // Steps that run only for a record that does not start resolved.
@@ -72,8 +82,26 @@ interface ServiceSteps {
 const SERVICES: Array<ServiceSteps> = [
   {
     file: "IncidentService.ts",
+    stepMethods: [
+      "onCreateSuccess",
+      "followUpCreated",
+      "changeMonitorsForCreatedIncident",
+      "runCreatedFollowUpJob",
+      "takeOverCreated",
+    ],
     always: {
       "this.findOneById": "reads the incident its created feed entry names",
+      "followUp.handOver": "hands the rest of its steps to its follow-up job",
+      "this.followUpCreated": "the rest of its steps, each decided on its own",
+      "steps.run": "runs each step of its follow-up job once",
+      "this.readCreatedIncidentForFollowUp":
+        "reads the incident its follow-up job's steps run on",
+      "this.readCreatedIncidentForFeed":
+        "reads the incident its created feed entry names, in its follow-up job",
+      "this.takeOverCreated":
+        "every step of an incident whose server stopped before handing them over",
+      "IncidentStateTimelineService.countBy":
+        "whether its first state is in already, when its steps are taken over",
       "IncidentPrivacyRuleEngineService.applyRulesToIncident":
         "who may see the incident",
       "this.createIncidentFeedAsync": "the created feed entry",
@@ -100,6 +128,10 @@ const SERVICES: Array<ServiceSteps> = [
         "what was posted about it while its created message waited (#11146)",
       "WorkspaceCreatedMessageFirst.hold":
         "its other messages wait for its created message, on every App server (#11198)",
+      "WorkspaceCreatedMessageFirst.handOver":
+        "its other messages wait for the created message its job posts, wherever it runs (#12323)",
+      "this.isIncidentResolved":
+        "whether it was resolved before its job ran, which then opens no channel for it (#12323)",
     },
     decidedByOngoing: [
       "this.handleIncidentWorkspaceOperationsAsync",
@@ -110,14 +142,33 @@ const SERVICES: Array<ServiceSteps> = [
       "IncidentSlaService.createSlaForIncident",
       "AutoRemediationRuleEngineService.onIncidentCreated",
       "AiFirstResponder.onRecordCreated",
+      "RunbookExecutionService.countBy",
     ],
-    handedIsOngoing: ["AIIncidentInvestigationRunner.investigateNewIncident"],
+    handedIsOngoing: [
+      "AIIncidentInvestigationRunner.investigateNewIncident",
+      "this.changeMonitorsForCreatedIncident",
+    ],
     grouping: "IncidentGroupingEngineService.processIncident",
     onCallFanOut: "executeOnCallDutyPoliciesAsync",
   },
   {
     file: "AlertService.ts",
+    stepMethods: [
+      "onCreateSuccess",
+      "followUpCreated",
+      "runCreatedFollowUpJob",
+      "takeOverCreated",
+    ],
     always: {
+      "followUp.handOver": "hands the rest of its steps to its follow-up job",
+      "this.followUpCreated": "the rest of its steps, each decided on its own",
+      "steps.run": "runs each step of its follow-up job once",
+      "this.readCreatedAlertForFollowUp":
+        "reads the alert its follow-up job's steps run on",
+      "this.takeOverCreated":
+        "every step of an alert whose server stopped before handing them over",
+      "AlertStateTimelineService.countBy":
+        "whether its first state is in already, when its steps are taken over",
       "AlertPrivacyRuleEngineService.applyRulesToAlert":
         "who may see the alert",
       "this.createAlertFeedAsync": "the created feed entry",
@@ -141,6 +192,10 @@ const SERVICES: Array<ServiceSteps> = [
         "what was posted about it while its created message waited (#11146)",
       "WorkspaceCreatedMessageFirst.hold":
         "its other messages wait for its created message, on every App server (#11198)",
+      "WorkspaceCreatedMessageFirst.handOver":
+        "its other messages wait for the created message its job posts, wherever it runs (#12323)",
+      "this.isAlertResolved":
+        "whether it was resolved before its job ran, which then opens no channel for it (#12323)",
     },
     decidedByOngoing: [
       "this.handleAlertWorkspaceOperationsAsync",
@@ -150,6 +205,7 @@ const SERVICES: Array<ServiceSteps> = [
       "IncidentFollowUpCheck.onAlertOpened",
       "AiFirstResponder.onRecordCreated",
       "AlertIncidentRuleEngineService.applyRulesToAlert",
+      "RunbookExecutionService.countBy",
     ],
     handedIsOngoing: ["AIAlertInvestigationRunner.investigateNewAlert"],
     grouping: "AlertGroupingEngineService.processAlert",
@@ -157,6 +213,7 @@ const SERVICES: Array<ServiceSteps> = [
   },
   {
     file: "AlertEpisodeService.ts",
+    stepMethods: ["onCreateSuccess"],
     always: {
       "AlertEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
@@ -185,6 +242,7 @@ const SERVICES: Array<ServiceSteps> = [
   },
   {
     file: "IncidentEpisodeService.ts",
+    stepMethods: ["onCreateSuccess"],
     always: {
       "IncidentEpisodePrivacyRuleEngineService.applyRulesToEpisode":
         "who may see the episode",
@@ -334,6 +392,52 @@ function awaitedCalls(
   return calls;
 }
 
+interface Step {
+  callee: string;
+  call: ts.CallExpression;
+  // The method it is a step of: what decides on it is looked for in there.
+  method: ts.MethodDeclaration;
+}
+
+// The awaited steps of each of the service's step methods.
+function stepsOf(source: ts.SourceFile, service: ServiceSteps): Array<Step> {
+  return service.stepMethods.flatMap((name: string): Array<Step> => {
+    const method: ts.MethodDeclaration | undefined = methodOf(source, name);
+
+    if (!method) {
+      throw new Error(`${service.file} has no method ${name}`);
+    }
+
+    return awaitedCalls(source, method).map(
+      (step: { callee: string; call: ts.CallExpression }): Step => {
+        return { ...step, method: method };
+      },
+    );
+  });
+}
+
+// Every call of `callee` in the service's step methods, awaited or not.
+function callsOf(
+  source: ts.SourceFile,
+  service: ServiceSteps,
+  callee: string,
+): Array<ts.CallExpression> {
+  const calls: Array<ts.CallExpression> = [];
+
+  for (const name of service.stepMethods) {
+    eachNode(methodOf(source, name)!, (node: ts.Node) => {
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.getText(source) === callee
+      ) {
+        calls.push(node);
+      }
+    });
+  }
+
+  return calls;
+}
+
 function containsReturn(node: ts.Node): boolean {
   let found: boolean = false;
 
@@ -444,7 +548,7 @@ describe.each(SERVICES)(
         ON_CALL_FAN_OUT_TIMING,
       ]);
 
-      const undecided: Array<string> = awaitedCalls(source, onCreateSuccess!)
+      const undecided: Array<string> = stepsOf(source, service)
         .map((step: { callee: string }): string => {
           return step.callee;
         })
@@ -456,12 +560,11 @@ describe.each(SERVICES)(
     });
 
     test("the steps that answer a live problem run only for a record that does not start resolved", () => {
-      const steps: Array<{ callee: string; call: ts.CallExpression }> =
-        awaitedCalls(source, onCreateSuccess!).filter(
-          (step: { callee: string }): boolean => {
-            return service.decidedByOngoing.includes(step.callee);
-          },
-        );
+      const steps: Array<Step> = stepsOf(source, service).filter(
+        (step: Step): boolean => {
+          return service.decidedByOngoing.includes(step.callee);
+        },
+      );
 
       // Each listed step is still there to decide on.
       expect(
@@ -475,11 +578,11 @@ describe.each(SERVICES)(
       ).toEqual([...service.decidedByOngoing].sort());
 
       const ungated: Array<string> = steps
-        .filter((step: { call: ts.CallExpression }): boolean => {
+        .filter((step: Step): boolean => {
           return !isDecidedBy(
             source,
             step.call,
-            onCreateSuccess!,
+            step.method,
             ONGOING_CONDITION,
           );
         })
@@ -491,68 +594,65 @@ describe.each(SERVICES)(
     });
 
     test("the steps handed whether the record starts resolved get it as an argument", () => {
-      const steps: Array<{ callee: string; call: ts.CallExpression }> =
-        awaitedCalls(source, onCreateSuccess!).filter(
-          (step: { callee: string }): boolean => {
-            return service.handedIsOngoing.includes(step.callee);
-          },
-        );
-
+      // Each is still a step, awaited somewhere...
       expect(
-        steps
-          .map((step: { callee: string }): string => {
-            return step.callee;
-          })
-          .sort(),
+        Array.from(
+          new Set(
+            stepsOf(source, service)
+              .filter((step: Step): boolean => {
+                return service.handedIsOngoing.includes(step.callee);
+              })
+              .map((step: Step): string => {
+                return step.callee;
+              }),
+          ),
+        ).sort(),
       ).toEqual([...service.handedIsOngoing].sort());
 
-      for (const step of steps) {
-        expect(
-          step.call.arguments
-            .map((argument: ts.Expression): string => {
-              return argument.getText(source);
-            })
-            .join(" "),
-        ).toMatch(ONGOING_CONDITION);
+      // ...and every call of it, awaited or handed on, is told.
+      for (const callee of service.handedIsOngoing) {
+        for (const call of callsOf(source, service, callee)) {
+          expect(
+            call.arguments
+              .map((argument: ts.Expression): string => {
+                return argument.getText(source);
+              })
+              .join(" "),
+          ).toMatch(ONGOING_CONDITION);
+        }
       }
     });
 
     if (service.grouping) {
       test("grouping may open or reopen an episode only for a record that pages", () => {
-        const calls: Array<ts.CallExpression> = awaitedCalls(
+        const calls: Array<ts.CallExpression> = callsOf(
           source,
-          onCreateSuccess!,
-        )
-          .filter((step: { callee: string }): boolean => {
-            return step.callee === service.grouping;
-          })
-          .map((step: { call: ts.CallExpression }): ts.CallExpression => {
-            return step.call;
-          });
-
-        expect(calls).toHaveLength(1);
-        expect(calls[0]!.arguments).toHaveLength(2);
-        expect(calls[0]!.arguments[1]!.getText(source)).toMatch(
-          MAY_OPEN_EPISODE_OPTION,
+          service,
+          service.grouping!,
         );
+
+        // Where it is made, and when its steps are taken over.
+        expect(calls.length).toBeGreaterThan(0);
+
+        for (const call of calls) {
+          expect(call.arguments).toHaveLength(2);
+          expect(call.arguments[1]!.getText(source)).toMatch(
+            MAY_OPEN_EPISODE_OPTION,
+          );
+        }
       });
     }
 
     test("the steps that run for every record are not held back by the stage", () => {
-      const held: Array<string> = awaitedCalls(source, onCreateSuccess!)
-        .filter((step: { callee: string }): boolean => {
+      const held: Array<string> = stepsOf(source, service)
+        .filter((step: Step): boolean => {
           return Object.prototype.hasOwnProperty.call(
             service.always,
             step.callee,
           );
         })
-        .filter((step: { call: ts.CallExpression }): boolean => {
-          return isDecidedBy(
-            source,
-            step.call,
-            onCreateSuccess!,
-            ONGOING_CONDITION,
-          );
+        .filter((step: Step): boolean => {
+          return isDecidedBy(source, step.call, step.method, ONGOING_CONDITION);
         })
         .map((step: { callee: string }): string => {
           return step.callee;
@@ -646,22 +746,27 @@ describe.each(SERVICES)(
         });
 
       expect(fanOutCalls).toHaveLength(1);
-      expect(
-        fanOutCalls[0]!.arguments.map((argument: ts.Expression): string => {
-          return argument.getText(source);
-        }),
-      ).toContain("startingStage");
+
+      // And so does every other step method that pages: a take-over's.
+      for (const call of callsOf(
+        source,
+        service,
+        `this.${service.onCallFanOut}`,
+      )) {
+        expect(
+          call.arguments.map((argument: ts.Expression): string => {
+            return argument.getText(source);
+          }),
+        ).toContain("startingStage");
+      }
     });
 
     test("the page timing the fan-out runs inside runs the fan-out, and nothing else", () => {
-      const timings: Array<ts.CallExpression> = awaitedCalls(
-        source,
-        onCreateSuccess!,
-      )
-        .filter((step: { callee: string }): boolean => {
+      const timings: Array<ts.CallExpression> = stepsOf(source, service)
+        .filter((step: Step): boolean => {
           return step.callee === ON_CALL_FAN_OUT_TIMING;
         })
-        .map((step: { call: ts.CallExpression }): ts.CallExpression => {
+        .map((step: Step): ts.CallExpression => {
           return step.call;
         });
 

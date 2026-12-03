@@ -72,6 +72,16 @@ export enum QueueName {
    * lost here is sent again by the queue's poller.
    */
   AIInvestigation = "AIInvestigation",
+  /*
+   * What a new incident or alert sets off after its first steps: its
+   * channels, "Created", SLA, reminders, AI and remediation
+   * (RecordCreatedFollowUp, #12323). One job per record, queued as it is
+   * created, which also takes over the record's first steps - its pages
+   * among them - when the server that made it stops before they are done.
+   * On its own queue and concurrency, so a storm's chat traffic is bounded
+   * per worker and never holds up another queue's jobs.
+   */
+  RecordCreatedFollowUp = "RecordCreatedFollowUp",
 }
 
 export type QueueJob = Job;

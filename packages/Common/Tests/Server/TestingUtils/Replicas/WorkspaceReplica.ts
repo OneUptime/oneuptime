@@ -138,6 +138,14 @@ export interface ReplicaAck {
 const NAME: string = process.env["REPLICA_NAME"] || "replica";
 
 /*
+ * Each server runs every step of a record's create itself, as an App
+ * server does without the follow-up job (RECORD_CREATED_FOLLOW_UP_IN_QUEUE,
+ * #12323): these servers run no queue workers. The job's hand-over of the
+ * held messages is tested in WorkspaceCreatedMessageFirstValkey.test.ts.
+ */
+process.env["RECORD_CREATED_FOLLOW_UP_IN_QUEUE"] = "false";
+
+/*
  * The line every server shares (#11198), when the code has it. These
  * servers run the code from before it too - to show what it fixed - where
  * the hold is each server's own and there is nothing to tune or wait for.

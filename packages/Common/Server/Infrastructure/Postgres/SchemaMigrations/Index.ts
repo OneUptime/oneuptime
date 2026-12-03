@@ -1275,6 +1275,7 @@ import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-A
 import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
 import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
 import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
+import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
 
 export default [
   InitialMigration,
@@ -2554,4 +2555,5 @@ export default [
   AddCoveredAlertsToInvestigations1809188560000,
   AddIncidentPostmortemDocumentEditLog1809188570000,
   MakeSparseLogKeyIndexesPartial1809188580000,
+  AddOnCallPoliciesStartedAt1809188590000,
 ];
