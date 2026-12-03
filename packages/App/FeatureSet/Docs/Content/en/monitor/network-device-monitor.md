@@ -303,7 +303,7 @@ A probe polls up to `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` devices at once, 25 
 
 ### Interface Walking
 
-With **Walk Interfaces** on and credentials found, every poll tracks each interface's operational and administrative status, bits in and out, utilization and errors. The same walk collects the LLDP and CDP neighbours for the map.
+With **Walk Interfaces** on and credentials found, every poll tracks each interface's operational and administrative status, bits in and out, utilization and errors. The same walk collects the LLDP and CDP neighbours for the map. Neighbours, and the model, serial number and firmware read from ENTITY-MIB, change only when someone moves a cable or swaps hardware, so the probe reads them at a device's first poll, then once an hour, and again at the first poll after the device restarts or answers with another system name, description or `sysObjectID`; the polls in between keep what it last read. A device with **Collect Connected Endpoints** on reads its neighbours on every poll.
 
 Mute an interface on the device's **Interfaces** page, for a lab port or a link unplugged on purpose, and it stays in the inventory but leaves alerting and metrics. A failed walk never half-clears what was collected: the last interface snapshot stays, and the device is tagged **SNMP failing** so nobody mistakes it for a current one.
 

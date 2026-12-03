@@ -303,7 +303,7 @@ En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samti
 
 ### Walk av gränssnitt
 
-Med **Walk Interfaces** påslaget och autentiseringsuppgifter hittade följer varje avsökning varje gränssnitts drifts- och administrativa status, bitar in och ut, utnyttjande och fel. Samma walk samlar in LLDP- och CDP-grannarna för kartan.
+Med **Walk Interfaces** påslaget och autentiseringsuppgifter hittade följer varje avsökning varje gränssnitts drifts- och administrativa status, bitar in och ut, utnyttjande och fel. Samma walk samlar in LLDP- och CDP-grannarna för kartan. Grannarna, och den modell, det serienummer och den firmware som läses från ENTITY-MIB, ändras bara när någon flyttar en kabel eller byter hårdvara, så sonden läser dem vid en enhets första avsökning, sedan en gång i timmen, och igen vid den första avsökningen efter att enheten har startats om eller svarar med ett annat systemnamn, en annan beskrivning eller ett annat `sysObjectID`; avsökningarna däremellan behåller det den senast läste. En enhet med **Collect Connected Endpoints** påslaget läser sina grannar vid varje avsökning.
 
 Tysta ett gränssnitt på enhetens sida **Gränssnitt**, för en labbport eller en länk som är urkopplad med flit, så stannar det i inventariet men lämnar larm och mätvärden. En misslyckad walk rensar aldrig halva det insamlade: den senaste ögonblicksbilden av gränssnitten ligger kvar, och enheten markeras med **SNMP failing** så att ingen tar den för en aktuell.
 

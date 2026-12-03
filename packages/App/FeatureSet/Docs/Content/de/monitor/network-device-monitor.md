@@ -303,7 +303,7 @@ Eine Sonde fragt bis zu `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` Geräte gleichze
 
 ### Schnittstellen abfragen
 
-Mit **Schnittstellen abfragen** an und gefundenen Anmeldedaten erfasst jede Abfrage für jede Schnittstelle den Betriebs- und den administrativen Status, die Bits ein- und ausgehend, die Auslastung und die Fehler. Derselbe Walk sammelt die LLDP- und CDP-Nachbarn für die Karte.
+Mit **Schnittstellen abfragen** an und gefundenen Anmeldedaten erfasst jede Abfrage für jede Schnittstelle den Betriebs- und den administrativen Status, die Bits ein- und ausgehend, die Auslastung und die Fehler. Derselbe Walk sammelt die LLDP- und CDP-Nachbarn für die Karte. Die Nachbarn sowie Modell, Seriennummer und Firmware aus ENTITY-MIB ändern sich nur, wenn jemand ein Kabel umsteckt oder Hardware tauscht. Deshalb liest die Sonde sie bei der ersten Abfrage eines Geräts, danach einmal pro Stunde und erneut bei der ersten Abfrage, nachdem das Gerät neu gestartet ist oder mit einem anderen Systemnamen, einer anderen Beschreibung oder einer anderen `sysObjectID` antwortet; die Abfragen dazwischen behalten, was sie zuletzt gelesen hat. Ein Gerät mit eingeschaltetem **Verbundene Endpunkte erfassen** liest seine Nachbarn bei jeder Abfrage.
 
 Schalten Sie eine Schnittstelle auf der Seite **Schnittstellen** des Geräts stumm, etwa einen Laborport oder eine absichtlich getrennte Verbindung, und sie bleibt im Inventar, fällt aber aus Warnungen und Metriken heraus. Ein fehlgeschlagener Walk löscht das Gesammelte nie halb: Der letzte Schnittstellen-Schnappschuss bleibt, und das Gerät wird mit **SNMP schlägt fehl** markiert, damit ihn niemand für aktuell hält.
 

@@ -303,7 +303,7 @@ Een sonde bevraagt tot `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` apparaten tegelij
 
 ### Interfaces walken
 
-Met **Walk Interfaces** aan en gevonden inloggegevens volgt elke poll per interface de operationele en administratieve status, bits in en uit, benutting en fouten. Dezelfde walk verzamelt de LLDP- en CDP-buren voor de kaart.
+Met **Walk Interfaces** aan en gevonden inloggegevens volgt elke poll per interface de operationele en administratieve status, bits in en uit, benutting en fouten. Dezelfde walk verzamelt de LLDP- en CDP-buren voor de kaart. De buren, en het model, het serienummer en de firmware die uit ENTITY-MIB worden gelezen, veranderen alleen als iemand een kabel verplaatst of hardware vervangt. Daarom leest de sonde ze bij de eerste poll van een apparaat, daarna één keer per uur, en opnieuw bij de eerste poll nadat het apparaat is herstart of antwoordt met een andere systeemnaam, beschrijving of `sysObjectID`; de polls daartussen houden vast wat ze het laatst heeft gelezen. Een apparaat met **Collect Connected Endpoints** aan leest zijn buren bij elke poll.
 
 Demp een interface op de pagina **Interfaces** van het apparaat, voor een labpoort of een bewust losgekoppelde verbinding, en hij blijft in de inventaris maar valt buiten waarschuwingen en metrieken. Een mislukte walk wist nooit half wat verzameld was: de laatste momentopname van de interfaces blijft staan, en het apparaat krijgt de markering **SNMP failing** zodat niemand haar voor een actuele aanziet.
 
