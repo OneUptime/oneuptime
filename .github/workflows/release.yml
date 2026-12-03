@@ -3804,6 +3804,7 @@ jobs:
             Scripts/MCP
             Scripts/PackageManagers
             packages/App/FeatureSet/MCP
+            packages/Common/Server/Static/Brand/favicons
 
       # The build is plain Node.js, which the runner has, with no packages.
       - name: Publish the plugin to its repository
