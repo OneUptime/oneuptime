@@ -164,6 +164,17 @@ jest.mock("Common/Server/Utils/Monitor/MonitorResource", () => {
   };
 });
 
+/*
+ * Telling a probe's owners once a spell is pinned in Common
+ * (NetworkDeviceProbeBehindNotice.test.ts); this pins when the job asks.
+ */
+jest.mock("Common/Server/Utils/Monitor/NetworkDeviceProbeBehindNotice", () => {
+  return {
+    __esModule: true,
+    default: { tellOnce: jest.fn() },
+  };
+});
+
 import JobDeadline from "Common/Server/Utils/JobDeadline";
 import MonitorNetworkDeviceService from "Common/Server/Services/MonitorNetworkDeviceService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
@@ -171,15 +182,18 @@ import ProbeService from "Common/Server/Services/ProbeService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import logger from "Common/Server/Utils/Logger";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
+import NetworkDeviceProbeBehindNotice from "Common/Server/Utils/Monitor/NetworkDeviceProbeBehindNotice";
 import NetworkDeviceStalePollReports from "Common/Server/Utils/Monitor/NetworkDeviceStalePollReports";
 import NetworkDeviceWalkUtil from "Common/Server/Utils/Monitor/NetworkDeviceWalkUtil";
 import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
 import {
+  checkStalePolls,
   JOB_NAME,
   STALE_DEVICE_PAGE_SIZE,
   STALE_POLL_EVALUATION_CONCURRENCY,
   STALE_POLL_REPORT_FLUSH_BATCH_SIZE,
+  StalePollSweepResult,
 } from "../../../../FeatureSet/Workers/Jobs/NetworkDeviceMonitor/CheckStalePolls";
 
 const deviceFindBy: jest.Mock =
@@ -196,6 +210,8 @@ const markReported: jest.Mock =
   NetworkDeviceStalePollReports.markReported as unknown as jest.Mock;
 const getReported: jest.Mock =
   NetworkDeviceStalePollReports.getReported as unknown as jest.Mock;
+const tellOnce: jest.Mock =
+  NetworkDeviceProbeBehindNotice.tellOnce as unknown as jest.Mock;
 const mockedLogger: { error: jest.Mock; debug: jest.Mock } =
   logger as unknown as {
     error: jest.Mock;
@@ -344,6 +360,7 @@ beforeEach(() => {
   );
 
   monitorResource.mockResolvedValue({});
+  tellOnce.mockResolvedValue(true);
 });
 
 describe("NetworkDeviceMonitor:CheckStalePolls", () => {
@@ -1460,11 +1477,27 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
     );
   });
 
-  test("falls back cleanly to default stale reason when ProbeService lookup throws (#11880)", async () => {
+  /*
+   * Whether its probe is behind decides whether a device waits for it, so a
+   * device whose probe cannot be read is not called unreachable on a guess:
+   * it is left for the next run, five minutes on, which reads the probe
+   * again.
+   */
+  test("a device whose probe cannot be read is left for the next run, which reads the probe again (#11880)", async () => {
     const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
     devices = [stale];
     monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
     probeFindBy.mockRejectedValueOnce(new Error("probe table timeout"));
+
+    const firstRun: StalePollSweepResult = await checkStalePolls({
+      now: new Date(),
+      deadline: JobDeadline.none(),
+    });
+
+    expect(monitorResource).not.toHaveBeenCalled();
+    expect(mockStamps.size).toBe(0);
+    expect(firstRun.probeUnread).toBe(1);
+    expect(mockedLogger.error).toHaveBeenCalled();
 
     await tick();
 
@@ -1472,5 +1505,312 @@ describe("NetworkDeviceMonitor:CheckStalePolls", () => {
     expect(evaluated()[0]!.failureCause).toContain(
       "Its probe may be down or disconnected",
     );
+  });
+});
+
+/*
+ * A probe that cannot keep up polls the longest-waiting device first and the
+ * rest wait their turn. A customer's devices, answering ping from every
+ * probe replica, went offline for twenty minutes at a time - 32 incidents a
+ * month on one device - because a 5-minute device whose probe was behind
+ * was called unreachable at fifteen. Now a device waits as long as its
+ * probe is behind, plus five minutes: its monitors keep their status, page
+ * nobody, and the probe's owners are told once. What counts as waiting is
+ * pinned in Common (NetworkDeviceStalePoll.test.ts); this pins the job.
+ */
+describe("NetworkDeviceMonitor:CheckStalePolls while a device's probe is behind", () => {
+  // A connected probe whose device polls are `behindByMinutes` behind.
+  function behindProbe(input: {
+    behindByMinutes: number;
+    lateSinceMinutesAgo?: number;
+  }): Probe {
+    const lastLateAt: Date = new Date();
+    const probe: Probe = new Probe(PROBE_ID);
+    probe.name = "Core-SNMP-Probe";
+    probe.connectionStatus = ProbeConnectionStatus.Connected;
+    probe.lastAlive = minutesAgo(1);
+    probe.devicePollsLateSince = minutesAgo(input.lateSinceMinutesAgo ?? 40);
+    probe.devicePollsLastLateAt = lastLateAt;
+    probe.devicePollsLastLateDueAt = new Date(
+      lastLateAt.getTime() - input.behindByMinutes * 60_000,
+    );
+    return probe;
+  }
+
+  function onTimeProbe(
+    connectionStatus: ProbeConnectionStatus = ProbeConnectionStatus.Connected,
+  ): Probe {
+    const probe: Probe = new Probe(PROBE_ID);
+    probe.name = "Core-SNMP-Probe";
+    probe.connectionStatus = connectionStatus;
+    probe.lastAlive = minutesAgo(
+      connectionStatus === ProbeConnectionStatus.Connected ? 1 : 4,
+    );
+    return probe;
+  }
+
+  async function run(): Promise<StalePollSweepResult> {
+    return await checkStalePolls({
+      now: new Date(),
+      deadline: JobDeadline.none(),
+    });
+  }
+
+  let cutoffSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    // OneUptime was receiving throughout: silence is measured on the wall clock.
+    cutoffSpy = jest
+      .spyOn(ReceivingCoverage, "getSilenceCutoff")
+      .mockImplementation(
+        async (args: {
+          silenceInMinutes: number;
+          now?: Date | undefined;
+        }): Promise<Date> => {
+          const base: Date = args.now || new Date();
+          return new Date(base.getTime() - args.silenceInMinutes * 60_000);
+        },
+      );
+  });
+
+  afterEach(() => {
+    cutoffSpy.mockRestore();
+  });
+
+  test("the customer's device - 21 minutes without a poll on a 5-minute interval, its probe 16 minutes behind - is not evaluated: its monitors keep their status, and the probe's owners are told", async () => {
+    const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    devices = [waiting];
+    monitors = [monitorWith(deviceStep({ deviceId: waiting.id!.toString() }))];
+    probes = [behindProbe({ behindByMinutes: 16 })];
+
+    const result: StalePollSweepResult = await run();
+
+    expect(monitorResource).not.toHaveBeenCalled();
+    // Not stamped: a later run evaluates it if the probe disconnects.
+    expect(markReported).not.toHaveBeenCalled();
+    expect(mockStamps.size).toBe(0);
+
+    expect(tellOnce).toHaveBeenCalledTimes(1);
+    expect(tellOnce.mock.calls[0]![0]).toMatchObject({
+      probeId: PROBE_ID,
+      waitingDeviceCount: 1,
+      probe: {
+        name: "Core-SNMP-Probe",
+        connectionStatus: ProbeConnectionStatus.Connected,
+      },
+    });
+
+    expect(result).toMatchObject({
+      staleDevices: 1,
+      waitingForProbe: 1,
+      probesTold: 1,
+      probeUnread: 0,
+      evaluated: 0,
+    });
+  });
+
+  test("a probe's waiting devices are counted once each, however many monitors watch them, in one notice", async () => {
+    const first: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    const second: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    devices = [first, second];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: first.id!.toString() })),
+      monitorWith(deviceStep({ deviceId: first.id!.toString() })),
+      monitorWith(
+        deviceStep({ deviceId: second.id!.toString() }),
+        deviceStep({
+          deviceId: second.id!.toString(),
+          checkOn: CheckOn.IcmpIsReachable,
+        }),
+      ),
+    ];
+    probes = [behindProbe({ behindByMinutes: 20 })];
+
+    const result: StalePollSweepResult = await run();
+
+    expect(monitorResource).not.toHaveBeenCalled();
+    expect(tellOnce).toHaveBeenCalledTimes(1);
+    expect(tellOnce.mock.calls[0]![0].waitingDeviceCount).toBe(2);
+    expect(result.waitingForProbe).toBe(2);
+  });
+
+  test("whether the owners were told already is the notice's to say: the job asks on every run its devices wait", async () => {
+    const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    devices = [waiting];
+    monitors = [monitorWith(deviceStep({ deviceId: waiting.id!.toString() }))];
+    probes = [behindProbe({ behindByMinutes: 16 })];
+    tellOnce.mockResolvedValue(false);
+
+    expect((await run()).probesTold).toBe(0);
+    expect((await run()).probesTold).toBe(0);
+
+    expect(tellOnce).toHaveBeenCalledTimes(2);
+    expect(monitorResource).not.toHaveBeenCalled();
+  });
+
+  test("a device the backlog does not explain is evaluated as unreachable, saying so, and nobody is told the probe is behind", async () => {
+    const lost: NetworkDevice = device({ lastPolledAt: minutesAgo(60) });
+    devices = [lost];
+    monitors = [monitorWith(deviceStep({ deviceId: lost.id!.toString() }))];
+    // 5 minutes behind: a 5-minute device may wait 15 + 5 + 5 = 25 minutes.
+    probes = [behindProbe({ behindByMinutes: 5 })];
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.isOnline).toBe(false);
+    expect(evaluated()[0]!.failureCause).toContain(
+      "No poll of this device has arrived for 60 minutes",
+    );
+    expect(evaluated()[0]!.failureCause).toContain(
+      'Assigned probe "Core-SNMP-Probe" is connected and 5 minutes behind on its network device polls',
+    );
+    expect(evaluated()[0]!.failureCause).toContain(
+      "which does not explain a wait this long",
+    );
+    expect(tellOnce).not.toHaveBeenCalled();
+  });
+
+  test("a device past its probe's backlog is measured in receiving time against the longer wait", async () => {
+    const lost: NetworkDevice = device({ lastPolledAt: minutesAgo(60) });
+    devices = [lost];
+    monitors = [monitorWith(deviceStep({ deviceId: lost.id!.toString() }))];
+    // 20 minutes behind: 15 + 20 + 5 = 40 minutes.
+    probes = [behindProbe({ behindByMinutes: 20 })];
+
+    await tick();
+
+    expect(cutoffSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ silenceInMinutes: 40 }),
+    );
+    expect(evaluated()).toHaveLength(1);
+  });
+
+  test("a disconnected probe still marks its devices unreachable after their own window", async () => {
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(16) });
+    devices = [stale];
+    monitors = [monitorWith(deviceStep({ deviceId: stale.id!.toString() }))];
+    probes = [onTimeProbe(ProbeConnectionStatus.Disconnected)];
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.failureCause).toContain(
+      'Assigned probe "Core-SNMP-Probe" is disconnected',
+    );
+    expect(tellOnce).not.toHaveBeenCalled();
+  });
+
+  test("a device held while its probe was behind is evaluated once the probe disconnects", async () => {
+    const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    devices = [waiting];
+    monitors = [monitorWith(deviceStep({ deviceId: waiting.id!.toString() }))];
+    probes = [behindProbe({ behindByMinutes: 16 })];
+
+    await tick();
+    expect(monitorResource).not.toHaveBeenCalled();
+
+    probes = [onTimeProbe(ProbeConnectionStatus.Disconnected)];
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.failureCause).toContain(
+      'Assigned probe "Core-SNMP-Probe" is disconnected',
+    );
+  });
+
+  test("once its probe catches up, a device still without a poll is evaluated", async () => {
+    const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    devices = [waiting];
+    monitors = [monitorWith(deviceStep({ deviceId: waiting.id!.toString() }))];
+    probes = [behindProbe({ behindByMinutes: 16 })];
+
+    await tick();
+    expect(monitorResource).not.toHaveBeenCalled();
+
+    probes = [onTimeProbe()];
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.failureCause).toContain(
+      "Its probe may be down or disconnected, or unable to poll all of its devices on time.",
+    );
+  });
+
+  test("a device polled by another probe is not held for this one's backlog", async () => {
+    const otherProbeId: ObjectID = ObjectID.generate();
+    const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    const elsewhere: NetworkDevice = device({
+      lastPolledAt: minutesAgo(21),
+      probeId: otherProbeId,
+    });
+    devices = [waiting, elsewhere];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: waiting.id!.toString() })),
+      monitorWith(deviceStep({ deviceId: elsewhere.id!.toString() })),
+    ];
+    const other: Probe = new Probe(otherProbeId);
+    other.name = "Branch-Probe";
+    other.connectionStatus = ProbeConnectionStatus.Connected;
+    other.lastAlive = minutesAgo(1);
+    probes = [behindProbe({ behindByMinutes: 16 }), other];
+
+    await tick();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.monitorId.toString()).toBe(
+      monitors[1]!.id!.toString(),
+    );
+    expect(tellOnce).toHaveBeenCalledTimes(1);
+    expect(tellOnce.mock.calls[0]![0].probeId.toString()).toBe(
+      PROBE_ID.toString(),
+    );
+  });
+
+  test("the owners are told even when the run stops at its deadline", async () => {
+    const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    devices = [waiting];
+    monitors = [monitorWith(deviceStep({ deviceId: waiting.id!.toString() }))];
+
+    const deadline: JobDeadline = new JobDeadline();
+    probeFindBy.mockImplementation(async () => {
+      deadline.end();
+      return [behindProbe({ behindByMinutes: 16 })];
+    });
+
+    const result: StalePollSweepResult = await checkStalePolls({
+      now: new Date(),
+      deadline: deadline,
+    });
+
+    expect(result.stoppedAtDeadline).toBe(true);
+    expect(result.waitingForProbe).toBe(1);
+    expect(tellOnce).toHaveBeenCalledTimes(1);
+  });
+
+  test("in one run, a device that waits is held and a device that is stale is evaluated, whether or not the owners are told", async () => {
+    const waiting: NetworkDevice = device({ lastPolledAt: minutesAgo(21) });
+    // A device with no probe: nothing polls it, and it waits for nobody.
+    const stale: NetworkDevice = device({ lastPolledAt: minutesAgo(30) });
+    delete stale.probeId;
+    devices = [waiting, stale];
+    monitors = [
+      monitorWith(deviceStep({ deviceId: waiting.id!.toString() })),
+      monitorWith(deviceStep({ deviceId: stale.id!.toString() })),
+    ];
+    probes = [behindProbe({ behindByMinutes: 16 })];
+    tellOnce.mockResolvedValue(false);
+
+    const result: StalePollSweepResult = await run();
+
+    expect(evaluated()).toHaveLength(1);
+    expect(evaluated()[0]!.failureCause).toContain(
+      "No probe is assigned to poll it.",
+    );
+    expect(result).toMatchObject({
+      waitingForProbe: 1,
+      probesTold: 0,
+      evaluated: 1,
+    });
   });
 });
