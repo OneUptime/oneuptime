@@ -561,6 +561,17 @@ export interface ServerLogRetentionOfTable {
   columnName: string;
 }
 
+/*
+ * What an update or a delete asked once for all its rows about one row's
+ * workflow event (DatabaseService.getWorkflowEventsOfRows, #12195): whether
+ * a workflow of its project listens and, when one does, whether the row is a
+ * private record or part of one - or why that could not be read.
+ */
+export interface WorkflowEventOfRow {
+  isListenedTo: boolean;
+  precomputedPrivacy?: { isPrivate: boolean } | { error: unknown } | undefined;
+}
+
 // What an update names that checkUpdateNamedRecords asks about.
 interface UpdateNamedRecords {
   // The parent it names, when it names one (CreatePermission.getCreateParent).
@@ -7444,12 +7455,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined, // miscData is used for passing data to workflow.
-    options?: {
-      precomputedPrivacy?:
-        | { isPrivate: boolean }
-        | { error: unknown }
-        | undefined;
-    },
+    // What an update or a delete asked once for all its rows (getWorkflowEventsOfRows).
+    options?: Partial<WorkflowEventOfRow> | undefined,
   ): Promise<void> {
     if (this.getModel().enableWorkflowOn) {
       /*
@@ -7459,16 +7466,19 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
        * handler reads them: most projects have no workflow on most models,
        * and each post cost the workflow service a request and a read of the
        * project's workflows. Posted whenever that cannot be told (#8861,
-       * WorkflowListeners).
+       * WorkflowListeners). An update or a delete has asked once for all
+       * its rows (getWorkflowEventsOfRows).
        */
-      const isListenedTo: boolean = await WorkflowListeners.isAnyListening({
-        projectId: projectId,
-        triggerIds: WorkflowListeners.triggerIdsOf({
-          tableName: this.getModel().tableName!,
-          triggerType: triggerType,
-          enableWorkflowOn: this.getModel().enableWorkflowOn,
-        }),
-      });
+      const isListenedTo: boolean =
+        options?.isListenedTo ??
+        (await WorkflowListeners.isAnyListening({
+          projectId: projectId,
+          triggerIds: WorkflowListeners.triggerIdsOf({
+            tableName: this.getModel().tableName!,
+            triggerType: triggerType,
+            enableWorkflowOn: this.getModel().enableWorkflowOn,
+          }),
+        }));
 
       if (!isListenedTo) {
         return;
@@ -7577,10 +7587,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     projectId: ObjectID;
     triggerType: DatabaseTriggerType;
     getMiscData?: (() => JSONObject) | undefined;
-    precomputedPrivacy?:
-      | { isPrivate: boolean }
-      | { error: unknown }
-      | undefined;
+    // What the write asked once for all its rows (getWorkflowEventsOfRows).
+    event?: WorkflowEventOfRow | undefined;
   }): Promise<void> {
     try {
       await this.onTriggerWorkflow(
@@ -7588,9 +7596,7 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         data.projectId,
         data.triggerType,
         data.getMiscData?.(),
-        data.precomputedPrivacy
-          ? { precomputedPrivacy: data.precomputedPrivacy }
-          : undefined,
+        data.event,
       );
     } catch (err) {
       logger.error(
@@ -7600,6 +7606,85 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         } as LogAttributes,
       );
     }
+  }
+
+  /*
+   * THE WORKFLOW EVENTS OF AN UPDATE OR A DELETE, ASKED ONCE FOR ALL ITS
+   * ROWS (#12195): whether a workflow of each row's project listens - one
+   * lookup of the project's listeners (WorkflowListeners), not one a row -
+   * and, of the rows one listens to, which are private records or part of
+   * one - one read (getPrivateRecordIds), not one a row. onTriggerWorkflow,
+   * handed a row's, asks nothing more of it. A delete asks before its
+   * DELETE, while its rows are there to read: read once they are gone, a
+   * private incident or a note of one said nothing of whose it was, and its
+   * On Delete went to the project's workflows. An update asks once its rows
+   * are written: what they are now decides. A privacy read that fails keeps
+   * the rows it was about from workflows, and onTriggerWorkflow logs why,
+   * row by row (#9209); the lookup of listeners does not fail (an event is
+   * posted whenever it cannot tell).
+   */
+  protected async getWorkflowEventsOfRows(data: {
+    rows: Array<{ id: ObjectID; projectId: ObjectID }>;
+    triggerType: DatabaseTriggerType;
+  }): Promise<Map<string, WorkflowEventOfRow>> {
+    const events: Map<string, WorkflowEventOfRow> = new Map<
+      string,
+      WorkflowEventOfRow
+    >();
+    const triggerIds: Array<string> = WorkflowListeners.triggerIdsOf({
+      tableName: this.getModel().tableName!,
+      triggerType: data.triggerType,
+      enableWorkflowOn: this.getModel().enableWorkflowOn,
+    });
+    const listeningByProject: Map<string, boolean> = new Map<string, boolean>();
+    const listenedTo: Array<ObjectID> = [];
+
+    for (const row of data.rows) {
+      const project: string = row.projectId.toString().toLowerCase();
+      let isListenedTo: boolean | undefined = listeningByProject.get(project);
+
+      if (isListenedTo === undefined) {
+        isListenedTo = await WorkflowListeners.isAnyListening({
+          projectId: row.projectId,
+          triggerIds: triggerIds,
+        });
+        listeningByProject.set(project, isListenedTo);
+      }
+
+      events.set(row.id.toString().toLowerCase(), {
+        isListenedTo: isListenedTo,
+      });
+
+      if (isListenedTo) {
+        listenedTo.push(row.id);
+      }
+    }
+
+    if (listenedTo.length === 0) {
+      return events;
+    }
+
+    let privacy: { privateIds: Set<string> } | { error: unknown };
+
+    try {
+      privacy = { privateIds: await this.getPrivateRecordIds(listenedTo) };
+    } catch (error) {
+      privacy = { error: error };
+    }
+
+    for (const id of listenedTo) {
+      const key: string = id.toString().toLowerCase();
+
+      events.set(key, {
+        isListenedTo: true,
+        precomputedPrivacy:
+          "error" in privacy
+            ? { error: privacy.error }
+            : { isPrivate: privacy.privateIds.has(key) },
+      });
+    }
+
+    return events;
   }
 
   /*
@@ -11824,6 +11909,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         RealtimeReadAccess
       >();
 
+      // The rows whose On Delete is posted, each to its project, and what was asked of them.
+      const workflowRowsOfDelete: Array<{ id: ObjectID; projectId: ObjectID }> =
+        [];
+      let workflowEventsOfDelete: Map<string, WorkflowEventOfRow> = new Map<
+        string,
+        WorkflowEventOfRow
+      >();
+
       if (items.length > 0) {
         const query: Query<TBaseModel> = {
           _id: QueryHelper.any(
@@ -11854,6 +11947,35 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
         // Whose rules the DELETE changes, while they still name the rows.
         rulesChangedByDelete = await this.readRulesChangedByDelete(items);
+
+        /*
+         * Whether a workflow hears each row go, and which are private
+         * records or part of one, while the rows are there to read: asked
+         * once for all of them. See getWorkflowEventsOfRows.
+         */
+        if (
+          this.getModel().enableWorkflowOn?.delete &&
+          (deleteBy.props.tenantId || this.getModel().getTenantColumn())
+        ) {
+          for (const item of items) {
+            let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
+
+            if (!tenantId && this.getModel().getTenantColumn()) {
+              tenantId = item.getValue<ObjectID>(
+                this.getModel().getTenantColumn()!,
+              );
+            }
+
+            if (tenantId) {
+              workflowRowsOfDelete.push({ id: item.id!, projectId: tenantId });
+            }
+          }
+
+          workflowEventsOfDelete = await this.getWorkflowEventsOfRows({
+            rows: workflowRowsOfDelete,
+            triggerType: "on-delete",
+          });
+        }
 
         /*
          * The DELETE itself, committed on its own - a rule limited to these
@@ -11929,29 +12051,15 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         );
       }
 
-      // hit workflow.
-      if (
-        this.getModel().enableWorkflowOn?.delete &&
-        (deleteBy.props.tenantId || this.getModel().getTenantColumn())
-      ) {
-        for (const item of items) {
-          let tenantId: ObjectID | undefined = deleteBy.props.tenantId;
-
-          if (!tenantId && this.getModel().getTenantColumn()) {
-            tenantId = item.getValue<ObjectID>(
-              this.getModel().getTenantColumn()!,
-            );
-          }
-
-          if (tenantId) {
-            // Never failing the delete, whose rows are gone. See the helper.
-            await this.triggerWorkflowAfterWrite({
-              id: item.id!,
-              projectId: tenantId,
-              triggerType: "on-delete",
-            });
-          }
-        }
+      // hit workflow, as asked before the DELETE (above).
+      for (const row of workflowRowsOfDelete) {
+        // Never failing the delete, whose rows are gone. See the helper.
+        await this.triggerWorkflowAfterWrite({
+          id: row.id,
+          projectId: row.projectId,
+          triggerType: "on-delete",
+          event: workflowEventsOfDelete.get(row.id.toString().toLowerCase()),
+        });
       }
 
       /*
@@ -15364,67 +15472,27 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       }
 
       /*
-       * Batch private-record checks across all changed rows whose project has
-       * a listening on-update workflow (one IN (...) query instead of N+1
-       * sequential isAboutPrivateRecord SELECTs).
+       * Whether a workflow hears each changed row, and which are private
+       * records or part of one - what the rows are now they are written -
+       * asked once for all of them. See getWorkflowEventsOfRows.
        */
-      let precomputedPrivateIds: Set<string> | null = null;
-      let hasPrecomputedPrivacyError: boolean = false;
-      let precomputedPrivacyError: unknown = undefined;
-      const batchedPrivacyRowIds: Set<string> = new Set<string>();
-
-      if (
-        workflowEnabledOnUpdate &&
-        postWriteContexts.length > 1 &&
-        this.getPrivateRecordColumns().length > 0
-      ) {
-        const triggerIds: Array<string> = WorkflowListeners.triggerIdsOf({
-          tableName: this.getModel().tableName!,
-          triggerType: "on-update",
-          enableWorkflowOn: this.getModel().enableWorkflowOn,
-        });
-        const listeningByProject: Map<string, boolean> = new Map<
-          string,
-          boolean
-        >();
-        const idsToCheck: Array<ObjectID> = [];
-
-        for (const ctx of postWriteContexts) {
-          if (!ctx.isRowChanged || !ctx.tenantId || !ctx.rowWrite.item.id) {
-            continue;
-          }
-
-          const projectKey: string = ctx.tenantId.toString().toLowerCase();
-          let isListening: boolean | undefined =
-            listeningByProject.get(projectKey);
-
-          if (isListening === undefined) {
-            isListening = await WorkflowListeners.isAnyListening({
-              projectId: ctx.tenantId,
-              triggerIds,
-            });
-            listeningByProject.set(projectKey, isListening);
-          }
-
-          if (isListening) {
-            idsToCheck.push(ctx.rowWrite.item.id);
-            batchedPrivacyRowIds.add(
-              ctx.rowWrite.item.id.toString().toLowerCase(),
-            );
-          }
-        }
-
-        if (idsToCheck.length > 1) {
-          try {
-            precomputedPrivateIds = await this.getPrivateRecordIds(idsToCheck);
-          } catch (err) {
-            hasPrecomputedPrivacyError = true;
-            precomputedPrivacyError = err;
-          }
-        } else {
-          batchedPrivacyRowIds.clear();
-        }
-      }
+      const workflowEventsOfUpdate: Map<string, WorkflowEventOfRow> =
+        workflowEnabledOnUpdate
+          ? await this.getWorkflowEventsOfRows({
+              rows: postWriteContexts.flatMap(
+                (
+                  ctx: PostWriteRowContext,
+                ): Array<{ id: ObjectID; projectId: ObjectID }> => {
+                  return ctx.isRowChanged &&
+                    ctx.tenantId &&
+                    ctx.rowWrite.item.id
+                    ? [{ id: ctx.rowWrite.item.id, projectId: ctx.tenantId }]
+                    : [];
+                },
+              ),
+              triggerType: "on-update",
+            })
+          : new Map<string, WorkflowEventOfRow>();
 
       for (const ctx of postWriteContexts) {
         const { rowWrite, changedColumns, isRowChanged, tenantId } = ctx;
@@ -15433,19 +15501,6 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
         // hit workflow.
         if (workflowEnabledOnUpdate && isRowChanged && tenantId) {
-          const itemIdKey: string | undefined = item.id
-            ?.toString()
-            .toLowerCase();
-          const precomputedPrivacy:
-            | { isPrivate: boolean }
-            | { error: unknown }
-            | undefined =
-            itemIdKey && batchedPrivacyRowIds.has(itemIdKey)
-              ? hasPrecomputedPrivacyError
-                ? { error: precomputedPrivacyError }
-                : { isPrivate: precomputedPrivateIds!.has(itemIdKey) }
-              : undefined;
-
           /*
            * The fields the update changed, not every field it sent: a
            * workflow's Fields to watch hear a field that changed, never
@@ -15463,7 +15518,9 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
                 ...this.getChangedCustomFields(rowWrite, changedColumns),
               };
             },
-            precomputedPrivacy,
+            event: item.id
+              ? workflowEventsOfUpdate.get(item.id.toString().toLowerCase())
+              : undefined,
           });
 
           await this.onTriggerRealtime(
