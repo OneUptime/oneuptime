@@ -9,6 +9,11 @@ import {
   SecurityWatchlistImportProblem,
   isSecurityWatchlistImportMode,
 } from "../../Types/SecurityEvent/SecurityWatchlist";
+import {
+  SECURITY_WATCHLIST_READERS_PATH,
+  SecurityWatchlistReadersByKey,
+  toSecurityWatchlistReadersAnswerJSON,
+} from "../../Types/SecurityEvent/SecurityWatchlistReaders";
 import UserMiddleware from "../Middleware/UserAuthorization";
 import SecurityWatchlistItemService, {
   SecurityWatchlistImportSummary,
@@ -16,6 +21,7 @@ import SecurityWatchlistItemService, {
 import SecurityWatchlistService, {
   Service as SecurityWatchlistServiceType,
 } from "../Services/SecurityWatchlistService";
+import SecurityWatchlistReadersQuery from "../Utils/SecurityEvent/Watchlists/SecurityWatchlistReadersQuery";
 import SecurityWatchlistUrlImport, {
   SecurityWatchlistUrlReadOutcome,
 } from "../Utils/SecurityEvent/Watchlists/SecurityWatchlistUrlImport";
@@ -38,6 +44,9 @@ import ProductKey from "../../Types/Product/ProductKey";
  *                                      what it holds
  *   POST /security-watchlist/read-now  a list read from an address, read at
  *                                      once rather than at its next turn
+ *   POST /security-watchlist/readers   what reads each of the project's
+ *                                      lists: its rules, Security Events
+ *                                      monitors and hunts (#12433)
  *
  * An import adds values, so it takes the permission to add them - and, to
  * replace a list, to remove them; the list is read as the caller, so a list
@@ -134,6 +143,51 @@ export default class SecurityWatchlistAPI extends BaseAPI<
               },
             ),
           });
+        } catch (error) {
+          next(error);
+        }
+      },
+    );
+
+    /*
+     * What reads each of the project's watchlists, by name key (#12433):
+     * the detection rules, Security Events monitors and hunts that name a
+     * list, each one's kind, id and name (SecurityWatchlistReadersQuery).
+     * The Watchlists list and a list's page read every rule's YAML, every
+     * monitor's steps and every hunt's search to find them.
+     *
+     * For a member of the project, read as the member: one who may not read
+     * the rules is refused - the pages say the readers are not known - and
+     * the monitors and hunts they may not read are left out, as the pages
+     * left them out.
+     */
+    this.router.post(
+      `${basePath}${SECURITY_WATCHLIST_READERS_PATH}`,
+      UserMiddleware.getUserMiddleware,
+      ServerProductRoutes.refuseWhileOff(ProductKey.SecurityEvents),
+      async (req: ExpressRequest, res: ExpressResponse, next: NextFunction) => {
+        try {
+          const props: DatabaseCommonInteractionProps =
+            await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+          const projectId: ObjectID =
+            CommonAPI.assertAuthenticatedProjectMember(props);
+
+          const readersByKey: SecurityWatchlistReadersByKey =
+            await SecurityWatchlistReadersQuery.findReaders({
+              projectId,
+              props,
+            });
+
+          Response.setNoCacheHeaders(res);
+
+          return Response.sendJsonObjectResponse(
+            req,
+            res,
+            toSecurityWatchlistReadersAnswerJSON(
+              readersByKey,
+            ) as unknown as JSONObject,
+          );
         } catch (error) {
           next(error);
         }

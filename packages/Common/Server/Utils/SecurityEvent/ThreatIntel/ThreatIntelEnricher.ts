@@ -69,12 +69,12 @@ export default class ThreatIntelEnricher {
 
   /*
    * Called by the feed poller after ingesting new indicator rows so the
-   * next batch's probe sees them instead of a cached "no" - and the lengths
-   * of the project's ranges are read again (#11518).
+   * next batch's probe sees them instead of a cached "no". The lengths of
+   * the project's ranges need nothing from it: the write of a range starts
+   * a new generation of them, in every process (#12504).
    */
   public static invalidateProjectCache(projectId: ObjectID): void {
     this.hasIndicatorsCache.delete(projectId.toString());
-    ThreatIntelIndicatorService.forgetRangePrefixLengths(projectId);
   }
 
   // Test seam.

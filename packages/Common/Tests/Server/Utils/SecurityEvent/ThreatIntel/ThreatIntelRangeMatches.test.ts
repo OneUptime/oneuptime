@@ -575,14 +575,18 @@ describe("an arriving event inside a range", () => {
     expect(events[0]!.attributes[ENRICHMENT_MATCH_COUNT_ATTRIBUTE]).toBe("2");
   });
 
-  test("forgetting a project's indicators forgets the lengths of its ranges too", () => {
-    const forget: Spy = getJestSpyOn(
+  /*
+   * The lengths of the project's ranges are kept under the generation every
+   * write of a range starts (#12504): the poller has nothing to forget.
+   */
+  test("the poller's word that it wrote a project's indicators leaves the lengths of its ranges to their generation", () => {
+    const clear: Spy = getJestSpyOn(
       ThreatIntelIndicatorService,
-      "forgetRangePrefixLengths",
+      "clearRangePrefixLengthsCache",
     );
 
     ThreatIntelEnricher.invalidateProjectCache(PROJECT_ID);
 
-    expect(forget).toHaveBeenCalledWith(PROJECT_ID);
+    expect(clear).not.toHaveBeenCalled();
   });
 });

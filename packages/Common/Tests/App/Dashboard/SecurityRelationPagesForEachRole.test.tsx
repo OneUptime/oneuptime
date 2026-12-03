@@ -109,6 +109,7 @@ import CommonAPI from "../../../Server/API/CommonAPI";
 import SecurityWatchlistAPI from "../../../Server/API/SecurityWatchlistAPI";
 import DatabaseService from "../../../Server/Services/DatabaseService";
 import SecurityWatchlistService from "../../../Server/Services/SecurityWatchlistService";
+import SecurityWatchlistReadersQuery from "../../../Server/Utils/SecurityEvent/Watchlists/SecurityWatchlistReadersQuery";
 import QueryPermission from "../../../Server/Types/Database/Permissions/QueryPermission";
 import Select from "../../../Server/Types/Database/Select";
 import DataSecurityScan from "../../../Models/DatabaseModels/DataSecurityScan";
@@ -252,13 +253,21 @@ beforeEach(() => {
       return caller;
     });
 
-  // What reads the lists (rules, monitors, hunts) and a list's values: none here.
+  // A list's values: none here.
   jest.spyOn(ModelAPI, "getList").mockResolvedValue({
     data: [],
     count: 0,
     skip: 0,
     limit: 200,
   } as never);
+
+  /*
+   * What reads the lists (rules, monitors, hunts), which the pages ask the
+   * server through its route (#12433): none here.
+   */
+  jest
+    .spyOn(SecurityWatchlistReadersQuery, "findReaders")
+    .mockResolvedValue(new Map());
 
   readerHolds([Permission.ProjectOwner]);
 });
