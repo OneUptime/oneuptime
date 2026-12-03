@@ -1380,6 +1380,7 @@ jobs:
           RUN_POSTGRES_OPENSTACK_INVENTORY_TESTS: "true"
           RUN_POSTGRES_PLAN_LIMIT_TESTS: "true"
           RUN_POSTGRES_RUN_RECORD_SEARCH_TESTS: "true"
+          RUN_POSTGRES_SPARSE_LOG_INDEX_TESTS: "true"
           RUN_POSTGRES_SSO_FILTER_WRITES_TESTS: "true"
           RUN_POSTGRES_TOOL_IMPORT_TESTS: "true"
           RUN_POSTGRES_TOPOLOGY_TESTS: "true"
@@ -1387,6 +1388,9 @@ jobs:
           RUN_RECORD_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           RUN_RECORD_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           RUN_RECORD_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          SPARSE_LOG_INDEX_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           SSO_FILTER_WRITES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SSO_FILTER_WRITES_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SSO_FILTER_WRITES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -1410,6 +1414,7 @@ jobs:
           Tests/Server/Services/NetworkDevicePollClaimPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/MonitorIndexesPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/AddTwoFactorAndForeignKeyIndexesPostgres.test.ts
+          Tests/Server/Infrastructure/Postgres/MakeSparseLogKeyIndexesPartialPostgres.test.ts
           Tests/Server/Utils/Workflow/RunRecordSearchPostgres.test.ts
           Tests/Server/Services/IncidentAlertPostgres.test.ts
           Tests/Server/Utils/Topology/TopologyQueriesPostgres.test.ts
@@ -2025,6 +2030,9 @@ jobs:
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          ON_CALL_POLICIES_START_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          ON_CALL_POLICIES_START_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          ON_CALL_POLICIES_START_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           PICKER_SEARCH_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           PICKER_SEARCH_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           PICKER_SEARCH_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2036,6 +2044,7 @@ jobs:
           RELATED_IDS_READ_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           RUN_POSTGRES_DATA_SECURITY_DISCOVERY_WRITES_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
+          RUN_POSTGRES_ON_CALL_POLICIES_START_TESTS: "true"
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
           RUN_POSTGRES_READ_REPLICA_ROUTING_TESTS: "true"
           RUN_POSTGRES_RELATED_IDS_READ_TESTS: "true"
@@ -2057,6 +2066,7 @@ jobs:
           Tests/Server/Infrastructure/Postgres/ReadReplicaRoutingPostgres.test.ts
           Tests/Server/Infrastructure/Postgres/RelatedIdsReadPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
+          Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

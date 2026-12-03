@@ -302,6 +302,146 @@ describe("Queue.addJob — priority and removal when done", () => {
 });
 
 /*
+ * A stored job with the job's id (#12156). addJob looked one up before every
+ * add, and removed it: a round trip to Valkey for each job, and two when it
+ * found one. A deduplicated job's id is nearly always fresh, so the look found
+ * nothing, and its deduplication id keeps a second job from waiting anyway: it
+ * looks no more, unless it asks to replace a stored job.
+ */
+describe("Queue.addJob — a stored job with the job's id", () => {
+  let queue: MockBullQueue;
+  let storedJob: { remove: jest.Mock };
+
+  beforeAll(() => {
+    Queue.getQueue(QueueName.Worker);
+    queue = mockBullQueueInstances[0] as MockBullQueue;
+  });
+
+  beforeEach(() => {
+    storedJob = { remove: jest.fn().mockResolvedValue(undefined) };
+    queue.add.mockReset().mockResolvedValue({});
+    queue.getJob.mockReset().mockResolvedValue(storedJob);
+  });
+
+  test("a deduplicated job is added in one round trip: nothing looks for a stored job first", async () => {
+    await Queue.addJob(
+      QueueName.Worker,
+      "data-security-discover-1-fresh",
+      "DataSecurity:DiscoverProject",
+      { projectId: "1" },
+      {
+        deduplication: {
+          id: "data-security-discover-1",
+          keepLastIfActive: true,
+        },
+        removeWhenDone: true,
+      },
+    );
+
+    expect(queue.getJob).not.toHaveBeenCalled();
+    expect(storedJob.remove).not.toHaveBeenCalled();
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    expect(queue.add).toHaveBeenCalledWith(
+      "DataSecurity:DiscoverProject",
+      expect.objectContaining({ projectId: "1" }),
+      expect.objectContaining({
+        jobId: "data-security-discover-1-fresh",
+        deduplication: {
+          id: "data-security-discover-1",
+          keepLastIfActive: true,
+        },
+      }),
+    );
+  });
+
+  test("a deduplicated job that asks to replace a stored one removes it first, then adds", async () => {
+    await Queue.addJob(
+      QueueName.Worker,
+      "cloud-connection-read-1-29650000",
+      "CloudConnection:Read",
+      { connectionId: "1" },
+      {
+        attempts: 1,
+        deduplication: { id: "cloud-connection-read-1" },
+        replaceExisting: true,
+      },
+    );
+
+    expect(queue.getJob).toHaveBeenCalledWith(
+      "cloud-connection-read-1-29650000",
+    );
+    expect(storedJob.remove).toHaveBeenCalledTimes(1);
+    expect(storedJob.remove.mock.invocationCallOrder[0]!).toBeLessThan(
+      queue.add.mock.invocationCallOrder[0]!,
+    );
+    // An option of addJob's own: BullMQ is never handed it.
+    expect(queue.add.mock.calls[0]![2]).not.toHaveProperty("replaceExisting");
+  });
+
+  test("a job without deduplication still replaces a stored one, as before", async () => {
+    await Queue.addJob(QueueName.Worker, "startup-run", "StartupRun", {});
+
+    expect(queue.getJob).toHaveBeenCalledWith("startup-run");
+    expect(storedJob.remove).toHaveBeenCalledTimes(1);
+    expect(queue.add).toHaveBeenCalledTimes(1);
+  });
+
+  test("an empty deduplication id is no deduplication: a stored job is replaced", async () => {
+    await Queue.addJob(
+      QueueName.Worker,
+      "job-1",
+      "Job",
+      {},
+      { deduplication: { id: "" } },
+    );
+
+    expect(queue.getJob).toHaveBeenCalledWith("job-1");
+    expect(storedJob.remove).toHaveBeenCalledTimes(1);
+    expect(queue.add.mock.calls[0]![2]).not.toHaveProperty("deduplication");
+  });
+
+  test("skipExistenceCheck wins over replaceExisting", async () => {
+    await Queue.addJob(
+      QueueName.Worker,
+      "job-2",
+      "Job",
+      {},
+      {
+        skipExistenceCheck: true,
+        replaceExisting: true,
+        deduplication: { id: "job" },
+      },
+    );
+
+    expect(queue.getJob).not.toHaveBeenCalled();
+    expect(queue.add).toHaveBeenCalledTimes(1);
+  });
+
+  test("1,000 deduplicated jobs are 1,000 calls to Valkey, not 2,000", async () => {
+    queue.getJob.mockResolvedValue(undefined);
+
+    for (let index: number = 0; index < 1000; index++) {
+      await Queue.addJob(
+        QueueName.Worker,
+        `data-observability-usage-${index}-fresh`,
+        "DataObservability:DiscoverTableUsage",
+        { projectId: String(index) },
+        {
+          deduplication: {
+            id: `data-observability-usage-${index}`,
+            keepLastIfActive: true,
+          },
+          removeWhenDone: true,
+        },
+      );
+    }
+
+    expect(queue.add).toHaveBeenCalledTimes(1000);
+    expect(queue.getJob).toHaveBeenCalledTimes(0);
+  });
+});
+
+/*
  * The KEDA scaling signal.
  *
  * Every RunCron() registration parks one entry in BullMQ's DELAYED set — the

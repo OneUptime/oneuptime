@@ -18,15 +18,16 @@ import {
 } from "../CloudConnection/CloudConnectorTypes";
 import { buildBigQueryConnectionString } from "./BigQueryApi";
 import OneUptimeDate from "../../../Types/Date";
-import Includes from "../../../Types/BaseDatabase/Includes";
 import ObjectID from "../../../Types/ObjectID";
 import DataStoreService from "../../Services/DataStoreService";
-import QueryHelper from "../../Types/Database/QueryHelper";
+import JobDeadline from "../JobDeadline";
+import logger from "../Logger";
 import {
   DATA_OBSERVABILITY_KINDS,
   getCollectorEngineOfKind,
 } from "./DataObservabilityEngines";
 import { TABLE_HEALTH_CLAIM_IN_MINUTES } from "./DataObservabilityProbeCollect";
+import { queueTableHealthCollectionForEach } from "./DataObservabilityJobs";
 import { assertDatabaseConnectionAllowed } from "./DatabaseConnectionGuard";
 import DataCheckIngest from "./DataCheckIngest";
 import DataCheckPlanner, { DataCheckPlan } from "./DataCheckPlanner";
@@ -54,91 +55,181 @@ import { readWatchedDataverseTables } from "../../../Types/DataObservability/Dat
  * (Jobs/DataObservability); the job collects the store and records what
  * it found (TableHealthIngest).
  */
+
+// A store whose tables are due a collection on a worker.
+export interface DueStoreCollection {
+  projectId: ObjectID;
+  dataStoreId: ObjectID;
+}
+
+// The most stores one claim takes (#12367).
+export const STORES_CLAIMED_PER_CLAIM: number = 500;
+
+/*
+ * The most stores one run of the schedule claims, and how long it goes on
+ * claiming: past either, what is still due is left to the next run, five
+ * minutes on. Well inside the schedule's own time limit (four minutes), so
+ * a store claimed is a store queued.
+ */
+export const MOST_STORES_CLAIMED_PER_RUN: number = 10_000;
+export const CLAIM_RUN_BUDGET_IN_MS: number = 2 * 60 * 1000;
+
+/*
+ * Claims the stores due for a collection on a worker (#12367): a
+ * self-managed database with a connection string saved, read by no probe
+ * and no Database Agent; a BigQuery dataset a Google Cloud connection
+ * found, read with its service account; a bucket a person named paths of,
+ * listed with the cloud connection that found it. One is due when it has
+ * never been collected or its next collection is now or before.
+ *
+ * Oldest due first - never collected first of all - so whatever the
+ * backlog, the store that has waited longest is among those claimed: the
+ * claim was an unsorted read of 100, whichever Postgres returned first.
+ * Each is held in the same statement (its next collection moved
+ * TABLE_HEALTH_CLAIM_IN_MINUTES on, until the collection sets its real
+ * one), and a store another claim is holding is skipped (SKIP LOCKED).
+ *
+ * $1 now, $2 the kinds a worker collects with a connection string, $3
+ * BigQuery's kind, $4 the bucket kinds, $5 how many, $6 held until.
+ */
+export const CLAIM_DUE_WORKER_STORES_STATEMENT: string = `WITH "due" AS (
+  SELECT ds."_id" AS "_id", ds."projectId" AS "projectId", ds."nextTableHealthCollectionAt" AS "dueAt"
+  FROM "DataStore" ds
+  WHERE ds."deletedAt" IS NULL
+    AND ds."isArchived" = false
+    AND ds."isTableHealthEnabled" = true
+    AND ds."projectId" IS NOT NULL
+    AND (ds."nextTableHealthCollectionAt" IS NULL OR ds."nextTableHealthCollectionAt" <= $1::timestamptz)
+    AND (
+      (ds."kind" = ANY($2::text[]) AND ds."connectionString" IS NOT NULL
+        AND ds."scanProbeId" IS NULL AND ds."tableHealthDatabaseServerId" IS NULL)
+      OR (ds."kind" = $3 AND ds."connectionString" IS NULL AND ds."cloudConnectionId" IS NOT NULL)
+      OR (ds."kind" = ANY($4::text[]) AND ds."watchedPaths" IS NOT NULL AND ds."cloudConnectionId" IS NOT NULL)
+    )
+  ORDER BY ds."nextTableHealthCollectionAt" ASC NULLS FIRST, ds."_id" ASC
+  LIMIT $5
+  FOR NO KEY UPDATE OF ds SKIP LOCKED
+),
+"claimed" AS (
+  UPDATE "DataStore" AS ds
+  SET "nextTableHealthCollectionAt" = $6::timestamptz
+  FROM "due"
+  WHERE ds."_id" = "due"."_id"
+  RETURNING ds."_id"
+)
+SELECT "due"."_id"::text AS "_id", "due"."projectId"::text AS "projectId"
+FROM "due"
+INNER JOIN "claimed" ON "claimed"."_id" = "due"."_id"
+ORDER BY "due"."dueAt" ASC NULLS FIRST, "due"."_id" ASC`;
+
 export default class DataObservabilityRunner {
-  // The stores due for a collection on a worker, each held so the next schedule skips it.
+  // The stores due for a collection on a worker, oldest due first, each held so the next claim skips it.
   public static async claimDueStores(
     limit: number,
-  ): Promise<Array<{ projectId: ObjectID; dataStoreId: ObjectID }>> {
+  ): Promise<Array<DueStoreCollection>> {
+    if (limit <= 0) {
+      return [];
+    }
+
     const now: Date = OneUptimeDate.getCurrentDate();
-    const stores: Array<DataStore> = await DataStoreService.findBy({
-      query: {
-        isArchived: false,
-        isTableHealthEnabled: true,
-        kind: new Includes([...DATA_OBSERVABILITY_KINDS]),
-        connectionString: QueryHelper.notNull(),
-        scanProbeId: QueryHelper.isNull(),
-        // Read by its Database Agent (#11148), however Data Security samples it.
-        tableHealthDatabaseServerId: QueryHelper.isNull(),
-        nextTableHealthCollectionAt: QueryHelper.lessThanEqualToOrNull(now),
-      },
-      select: { _id: true, projectId: true },
-      skip: 0,
-      limit,
-      props: { isRoot: true },
-    });
+    const rows: unknown = await DataStoreService.getRepository().manager.query(
+      CLAIM_DUE_WORKER_STORES_STATEMENT,
+      [
+        now,
+        [...DATA_OBSERVABILITY_KINDS],
+        DataStoreKind.GcpBigQueryDataset,
+        [...OBJECT_STORE_KINDS],
+        Math.floor(limit),
+        OneUptimeDate.addRemoveMinutes(now, TABLE_HEALTH_CLAIM_IN_MINUTES),
+      ],
+    );
+    const claimed: Array<DueStoreCollection> = [];
 
-    // BigQuery datasets a Google Cloud connection found: collected with its service account.
-    if (stores.length < limit) {
-      stores.push(
-        ...(await DataStoreService.findBy({
-          query: {
-            isArchived: false,
-            isTableHealthEnabled: true,
-            kind: DataStoreKind.GcpBigQueryDataset,
-            connectionString: QueryHelper.isNull(),
-            cloudConnectionId: QueryHelper.notNull(),
-            nextTableHealthCollectionAt: QueryHelper.lessThanEqualToOrNull(now),
-          },
-          select: { _id: true, projectId: true },
-          skip: 0,
-          limit: limit - stores.length,
-          props: { isRoot: true },
-        })),
-      );
-    }
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const id: unknown = (row as { _id?: unknown })._id;
+      const projectId: unknown = (row as { projectId?: unknown }).projectId;
 
-    // Buckets a person named paths of: listed with the cloud connection that found them.
-    if (stores.length < limit) {
-      stores.push(
-        ...(await DataStoreService.findBy({
-          query: {
-            isArchived: false,
-            isTableHealthEnabled: true,
-            kind: new Includes([...OBJECT_STORE_KINDS]),
-            watchedPaths: QueryHelper.notNull(),
-            cloudConnectionId: QueryHelper.notNull(),
-            nextTableHealthCollectionAt: QueryHelper.lessThanEqualToOrNull(now),
-          },
-          select: { _id: true, projectId: true },
-          skip: 0,
-          limit: limit - stores.length,
-          props: { isRoot: true },
-        })),
-      );
-    }
-
-    const claimed: Array<{ projectId: ObjectID; dataStoreId: ObjectID }> = [];
-
-    for (const store of stores) {
-      if (!store.id || !store.projectId) {
-        continue;
+      if (
+        typeof id === "string" &&
+        typeof projectId === "string" &&
+        ObjectID.isValidUUID(id) &&
+        ObjectID.isValidUUID(projectId)
+      ) {
+        claimed.push({
+          projectId: new ObjectID(projectId),
+          dataStoreId: new ObjectID(id),
+        });
       }
-
-      // Held until the collection sets its real next time.
-      await DataStoreService.updateColumnsByIdWithoutHooks({
-        id: store.id,
-        data: {
-          nextTableHealthCollectionAt: OneUptimeDate.addRemoveMinutes(
-            now,
-            TABLE_HEALTH_CLAIM_IN_MINUTES,
-          ),
-        } as never,
-      });
-
-      claimed.push({ projectId: store.projectId, dataStoreId: store.id });
     }
 
     return claimed;
+  }
+
+  /*
+   * One run of the schedule (#12367): claims the due stores
+   * STORES_CLAIMED_PER_CLAIM at a time, oldest due first, and queues each
+   * claim's collections before the next, until none is left due,
+   * MOST_STORES_CLAIMED_PER_RUN or CLAIM_RUN_BUDGET_IN_MS is reached, or
+   * the run's deadline passes (its lease lost). It claimed 100 stores a run,
+   * so an installation with 1,000 stores its workers collect had each
+   * collected every 50 minutes, not every 5. A store claimed is always
+   * queued: the run stops between claims. A claim the queue cannot take ends
+   * the run: its stores are held, and claimed again once the hold lapses.
+   * Returns how many were queued.
+   */
+  public static async claimAndQueueDueStores(
+    deadline: JobDeadline = JobDeadline.none(),
+  ): Promise<number> {
+    const startedAt: number = Date.now();
+    let queued: number = 0;
+
+    while (queued < MOST_STORES_CLAIMED_PER_RUN) {
+      if (deadline.hasPassed()) {
+        logger.info(
+          `DataObservability: the run's deadline passed with ${queued} collections queued; the stores still due are left to the next run.`,
+        );
+
+        return queued;
+      }
+
+      const asked: number = Math.min(
+        STORES_CLAIMED_PER_CLAIM,
+        MOST_STORES_CLAIMED_PER_RUN - queued,
+      );
+      const due: Array<DueStoreCollection> = await this.claimDueStores(asked);
+
+      /*
+       * Queued in one go (#12156). A claim the queue refuses (logged there)
+       * ends the run: its stores are held, and claimed again once the hold
+       * lapses.
+       */
+      if (
+        due.length > 0 &&
+        (await queueTableHealthCollectionForEach(due)) < due.length
+      ) {
+        return queued;
+      }
+
+      queued += due.length;
+
+      if (due.length < asked) {
+        return queued;
+      }
+
+      if (Date.now() - startedAt >= CLAIM_RUN_BUDGET_IN_MS) {
+        logger.info(
+          `DataObservability: queued ${queued} collections, as many as one run has time for; the stores still due are left to the next run.`,
+        );
+
+        return queued;
+      }
+    }
+
+    logger.info(
+      `DataObservability: queued ${queued} collections, the most one run claims; the stores still due are left to the next run.`,
+    );
+
+    return queued;
   }
 
   public static async collectStore(

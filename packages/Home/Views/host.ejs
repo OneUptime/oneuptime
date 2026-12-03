@@ -30,7 +30,7 @@
               Every host you monitor, auto-discovered
             </h1>
             <p class="mt-6 text-lg leading-8 text-gray-600 max-w-2xl mx-auto">
-              Point any OpenTelemetry collector at OneUptime. Hosts appear automatically the moment they emit telemetry — with live CPU, memory, disk, network, processes, and correlated logs.
+              Run one command on each server. It installs the OpenTelemetry Collector, OneUptime keeps its config up to date, and the host shows up the moment it connects — with live CPU, memory, disk, network, processes, and correlated logs.
             </p>
 
             <div class="mt-10 flex items-center justify-center gap-x-6">
@@ -45,7 +45,7 @@
 
             <!-- Subtle feature list -->
             <div class="mt-12 flex flex-wrap items-center justify-center gap-x-8 gap-y-3 text-sm text-gray-500">
-              <span>Auto-discovery</span>
+              <span>One-command install</span>
               <span class="max-sm:hidden sm:inline text-gray-300">|</span>
               <span>System metrics</span>
               <span class="max-sm:hidden sm:inline text-gray-300">|</span>
@@ -74,10 +74,10 @@
         <div class="mx-auto max-w-2xl text-center mb-16">
           <p class="text-sm font-medium text-slate-600 uppercase tracking-wide mb-3">How It Works</p>
           <h2 class="text-3xl font-semibold tracking-tight text-gray-900 sm:text-4xl">
-            One collector. Every host you run.
+            One command. Every host you run.
           </h2>
           <p class="mt-4 text-lg text-gray-600">
-            Auto-discovery is keyed on the OTel <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">host.name</code> resource attribute — no agent install, no manual registration.
+            On Linux, Windows or macOS, the command Add Host gives you installs the OpenTelemetry Collector, and OneUptime keeps its config up to date. No YAML to write, no manual registration.
           </p>
         </div>
 
@@ -92,12 +92,12 @@
             <div class="text-center">
               <div class="relative inline-flex items-center justify-center h-16 w-16 rounded-full bg-slate-700 text-white mb-6 shadow-sm">
                 <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M8 7v8a2 2 0 002 2h6M8 7V5a2 2 0 012-2h4.586a1 1 0 01.707.293l4.414 4.414a1 1 0 01.293.707V15a2 2 0 01-2 2h-2M8 7H6a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2v-2" />
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M6.75 7.5l3 2.25-3 2.25m4.5 0h3m-9 8.25h13.5A2.25 2.25 0 0021 18V6a2.25 2.25 0 00-2.25-2.25H5.25A2.25 2.25 0 003 6v12a2.25 2.25 0 002.25 2.25z" />
                 </svg>
                 <span class="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-white text-xs font-semibold text-slate-700 ring-2 ring-slate-700">1</span>
               </div>
-              <h3 class="text-base font-semibold text-gray-900 mb-2">Drop in the OTel collector</h3>
-              <p class="text-sm text-gray-600 leading-relaxed">Run any standard OpenTelemetry Collector with the <code class="text-xs bg-gray-100 px-1 rounded">hostmetrics</code> receiver enabled.</p>
+              <h3 class="text-base font-semibold text-gray-900 mb-2">Run one command</h3>
+              <p class="text-sm text-gray-600 leading-relaxed">Copy it from Add Host and run it on the server. It takes about a minute.</p>
             </div>
 
             <!-- Step 2 -->
@@ -108,8 +108,8 @@
                 </svg>
                 <span class="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-white text-xs font-semibold text-slate-700 ring-2 ring-slate-700">2</span>
               </div>
-              <h3 class="text-base font-semibold text-gray-900 mb-2">Point at OneUptime</h3>
-              <p class="text-sm text-gray-600 leading-relaxed">Set the OTLP exporter endpoint to your OneUptime workspace and add your ingestion key.</p>
+              <h3 class="text-base font-semibold text-gray-900 mb-2">Watch it connect</h3>
+              <p class="text-sm text-gray-600 leading-relaxed">Add Host follows the host until its first data arrives, and says what to check if it does not.</p>
             </div>
 
             <!-- Step 3 -->
@@ -121,7 +121,7 @@
                 <span class="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-white text-xs font-semibold text-slate-700 ring-2 ring-slate-700">3</span>
               </div>
               <h3 class="text-base font-semibold text-gray-900 mb-2">Auto-discovered</h3>
-              <p class="text-sm text-gray-600 leading-relaxed">Your host appears the moment the first metric batch lands. OS, architecture, cores, and total memory captured automatically.</p>
+              <p class="text-sm text-gray-600 leading-relaxed">The host appears the moment it connects. OS, architecture, cores, and total memory captured automatically.</p>
             </div>
 
             <!-- Step 4 -->
@@ -174,8 +174,8 @@
                 </div>
                 <span class="text-sm font-semibold text-slate-600 uppercase tracking-wide">Auto-Discovery</span>
               </div>
-              <h3 class="text-2xl font-bold tracking-tight text-gray-900 sm:text-3xl">Hosts appear the moment they emit telemetry</h3>
-              <p class="mt-4 text-lg text-gray-600">No manifests, no manual registration, no separate agent. Send any <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">system.*</code> or <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">process.*</code> metric and the host shows up automatically.</p>
+              <h3 class="text-2xl font-bold tracking-tight text-gray-900 sm:text-3xl">Hosts appear the moment they connect</h3>
+              <p class="mt-4 text-lg text-gray-600">No manifests and no manual registration. Run the command on a server, or point an OpenTelemetry Collector you already run at OneUptime, and the host shows up with its metrics, processes and logs.</p>
               <ul class="mt-6 space-y-3">
                 <li class="flex items-center gap-3 text-gray-600">
                   <svg class="h-5 w-5 text-slate-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -187,13 +187,13 @@
                   <svg class="h-5 w-5 text-slate-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                   </svg>
-                  Phantom-host gate stops app-only telemetry from polluting the list
+                  Applications that only name a host never add one to the list
                 </li>
                 <li class="flex items-center gap-3 text-gray-600">
                   <svg class="h-5 w-5 text-slate-500 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7" />
                   </svg>
-                  OS, architecture, host ID and instance type captured on first ingest
+                  OS, architecture, host ID and instance type captured from its first data
                 </li>
               </ul>
               <a href="/accounts/register" class="inline-flex items-center gap-1.5 px-4 py-2 bg-gray-900 text-white text-sm font-medium rounded-lg hover:bg-gray-800 transition-colors mt-8">
@@ -603,7 +603,7 @@
                   </svg>
                 </div>
                 <h3 class="mt-6 text-xl font-semibold text-gray-900">OpenTelemetry Native</h3>
-                <p class="mt-4 text-gray-600 leading-relaxed">No proprietary agent. The standard upstream OTel collector with the <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">hostmetrics</code> + <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">process</code> receivers is all you need.</p>
+                <p class="mt-4 text-gray-600 leading-relaxed">No proprietary agent: the command installs the upstream OpenTelemetry Collector. Already run a collector of your own? Point it at OneUptime and its hosts show up too.</p>
               </div>
             </div>
 
@@ -616,11 +616,11 @@
                   </svg>
                 </div>
                 <h3 class="mt-6 text-xl font-semibold text-gray-900">Connection status</h3>
-                <p class="mt-4 text-gray-600 leading-relaxed"><code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">otelCollectorStatus</code> flips to disconnected when telemetry stops arriving. <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">lastSeenAt</code> is throttled per host so the DB stays cool.</p>
+                <p class="mt-4 text-gray-600 leading-relaxed">Every host says whether it reports and when it last did. When a config OneUptime sent does not start, the host's Collector page says why.</p>
               </div>
             </div>
 
-            <!-- Card 3: Phantom-host gate -->
+            <!-- Card 3: Only real hosts -->
             <div class="group relative">
               <div class="relative h-full rounded-2xl border border-gray-200 bg-white p-8 transition-all duration-300 hover:border-violet-200 hover:shadow-lg">
                 <div class="flex h-12 w-12 items-center justify-center rounded-xl bg-violet-50 ring-1 ring-violet-200">
@@ -628,8 +628,8 @@
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
                   </svg>
                 </div>
-                <h3 class="mt-6 text-xl font-semibold text-gray-900">Phantom-host gate</h3>
-                <p class="mt-4 text-gray-600 leading-relaxed">Backend services that happen to set <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">host.name</code> won't pollute the list. We require a real infra signal before registering.</p>
+                <h3 class="mt-6 text-xl font-semibold text-gray-900">Only real hosts</h3>
+                <p class="mt-4 text-gray-600 leading-relaxed">An application that sets <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">host.name</code> does not add a host. Only a collector running on the machine does.</p>
               </div>
             </div>
 
@@ -642,7 +642,7 @@
                   </svg>
                 </div>
                 <h3 class="mt-6 text-xl font-semibold text-gray-900">Correlated logs</h3>
-                <p class="mt-4 text-gray-600 leading-relaxed">Every host's Logs tab filters ClickHouse logs by <code class="text-sm bg-gray-100 px-1.5 py-0.5 rounded">resource.host.name</code>. Anything your collector ships shows up where it belongs.</p>
+                <p class="mt-4 text-gray-600 leading-relaxed">Every host has a Logs tab with the logs it sends, next to its metrics and processes.</p>
               </div>
             </div>
 

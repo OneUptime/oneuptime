@@ -269,10 +269,13 @@ tests:
       - hasDocuments:
           count: 0
 
+  # The whole message, as every refusal in these suites is held
+  # (Tests/Ops/HelmUnittestAssertions.test.js): it ends on the one-install
+  # sentence, and asks for no bootstrap pass anywhere.
   - it: still refuses a tier's KEDA flag without the global one, and no longer asks for a bootstrap pass
     set:
       worker.enabled: true
       worker.keda.enabled: true
     asserts:
       - failedTemplate:
-          errorPattern: "keda\\.enabled=true is all it takes: the chart installs KEDA and applies these ScaledObjects in the same install"
+          errorMessage: 'the global keda.enabled is false but these per-service KEDA flags are true: worker.keda.enabled. The global flag gates every ScaledObject in this chart, and (via the dependency condition in Chart.yaml) the bundled KEDA operator too, so no ScaledObject would be rendered — and on upgrade from a release that had it on, the operator would be uninstalled while the live ScaledObjects it was reconciling are left orphaned. Set keda.enabled=true to autoscale those services with KEDA, or set them back to false to leave those tiers on `autoscaling` instead — a plain HorizontalPodAutoscaler where you have enabled it, and a fixed replicaCount where you have not. On a cluster with no KEDA yet, keda.enabled=true is all it takes: the chart installs KEDA and applies these ScaledObjects in the same install — see HelmChart/Docs/Keda.md.'

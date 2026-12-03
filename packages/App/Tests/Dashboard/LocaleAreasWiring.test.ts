@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import {
   getAreaShardLoaders,
-  loadLocaleAreaResource,
+  loadLocaleArea,
   LocaleModule,
   LocaleShardLoader,
 } from "../../FeatureSet/Dashboard/src/Utils/I18nLocaleLoader";
@@ -146,22 +146,22 @@ describe("a language chunk's shards, by area (getAreaShardLoaders)", () => {
   });
 });
 
-describe("an area's words in a language (loadLocaleAreaResource)", () => {
+describe("an area's words in a language (loadLocaleArea)", () => {
   test("are nothing in English, nor in a language the Dashboard is not written in", async () => {
     await expect(
-      loadLocaleAreaResource("en", "./Routes/LogsRoutes"),
+      loadLocaleArea("en", "./Routes/LogsRoutes"),
     ).resolves.toBeUndefined();
     await expect(
-      loadLocaleAreaResource("xx", "./Routes/LogsRoutes"),
+      loadLocaleArea("xx", "./Routes/LogsRoutes"),
     ).resolves.toBeUndefined();
     await expect(
-      loadLocaleAreaResource("../../package", "./Routes/LogsRoutes"),
+      loadLocaleArea("../../package", "./Routes/LogsRoutes"),
     ).resolves.toBeUndefined();
   });
 
   test("are nothing more than the language where it loads whole, as here and in a development build", async () => {
     await expect(
-      loadLocaleAreaResource("de", "./Routes/LogsRoutes"),
+      loadLocaleArea("de", "./Routes/LogsRoutes"),
     ).resolves.toBeUndefined();
   });
 });

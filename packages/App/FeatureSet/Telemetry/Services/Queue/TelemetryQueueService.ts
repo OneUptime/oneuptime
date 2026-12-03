@@ -20,7 +20,10 @@ import OtelPayloadDecoder, {
 } from "../../Utils/OtelPayloadDecoder";
 import { headerValueToString } from "Common/Server/Utils/Express";
 import TelemetryBodyStore from "../../Utils/TelemetryBodyStore";
-import { binaryToBase64Replacer } from "../../Utils/BinaryToBase64Replacer";
+import {
+  BINARY_JSON,
+  binaryToBase64Replacer,
+} from "../../Utils/BinaryToBase64Replacer";
 import TelemetryJsonStaging, {
   StagedJsonBody,
 } from "../../Utils/TelemetryJsonStaging";
@@ -41,6 +44,8 @@ import TelemetryIngestionBudget, {
 import {
   measureParsedTelemetryIngestBody,
   measureRawTelemetryIngestBody,
+  readGzipDeclaredSize,
+  readZstdDeclaredSize,
   TelemetryIngestBodySize,
 } from "Common/Server/Utils/Telemetry/TelemetryIngestBodySize";
 import {
@@ -547,6 +552,18 @@ export interface TelemetryIngestJobData {
    * job to it before the body is read.
    */
   stagedBodyBytes?: number;
+  /*
+   * The size an OTel job's body says it decodes to, read off it here
+   * without decompressing anything (readDecodeSizeHint, #12284): its own
+   * length when it is not coded, gzip's ISIZE, or a zstd frame's content
+   * size. Absent when the body declares none (deflate, a zstd frame
+   * without one). The worker reserves its decode bytes from it, in place of
+   * the 64 MiB ceiling, and inflates the body no further. Not a promise: a
+   * gzip body of several members declares only its last, and a hostile one
+   * whatever it likes, so the worker reads a body that inflates past it
+   * again under the ceiling. Not the size a budget counts (ingestBytes).
+   */
+  decodeSizeHint?: number;
   productType?: ProductType;
   requestHeaders?: Record<string, string>;
   /*
@@ -933,7 +950,115 @@ export function pickWorkerConsumedRequestHeaders(
  */
 export { binaryToBase64Replacer };
 
+/*
+ * The size a raw OTel body declares it decodes to, read without
+ * decompressing anything (#12284): its own length when it is not coded,
+ * gzip's ISIZE (its last four bytes), or the content size a zstd frame's
+ * header gives. null when it declares none - deflate never does, nor does
+ * a zstd frame a streaming encoder wrote - or the bytes are not what their
+ * coding says. The worker holds the job to it (decodeSizeHint).
+ */
+export function readDecodeSizeHint(
+  body: Buffer,
+  encoding: OtelPayloadEncoding,
+): number | null {
+  switch (encoding) {
+    case "none":
+      return body.length;
+    case "gzip":
+      return readGzipDeclaredSize(body);
+    case "zstd":
+      return readZstdDeclaredSize(body);
+    default:
+      return null;
+  }
+}
+
+// A decoded body as JSON, and whether a Buffer or a Uint8Array in it was written as base64.
+interface DecodedBodyJson {
+  json: string;
+  isBinaryWritten: boolean;
+}
+
+/*
+ * A decoded body as JSON with every Buffer and Uint8Array in it written as
+ * base64 (binaryToBase64Replacer), as the worker reads them, noting whether
+ * there was one.
+ */
+function stringifyWithBinaryAsBase64(body: unknown): DecodedBodyJson {
+  let isBinaryWritten: boolean = false;
+
+  const json: string = JSON.stringify(
+    body,
+    function (this: unknown, key: string, value: unknown): unknown {
+      const written: unknown = binaryToBase64Replacer.call(this, key, value);
+
+      // The replacer gives back the value it was given unless it wrote binary.
+      if (!Object.is(written, value)) {
+        isBinaryWritten = true;
+      }
+
+      return written;
+    },
+  );
+
+  return { json: json, isBinaryWritten: isBinaryWritten };
+}
+
 export default class TelemetryQueueService {
+  /*
+   * Whether this process has logged a decoded body that held a Buffer or a
+   * Uint8Array (#12283). Once is enough to find the producer.
+   */
+  private static isBinaryBodyLogged: boolean = false;
+
+  /*
+   * A decoded OTel body as the JSON the worker reads (#12283).
+   *
+   * A producer that built the body itself as OTLP JSON says so
+   * (bodyIsPlainJson), and the body is written with a plain JSON.stringify.
+   * binaryToBase64Replacer is called for every value and takes
+   * JSON.stringify off V8's fast path: about four times the time on a 6 MiB
+   * logs body, on the thread that also takes the traffic. The text is still
+   * checked for what a Buffer or a non-empty Uint8Array becomes (BINARY_JSON).
+   * If one got in after all, the body is written through the replacer, as it
+   * always was.
+   *
+   * Any other decoded body (a legacy decoded-protobuf caller) goes through
+   * the replacer. The first one that held binary is logged with its signal
+   * and path, so the caller can be found and moved to raw bytes.
+   */
+  public static stringifyDecodedBody(
+    req: TelemetryRequest,
+    type: TelemetryType,
+  ): string {
+    if (req.bodyIsPlainJson === true) {
+      const json: string = JSON.stringify(req.body);
+
+      if (!BINARY_JSON.test(json)) {
+        return json;
+      }
+    }
+
+    const written: DecodedBodyJson = stringifyWithBinaryAsBase64(req.body);
+
+    if (written.isBinaryWritten && !TelemetryQueueService.isBinaryBodyLogged) {
+      TelemetryQueueService.isBinaryBodyLogged = true;
+
+      logger.warn(
+        `TelemetryQueueService: a decoded ${type} body${
+          req.path ? ` for ${req.path}` : ""
+        } held a Buffer or a Uint8Array, written as base64${
+          req.bodyIsPlainJson === true
+            ? ", though its producer set bodyIsPlainJson"
+            : ""
+        }. A producer that builds its body as OTLP JSON leaves binary out and sets bodyIsPlainJson; one that has the wire bytes queues them as they are.`,
+      );
+    }
+
+    return written.json;
+  }
+
   public static async addTelemetryIngestJob(
     req: TelemetryRequest,
     type: TelemetryType,
@@ -1187,20 +1312,38 @@ export default class TelemetryQueueService {
           ? OtelPayloadFormat.Protobuf
           : OtelPayloadFormat.Json;
         jobData.bodyEncoding = bodyEncoding ?? "none";
+
+        /*
+         * The size the body declares it decodes to (#12284): the worker
+         * reserves its decode bytes from it instead of the 64 MiB ceiling
+         * every gzipped export used to hold while it was read.
+         */
+        if (isOtelType) {
+          const decodeSizeHint: number | null = readDecodeSizeHint(
+            buffer,
+            jobData.bodyEncoding,
+          );
+
+          if (decodeSizeHint !== null) {
+            jobData.decodeSizeHint = decodeSizeHint;
+          }
+        }
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else if (isOtelType) {
         /*
          * Parsed-object producers (e.g. Pyroscope's pprof->OTLP conversion,
-         * or legacy decoded-object callers) hand us a decoded JS object. The
-         * worker resolves OTel payloads exclusively through `bodyKey`
-         * (resolveOtelBody throws without it), so serialize the object back
-         * to JSON and store it the same way as a raw body — every OTel-type
-         * job then carries `bodyKey` + `bodyFormat` + `productType`,
-         * regardless of which producer enqueued it.
+         * the cloud streams, the probe collections, or legacy decoded-object
+         * callers) hand us a decoded JS object. The worker resolves OTel
+         * payloads exclusively through `bodyKey` (resolveOtelBody throws
+         * without it), so serialize the object back to JSON and store it
+         * the same way as a raw body — every OTel-type job then carries
+         * `bodyKey` + `bodyFormat` + `productType`, regardless of which
+         * producer enqueued it. A body its producer built as OTLP JSON is
+         * written without the replacer (stringifyDecodedBody, #12283).
          */
         const buffer: Buffer = Buffer.from(
-          JSON.stringify(req.body, binaryToBase64Replacer),
+          TelemetryQueueService.stringifyDecodedBody(req, type),
         );
 
         /*
@@ -1225,6 +1368,8 @@ export default class TelemetryQueueService {
         jobData.bodyKey = await TelemetryBodyStore.storeBody(buffer);
         jobData.bodyFormat = OtelPayloadFormat.Json;
         jobData.bodyEncoding = "none";
+        // Stored as it is: the worker reserves its length (#12284).
+        jobData.decodeSizeHint = buffer.length;
         jobData.productType =
           req.productType ?? PRODUCT_TYPE_BY_TELEMETRY_TYPE[type];
       } else {

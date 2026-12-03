@@ -2431,10 +2431,20 @@ export default class SessionReplayReadService {
         sessionId,
         toString(rumApplicationId) AS applicationId`;
 
-    const groupedQuery: string = grouped.query;
+    /*
+     * The aggregates the page's HAVING and ORDER BY name, as whole words.
+     * Every alias is a word of letters, digits and underscores, so it is
+     * named exactly when the grouped text, split at everything else, has
+     * it as a word. Split with a pattern written here rather than a RegExp
+     * built from each alias, which PatternsAProjectWritesGuard reads as a
+     * pattern from text the code did not write.
+     */
+    const groupedWords: ReadonlySet<string> = new Set<string>(
+      grouped.query.split(/[^A-Za-z0-9_]+/),
+    );
     const selected: Array<AggregatedColumn> = options.isIdsOnly
       ? aggregates.filter((column: AggregatedColumn): boolean => {
-          return new RegExp(`\\b${column.alias}\\b`).test(groupedQuery);
+          return groupedWords.has(column.alias);
         })
       : aggregates;
 
@@ -2474,6 +2484,15 @@ export default class SessionReplayReadService {
      * removed by the HAVING tiebreak below - the WHERE bound is
      * deliberately inclusive so a row sharing the boundary timestamp is
      * not skipped.
+     *
+     * The bound is exact while no version of a session starts before its
+     * newest. Without its Redis memo the ingest can give a session's
+     * versions different starts; a newest version that starts later than
+     * an older one is hidden once the cursor passes it, and the older one
+     * lists the session again. The finalizer writes at the earliest start
+     * any version has, so a finalized session is listed once; a session
+     * still recording, or finalized before that (#12524), can be listed
+     * twice.
      *
      * Only for the startTime sort: for any other key the cursor value is
      * an aggregate, and a WHERE on startTime would drop sessions that

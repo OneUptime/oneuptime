@@ -106,6 +106,8 @@ PostgreSQL 存储的是您的配置和运行状态，而不是遥测数据，因
 
 Chart 内置 **KEDA**，因此应用、worker、探测器和全局 Runner 可以按队列积压自动伸缩。请同时开启 `keda.enabled` 和每个服务自己的 `keda.enabled`（例如 `app.keda.enabled`）。在尚未安装 KEDA 的集群上，第一次安装需要额外执行一轮：请参阅 Chart 的 [KEDA 指南](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md)。KEDA 不管理的服务可以改用基于 CPU 或内存的自动伸缩器（`autoscaling`）。
 
+应用的副本不需要粘性会话（sticky sessions）。页面通过一个 WebSocket 打开实时更新：只需一次请求，之后连接会一直留在应答它的应用 Pod 上。在屏蔽 WebSocket 的网络中，浏览器会改用 HTTP 长轮询，长轮询的所有请求都必须到达同一个应用 Pod，而入口网关会把每个请求发往任意一个 Pod：应用有多个副本时，这种网络中的实时更新会反复断开又重连。
+
 ## 运行大量监视器
 
 每个探测器的每个 worker 都会分批向应用 Pod 索取到期的监视器，每个到期的监视器只会交给其中一个 worker。所有每分钟检查的监视器都在每分钟开始时一起到期，因此关键在于一整分钟的监视器能多快分发出去。以下数据是在 39,700 个监视器（28,200 个每分钟检查，11,500 个每五分钟检查）和一个有 20 个副本的探测器上测得的，每条数据库语句都像在繁忙的数据库上一样，比空闲机器慢 50 或 100 ms。

@@ -8,6 +8,18 @@ import { JSONObject } from "Common/Types/JSON";
  */
 
 /*
+ * What serialized JSON looks like when a Buffer (its toJSON) or a non-empty
+ * Uint8Array (an index map) went in. Inside a string, a quote is escaped,
+ * so neither can match a value's text. When a plain JSON.stringify gives
+ * text this does not match, the replacer would have given the same text,
+ * unless an empty Uint8Array (written as {}) or a plain object shaped like
+ * a Buffer's JSON with its keys the other way round went in. Used by
+ * CompatibleTranslation and by the queue for bodies flagged as plain JSON
+ * (#12283).
+ */
+export const BINARY_JSON: RegExp = /\{"(?:type":"Buffer","data":\[|0":)/;
+
+/*
  * JSON.stringify replacer that rewrites binary values to base64
  * strings. The gRPC entry point hands us proto-loader output where
  * `bytes` fields (traceId / spanId / profileId / ...) are Buffers;

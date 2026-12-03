@@ -108,6 +108,7 @@ import {
   STREAM_TOO_LARGE_MESSAGE,
 } from "../../FeatureSet/Telemetry/Services/AwsFirehoseIngestService";
 import { STREAMED_SERIES_MEMORY } from "../../FeatureSet/Telemetry/Utils/AwsFirehose/CloudWatchMetricStream";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 import {
   ACCOUNT_ID,
   CONTROL_MESSAGE_DOCUMENT,
@@ -190,6 +191,8 @@ let logJobs: Array<{
   body: JSONObject;
   productType: string;
 }>;
+// Every job queued, metrics and logs, as it was handed to the queue (#12283).
+let queuedJobs: Array<unknown>;
 let summaries: Map<string, CloudStreamSummary>;
 let rateDecision: TelemetryIngestionKeyLimitOutcome;
 let queueFails: boolean;
@@ -353,6 +356,7 @@ afterAll(async () => {
 beforeEach(() => {
   metricJobs = [];
   logJobs = [];
+  queuedJobs = [];
   summaries = new Map();
   rateDecision = TelemetryIngestionKeyLimitOutcome.Allowed;
   queueFails = false;
@@ -451,6 +455,7 @@ beforeEach(() => {
         body: request["body"] as JSONObject,
         productType: request["productType"] as string,
       });
+      queuedJobs.push(job);
     },
   );
   (LogsQueueService.addLogIngestJob as jest.Mock).mockImplementation(
@@ -465,6 +470,7 @@ beforeEach(() => {
         body: request["body"] as JSONObject,
         productType: request["productType"] as string,
       });
+      queuedJobs.push(job);
     },
   );
 
@@ -2279,5 +2285,48 @@ describe("a big delivery", () => {
     }
 
     expect(total).toBe(12_000);
+  });
+});
+
+describe("what a delivery queues (#12283)", () => {
+  test("metric streams, in OpenTelemetry 1.0 and in JSON, and log subscriptions are OTLP JSON it built, stored without the binary replacer", async () => {
+    await deliver({
+      records: [openTelemetryRecord([openTelemetryRequest([EC2_CPU])])],
+    });
+    await deliver({
+      records: [
+        jsonMetricRecord([
+          // Not a key metric: the stream's summary, its percentiles too.
+          jsonMetricUpdate({
+            namespace: "AWS/EC2",
+            metricName: "MetadataNoToken",
+            dimensions: { InstanceId: "i-0abc123def" },
+            unit: "Count",
+            value: { max: 80, min: 76, sum: 390, count: 5, p99: 79.5 },
+          }),
+        ]),
+      ],
+    });
+    await deliver({
+      path: "/telemetry/aws-firehose/v1/logs",
+      sourceArn: LOGS_FIREHOSE_ARN,
+      records: [
+        cloudWatchLogsRecord(
+          cloudWatchLogsDocument({
+            logGroup: "/aws/lambda/checkout",
+            logStream: "2026/11/04/[$LATEST]0123456789abcdef0123456789abcdef",
+            events: LAMBDA_EVENTS,
+          }),
+        ),
+      ],
+    });
+
+    expect(metricJobs).toHaveLength(2);
+    expect(logJobs).toHaveLength(1);
+    expect(queuedJobs).toHaveLength(3);
+
+    for (const job of queuedJobs) {
+      expectQueuedAsPlainJson(job);
+    }
   });
 });

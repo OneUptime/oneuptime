@@ -13,7 +13,10 @@ import { DataSource } from "typeorm";
 import Entities from "../../../../Models/DatabaseModels/Index";
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import ResourceAiAgent from "../../../../Models/DatabaseModels/ResourceAiAgent";
-import Queue from "../../../../Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../../../Server/Infrastructure/Queue";
 import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
 import DataDataObservabilityAPI from "../../../../Server/API/DataObservabilityAPI";
 import AuditLogService from "../../../../Server/Services/AuditLogService";
@@ -32,7 +35,9 @@ import DataObservabilityStoreSettings, {
 import DataObservabilityAgentCollect, {
   claimDueTableHealthStoresForAgent,
 } from "../../../../Server/Utils/DataObservability/DataObservabilityAgentCollect";
-import DataObservabilityRunner from "../../../../Server/Utils/DataObservability/DataObservabilityRunner";
+import DataObservabilityRunner, {
+  STORES_CLAIMED_PER_CLAIM,
+} from "../../../../Server/Utils/DataObservability/DataObservabilityRunner";
 import { claimDueTableHealthStoresForProbe } from "../../../../Server/Utils/DataObservability/DataObservabilityProbeClaim";
 import DataSourceSuggestions from "../../../../Server/Utils/DataObservability/DataSourceSuggestions";
 import TableHealthIngest from "../../../../Server/Utils/DataObservability/TableHealthIngest";
@@ -51,6 +56,7 @@ import {
   DataObservabilityStoreSummary,
 } from "../../../../Types/DataObservability/DataObservabilityApiTypes";
 import { DataCheckType } from "../../../../Types/DataObservability/DataCheckType";
+import { OBJECT_STORE_KINDS } from "../../../../Types/DataObservability/StoragePaths";
 import {
   DataStoreKind,
   DataStoreProvider,
@@ -1493,6 +1499,203 @@ describePostgres(
             return item.dataStoreId.toString() === store.toString();
           }),
         ).toBe(false);
+      });
+    });
+
+    // ---- The stores the workers collect (#12367) ---------------------------------
+
+    describe("the stores the workers collect (#12367)", () => {
+      const HOUR_IN_MS: number = 60 * 60 * 1000;
+
+      function idsOf(claimed: Array<{ dataStoreId: ObjectID }>): Array<string> {
+        return claimed.map((item: { dataStoreId: ObjectID }): string => {
+          return item.dataStoreId.toString();
+        });
+      }
+
+      async function setColumns(
+        store: ObjectID,
+        columns: JSONObject,
+      ): Promise<void> {
+        const names: Array<string> = Object.keys(columns);
+
+        await database.query(
+          `UPDATE "${schema}"."DataStore" SET ${names
+            .map((name: string, index: number): string => {
+              return `"${name}" = $${index + 2}`;
+            })
+            .join(", ")} WHERE "_id" = $1`,
+          [store.toString(), ...Object.values(columns)],
+        );
+      }
+
+      // A database a worker collects - its connection string saved - due at `next`.
+      async function insertWorkerStore(next: Date | null): Promise<ObjectID> {
+        const store: ObjectID = await insertStore({ next });
+        await saveConnectionString(store, "postgres://reader:pw@db/orders");
+
+        return store;
+      }
+
+      async function nextCollectionOf(store: ObjectID): Promise<Date | null> {
+        const rows: Array<{ next: Date | null }> = await database.query(
+          `SELECT "nextTableHealthCollectionAt" AS "next" FROM "${schema}"."DataStore" WHERE "_id" = $1`,
+          [store.toString()],
+        );
+
+        return rows[0]?.next || null;
+      }
+
+      test("a claim takes the oldest due first - never collected first of all - holds each, and leaves the rest to the next", async () => {
+        const now: number = Date.now();
+        const notYetDue: ObjectID = await insertWorkerStore(
+          new Date(now + HOUR_IN_MS),
+        );
+        const latest: ObjectID = await insertWorkerStore(
+          new Date(now - HOUR_IN_MS),
+        );
+        const oldest: ObjectID = await insertWorkerStore(
+          new Date(now - 3 * HOUR_IN_MS),
+        );
+        const never: ObjectID = await insertWorkerStore(null);
+        const middle: ObjectID = await insertWorkerStore(
+          new Date(now - 2 * HOUR_IN_MS),
+        );
+
+        expect(idsOf(await DataObservabilityRunner.claimDueStores(2))).toEqual([
+          never.toString(),
+          oldest.toString(),
+        ]);
+        expect(idsOf(await DataObservabilityRunner.claimDueStores(10))).toEqual(
+          [middle.toString(), latest.toString()],
+        );
+        // Every one claimed is held: nothing is due now.
+        expect(await DataObservabilityRunner.claimDueStores(10)).toEqual([]);
+
+        for (const store of [never, oldest, middle, latest]) {
+          const held: number = (await nextCollectionOf(store))!.getTime();
+
+          expect(held).toBeGreaterThan(now + 14 * 60 * 1000);
+          expect(held).toBeLessThan(Date.now() + 16 * 60 * 1000);
+        }
+
+        expect((await nextCollectionOf(notYetDue))!.getTime()).toBe(
+          now + HOUR_IN_MS,
+        );
+      });
+
+      test("the stores a worker collects, and only those, however long overdue the rest are", async () => {
+        const overdue: Date = new Date(Date.now() - 9 * HOUR_IN_MS);
+        const collected: ObjectID = await insertWorkerStore(overdue);
+        // A BigQuery dataset a Google Cloud connection found, and a bucket a person named paths of.
+        const dataset: ObjectID = await insertStore({
+          kind: DataStoreKind.GcpBigQueryDataset,
+          next: overdue,
+        });
+        await setColumns(dataset, {
+          cloudConnectionId: ObjectID.generate().toString(),
+        });
+        const bucket: ObjectID = await insertStore({
+          kind: OBJECT_STORE_KINDS[0]!,
+          next: overdue,
+        });
+        await setColumns(bucket, {
+          cloudConnectionId: ObjectID.generate().toString(),
+          watchedPaths: JSON.stringify(["exports/"]),
+        });
+
+        // Read by a probe, by a Database Agent, unwatched, archived, or with no connection string.
+        const probes: ObjectID = await insertStore({
+          next: overdue,
+          scanProbe: probeId,
+        });
+        const agents: ObjectID = await insertStore({
+          next: overdue,
+          agentServer: serverId,
+        });
+        const unwatched: ObjectID = await insertStore({
+          next: overdue,
+          tableHealth: false,
+        });
+        for (const store of [probes, agents, unwatched]) {
+          await saveConnectionString(store, "postgres://reader:pw@db/orders");
+        }
+        const archived: ObjectID = await insertWorkerStore(overdue);
+        await setColumns(archived, { isArchived: true });
+        await insertStore({ next: overdue });
+        // A bucket with no paths named, and a dataset no connection found.
+        const pathless: ObjectID = await insertStore({
+          kind: OBJECT_STORE_KINDS[0]!,
+          next: overdue,
+        });
+        await setColumns(pathless, {
+          cloudConnectionId: ObjectID.generate().toString(),
+        });
+        await insertStore({
+          kind: DataStoreKind.GcpBigQueryDataset,
+          next: overdue,
+        });
+
+        expect(
+          idsOf(await DataObservabilityRunner.claimDueStores(100)).sort(),
+        ).toEqual(
+          [collected, dataset, bucket]
+            .map((store: ObjectID): string => {
+              return store.toString();
+            })
+            .sort(),
+        );
+      });
+
+      test("1,000 stores due: one run of the schedule claims and queues every one, oldest first", async () => {
+        // 1,000 databases the workers collect, each due a minute after the one before.
+        await database.query(
+          `INSERT INTO "${schema}"."DataStore"
+            ("_id", "projectId", "name", "storeKey", "kind", "provider", "family", "discoveredFrom",
+             "isContentScanEnabled", "isTableHealthEnabled", "isArchived", "connectionString",
+             "nextTableHealthCollectionAt", "findingCount", "openIssueCount", "createdAt", "updatedAt", "version")
+           SELECT gen_random_uuid(), $1, 'Store ' || n, 'manual:' || n, $2, $3, 'Database', $4,
+             false, true, false, 'postgres://reader:pw@db/orders',
+             $5::timestamptz - make_interval(mins => 1001 - n), 0, 0, now(), now(), 1
+           FROM generate_series(1, 1000) AS n`,
+          [
+            projectId.toString(),
+            DataStoreKind.PostgreSql,
+            DataStoreProvider.SelfManaged,
+            DATA_OBSERVABILITY_FOUND_FROM,
+            new Date(),
+          ],
+        );
+        const order: Array<string> = (
+          await database.query(
+            `SELECT "_id"::text AS "_id" FROM "${schema}"."DataStore" ORDER BY "nextTableHealthCollectionAt" ASC`,
+          )
+        ).map((row: { _id: string }): string => {
+          return row._id;
+        });
+        const jobs: Array<QueueBulkJobInput> = [];
+        jest
+          .spyOn(Queue, "addJobs")
+          .mockImplementation(
+            async (_queue: QueueName, added: Array<QueueBulkJobInput>) => {
+              jobs.push(...added);
+
+              return [];
+            },
+          );
+
+        expect(await DataObservabilityRunner.claimAndQueueDueStores()).toBe(
+          1_000,
+        );
+
+        expect(
+          jobs.map((job: QueueBulkJobInput): string => {
+            return String(job.data["dataStoreId"]);
+          }),
+        ).toEqual(order);
+        expect(order).toHaveLength(1_000);
+        expect(STORES_CLAIMED_PER_CLAIM).toBeLessThan(1_000);
+        expect(await DataObservabilityRunner.claimDueStores(10)).toEqual([]);
       });
     });
 

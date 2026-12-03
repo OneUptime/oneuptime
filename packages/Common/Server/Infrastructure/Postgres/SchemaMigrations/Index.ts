@@ -1273,6 +1273,9 @@ import { AddIncidentSlaOpenIndex1809188530000 } from "./1809188530000-AddInciden
 import { AddTelemetryUsageBillingReportId1809188540000 } from "./1809188540000-AddTelemetryUsageBillingReportId";
 import { AddTwoFactorAndForeignKeyIndexes1809188550000 } from "./1809188550000-AddTwoFactorAndForeignKeyIndexes";
 import { AddCoveredAlertsToInvestigations1809188560000 } from "./1809188560000-AddCoveredAlertsToInvestigations";
+import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./1809188570000-AddIncidentPostmortemDocumentEditLog";
+import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
+import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
 import { AddDataStoreWatchedTables1809188612552 } from "./1809188612552-AddDataStoreWatchedTables";
 
 export default [
@@ -2551,5 +2554,8 @@ export default [
   AddTelemetryUsageBillingReportId1809188540000,
   AddTwoFactorAndForeignKeyIndexes1809188550000,
   AddCoveredAlertsToInvestigations1809188560000,
+  AddIncidentPostmortemDocumentEditLog1809188570000,
+  MakeSparseLogKeyIndexesPartial1809188580000,
+  AddOnCallPoliciesStartedAt1809188590000,
   AddDataStoreWatchedTables1809188612552,
 ];

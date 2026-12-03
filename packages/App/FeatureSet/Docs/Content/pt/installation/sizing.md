@@ -92,7 +92,7 @@ A camada de cache executa o [Valkey](https://valkey.io), o fork do Redis 7.2 com
 
 ## Processamento da aplicação
 
-Além dos armazenamentos de dados, dimensione as cargas de trabalho sem estado. Até você definir os `resources` delas, cada uma roda com **solicitações pequenas e um limite de memória**: 4 Gi para o app e cada probe, 3 Gi para os workers e o telemetry writer, e 2 Gi para o gateway de entrada, sem limite de CPU. O que você define nos `resources` de uma carga de trabalho substitui tudo isso, então defina as solicitações e o limite juntos. Cada uma roda com uma réplica, exceto o telemetry writer, que tem duas.
+Além dos armazenamentos de dados, dimensione as cargas de trabalho sem estado. Até você definir os `resources` delas, cada uma roda com **solicitações pequenas e um limite de memória**: 4 Gi para o app e cada sonda, 3 Gi para os workers e o telemetry writer, e 2 Gi para o gateway de entrada, sem limite de CPU. O que você define nos `resources` de uma carga de trabalho substitui tudo isso, então defina as solicitações e o limite juntos. Cada uma roda com uma réplica, exceto o telemetry writer, que tem duas.
 
 | Carga de trabalho | Chave dos values | Cresce com |
 | --- | --- | --- |
@@ -105,6 +105,8 @@ Além dos armazenamentos de dados, dimensione as cargas de trabalho sem estado. 
 Cada uma roda Node.js, que dimensiona o heap pelo limite de memória do seu contêiner (`resources.limits.memory`): 75% do limite, no mínimo 256 MB e no máximo 8096 MB. Sem limite, o heap pode crescer até 8096 MB. O resto do limite fica para a memória que o Node.js usa fora do heap. Para escolher o heap você mesmo, defina `NODE_OPTIONS` como `--max-old-space-size=` seguido de um tamanho em MB, no `extraEnv` do serviço (com Docker Compose, no `environment` do serviço, em um arquivo de override). Ele tem precedência sobre o tamanho que o limite dá.
 
 O chart inclui o **KEDA**, para que o app, os workers, as sondas e o Runner global escalem conforme a fila acumulada. Ative `keda.enabled` junto com o `keda.enabled` de cada serviço (por exemplo, `app.keda.enabled`). Num cluster que ainda não tem KEDA, a primeira instalação precisa de uma passagem extra: veja o [guia do KEDA](https://github.com/OneUptime/oneuptime/blob/main/HelmChart/Docs/Keda.md) do chart. Serviços que o KEDA não gerencia podem usar em vez disso um autoscaler por CPU ou memória (`autoscaling`).
+
+As réplicas do app não precisam de sessões persistentes (sticky sessions). Uma página abre suas atualizações ao vivo como um único WebSocket: uma só requisição, depois da qual a conexão fica com o pod do app que a respondeu. Em uma rede que bloqueia WebSockets, o navegador recorre ao HTTP long-polling, cujas requisições precisam chegar todas ao mesmo pod do app, enquanto o gateway de entrada envia cada requisição a qualquer um deles: com mais de uma réplica do app, as atualizações ao vivo em uma rede assim caem e se reconectam o tempo todo.
 
 ## Executar muitos monitores
 

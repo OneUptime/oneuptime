@@ -5,6 +5,7 @@ import Host from "../../../Models/DatabaseModels/Host";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentInternalNote from "../../../Models/DatabaseModels/IncidentInternalNote";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
+import MonitorOwnerUser from "../../../Models/DatabaseModels/MonitorOwnerUser";
 import Service from "../../../Models/DatabaseModels/Service";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import StatusPageAnnouncement from "../../../Models/DatabaseModels/StatusPageAnnouncement";
@@ -14,6 +15,7 @@ import DatabaseService from "../../../Server/Services/DatabaseService";
 import OwnedByFilter, {
   OwnerTablesOfKind,
 } from "../../../Server/Types/Database/OwnedByFilter";
+import CreateScopePermission from "../../../Server/Types/Database/Permissions/CreateScopePermission";
 import OwnedScopePermission from "../../../Server/Types/Database/Permissions/OwnedScopePermission";
 import QueryHelper from "../../../Server/Types/Database/QueryHelper";
 import logger from "../../../Server/Utils/Logger";
@@ -1417,6 +1419,79 @@ describePostgres(
             id: bulkIds[BULK - 1]!,
           }),
         ).toBe(false);
+      });
+
+      /*
+       * A check that needs who owns a record in memory - a create's parent,
+       * an update's rows, the columns kept to owners - reads the owner rows
+       * of the records it asks about alone: never every record the member
+       * owns, which was read 10,000 a table at most, the rest left out.
+       */
+      test("a check that needs who owns one in memory finds the last of them, by its owner rows alone", async () => {
+        const last: string = bulkIds[BULK - 1]!;
+        const ownedByNobody: string = idOf("Monitor", "nobody");
+        const props: DatabaseCommonInteractionProps = caller().props();
+
+        // Adding an owner to it on team A's grant (CreateScopePermission).
+        for (const [parentId, isOwned] of [
+          [last, true],
+          [bulkIds[0]!, true],
+          [ownedByNobody, false],
+        ] as Array<[string, boolean]>) {
+          expect({
+            parentId: parentId,
+            isOwned: await CreateScopePermission.isOwnedParent({
+              modelType: MonitorOwnerUser,
+              parentId: parentId,
+              props: props,
+              ownedParentIds: [],
+              teamIds: [teamA],
+            }),
+          }).toEqual({ parentId: parentId, isOwned: isOwned });
+        }
+
+        let owned: Array<ObjectID> = [];
+
+        const statements: Array<string> = await statementsOf(async () => {
+          owned = await OwnedScopePermission.getOwnedIds(
+            Monitor,
+            props,
+            [teamA],
+            [last, ownedByNobody],
+          );
+        });
+
+        expect(
+          owned.map((id: ObjectID): string => {
+            return id.toString().toLowerCase();
+          }),
+        ).toEqual([last]);
+
+        // One read of each owner table, of the two monitors asked about.
+        expect(statements.map(firstTableOf).sort()).toEqual(
+          [
+            ownerTablesOf(Monitor).teamTable.tableName,
+            ownerTablesOf(Monitor).userTable.tableName,
+          ].sort(),
+        );
+
+        // Before: every monitor the member owned, read 10,000 a table at most.
+        const everyOwned: Array<string> = (
+          await (
+            OwnedScopePermission as unknown as {
+              getAllowedResourceIds: (
+                modelType: typeof Monitor,
+                props: DatabaseCommonInteractionProps,
+                teamIds: Array<ObjectID>,
+              ) => Promise<Array<ObjectID>>;
+            }
+          ).getAllowedResourceIds(Monitor, props, [teamA])
+        ).map((id: ObjectID): string => {
+          return id.toString().toLowerCase();
+        });
+
+        expect(everyOwned.length).toBeLessThanOrEqual(2 * LIMIT_MAX);
+        expect(everyOwned).not.toContain(last);
       });
 
       test("an update reaches the last of them", async () => {

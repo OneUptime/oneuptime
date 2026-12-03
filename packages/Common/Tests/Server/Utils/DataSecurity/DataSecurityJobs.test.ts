@@ -6,11 +6,22 @@ import {
   DATA_SECURITY_SCAN_TELEMETRY_JOB,
   DATA_SECURITY_SUGGEST_FIELD_TYPES_JOB,
   queueDataSecurityConnectionRead,
+  queueDataSecurityConnectionReadForEach,
   queueDataSecurityDiscovery,
+  queueDataSecurityDiscoveryForEach,
   queueDataSecurityEvaluation,
+  queueDataSecurityEvaluationForEach,
   queueDataSecurityFieldSuggestions,
+  queueDataSecurityRecordDrafts,
+  queueDataSecurityRecordDraftsForEach,
   queueDataSecurityTelemetryScan,
+  queueDataSecurityTelemetryScanForEach,
+  queueDataStoreOwnerProposals,
+  queueDataStoreOwnerProposalsForEach,
   queueDataStoreScan,
+  queueDataStoreScanForEach,
+  queueDataTypeDiscovery,
+  queueDataTypeDiscoveryForEach,
 } from "../../../../Server/Utils/DataSecurity/DataSecurityJobs";
 import Queue, { QueueName } from "../../../../Server/Infrastructure/Queue";
 import logger from "../../../../Server/Utils/Logger";
@@ -240,4 +251,219 @@ describe("queueing Data Security's work", () => {
       ).size,
     ).toBe(CASES.length);
   });
+});
+
+/*
+ * The schedules' half (#12156): the work of every project, store or
+ * connection a schedule found goes to the queue in one call - a thousand
+ * jobs to a round trip (Queue.addJobs) - where it went a job at a time, each
+ * job the one that queueing it alone adds.
+ */
+const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+  "55555555-5555-4555-8555-555555555555",
+);
+const OTHER_STORE_ID: ObjectID = new ObjectID(
+  "66666666-6666-4666-8666-666666666666",
+);
+const OTHER_CONNECTION_ID: ObjectID = new ObjectID(
+  "77777777-7777-4777-8777-777777777777",
+);
+
+interface BulkJob {
+  jobId: string;
+  jobName: string;
+  data: Record<string, string>;
+  options: Record<string, unknown>;
+}
+
+const FOR_EACH_CASES: Array<{
+  what: string;
+  queueOne: () => Promise<void>;
+  queueEach: () => Promise<number>;
+  queueNone: () => Promise<number>;
+}> = [
+  {
+    what: "each project's discovery",
+    queueOne: () => {
+      return queueDataSecurityDiscovery(PROJECT_ID);
+    },
+    queueEach: () => {
+      return queueDataSecurityDiscoveryForEach([PROJECT_ID, OTHER_PROJECT_ID]);
+    },
+    queueNone: () => {
+      return queueDataSecurityDiscoveryForEach([]);
+    },
+  },
+  {
+    what: "each project's telemetry scan",
+    queueOne: () => {
+      return queueDataSecurityTelemetryScan(PROJECT_ID);
+    },
+    queueEach: () => {
+      return queueDataSecurityTelemetryScanForEach([
+        PROJECT_ID,
+        OTHER_PROJECT_ID,
+      ]);
+    },
+    queueNone: () => {
+      return queueDataSecurityTelemetryScanForEach([]);
+    },
+  },
+  {
+    what: "each project's evaluation",
+    queueOne: () => {
+      return queueDataSecurityEvaluation(PROJECT_ID);
+    },
+    queueEach: () => {
+      return queueDataSecurityEvaluationForEach([PROJECT_ID, OTHER_PROJECT_ID]);
+    },
+    queueNone: () => {
+      return queueDataSecurityEvaluationForEach([]);
+    },
+  },
+  {
+    what: "each due store's content scan",
+    queueOne: () => {
+      return queueDataStoreScan({
+        projectId: PROJECT_ID,
+        dataStoreId: STORE_ID,
+      });
+    },
+    queueEach: () => {
+      return queueDataStoreScanForEach([
+        { projectId: PROJECT_ID, dataStoreId: STORE_ID },
+        { projectId: OTHER_PROJECT_ID, dataStoreId: OTHER_STORE_ID },
+      ]);
+    },
+    queueNone: () => {
+      return queueDataStoreScanForEach([]);
+    },
+  },
+  {
+    what: "each due connection's configuration read",
+    queueOne: () => {
+      return queueDataSecurityConnectionRead({
+        projectId: PROJECT_ID,
+        cloudConnectionId: CONNECTION_ID,
+      });
+    },
+    queueEach: () => {
+      return queueDataSecurityConnectionReadForEach([
+        { projectId: PROJECT_ID, cloudConnectionId: CONNECTION_ID },
+        { projectId: OTHER_PROJECT_ID, cloudConnectionId: OTHER_CONNECTION_ID },
+      ]);
+    },
+    queueNone: () => {
+      return queueDataSecurityConnectionReadForEach([]);
+    },
+  },
+  {
+    what: "each project's data type discovery, a little later",
+    queueOne: () => {
+      return queueDataTypeDiscovery(PROJECT_ID);
+    },
+    queueEach: () => {
+      return queueDataTypeDiscoveryForEach([PROJECT_ID, OTHER_PROJECT_ID]);
+    },
+    queueNone: () => {
+      return queueDataTypeDiscoveryForEach([]);
+    },
+  },
+  {
+    what: "each project's store owner proposals",
+    queueOne: () => {
+      return queueDataStoreOwnerProposals({ projectId: PROJECT_ID });
+    },
+    queueEach: () => {
+      return queueDataStoreOwnerProposalsForEach([
+        PROJECT_ID,
+        OTHER_PROJECT_ID,
+      ]);
+    },
+    queueNone: () => {
+      return queueDataStoreOwnerProposalsForEach([]);
+    },
+  },
+  {
+    what: "each project's record of processing drafts",
+    queueOne: () => {
+      return queueDataSecurityRecordDrafts(PROJECT_ID);
+    },
+    queueEach: () => {
+      return queueDataSecurityRecordDraftsForEach([
+        PROJECT_ID,
+        OTHER_PROJECT_ID,
+      ]);
+    },
+    queueNone: () => {
+      return queueDataSecurityRecordDraftsForEach([]);
+    },
+  },
+];
+
+type ForEachCase = (typeof FOR_EACH_CASES)[number];
+
+describe("queueing Data Security's scheduled work, all at once", () => {
+  let addJobsSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    addJobsSpy = jest.spyOn(Queue, "addJobs").mockResolvedValue([] as never);
+  });
+
+  function queuedTogether(): Array<BulkJob> {
+    expect(addJobsSpy).toHaveBeenCalledTimes(1);
+    expect(addJobsSpy.mock.calls[0]![0]).toBe(QueueName.Worker);
+
+    return addJobsSpy.mock.calls[0]![1] as Array<BulkJob>;
+  }
+
+  test.each(FOR_EACH_CASES)(
+    "$what is one call to the queue, and each job is the one queued alone",
+    async (item: ForEachCase) => {
+      expect(await item.queueEach()).toBe(2);
+
+      const [first, second] = queuedTogether();
+
+      await item.queueOne();
+
+      const alone: QueuedJob = queued()[0]!;
+      const key: string = alone.jobId.replace(UUID_SUFFIX, "");
+
+      expect(first!.jobName).toBe(alone.jobName);
+      expect(first!.data).toEqual(alone.payload);
+      expect(first!.options).toEqual(alone.options);
+      expect(first!.jobId.startsWith(`${key}-`)).toBe(true);
+      expect(first!.jobId).toMatch(UUID_SUFFIX);
+      expect(first!.jobId).not.toBe(alone.jobId);
+
+      // The second is about something else: a deduplication id of its own.
+      expect(second!.jobName).toBe(alone.jobName);
+      expect((second!.options["deduplication"] as { id: string }).id).not.toBe(
+        (first!.options["deduplication"] as { id: string }).id,
+      );
+      // Never a job at a time.
+      expect(queueSpy).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  test.each(FOR_EACH_CASES)(
+    "$what with nothing found makes no call to the queue",
+    async (item: ForEachCase) => {
+      expect(await item.queueNone()).toBe(0);
+      expect(addJobsSpy).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(FOR_EACH_CASES)(
+    "$what that the queue cannot take is logged, never thrown",
+    async (item: ForEachCase) => {
+      addJobsSpy.mockRejectedValue(new Error("Valkey went away"));
+
+      await expect(item.queueEach()).resolves.toBe(0);
+      expect(errorSpy).toHaveBeenCalledTimes(2);
+      expect(String(errorSpy.mock.calls[0]![0])).toMatch(
+        /^DataSecurity: could not queue .+ 2 (projects|stores|connections):$/,
+      );
+    },
+  );
 });

@@ -14,6 +14,7 @@ import ServerProducts from "../Utils/ServerProducts/ServerProducts";
 import ServerSendingStatus from "../Utils/ServerSending/ServerSendingStatus";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import AlertEpisodeOnCallRuleService from "./AlertEpisodeOnCallRuleService";
+import AlertGroupingRuleService from "./AlertGroupingRuleService";
 import AlertOnCallRuleService from "./AlertOnCallRuleService";
 import AlertOwnerRuleService from "./AlertOwnerRuleService";
 import CloudConnectionService from "./CloudConnectionService";
@@ -21,6 +22,7 @@ import DataBiConnectionService from "./DataBiConnectionService";
 import DockerHostService from "./DockerHostService";
 import HostService from "./HostService";
 import IncidentEpisodeOnCallRuleService from "./IncidentEpisodeOnCallRuleService";
+import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentOnCallRuleService from "./IncidentOnCallRuleService";
 import IncidentOwnerRuleService from "./IncidentOwnerRuleService";
 import KubernetesClusterService from "./KubernetesClusterService";
@@ -57,6 +59,7 @@ import WhoIsToldService, {
 import WorkspaceNotificationRuleService from "./WorkspaceNotificationRuleService";
 import WorkspaceProjectAuthTokenService from "./WorkspaceProjectAuthTokenService";
 import AlertEpisodeOnCallRule from "../../Models/DatabaseModels/AlertEpisodeOnCallRule";
+import AlertGroupingRule from "../../Models/DatabaseModels/AlertGroupingRule";
 import AlertOnCallRule from "../../Models/DatabaseModels/AlertOnCallRule";
 import AlertOwnerRule from "../../Models/DatabaseModels/AlertOwnerRule";
 import CloudConnection from "../../Models/DatabaseModels/CloudConnection";
@@ -64,6 +67,7 @@ import DataBiConnection from "../../Models/DatabaseModels/DataBiConnection";
 import DockerHost from "../../Models/DatabaseModels/DockerHost";
 import Host from "../../Models/DatabaseModels/Host";
 import IncidentEpisodeOnCallRule from "../../Models/DatabaseModels/IncidentEpisodeOnCallRule";
+import IncidentGroupingRule from "../../Models/DatabaseModels/IncidentGroupingRule";
 import IncidentOnCallRule from "../../Models/DatabaseModels/IncidentOnCallRule";
 import IncidentOwnerRule from "../../Models/DatabaseModels/IncidentOwnerRule";
 import KubernetesCluster from "../../Models/DatabaseModels/KubernetesCluster";
@@ -776,7 +780,8 @@ export default class SetupHealthService {
 
   /*
    * The policies an enabled on-call rule of any kind runs: incidents',
-   * alerts', and their episodes'.
+   * alerts', and their episodes' - and those an enabled grouping rule runs
+   * for each episode it opens (#12124).
    */
   public static async readPolicyIdsRunByRules(
     projectId: ObjectID,
@@ -795,11 +800,15 @@ export default class SetupHealthService {
       alertRules,
       incidentEpisodeRules,
       alertEpisodeRules,
+      incidentGroupingRules,
+      alertGroupingRules,
     ]: [
       Array<IncidentOnCallRule>,
       Array<AlertOnCallRule>,
       Array<IncidentEpisodeOnCallRule>,
       Array<AlertEpisodeOnCallRule>,
+      Array<IncidentGroupingRule>,
+      Array<AlertGroupingRule>,
     ] = await Promise.all([
       IncidentOnCallRuleService.findBy({
         query: query,
@@ -829,6 +838,20 @@ export default class SetupHealthService {
         limit: LIMIT_PER_PROJECT,
         props: { isRoot: true },
       }),
+      IncidentGroupingRuleService.findBy({
+        query: query,
+        select: select,
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      }),
+      AlertGroupingRuleService.findBy({
+        query: query,
+        select: select,
+        skip: 0,
+        limit: LIMIT_PER_PROJECT,
+        props: { isRoot: true },
+      }),
     ]);
 
     const policyIds: Set<string> = new Set<string>();
@@ -838,6 +861,8 @@ export default class SetupHealthService {
       ...alertRules,
       ...incidentEpisodeRules,
       ...alertEpisodeRules,
+      ...incidentGroupingRules,
+      ...alertGroupingRules,
     ] as Array<{ onCallDutyPolicies?: Array<OnCallDutyPolicy> }>) {
       for (const policy of rule.onCallDutyPolicies || []) {
         const id: string = idText(policy?.id);

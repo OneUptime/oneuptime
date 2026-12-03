@@ -809,10 +809,12 @@ export default class CreateScopePermission {
       return true;
     }
 
+    // Who owns this parent: its owner rows alone (#12191).
     const ownedIds: Array<ObjectID> = await OwnedScopePermission.getOwnedIds(
       data.modelType,
       data.props,
       data.teamIds,
+      [parentId],
     );
 
     return ownedIds.some((ownedId: ObjectID): boolean => {

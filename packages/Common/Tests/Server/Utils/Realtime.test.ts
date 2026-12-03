@@ -8,6 +8,7 @@ import ProjectSsoService from "../../../Server/Services/ProjectSsoService";
 import UserService from "../../../Server/Services/UserService";
 import CookieUtil from "../../../Server/Utils/Cookie";
 import JSONWebToken from "../../../Server/Utils/JsonWebToken";
+import logger from "../../../Server/Utils/Logger";
 import Realtime, {
   ListenToModelEventOutcome,
 } from "../../../Server/Utils/Realtime";
@@ -2410,6 +2411,262 @@ describe("Realtime (server) ListenToModelEvent", () => {
 
       expect(socket.subscribedRooms()).toEqual([]);
       expect(socket.ssoRequiredEvents()).toEqual([{ tenantId: TENANT_ID }]);
+    });
+  });
+
+  /*
+   * #12410: a page that no longer listens in a room asks its socket to leave
+   * it (StopListenToModelEvent, StopListenToProjectUsage). A leave grants
+   * nothing, so nothing is asked of the session: the socket leaves only a
+   * room it is in, named as a join of a model's events names it - at once,
+   * so a join the page asks after it is never undone by it.
+   */
+  describe("a page that stops listening (#12410)", () => {
+    const USAGE_ROOM: string = RealtimeUtil.getProjectUsageRoomId(TENANT_ID);
+    const RECORD_ID: string = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const INCIDENT_ID: string = "13131313-1313-4131-8131-131313131313";
+
+    // The socket, connected: it has the server's listeners.
+    const connected: (socket: FakeServerSocket) => FakeServerSocket = (
+      socket: FakeServerSocket,
+    ): FakeServerSocket => {
+      connectionListener(socket.asSocket());
+
+      return socket;
+    };
+
+    // What the page sends, handed to the listener the server gave the socket.
+    const send: (
+      socket: FakeServerSocket,
+      event: EventName,
+      data: unknown,
+    ) => unknown = (
+      socket: FakeServerSocket,
+      event: EventName,
+      data: unknown,
+    ): unknown => {
+      const listener: Listener | undefined = socket.listener(event);
+
+      expect(listener).toBeDefined();
+
+      return listener!(data);
+    };
+
+    const stopListening: (
+      socket: FakeServerSocket,
+      data: unknown,
+    ) => boolean = (socket: FakeServerSocket, data: unknown): boolean => {
+      return Realtime.handleStopListenToModelEventRequest(
+        socket.asSocket(),
+        data as JSONObject,
+      );
+    };
+
+    test("the socket leaves the room its join named as the request arrives, and nothing is sent back", async () => {
+      memberOf([TENANT_ID]);
+
+      const socket: FakeServerSocket = connected(
+        new FakeServerSocket(cookieWith(validToken())),
+      );
+
+      send(socket, EventName.ListenToModalEvent, REQUEST);
+      await settle();
+
+      expect(socket.subscribedRooms()).toEqual([ROOM_ID]);
+
+      const returned: unknown = send(
+        socket,
+        EventName.StopListenToModelEvent,
+        REQUEST,
+      );
+
+      // Nothing for socket.io to wait on, and nothing awaited before it left.
+      expect(returned).toBeUndefined();
+      expect(socket.subscribedRooms()).toEqual([]);
+      expect(socket.emitted).toEqual([]);
+    });
+
+    test("a project's usage room is left through its own listener", async () => {
+      memberOf([TENANT_ID]);
+
+      const socket: FakeServerSocket = connected(
+        new FakeServerSocket(cookieWith(validToken())),
+      );
+
+      send(socket, EventName.ListenToProjectUsage, { tenantId: TENANT_ID });
+      send(socket, EventName.ListenToModalEvent, REQUEST);
+      await settle();
+
+      expect(socket.subscribedRooms().sort()).toEqual(
+        [ROOM_ID, USAGE_ROOM].sort(),
+      );
+
+      send(socket, EventName.StopListenToProjectUsage, {
+        tenantId: TENANT_ID,
+      });
+
+      expect(socket.subscribedRooms()).toEqual([ROOM_ID]);
+      expect(socket.emitted).toEqual([]);
+    });
+
+    test("only the room the request names: the model's other kinds, its records', the usage room and another project's stay", async () => {
+      memberOf([TENANT_ID, OTHER_TENANT_ID]);
+
+      const socket: FakeServerSocket = new FakeServerSocket(
+        cookieWith(validToken()),
+      );
+      const updates: ListenToModelEventJSON = {
+        ...REQUEST,
+        eventType: ModelEventType.Update,
+      };
+      const record: ListenToModelEventJSON = { ...REQUEST, modelId: RECORD_ID };
+      const otherProject: ListenToModelEventJSON = {
+        ...REQUEST,
+        tenantId: OTHER_TENANT_ID,
+      };
+
+      for (const request of [REQUEST, updates, record, otherProject]) {
+        await expect(listen(socket, request)).resolves.toBe(
+          ListenToModelEventOutcome.Joined,
+        );
+      }
+
+      await Realtime.handleListenToProjectUsageRequest(socket.asSocket(), {
+        tenantId: TENANT_ID,
+      });
+
+      expect(stopListening(socket, REQUEST)).toBe(true);
+      expect(socket.subscribedRooms().sort()).toEqual(
+        [
+          RealtimeUtil.getRoomId(TENANT_ID, "Incident", ModelEventType.Update),
+          RealtimeUtil.getRecordRoomId(TENANT_ID, "Incident", RECORD_ID),
+          RealtimeUtil.getRoomId(
+            OTHER_TENANT_ID,
+            "Incident",
+            ModelEventType.Create,
+          ),
+          USAGE_ROOM,
+        ].sort(),
+      );
+
+      // A record's own room, by the request that joined it, whatever kind it names.
+      expect(
+        stopListening(socket, { ...record, eventType: ModelEventType.Delete }),
+      ).toBe(true);
+      expect(
+        Realtime.handleStopListenToProjectUsageRequest(socket.asSocket(), {
+          tenantId: TENANT_ID,
+        }),
+      ).toBe(true);
+      expect(socket.subscribedRooms().sort()).toEqual(
+        [
+          RealtimeUtil.getRoomId(TENANT_ID, "Incident", ModelEventType.Update),
+          RealtimeUtil.getRoomId(
+            OTHER_TENANT_ID,
+            "Incident",
+            ModelEventType.Create,
+          ),
+        ].sort(),
+      );
+
+      // A room it is not in any more: nothing to leave.
+      expect(stopListening(socket, REQUEST)).toBe(false);
+    });
+
+    test("a request that is not one, or names a room no join of a model's events makes, leaves nothing - a postmortem's least of all", async () => {
+      const socket: FakeServerSocket = new FakeServerSocket(
+        cookieWith(validToken()),
+      );
+      const postmortemRoom: string = RealtimeUtil.getPostmortemDocumentRoomId(
+        TENANT_ID,
+        INCIDENT_ID,
+      );
+
+      await socket.join(postmortemRoom);
+      await socket.join(ROOM_ID);
+
+      // Named as a postmortem's room is, were an incident's id a kind of change.
+      const postmortemNamed: ListenToModelEventJSON = {
+        ...REQUEST,
+        modelName: "IncidentPostmortemDocument",
+        eventType: INCIDENT_ID as ModelEventType,
+      };
+
+      expect(
+        RealtimeUtil.getRoomId(
+          postmortemNamed.tenantId,
+          postmortemNamed.modelName,
+          postmortemNamed.eventType,
+        ),
+      ).toBe(postmortemRoom);
+
+      for (const refused of [
+        undefined,
+        "Incident",
+        { ...REQUEST, eventType: 42 },
+        { ...REQUEST, tenantId: "not-a-project" },
+        { ...REQUEST, modelId: "not-a-record" },
+        postmortemNamed,
+      ]) {
+        expect(stopListening(socket, refused)).toBe(false);
+      }
+
+      for (const refused of [undefined, {}, { tenantId: "not-a-project" }]) {
+        expect(
+          Realtime.handleStopListenToProjectUsageRequest(
+            socket.asSocket(),
+            refused as JSONObject,
+          ),
+        ).toBe(false);
+      }
+
+      expect(socket.subscribedRooms().sort()).toEqual(
+        [ROOM_ID, postmortemRoom].sort(),
+      );
+    });
+
+    test("a leave and then a join of the same room, as a page that let it go and came back sends them: the socket is in it", async () => {
+      memberOf([TENANT_ID]);
+
+      const socket: FakeServerSocket = connected(
+        new FakeServerSocket(cookieWith(validToken())),
+      );
+
+      send(socket, EventName.ListenToModalEvent, REQUEST);
+      await settle();
+
+      send(socket, EventName.StopListenToModelEvent, REQUEST);
+      send(socket, EventName.ListenToModalEvent, REQUEST);
+      await settle();
+
+      expect(socket.subscribedRooms()).toEqual([ROOM_ID]);
+    });
+
+    test("a leave the adapter fails is logged, and nothing rejects", async () => {
+      const socket: FakeServerSocket = new FakeServerSocket(
+        cookieWith(validToken()),
+      );
+
+      await socket.join(ROOM_ID);
+
+      socket.leave = async (): Promise<void> => {
+        throw new Error("The adapter could not let it go");
+      };
+
+      expect(stopListening(socket, REQUEST)).toBe(true);
+
+      await settle();
+
+      expect(
+        (logger.error as unknown as jest.Mock).mock.calls.some(
+          (call: Array<unknown>): boolean => {
+            return (
+              call[0] instanceof Error &&
+              call[0].message === "The adapter could not let it go"
+            );
+          },
+        ),
+      ).toBe(true);
     });
   });
 });

@@ -1182,7 +1182,7 @@ Clicking a managed device on the map opens its drawer, and the drawer's **Connec
 
 Both run from the device's assigned probe, not from the OneUptime server, so the answer is the view from where the device is actually monitored. The probe picks the request up within about ten seconds and the result appears as soon as it reports back. If the probe has not answered within two minutes, the drawer says so and suggests checking that the probe is online and runs a version that supports diagnostics. A device with no probe shows a note pointing at its **Settings** page instead of the buttons. Running a diagnostic needs the **Create Network Device Diagnostic** permission, which Project Members have; without it the buttons are hidden, but the round-trip chart still shows.
 
-Results are kept for two days and then deleted. The same tools are on the device's Overview, in the **Connectivity tools** card, for when you arrive at the device rather than at the map.
+Results are kept for two days and then deleted. The same tools are on the device's Overview, in the **Connectivity** card right under its status and its open incidents and alerts, for when you arrive at the device rather than at the map. **Ping** and **Traceroute** sit in the card's header, and beside the round-trip chart, **Latest check** shows the device's last ping or traceroute of the past hour, yours or a teammate's: how long ago it ran, who ran it and what it found. A check still waiting for its probe is picked up when the page opens, and its result shows as soon as the probe reports back. Without the permission, the buttons are hidden, but the latest check still shows.
 
 ### Ping-only devices and their switch port
 

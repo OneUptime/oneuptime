@@ -25,6 +25,7 @@ import {
   getOnCallTestPageFix,
   getOnCallTestPagePagingMessage,
   getOnCallTestPagePersonTooSoonMessage,
+  getOnCallPageRuleType,
   getOnCallTestPagePolicyTooSoonMessage,
   getOnCallTestPageRuleType,
   getOnCallTestPageSeverityList,
@@ -95,6 +96,38 @@ describe("what a test page is", () => {
     expect(getOnCallTestPageRuleType(OnCallTestPageRecordKind.Alert)).toBe(
       NotificationRuleType.ON_CALL_EXECUTED_ALERT,
     );
+  });
+
+  /*
+   * #12124: the page of an episode a grouping rule opens runs a person's
+   * rules for incident or alert episodes (UserOnCallLogService), so "When
+   * this goes down" reads those for it - and a record's own page its own.
+   */
+  test("an episode's page runs the person's rules for episodes of its kind, a record's its own", () => {
+    expect(
+      getOnCallPageRuleType({
+        kind: OnCallTestPageRecordKind.Incident,
+        isEpisode: false,
+      }),
+    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_INCIDENT);
+    expect(
+      getOnCallPageRuleType({
+        kind: OnCallTestPageRecordKind.Alert,
+        isEpisode: false,
+      }),
+    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_ALERT);
+    expect(
+      getOnCallPageRuleType({
+        kind: OnCallTestPageRecordKind.Incident,
+        isEpisode: true,
+      }),
+    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_INCIDENT_EPISODE);
+    expect(
+      getOnCallPageRuleType({
+        kind: OnCallTestPageRecordKind.Alert,
+        isEpisode: true,
+      }),
+    ).toBe(NotificationRuleType.ON_CALL_EXECUTED_ALERT_EPISODE);
   });
 
   test("its severity is named against that kind's severities (#8066)", () => {

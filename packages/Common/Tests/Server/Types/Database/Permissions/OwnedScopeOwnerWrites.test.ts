@@ -619,6 +619,7 @@ describe("an owner row is owned through its resource", () => {
       const OWNED_BY_THEM: string = "c27d8e9f-0a1b-4c2d-8e3f-4a5b6c7d8e9f";
       const OWNED_BY_THEIR_TEAM: string =
         "d38e9f0a-1b2c-4d3e-9f4a-5b6c7d8e9f0a";
+      const OWNED_BY_NOBODY: string = "e49f0a1b-2c3d-4e4f-8a5b-6c7d8e9f0a1b";
 
       interface FindBy {
         query: Dictionary<unknown>;
@@ -640,9 +641,9 @@ describe("an owner row is owned through its resource", () => {
 
           // Read by OneUptime, for the column the registry names.
           expect(findBy.props.isRoot).toBe(true);
-          expect(findBy.select).toEqual({ [table.fkColumn]: true });
+          expect(findBy.select[table.fkColumn]).toBe(true);
 
-          return [{ [table.fkColumn]: new ObjectID(id) }];
+          return [{ [table.fkColumn]: new ObjectID(id), teamId: TEAM_ID }];
         };
       };
 
@@ -658,6 +659,7 @@ describe("an owner row is owned through its resource", () => {
           table.modelType,
           readsEveryManagesOwn(table),
           [TEAM_ID],
+          [OWNED_BY_THEM, OWNED_BY_THEIR_TEAM, OWNED_BY_NOBODY],
         )
       )
         .map((id: ObjectID): string => {
@@ -678,6 +680,19 @@ describe("an owner row is owned through its resource", () => {
 
       for (const each of asked) {
         expect(String(each.query["projectId"])).toBe(PROJECT_ID.toString());
+
+        // Of the resources asked about alone (#12191).
+        for (const id of [
+          OWNED_BY_THEM,
+          OWNED_BY_THEIR_TEAM,
+          OWNED_BY_NOBODY,
+        ]) {
+          expect(meetsCondition(each.query[table.fkColumn], id)).toBe(true);
+        }
+
+        expect(meetsCondition(each.query[table.fkColumn], PROJECT_ID)).toBe(
+          false,
+        );
       }
     },
   );

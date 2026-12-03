@@ -8,19 +8,31 @@ import {
 } from "@jest/globals";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentPostmortemDocumentService, {
+  addsContent,
   ClosedPostmortemEditingSession,
+  isKnownToDocument,
+  KeptPostmortemEdit,
+  mergeEditLog,
   MergedPostmortemNote,
   mergeNoteIntoState,
   OpenedPostmortemDocument,
+  POSTMORTEM_EDIT_LOG_FOLD_BYTES,
+  POSTMORTEM_EDIT_LOG_FOLD_EDITS,
   POSTMORTEM_EDITING_SESSION_IDLE_MS,
   POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
   POSTMORTEM_WRITE_BACK_QUIET_MS,
   PostmortemDocumentRow,
   PostmortemWriteBack,
+  isSameDocumentState,
+  readKnownDocumentState,
   readPostmortemDocumentRow,
 } from "../../../Server/Services/IncidentPostmortemDocumentService";
+import { SeededRandom, seededRandom } from "../../Helpers/SeededRandom";
 import IncidentService from "../../../Server/Services/IncidentService";
-import { PostmortemDocumentRefusedException } from "../../../Server/Utils/Realtime/PostmortemDocumentRealtime";
+import {
+  PostmortemDocumentKnownState,
+  PostmortemDocumentRefusedException,
+} from "../../../Server/Utils/Realtime/PostmortemDocumentRealtime";
 import WriteSource from "../../../Types/BaseDatabase/WriteSource";
 import ObjectID from "../../../Types/ObjectID";
 import {
@@ -49,7 +61,12 @@ import * as Y from "yjs";
  *     what the document was last written as, edits not written back kept;
  *   - an edit that is no Yjs update, or too large, is refused before the
  *     database is asked, and one that would make the document too large is
- *     refused under the row's lock, each with the refusal the page is told;
+ *     refused once its log is folded, each with the refusal the page is told;
+ *   - an edit is added to the document's edit log in one statement that
+ *     neither reads nor writes the document (#12174), and what a page sends
+ *     back as it joins is no edit when the document holds it already;
+ *   - everything that reads the document reads its state with its log, and
+ *     whatever writes the state folds the log into it;
  *   - the document is written back to the incident as the postmortem
  *     editor, named for the person who edited last, only when its Markdown
  *     changed, and stored compacted;
@@ -81,13 +98,22 @@ interface Statement {
   params: Array<unknown>;
 }
 
+// An edit in the document's log, as the fake table keeps it.
+interface FakeEdit {
+  _id: string;
+  yjsUpdate: Uint8Array;
+}
+
 /*
- * The IncidentPostmortemDocument table, as far as these tests need it: one
- * row, which the first open's INSERT makes (ON CONFLICT DO NOTHING) and the
- * locking SELECT reads. Every statement is kept, to be looked at.
+ * The IncidentPostmortemDocument table and its edit log, as far as these
+ * tests need them: one row, which the first open's INSERT makes (ON
+ * CONFLICT DO NOTHING) and the locking SELECT reads, and the edits an
+ * edit's statement adds - when the document has room for them - and a fold
+ * deletes. Every statement is kept, to be looked at.
  */
 class FakeTable {
   public row: Record<string, unknown> | null = null;
+  public edits: Array<FakeEdit> = [];
   public statements: Array<Statement> = [];
   public transactions: number = 0;
   public settleRows: Array<{ incidentId: string }> = [];
@@ -113,13 +139,61 @@ class FakeTable {
           editingStartedMarkdown: null,
           editingUserIds: null,
           mentionedUserIds: [],
+          pendingEditCount: 0,
+          pendingEditBytes: 0,
         };
       }
       return [];
     }
 
+    // An edit: added to the log, the row marked, when there is room.
+    if (statement.startsWith('WITH "kept"')) {
+      return this.addEdit(params);
+    }
+
     if (statement.startsWith("SELECT") && statement.includes("FOR UPDATE")) {
       return this.row ? [{ ...this.row }] : [];
+    }
+
+    if (statement.startsWith('SELECT "_id", "yjsUpdate"')) {
+      return this.edits.map((edit: FakeEdit): Record<string, unknown> => {
+        return { _id: edit._id, yjsUpdate: Buffer.from(edit.yjsUpdate) };
+      });
+    }
+
+    if (statement.startsWith('SELECT "state", ARRAY(')) {
+      return this.row
+        ? [
+            {
+              state: this.row["state"],
+              edits: this.edits.map((edit: FakeEdit): Buffer => {
+                return Buffer.from(edit.yjsUpdate);
+              }),
+            },
+          ]
+        : [];
+    }
+
+    if (statement.startsWith("DELETE FROM")) {
+      const ids: Array<string> = params[0] as Array<string>;
+      this.edits = this.edits.filter((edit: FakeEdit): boolean => {
+        return !ids.includes(edit._id);
+      });
+      return [];
+    }
+
+    // A state written, its log folded in: as the row reads after.
+    if (statement.startsWith("UPDATE") && this.row) {
+      if (statement.includes('"state" = $2')) {
+        this.row["state"] = params[1];
+      }
+
+      if (statement.includes('"pendingEditCount" = 0')) {
+        this.row["pendingEditCount"] = 0;
+        this.row["pendingEditBytes"] = 0;
+      }
+
+      return [];
     }
 
     if (statement.startsWith('SELECT "incidentId"')) {
@@ -129,9 +203,69 @@ class FakeTable {
     return [];
   };
 
+  // What the edit's statement does, as Postgres would.
+  private addEdit(params: Array<unknown>): Array<Record<string, unknown>> {
+    const row: Record<string, unknown> | null = this.row;
+    const bytes: number = params[3] as number;
+
+    if (!row) {
+      return [];
+    }
+
+    const stateBytes: number = Math.floor(String(row["state"]).length / 4) * 3;
+
+    if (
+      stateBytes + (row["pendingEditBytes"] as number) + bytes >
+      (params[4] as number)
+    ) {
+      return [];
+    }
+
+    const editor: Array<string> = params[2]
+      ? (JSON.parse(params[2] as string) as Array<string>)
+      : [];
+    const editors: Array<string> =
+      (row["editingUserIds"] as Array<string> | null) || [];
+
+    row["isWriteBackPending"] = true;
+    row["lastEditedAt"] = new Date();
+    row["lastEditedByUserId"] = params[1] || row["lastEditedByUserId"];
+
+    if (!row["editingStartedAt"]) {
+      row["editingStartedMarkdown"] = row["writtenMarkdown"];
+      row["editingStartedAt"] = new Date();
+    }
+
+    if (editor.length > 0 && !editors.includes(editor[0]!)) {
+      row["editingUserIds"] = [...editors, ...editor];
+    }
+
+    row["pendingEditCount"] = (row["pendingEditCount"] as number) + 1;
+    row["pendingEditBytes"] = (row["pendingEditBytes"] as number) + bytes;
+
+    this.edits.push({
+      _id: ObjectID.generate().toString(),
+      yjsUpdate: new Uint8Array(params[5] as Uint8Array),
+    });
+
+    return [
+      {
+        pendingEditCount: row["pendingEditCount"],
+        pendingEditBytes: row["pendingEditBytes"],
+      },
+    ];
+  }
+
   public updates(): Array<Statement> {
     return this.statements.filter((statement: Statement): boolean => {
       return statement.sql.trim().startsWith("UPDATE");
+    });
+  }
+
+  // Each statement's first words: what was asked of the database, in order.
+  public asked(): Array<string> {
+    return this.statements.map((statement: Statement): string => {
+      return statement.sql.trim().split(/\s+/).slice(0, 4).join(" ");
     });
   }
 }
@@ -172,8 +306,34 @@ const rowWith: (
     editingStartedMarkdown: null,
     editingUserIds: null,
     mentionedUserIds: [],
+    pendingEditCount: 0,
+    pendingEditBytes: 0,
     ...overrides,
   };
+};
+
+// Edits waiting in the document's log, the row counting them.
+const logEdits: (...edits: Array<Uint8Array>) => void = (
+  ...edits: Array<Uint8Array>
+): void => {
+  for (const edit of edits) {
+    table.edits.push({ _id: ObjectID.generate().toString(), yjsUpdate: edit });
+  }
+
+  table.row!["pendingEditCount"] = table.edits.length;
+  table.row!["pendingEditBytes"] = table.edits.reduce(
+    (bytes: number, edit: FakeEdit): number => {
+      return bytes + edit.yjsUpdate.byteLength;
+    },
+    0,
+  );
+};
+
+// What the server held of the document `state`, as a page joined.
+const knownOf: (state: string) => PostmortemDocumentKnownState = (
+  state: string,
+): PostmortemDocumentKnownState => {
+  return readKnownDocumentState(base64ToBytes(state));
 };
 
 // The document `NOTE` was made into, with a paragraph more typed in it.
@@ -214,6 +374,24 @@ const refusalOf: (
   }
 };
 
+// What keeping an edit did; it throws the refusal of one not kept.
+const keep: (
+  update: Uint8Array,
+  userId?: string | null,
+  known?: PostmortemDocumentKnownState,
+) => Promise<KeptPostmortemEdit> = async (
+  update: Uint8Array,
+  userId: string | null = ALICE_ID,
+  known?: PostmortemDocumentKnownState,
+): Promise<KeptPostmortemEdit> => {
+  return await IncidentPostmortemDocumentService.applyUpdate({
+    incidentId: new ObjectID(INCIDENT_ID),
+    update: update,
+    userId: userId ? new ObjectID(userId) : null,
+    known: known,
+  });
+};
+
 // An edit of a page whose document came from `NOTE`: a paragraph more.
 const editOf: (paragraph: string, state?: string) => Uint8Array = (
   paragraph: string,
@@ -249,7 +427,19 @@ beforeEach(() => {
           work: (manager: { query: FakeTable["query"] }) => Promise<unknown>,
         ): Promise<unknown> => {
           table.transactions++;
-          return await work({ query: table.query });
+          const row: Record<string, unknown> | null = table.row
+            ? { ...table.row }
+            : null;
+          const edits: Array<FakeEdit> = [...table.edits];
+
+          try {
+            return await work({ query: table.query });
+          } catch (error) {
+            // Undone, as Postgres undoes a transaction that throws.
+            table.row = row;
+            table.edits = edits;
+            throw error;
+          }
         },
       },
     } as never);
@@ -294,6 +484,8 @@ describe("a row, as the driver hands it over", () => {
         editingStartedMarkdown: "",
         editingUserIds: [ALICE_ID, BOB_ID],
         mentionedUserIds: [BOB_ID],
+        pendingEditCount: 3,
+        pendingEditBytes: 120,
       }),
     ).toEqual({
       projectId: PROJECT_ID,
@@ -307,6 +499,8 @@ describe("a row, as the driver hands it over", () => {
       editingStartedMarkdown: "",
       editingUserIds: [ALICE_ID, BOB_ID],
       mentionedUserIds: [BOB_ID],
+      pendingEditCount: 3,
+      pendingEditBytes: 120,
     } as PostmortemDocumentRow);
   });
 
@@ -324,6 +518,8 @@ describe("a row, as the driver hands it over", () => {
         editingStartedMarkdown: null,
         editingUserIds: null,
         mentionedUserIds: null,
+        pendingEditCount: 0,
+        pendingEditBytes: 0,
       }),
     ).toEqual({
       projectId: PROJECT_ID,
@@ -337,7 +533,32 @@ describe("a row, as the driver hands it over", () => {
       editingStartedMarkdown: null,
       editingUserIds: null,
       mentionedUserIds: null,
+      pendingEditCount: 0,
+      pendingEditBytes: 0,
     });
+  });
+
+  // pg hands an integer over as a number, a bigint as text.
+  test("the edits waiting in the log are counted; anything else is none", () => {
+    expect(
+      readPostmortemDocumentRow({
+        projectId: PROJECT_ID,
+        incidentId: INCIDENT_ID,
+        pendingEditCount: "12",
+        pendingEditBytes: 4096,
+      }),
+    ).toMatchObject({ pendingEditCount: 12, pendingEditBytes: 4096 });
+
+    for (const value of [null, undefined, "many", -3, Number.NaN, {}]) {
+      expect(
+        readPostmortemDocumentRow({
+          projectId: PROJECT_ID,
+          incidentId: INCIDENT_ID,
+          pendingEditCount: value,
+          pendingEditBytes: value,
+        }),
+      ).toMatchObject({ pendingEditCount: 0, pendingEditBytes: 0 });
+    }
   });
 
   test("the people in it are ids, each in lower case; anything else is left out", () => {
@@ -542,6 +763,60 @@ describe("opening the document", () => {
     expect(table.updates()).toEqual([]);
   });
 
+  // The edits kept since the state was last written are in its log (#12174).
+  test("with edits waiting in its log: the document is its state with them, and nothing is written", async () => {
+    table.row = rowWith({ isWriteBackPending: true });
+    logEdits(
+      editOf("We were paged at 09:14 UTC."),
+      editOf("The replica kept serving reads."),
+    );
+
+    const opened: OpenedPostmortemDocument | null =
+      await IncidentPostmortemDocumentService.openDocument({
+        incidentId: new ObjectID(INCIDENT_ID),
+      });
+
+    const markdown: string = markdownOf(opened!.state);
+    expect(markdown).toContain("We were paged at 09:14 UTC.");
+    expect(markdown).toContain("The replica kept serving reads.");
+    expect(opened!.mergedUpdate).toBeNull();
+
+    // Read with the row locked, so the log is all of it; nothing written.
+    expect(table.asked()).toEqual([
+      'INSERT INTO "IncidentPostmortemDocument" ("projectId",',
+      'SELECT "projectId", "incidentId", "state",',
+      'SELECT "_id", "yjsUpdate" FROM',
+    ]);
+    expect(table.edits).toHaveLength(2);
+  });
+
+  test("after a note was written elsewhere, with edits in its log: the note is merged into them, and the log folded into the state", async () => {
+    const changed: string = `${NOTE}\n\n## Timeline\n\n09:12 UTC: the disk filled up.`;
+    table.row = rowWith({ isWriteBackPending: true });
+    logEdits(editOf("We were paged at 09:14 UTC."));
+    incident = incidentWith(changed);
+
+    const opened: OpenedPostmortemDocument | null =
+      await IncidentPostmortemDocumentService.openDocument({
+        incidentId: new ObjectID(INCIDENT_ID),
+      });
+
+    const markdown: string = markdownOf(opened!.state);
+    expect(markdown).toContain("We were paged at 09:14 UTC.");
+    expect(markdown).toContain("09:12 UTC: the disk filled up.");
+
+    const [update] = table.updates();
+    expect(update!.sql).toContain('"pendingEditCount" = 0');
+    expect(update!.sql).toContain('"pendingEditBytes" = 0');
+    expect(markdownOf(update!.params[1] as string)).toBe(markdown);
+
+    // The edits now in the state are out of the log.
+    expect(table.asked().slice(-1)).toEqual([
+      'DELETE FROM "IncidentPostmortemDocumentEdit" WHERE',
+    ]);
+    expect(table.edits).toEqual([]);
+  });
+
   test("after a note was written elsewhere: merged in first, kept, and what it changed handed back", async () => {
     const changed: string = `${NOTE}\n\n## Timeline\n\n09:12 UTC: the disk filled up.`;
     table.row = rowWith();
@@ -627,52 +902,170 @@ describe("an edit", () => {
     );
   });
 
-  test("that would make the document too large is refused under the row's lock", async () => {
+  test("that would make the document too large is refused, with a message the person can act on, the row locked to fold its log first", async () => {
     const huge: Y.Doc = new Y.Doc();
     huge.getText("log").insert(0, "x".repeat(MAX_POSTMORTEM_DOCUMENT_BYTES));
     table.row = rowWith({ state: encodeYDocState(huge) });
 
+    await expect(keep(editOf("One line more."))).rejects.toThrow(
+      new PostmortemDocumentRefusedException(
+        PostmortemDocumentRefusal.TooLarge,
+        "This postmortem is too large to keep editing. Remove some of it, or move long logs to attachments.",
+      ),
+    );
     await expect(apply(editOf("One line more."))).resolves.toBe(
       PostmortemDocumentRefusal.TooLarge,
     );
-    expect(table.statements).toHaveLength(1);
-    expect(table.statements[0]!.sql).toContain("FOR UPDATE");
+
+    // Not added; nothing in the log to fold, so nothing written.
+    expect(table.asked().slice(0, 3)).toEqual([
+      'WITH "kept" AS (',
+      'SELECT "projectId", "incidentId", "state",',
+      'SELECT "_id", "yjsUpdate" FROM',
+    ]);
     expect(table.updates()).toEqual([]);
+    expect(table.edits).toEqual([]);
   });
 
-  test("is merged into the document under the row's lock, as the person who made it", async () => {
-    table.row = rowWith();
+  /*
+   * Edits in the log take more room than they do merged - typed, then
+   * deleted again - so near the limit the log is folded, and the edit kept
+   * when the document then has room for it (#12174).
+   */
+  test("that would make the document too large with its log: kept once the log is folded into the state", async () => {
+    table.row = rowWith({ isWriteBackPending: true });
+    const typed: Uint8Array = editOf("We were paged at 09:14 UTC.");
+    logEdits(typed);
+    // As if the log held far more than what it merges into.
+    table.row["pendingEditBytes"] = MAX_POSTMORTEM_DOCUMENT_BYTES;
 
-    await expect(
-      apply(editOf("We were paged at 09:14 UTC."), ALICE_ID.toUpperCase()),
-    ).resolves.toBeNull();
+    const edit: Uint8Array = editOf("The replica kept serving reads.");
+    await expect(keep(edit)).resolves.toEqual({
+      isChanged: true,
+      isFoldDue: false,
+    });
 
+    expect(table.asked()).toEqual([
+      'WITH "kept" AS (',
+      'SELECT "projectId", "incidentId", "state",',
+      'SELECT "_id", "yjsUpdate" FROM',
+      'UPDATE "IncidentPostmortemDocument" SET "state"',
+      'DELETE FROM "IncidentPostmortemDocumentEdit" WHERE',
+      'WITH "kept" AS (',
+    ]);
     expect(table.transactions).toBe(1);
-    expect(table.statements[0]!.sql).toContain("FOR UPDATE");
 
-    const [update] = table.updates();
-    expect(update!.sql).toContain('"isWriteBackPending" = true');
-    expect(update!.params[0]).toBe(INCIDENT_ID);
-    expect(markdownOf(update!.params[1] as string)).toBe(
+    // The log folded into the state, the counts back to none ...
+    const [fold] = table.updates();
+    expect(fold!.sql).toContain('"pendingEditCount" = 0');
+    expect(fold!.sql).toContain('"pendingEditBytes" = 0');
+    expect(markdownOf(fold!.params[1] as string)).toBe(
       `${NOTE}\n\nWe were paged at 09:14 UTC.`,
     );
-    expect(update!.params[2]).toBe(ALICE_ID.toUpperCase());
-    // Among the session's editors, in lower case: one person is one id.
-    expect(update!.params[3]).toBe(JSON.stringify([ALICE_ID]));
+
+    // ... and the edit the only one in it now.
+    expect(table.edits).toHaveLength(1);
+    expect(Array.from(table.edits[0]!.yjsUpdate)).toEqual(Array.from(edit));
+    expect(table.row["pendingEditCount"]).toBe(1);
+    expect(table.row["pendingEditBytes"]).toBe(edit.byteLength);
   });
 
-  test("the edits already kept stay: an edit is merged, never written over them", async () => {
-    const kept: string = stateWithEdit("We were paged at 09:14 UTC.");
-    table.row = rowWith({ state: kept });
+  test("too large even once its log is folded: refused, the fold kept, so the next refusal folds nothing", async () => {
+    const huge: Y.Doc = new Y.Doc();
+    huge.getText("log").insert(0, "x".repeat(MAX_POSTMORTEM_DOCUMENT_BYTES));
+    table.row = rowWith({
+      state: encodeYDocState(huge),
+      isWriteBackPending: true,
+    });
+    logEdits(editOf("We were paged at 09:14 UTC."));
+
+    await expect(apply(editOf("One line more."))).resolves.toBe(
+      PostmortemDocumentRefusal.TooLarge,
+    );
+
+    // Folded, and kept folded: the refusal did not undo the transaction.
+    expect(table.updates()).toHaveLength(1);
+    expect(table.edits).toEqual([]);
+    expect(table.row["pendingEditCount"]).toBe(0);
+    expect(table.row["pendingEditBytes"]).toBe(0);
+
+    // The next: nothing to fold, nothing written.
+    table.statements = [];
+    await expect(apply(editOf("One line more."))).resolves.toBe(
+      PostmortemDocumentRefusal.TooLarge,
+    );
+    expect(table.asked()).toEqual([
+      'WITH "kept" AS (',
+      'SELECT "projectId", "incidentId", "state",',
+      'SELECT "_id", "yjsUpdate" FROM',
+    ]);
+  });
+
+  /*
+   * What an edit costs is what it holds (#12174): one statement adds it to
+   * the log and marks the row; the document's state is neither read nor
+   * written - only its length is asked, for the limit.
+   */
+  test("is added to the document's log in one statement, as the person who made it, the document neither read nor written", async () => {
+    table.row = rowWith();
+    const edit: Uint8Array = editOf("We were paged at 09:14 UTC.");
+
+    await expect(keep(edit, ALICE_ID.toUpperCase())).resolves.toEqual({
+      isChanged: true,
+      isFoldDue: false,
+    });
+
+    expect(table.statements).toHaveLength(1);
+    expect(table.transactions).toBe(0);
+
+    const [statement] = table.statements;
+    expect(statement!.sql).toMatch(
+      /^WITH "kept" AS \(\s+UPDATE "IncidentPostmortemDocument" SET/,
+    );
+    expect(statement!.sql).toContain('"isWriteBackPending" = true');
+    expect(statement!.sql).toContain(
+      'INSERT INTO "IncidentPostmortemDocumentEdit" ("projectId", "incidentId", "yjsUpdate", "version")',
+    );
+    expect(statement!.sql.match(/"state"/g)).toEqual(['"state"']);
+    expect(statement!.sql).toContain('octet_length("state")');
+
+    expect(statement!.params).toEqual([
+      INCIDENT_ID,
+      ALICE_ID.toUpperCase(),
+      // Among the session's editors, in lower case: one person is one id.
+      JSON.stringify([ALICE_ID]),
+      edit.byteLength,
+      MAX_POSTMORTEM_DOCUMENT_BYTES,
+      Buffer.from(edit),
+    ]);
+
+    // In the log as it was made; the row counts it.
+    expect(table.edits).toHaveLength(1);
+    expect(Array.from(table.edits[0]!.yjsUpdate)).toEqual(Array.from(edit));
+    expect(table.row["pendingEditCount"]).toBe(1);
+    expect(table.row["pendingEditBytes"]).toBe(edit.byteLength);
+    expect(table.row["isWriteBackPending"]).toBe(true);
+    expect(table.row["editingUserIds"]).toEqual([ALICE_ID]);
+  });
+
+  test("the edits already kept stay: one made on a page that had not heard of them is kept beside them", async () => {
+    table.row = rowWith({
+      state: stateWithEdit("We were paged at 09:14 UTC."),
+    });
 
     // Made on a page that had not heard of the first edit yet.
-    await apply(editOf("The replica kept serving reads."), BOB_ID);
+    await keep(editOf("The replica kept serving reads."), BOB_ID);
+    await keep(editOf("Writes failed for 9 minutes."), ALICE_ID);
 
     const markdown: string = markdownOf(
-      table.updates()[0]!.params[1] as string,
+      (await IncidentPostmortemDocumentService.readDocumentState({
+        incidentId: new ObjectID(INCIDENT_ID),
+      }))!,
     );
     expect(markdown).toContain("We were paged at 09:14 UTC.");
     expect(markdown).toContain("The replica kept serving reads.");
+    expect(markdown).toContain("Writes failed for 9 minutes.");
+    expect(table.row["editingUserIds"]).toEqual([BOB_ID, ALICE_ID]);
   });
 
   test("by nobody in particular names no editor", async () => {
@@ -680,9 +1073,152 @@ describe("an edit", () => {
 
     await apply(editOf("Written by OneUptime."), null);
 
-    const [update] = table.updates();
-    expect(update!.params[2]).toBeNull();
-    expect(update!.params[3]).toBeNull();
+    const [statement] = table.statements;
+    expect(statement!.params[1]).toBeNull();
+    expect(statement!.params[2]).toBeNull();
+  });
+
+  test("that brings nothing at all is no edit, and the database is not asked", async () => {
+    table.row = rowWith();
+
+    await expect(keep(Y.encodeStateAsUpdate(new Y.Doc()))).resolves.toEqual({
+      isChanged: false,
+      isFoldDue: false,
+    });
+    expect(table.statements).toEqual([]);
+  });
+
+  test("that makes the log long asks for it to be folded: 1000 edits, or 2 MB of them", async () => {
+    expect(POSTMORTEM_EDIT_LOG_FOLD_EDITS).toBe(1000);
+    expect(POSTMORTEM_EDIT_LOG_FOLD_BYTES).toBe(2 * 1024 * 1024);
+
+    const edit: Uint8Array = editOf("A line.");
+
+    table.row = rowWith({
+      pendingEditCount: POSTMORTEM_EDIT_LOG_FOLD_EDITS - 2,
+    });
+    await expect(keep(edit)).resolves.toEqual({
+      isChanged: true,
+      isFoldDue: false,
+    });
+    await expect(keep(edit)).resolves.toEqual({
+      isChanged: true,
+      isFoldDue: true,
+    });
+
+    table.row = rowWith({
+      pendingEditBytes: POSTMORTEM_EDIT_LOG_FOLD_BYTES - edit.byteLength - 1,
+    });
+    await expect(keep(edit)).resolves.toEqual({
+      isChanged: true,
+      isFoldDue: false,
+    });
+    await expect(keep(edit)).resolves.toEqual({
+      isChanged: true,
+      isFoldDue: true,
+    });
+  });
+});
+
+/*
+ * A page's first edit since it joined comes with what the server held then
+ * (#12174): what a page sends back as it joins is no edit when the document
+ * holds all of it - nobody named its editor, nothing to write back.
+ */
+describe("the first edit since a page joined", () => {
+  // The document as the server held it: typed in, a line typed and deleted again.
+  const held: () => string = (): string => {
+    const document: Y.Doc = createYDocFromState(BASE_STATE);
+    applyMarkdownToYDoc({
+      document: document,
+      markdown: `${NOTE}\n\nA typo.`,
+      origin: "editor",
+    });
+    applyMarkdownToYDoc({
+      document: document,
+      markdown: `${NOTE}\n\nWe were paged at 09:14 UTC.`,
+      origin: "editor",
+    });
+    return encodeYDocState(document);
+  };
+
+  test("sending back only what it was given - every deletion it knows - is no edit, and the database is not asked", async () => {
+    const state: string = held();
+    table.row = rowWith({ state: state });
+
+    // A page that held the document before, joining again.
+    const page: Y.Doc = createYDocFromState(state);
+    const resend: Uint8Array = Y.encodeStateAsUpdate(
+      page,
+      Y.encodeStateVectorFromUpdate(base64ToBytes(state)),
+    );
+
+    await expect(keep(resend, ALICE_ID, knownOf(state))).resolves.toEqual({
+      isChanged: false,
+      isFoldDue: false,
+    });
+    expect(table.statements).toEqual([]);
+  });
+
+  test("sending back edits of others that reached it as it joined: the document as it is now is asked, and it is no edit", async () => {
+    const state: string = held();
+    table.row = rowWith({ state: state, isWriteBackPending: true });
+    const known: PostmortemDocumentKnownState = knownOf(state);
+
+    // Kept after the document was read for the page, and delivered to it.
+    const others: Uint8Array = editOf("The replica kept serving reads.", state);
+    logEdits(others);
+
+    const page: Y.Doc = createYDocFromState(state);
+    Y.applyUpdate(page, others);
+    const resend: Uint8Array = Y.encodeStateAsUpdate(page, known.stateVector);
+
+    // Not told from what the page was given ...
+    expect(isKnownToDocument(resend, known)).toBe(false);
+
+    // ... so the document is read, once, and holds all of it.
+    await expect(keep(resend, ALICE_ID, known)).resolves.toEqual({
+      isChanged: false,
+      isFoldDue: false,
+    });
+    expect(table.asked()).toEqual(['SELECT "state", ARRAY(SELECT "yjsUpdate"']);
+    expect(table.edits).toHaveLength(1);
+    expect(table.row["editingUserIds"]).toBeNull();
+  });
+
+  test("bringing what the page made offline is kept, the document read once to tell", async () => {
+    const state: string = held();
+    table.row = rowWith({ state: state });
+    const known: PostmortemDocumentKnownState = knownOf(state);
+
+    const page: Y.Doc = createYDocFromState(state);
+    Y.applyUpdate(page, editOf("Typed offline.", state));
+    const resend: Uint8Array = Y.encodeStateAsUpdate(page, known.stateVector);
+
+    await expect(keep(resend, ALICE_ID, known)).resolves.toEqual({
+      isChanged: true,
+      isFoldDue: false,
+    });
+    expect(table.asked()).toEqual([
+      'SELECT "state", ARRAY(SELECT "yjsUpdate"',
+      'WITH "kept" AS (',
+    ]);
+    expect(table.row["editingUserIds"]).toEqual([ALICE_ID]);
+  });
+
+  test("of a document gone since the page joined is refused as not joined", async () => {
+    const state: string = held();
+
+    await expect(
+      refusalOf(
+        IncidentPostmortemDocumentService.applyUpdate({
+          incidentId: new ObjectID(INCIDENT_ID),
+          update: editOf("Typed offline.", state),
+          userId: new ObjectID(ALICE_ID),
+          known: knownOf(state),
+        }),
+      ),
+    ).resolves.toBe(PostmortemDocumentRefusal.NotJoined);
   });
 });
 
@@ -759,6 +1295,59 @@ describe("writing the document back to the incident", () => {
     expect(update!.params[0]).toBe(INCIDENT_ID);
     expect(markdownOf(update!.params[1] as string)).toBe(markdown);
     expect(update!.params[2]).toBe(markdown);
+  });
+
+  // The edits kept since the state was last written wait in its log (#12174).
+  test("the edits in its log are written back with its state, and the log folded into it", async () => {
+    table.row = rowWith({
+      isWriteBackPending: true,
+      lastEditedByUserId: ALICE_ID,
+    });
+    logEdits(
+      editOf("We were paged at 09:14 UTC."),
+      editOf("The replica kept serving reads."),
+    );
+
+    await expect(writeBack()).resolves.toEqual({
+      isNoteWritten: true,
+      mergedUpdate: null,
+    });
+
+    const written: string = (
+      incidentWrites[0]!["data"] as { postmortemNote: string }
+    ).postmortemNote;
+    expect(written).toContain("We were paged at 09:14 UTC.");
+    expect(written).toContain("The replica kept serving reads.");
+
+    // The state written is the document, the counts back to none, the log empty.
+    const [update] = table.updates();
+    expect(update!.sql).toContain('"pendingEditCount" = 0');
+    expect(update!.sql).toContain('"pendingEditBytes" = 0');
+    expect(markdownOf(update!.params[1] as string)).toBe(written);
+    expect(update!.params[2]).toBe(written);
+    expect(table.asked().slice(-1)).toEqual([
+      'DELETE FROM "IncidentPostmortemDocumentEdit" WHERE',
+    ]);
+    expect(table.edits).toEqual([]);
+  });
+
+  /*
+   * An App server of an earlier release, which knows no log, writes a
+   * document back from its state alone, and marks it written: the edits in
+   * the log are written back still.
+   */
+  test("edits in its log are written back even when the row says nothing is pending", async () => {
+    table.row = rowWith({ isWriteBackPending: false });
+    logEdits(editOf("We were paged at 09:14 UTC."));
+
+    await expect(writeBack()).resolves.toEqual({
+      isNoteWritten: true,
+      mergedUpdate: null,
+    });
+    expect(incidentWrites[0]!["data"]).toEqual({
+      postmortemNote: `${NOTE}\n\nWe were paged at 09:14 UTC.`,
+    });
+    expect(table.edits).toEqual([]);
   });
 
   test("Markdown that is what the incident holds is not written again, but the edits are marked written", async () => {
@@ -913,6 +1502,13 @@ describe("closing an editing session", () => {
     table.row = inSession({ isWriteBackPending: true });
     await expect(close()).resolves.toBeNull();
 
+    // Edits in the log are not written back yet either (#12174).
+    table.row = inSession({ pendingEditCount: 2, pendingEditBytes: 40 });
+    await expect(close()).resolves.toBeNull();
+
+    table.row = inSession({ pendingEditCount: 0, pendingEditBytes: 1 });
+    await expect(close()).resolves.toBeNull();
+
     table.row = inSession({
       lastEditedAt: new Date(IDLE_BEFORE.getTime() + 1),
     });
@@ -1001,11 +1597,41 @@ describe("a note written elsewhere", () => {
     expect(table.updates()).toEqual([]);
   });
 
-  test("that is what the document was written as: nothing changes", async () => {
+  test("that is what the document was written as: nothing changes, and the document is not read", async () => {
     table.row = rowWith();
+    logEdits(editOf("We were paged at 09:14 UTC."));
 
     await expect(merge(NOTE)).resolves.toBeNull();
     expect(table.updates()).toEqual([]);
+    expect(table.asked()).toEqual([
+      'SELECT "projectId", "incidentId", "state",',
+    ]);
+    expect(table.edits).toHaveLength(1);
+  });
+
+  // The edits kept since the state was last written are in its log (#12174).
+  test("is merged into the edits in the log too, which are folded into the state with it", async () => {
+    const changed: string = `${NOTE}\n\n## Timeline\n\n09:12 UTC: the disk filled up.`;
+    const typed: Uint8Array = editOf("We were paged at 09:14 UTC.");
+    table.row = rowWith({ isWriteBackPending: true });
+    logEdits(typed);
+
+    const update: Uint8Array | null = await merge(changed);
+
+    const [write] = table.updates();
+    expect(write!.sql).toContain('"pendingEditCount" = 0');
+    expect(write!.sql).toContain('"pendingEditBytes" = 0');
+
+    const kept: string = markdownOf(write!.params[1] as string);
+    expect(kept).toContain("We were paged at 09:14 UTC.");
+    expect(kept).toContain("## Timeline");
+    expect(table.edits).toEqual([]);
+
+    // A page that held the document with the edit hears the merge, and reads the same.
+    const page: Y.Doc = createYDocFromState(BASE_STATE);
+    Y.applyUpdate(page, typed);
+    Y.applyUpdate(page, update!);
+    expect(yDocToMarkdown(page)).toBe(kept);
   });
 
   test("is merged in, three ways, and what it changed handed back for the pages editing it", async () => {
@@ -1028,6 +1654,327 @@ describe("a note written elsewhere", () => {
     const page: Y.Doc = createYDocFromState(state);
     Y.applyUpdate(page, update!);
     expect(yDocToMarkdown(page)).toBe(kept);
+  });
+});
+
+describe("folding the edit log into the document", () => {
+  const compact: () => Promise<boolean> = async (): Promise<boolean> => {
+    return await IncidentPostmortemDocumentService.compact({
+      incidentId: new ObjectID(INCIDENT_ID),
+    });
+  };
+
+  test("of a document nobody opened: nothing to fold", async () => {
+    await expect(compact()).resolves.toBe(false);
+    expect(table.asked()).toEqual([
+      'SELECT "projectId", "incidentId", "state",',
+    ]);
+  });
+
+  test("with nothing in its log: nothing is written", async () => {
+    table.row = rowWith({ isWriteBackPending: true });
+
+    await expect(compact()).resolves.toBe(false);
+    expect(table.updates()).toEqual([]);
+    expect(table.transactions).toBe(1);
+  });
+
+  test("its edits are merged into the state, stored compacted, and out of the log; the incident is not written", async () => {
+    table.row = rowWith({ isWriteBackPending: true });
+    logEdits(
+      editOf("We were paged at 09:14 UTC."),
+      editOf("The replica kept serving reads."),
+    );
+
+    await expect(compact()).resolves.toBe(true);
+
+    const [update] = table.updates();
+    expect(update!.sql).toContain('"pendingEditCount" = 0');
+    expect(update!.sql).toContain('"pendingEditBytes" = 0');
+    // Still to write back: folding is not writing back.
+    expect(update!.sql).not.toContain("isWriteBackPending");
+
+    const markdown: string = markdownOf(update!.params[1] as string);
+    expect(markdown).toContain("We were paged at 09:14 UTC.");
+    expect(markdown).toContain("The replica kept serving reads.");
+
+    expect(table.edits).toEqual([]);
+    expect(incidentWrites).toEqual([]);
+  });
+
+  test("counts left with no edits are put right", async () => {
+    table.row = rowWith({ pendingEditCount: 3, pendingEditBytes: 90 });
+
+    await expect(compact()).resolves.toBe(true);
+    expect(table.row["pendingEditCount"]).toBe(0);
+    expect(table.row["pendingEditBytes"]).toBe(0);
+    expect(markdownOf(table.row["state"] as string)).toBe(NOTE);
+  });
+});
+
+describe("the document as it is now", () => {
+  const read: () => Promise<string | null> = async (): Promise<
+    string | null
+  > => {
+    return await IncidentPostmortemDocumentService.readDocumentState({
+      incidentId: new ObjectID(INCIDENT_ID),
+    });
+  };
+
+  test("of a document nobody opened: none", async () => {
+    await expect(read()).resolves.toBeNull();
+  });
+
+  test("is its state, when nothing waits in its log", async () => {
+    const state: string = stateWithEdit("We were paged at 09:14 UTC.");
+    table.row = rowWith({ state: state });
+
+    await expect(read()).resolves.toBe(state);
+  });
+
+  test("is its state with the edits in its log, read in one statement, and nothing written", async () => {
+    table.row = rowWith();
+    logEdits(
+      editOf("We were paged at 09:14 UTC."),
+      editOf("The replica kept serving reads."),
+    );
+
+    const markdown: string = markdownOf((await read())!);
+    expect(markdown).toContain("We were paged at 09:14 UTC.");
+    expect(markdown).toContain("The replica kept serving reads.");
+
+    expect(table.statements).toHaveLength(1);
+    expect(table.statements[0]!.params).toEqual([INCIDENT_ID]);
+    expect(table.transactions).toBe(0);
+    expect(table.edits).toHaveLength(2);
+  });
+});
+
+describe("the edits in a log, merged into a state", () => {
+  test("none: the state as it is", () => {
+    expect(mergeEditLog(BASE_STATE, [])).toBe(BASE_STATE);
+    expect(mergeEditLog("", [])).toBe("");
+  });
+
+  test("in any order, and an edit merged twice merged once", () => {
+    const first: Uint8Array = editOf("We were paged at 09:14 UTC.");
+    const second: Uint8Array = editOf(
+      "The replica kept serving reads.",
+      stateWithEdit("We were paged at 09:14 UTC."),
+    );
+
+    const inOrder: string = mergeEditLog(BASE_STATE, [first, second]);
+
+    expect(markdownOf(mergeEditLog(BASE_STATE, [second, first]))).toBe(
+      markdownOf(inOrder),
+    );
+    expect(markdownOf(mergeEditLog(BASE_STATE, [first, second, first]))).toBe(
+      markdownOf(inOrder),
+    );
+    expect(markdownOf(inOrder)).toContain("We were paged at 09:14 UTC.");
+  });
+
+  test("into no state: the edits alone", () => {
+    const document: Y.Doc = new Y.Doc();
+    const edits: Array<Uint8Array> = [];
+    document.on("update", (update: Uint8Array): void => {
+      edits.push(update);
+    });
+    applyMarkdownToYDoc({
+      document: document,
+      markdown: NOTE,
+      origin: "editor",
+    });
+
+    expect(markdownOf(mergeEditLog("", edits))).toBe(NOTE);
+  });
+});
+
+describe("what the server held, and an edit it holds already", () => {
+  // A document of one writer, typed in, and some of it deleted.
+  const written: () => { document: Y.Doc; state: Uint8Array } = (): {
+    document: Y.Doc;
+    state: Uint8Array;
+  } => {
+    const document: Y.Doc = new Y.Doc();
+    document.clientID = 101;
+    document.getText("t").insert(0, "0123456789");
+    document.getText("t").delete(2, 3);
+    document.getText("t").delete(3, 1);
+
+    return { document: document, state: Y.encodeStateAsUpdate(document) };
+  };
+
+  test("the state's clocks, and each writer's deleted ranges, merged and in order", () => {
+    const { state } = written();
+    const known: PostmortemDocumentKnownState = readKnownDocumentState(state);
+
+    expect(Array.from(known.stateVector)).toEqual(
+      Array.from(Y.encodeStateVectorFromUpdate(state)),
+    );
+    // "01" kept, "234" deleted, "5" kept, "6" deleted: clocks 2 to 5, 6 to 7.
+    expect(known.deleted).toEqual(
+      new Map<number, Array<number>>([[101, [2, 5, 6, 7]]]),
+    );
+  });
+
+  test("an update with nothing past the clocks, and only what was deleted, is held", () => {
+    const { document, state } = written();
+    const known: PostmortemDocumentKnownState = readKnownDocumentState(state);
+
+    expect(
+      isKnownToDocument(
+        Y.encodeStateAsUpdate(document, known.stateVector),
+        known,
+      ),
+    ).toBe(true);
+    expect(isKnownToDocument(state, known)).toBe(true);
+  });
+
+  test("anything typed past the clocks is not", () => {
+    const { document, state } = written();
+    const known: PostmortemDocumentKnownState = readKnownDocumentState(state);
+
+    document.getText("t").insert(0, "x");
+
+    expect(
+      isKnownToDocument(
+        Y.encodeStateAsUpdate(document, known.stateVector),
+        known,
+      ),
+    ).toBe(false);
+  });
+
+  test("nor a deletion of something kept, even one next to what was deleted", () => {
+    const { document, state } = written();
+    const known: PostmortemDocumentKnownState = readKnownDocumentState(state);
+
+    // "5", between the two deleted ranges: they then read as one.
+    document.getText("t").delete(2, 1);
+
+    expect(
+      isKnownToDocument(
+        Y.encodeStateAsUpdate(document, known.stateVector),
+        known,
+      ),
+    ).toBe(false);
+  });
+
+  test("nor anything of a writer the server never heard of", () => {
+    const { state } = written();
+    const known: PostmortemDocumentKnownState = readKnownDocumentState(state);
+    const stranger: Y.Doc = new Y.Doc();
+    stranger.clientID = 202;
+    stranger.getText("t").insert(0, "ab");
+    stranger.getText("t").delete(0, 1);
+
+    expect(
+      isKnownToDocument(
+        Y.encodeStateAsUpdate(stranger, Y.encodeStateVector(stranger)),
+        known,
+      ),
+    ).toBe(false);
+  });
+
+  /*
+   * Whatever the server held - some of the writers' edits, in any order,
+   * some waiting for others that never came - an update it calls held
+   * changes nothing merged in. And what a page that holds the document
+   * sends back as it joins is called held.
+   */
+  test("is never an edit: what it calls held, merged into the state, changes nothing", () => {
+    const random: SeededRandom = seededRandom(12174);
+    let calledHeld: number = 0;
+    let calledNotHeld: number = 0;
+    let wholeStates: number = 0;
+
+    for (let round: number = 0; round < 60; round++) {
+      const writers: Array<Y.Doc> = [0, 1, 2].map((index: number): Y.Doc => {
+        const writer: Y.Doc = new Y.Doc();
+        writer.clientID = round * 10 + index + 1;
+        return writer;
+      });
+      const updates: Array<Uint8Array> = [];
+
+      for (const writer of writers) {
+        writer.on("update", (update: Uint8Array): void => {
+          updates.push(update);
+        });
+      }
+
+      for (let step: number = 0; step < 24; step++) {
+        const writer: Y.Doc = writers[random(writers.length)]!;
+        const text: Y.Text = writer.getText("t");
+
+        if (text.length > 0 && random(3) === 0) {
+          const at: number = random(text.length);
+          text.delete(at, 1 + random(Math.min(4, text.length - at)));
+        } else {
+          text.insert(
+            random(text.length + 1),
+            "abcdefgh".slice(0, 1 + random(8)),
+          );
+        }
+
+        // Now and then two writers hear one another.
+        if (random(4) === 0) {
+          const other: Y.Doc = writers[random(writers.length)]!;
+          Y.applyUpdate(other, Y.encodeStateAsUpdate(writer));
+          Y.applyUpdate(writer, Y.encodeStateAsUpdate(other));
+        }
+      }
+
+      const held: Array<Uint8Array> = updates.filter((): boolean => {
+        return random(3) !== 0;
+      });
+
+      if (held.length === 0) {
+        continue;
+      }
+
+      const state: Uint8Array = Y.mergeUpdates(held);
+      const known: PostmortemDocumentKnownState = readKnownDocumentState(state);
+
+      /*
+       * A page that holds the document, joining, sends back its deletions:
+       * held - unless the server waits for edits that never came, which the
+       * page sends back too, and which are not called held.
+       */
+      const page: Y.Doc = new Y.Doc();
+      Y.applyUpdate(page, state);
+      const resend: Uint8Array = Y.encodeStateAsUpdate(page, known.stateVector);
+
+      if (!addsContent(state, state)) {
+        wholeStates++;
+        expect(isKnownToDocument(resend, known)).toBe(true);
+      }
+
+      for (const candidate of [
+        ...updates,
+        resend,
+        ...writers.map((writer: Y.Doc): Uint8Array => {
+          return Y.encodeStateAsUpdate(writer, known.stateVector);
+        }),
+        ...writers.map((writer: Y.Doc): Uint8Array => {
+          return Y.encodeStateAsUpdate(writer);
+        }),
+      ]) {
+        if (isKnownToDocument(candidate, known)) {
+          calledHeld++;
+          expect(
+            isSameDocumentState(state, Y.mergeUpdates([state, candidate])),
+          ).toBe(true);
+        } else {
+          calledNotHeld++;
+        }
+      }
+    }
+
+    // Both answers were given, many times, of states whole and not.
+    expect(calledHeld).toBeGreaterThan(100);
+    expect(calledNotHeld).toBeGreaterThan(100);
+    expect(wholeStates).toBeGreaterThan(5);
+    expect(wholeStates).toBeLessThan(60);
   });
 });
 

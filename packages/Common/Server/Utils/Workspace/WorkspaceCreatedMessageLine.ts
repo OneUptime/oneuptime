@@ -1447,6 +1447,15 @@ export default class WorkspaceCreatedMessageLine {
   }
 
   /*
+   * Whether this server still says it holds the record's line: from start
+   * until it releases it, or Valkey says it is released - by another
+   * server too - or gone (keepHeld).
+   */
+  public static isHeldHere(recordKey: string): boolean {
+    return HELD_HERE.has(recordKey);
+  }
+
+  /*
    * Posts a message whose turn came - saying it still is while it posts, and
    * that it is posted once it is - or that goes out of turn. Never throws:
    * a message that fails is logged, and the line moves on.

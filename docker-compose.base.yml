@@ -531,8 +531,10 @@ services:
       # System-log retention drop-in: ClickHouse's own query_log/trace_log/… ship
       # with their TTL commented out, so without this they grow forever and eat the
       # clickhouse volume (processors_profile_log alone reached 536 GiB on the
-      # hosted deployment). Caps six system logs at 6h from event_time and removes
-      # processors_profile_log, mirroring the Helm path (values.yaml ->
+      # hosted deployment). Caps the system logs OneUptime reads at 6h from
+      # event_time, removes processors_profile_log and the ones nothing reads
+      # (trace_log, metric_log, asynchronous_metric_log, error_log) and turns the
+      # server-wide profilers off, mirroring the Helm path (values.yaml ->
       # clickhouse.configuration); Tests/Ops fails the build if the two drift.
       # The TTL keys off event_time (DateTime), NOT event_date (Date): adding
       # hours to a Date pins the expiry to 06:00 on the row's own day, which
@@ -705,6 +707,11 @@ services:
       # AI investigations this container runs at once — see config.example.env.
       # Empty falls back to the code default (10).
       AI_INVESTIGATION_CONCURRENCY: ${AI_INVESTIGATION_CONCURRENCY:-}
+      # New incidents' and alerts' follow-up jobs this container runs at
+      # once, and whether they are used at all — see config.example.env.
+      # Empty falls back to the code defaults (20, used).
+      RECORD_CREATED_FOLLOW_UP_CONCURRENCY: ${RECORD_CREATED_FOLLOW_UP_CONCURRENCY:-}
+      RECORD_CREATED_FOLLOW_UP_IN_QUEUE: ${RECORD_CREATED_FOLLOW_UP_IN_QUEUE:-}
       # Telemetry ingestion settings (merged from telemetry service)
       TELEMETRY_CONCURRENCY: ${TELEMETRY_CONCURRENCY}
       # What a grouped Incoming Request monitor keeps waiting to be

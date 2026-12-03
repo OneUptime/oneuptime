@@ -58,6 +58,14 @@ import MonitorTemplateUtil, {
 import SeriesContextEnricher from "Common/Server/Utils/Monitor/SeriesContextEnricher";
 import { JSONObject } from "Common/Types/JSON";
 import { getAllIoTAlertTemplates } from "Common/Types/Monitor/IotAlertTemplates";
+import {
+  ExceptionTemplateItem,
+  MAX_TEMPLATE_EXCEPTION_MESSAGE_LENGTH,
+  MAX_TEMPLATE_EXCEPTION_STACK_TRACE_LENGTH,
+  MAX_TEMPLATE_EXCEPTIONS,
+  placesExceptions,
+} from "Common/Types/Monitor/ExceptionMonitor/ExceptionTemplateVariables";
+import { MaxRecordTitleLength } from "Common/Server/Utils/Monitor/MonitorRecordText";
 import MonitorStep from "Common/Types/Monitor/MonitorStep";
 import MonitorType, {
   MonitorTypeHelper,
@@ -303,6 +311,47 @@ const SNMP_CHECK: JSONObject = {
   },
 } as unknown as JSONObject;
 
+// A check of an Exceptions monitor, as the telemetry monitor worker answers it.
+const EXCEPTIONS_CHECK: JSONObject = {
+  projectId: PROBE.projectId,
+  monitorId: PROBE.monitorId,
+  exceptionCount: 12,
+  exceptionQuery: {},
+} as unknown as JSONObject;
+
+// What ExceptionMonitorTemplateExceptions reads for an incident that names them.
+const EXCEPTIONS_LISTED: Array<ExceptionTemplateItem> = [
+  {
+    type: "TypeError",
+    message: "Cannot read properties of undefined (reading 'id')",
+    stackTrace:
+      "TypeError: Cannot read properties of undefined (reading 'id')\n    at Cart.total (/app/src/cart.js:42:17)",
+    serviceName: "checkout-api",
+    environment: "production",
+    occurrenceCount: 9,
+    url: "https://oneuptime.example.com/dashboard/project/exceptions/1",
+  },
+  {
+    type: "TimeoutError",
+    message: "upstream timed out",
+    stackTrace: "TimeoutError: upstream timed out",
+    serviceName: "checkout-api",
+    environment: "production",
+    occurrenceCount: 3,
+    url: "https://oneuptime.example.com/dashboard/project/exceptions/2",
+  },
+];
+
+function exceptionsStorageMap(
+  exceptions: Array<ExceptionTemplateItem> = EXCEPTIONS_LISTED,
+): JSONObject {
+  return MonitorTemplateUtil.buildTemplateStorageMap({
+    monitorType: MonitorType.Exceptions,
+    dataToProcess: EXCEPTIONS_CHECK as unknown as DataToProcess,
+    exceptions: exceptions as unknown as Array<JSONObject>,
+  });
+}
+
 // Every documented table, the monitor types it is about, and a check of that type.
 const TYPE_TABLES: Array<{
   heading: string;
@@ -510,6 +559,11 @@ const TYPE_TABLES: Array<{
     },
   },
   {
+    heading: "### Exceptions Monitors",
+    monitorTypes: [MonitorType.Exceptions],
+    check: EXCEPTIONS_CHECK,
+  },
+  {
     heading: "### External Status Page Monitors",
     monitorTypes: [MonitorType.ExternalStatusPage],
     check: {
@@ -711,6 +765,7 @@ describe("Incident & Alert Templating, against the code that fills in templates"
           MonitorType.NetworkDevice,
           SNMP_CHECK,
         ),
+        "### Exceptions in a service": exceptionsStorageMap(),
         "### Alertmanager or Grafana alerts": storageMap(
           MonitorType.IncomingRequest,
           {
@@ -1078,9 +1133,10 @@ describe("Incident & Alert Templating, against the code that fills in templates"
         for (const monitorType of table.monitorTypes) {
           const group: TemplateVariableGroup | undefined =
             TemplateVariablesCatalog.getVariables({ monitorType })[2];
+          // The variable a key reads from: `exceptions` in `exceptions[0].type`.
           const offered: Array<string> = (group?.variables || []).map(
             (variable: TemplateVariable): string => {
-              return variable.key.split(".")[0] as string;
+              return variable.key.split(/[.[]/)[0] as string;
             },
           );
 
@@ -1202,7 +1258,6 @@ describe("Incident & Alert Templating, against the code that fills in templates"
       const others: Array<MonitorType> = [
         MonitorType.Logs,
         MonitorType.Traces,
-        MonitorType.Exceptions,
         MonitorType.SecurityEvents,
         MonitorType.Llm,
         MonitorType.SQLQuery,
@@ -1216,8 +1271,140 @@ describe("Incident & Alert Templating, against the code that fills in templates"
       }
 
       expect(sectionOf("### Other Monitor Types")).toContain(
-        "Logs, Traces, Exceptions, Security Events, AI / LLM and SQL Query monitors have no variables of their own.",
+        "Logs, Traces, Security Events, AI / LLM and SQL Query monitors have no variables of their own.",
       );
+    });
+
+    describe("an Exceptions monitor's exceptions (#12517)", () => {
+      const section: () => string = (): string => {
+        return sectionOf("### Exceptions Monitors");
+      };
+
+      it("the limits the page gives are the code's", () => {
+        expect(MAX_TEMPLATE_EXCEPTIONS).toBe(5);
+        expect(MAX_TEMPLATE_EXCEPTION_MESSAGE_LENGTH).toBe(1000);
+        expect(MAX_TEMPLATE_EXCEPTION_STACK_TRACE_LENGTH).toBe(2000);
+        expect(MaxEmailValueLengthInTitle).toBe(150);
+        expect(MaxRecordTitleLength).toBe(500);
+
+        expect(section()).toContain(
+          "`exceptions` lists at most 5 of them, the ones with the most occurrences in the monitor's window first.",
+        );
+        expect(section()).toContain(
+          "| `exceptions[].message` | The exception's message, up to 1,000 characters. | `string` |",
+        );
+        expect(section()).toContain(
+          "| `exceptions[].stackTrace` | The exception's stack trace, up to 2,000 characters: its first and last lines when it is longer. | `string` |",
+        );
+        expect(english).toContain(
+          "A title longer than 500 characters is cut to 500, ending in `...`.",
+        );
+      });
+
+      it("every field the page lists is one each exception has, and the other way round", () => {
+        const fields: Array<string> = tableRows(section())
+          .map((cells: Array<string>): string => {
+            return (cells[0]!.match(FIRST_CODE)?.[1] as string) || "";
+          })
+          .filter((name: string): boolean => {
+            return name.startsWith("exceptions[].");
+          })
+          .map((name: string): string => {
+            return name.slice("exceptions[].".length);
+          });
+
+        expect([...fields].sort()).toEqual(
+          Object.keys(EXCEPTIONS_LISTED[0]!).sort(),
+        );
+      });
+
+      it("by position or in a loop, as the page says", () => {
+        const map: JSONObject = exceptionsStorageMap();
+
+        expect(render("{{exceptions[0].message}}", map)).toBe(
+          "Cannot read properties of undefined (reading 'id')",
+        );
+        expect(render("{{exceptions.1.type}}", map)).toBe("TimeoutError");
+        expect(
+          render(
+            "{{#each exceptions}}{{type}}={{occurrenceCount}};{{/each}}",
+            map,
+          ),
+        ).toBe("TypeError=9;TimeoutError=3;");
+        expect(render("{{exceptionCount}}", map)).toBe("12");
+      });
+
+      it("in a title, each text is one line of at most 150 characters but the link", () => {
+        const long: string = `${"x".repeat(300)}\nsecond line`;
+        const url: string = `https://oneuptime.example.com/dashboard/${"p".repeat(200)}/exceptions/1`;
+        const title: JSONObject = MonitorTemplateUtil.buildTitleStorageMap({
+          monitorType: MonitorType.Exceptions,
+          storageMap: exceptionsStorageMap([
+            {
+              ...EXCEPTIONS_LISTED[0]!,
+              message: long,
+              stackTrace: long,
+              url,
+            },
+          ]),
+        });
+        const item: JSONObject = (title["exceptions"] as Array<JSONObject>)[0]!;
+
+        for (const field of ["message", "stackTrace"]) {
+          expect((item[field] as string).length).toBe(150);
+          expect(item[field]).not.toContain("\n");
+        }
+
+        expect(item["url"]).toBe(url);
+        expect(section()).toContain(
+          "In a title, each of these is cut to one line of at most 150 characters, except `url`. Descriptions and remediation notes get the full value",
+        );
+      });
+
+      it("with none to list, a loop writes nothing and a position stays as written", () => {
+        const map: JSONObject = exceptionsStorageMap([]);
+
+        expect(render("a{{#each exceptions}}{{type}}{{/each}}b", map)).toBe(
+          "ab",
+        );
+        expect(render("{{exceptions[0].message}}", map)).toBe(
+          "{{exceptions[0].message}}",
+        );
+        expect(section()).toContain(
+          "When there is no exception to list, a loop over `exceptions` writes nothing, and a placeholder such as `{{exceptions[0].message}}` stays as written.",
+        );
+      });
+
+      it("read only for a title, description or remediation notes that use them", () => {
+        expect(placesExceptions(["{{exceptions[0].message}}"])).toBe(true);
+        expect(
+          placesExceptions([undefined, "{{#each exceptions}}x{{/each}}"]),
+        ).toBe(true);
+        expect(
+          placesExceptions([
+            "{{monitorName}} has exceptions",
+            "{{exceptionCount}} exceptions",
+          ]),
+        ).toBe(false);
+        expect(section()).toContain(
+          "The exceptions are read when the incident or alert is created, and only when its title, description or remediation notes use `exceptions`.",
+        );
+      });
+
+      it("a stack trace in a code block keeps its lines in a description", () => {
+        const description: string =
+          MonitorTemplateUtil.processMarkdownTemplateString({
+            value: "```\n{{exceptions[0].stackTrace}}\n```",
+            storageMap: exceptionsStorageMap(),
+          });
+
+        expect(FeedMarkdown.withoutInvisibleBreaks(description)).toBe(
+          `\`\`\`\n${EXCEPTIONS_LISTED[0]!.stackTrace}\n\`\`\``,
+        );
+        expect(section()).toContain(
+          "put a stack trace there in a code block, with a line of three backticks above `{{exceptions[0].stackTrace}}` and one below it, so its lines stay as they are.",
+        );
+      });
     });
   });
 

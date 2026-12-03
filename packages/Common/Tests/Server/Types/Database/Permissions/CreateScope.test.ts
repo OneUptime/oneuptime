@@ -593,9 +593,15 @@ describe("a create permission limited to owned records", () => {
 
     /*
      * The teams of the rows that grant the create: none here, a row no team
-     * grants reaching what the caller owns alone.
+     * grants reaching what the caller owns alone. Asked of the parent the
+     * note goes on alone (#12191), not of every incident the caller owns.
      */
-    expect(ownedIds).toHaveBeenCalledWith(IncidentInternalNote, props, []);
+    expect(ownedIds).toHaveBeenCalledWith(
+      IncidentInternalNote,
+      props,
+      [],
+      [INCIDENT_ID],
+    );
 
     const refusal: unknown = await refusalOf(
       check({

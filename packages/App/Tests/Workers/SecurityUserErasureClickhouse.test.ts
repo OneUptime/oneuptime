@@ -33,7 +33,9 @@ import {
  *     the scans' lookup refuses to name it even if a row for it is there;
  *   - the worker, end to end on the real tables: Pending until every
  *     process refuses the tokens, then InProgress with what it counted,
- *     then Completed once ClickHouse has applied the mutations.
+ *     then Completed once ClickHouse has applied the mutations - reading
+ *     nothing about the request while ClickHouse still holds one it has
+ *     not applied (#12246).
  *
  * ClickHouse's ON CLUSTER statements need a Keeper and a cluster a
  * disposable server does not have: here the cluster helpers name the
@@ -178,6 +180,7 @@ import JobDeadline from "Common/Server/Utils/JobDeadline";
 import SecurityUserErasureEvents, {
   SecurityUserErasurePair,
 } from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasureEvents";
+import SecurityUserErasureMutations from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasureMutations";
 import SecurityUserErasureRecords from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserErasureRecords";
 import SecurityUserVaultLookup from "Common/Server/Utils/SecurityEvent/UserVault/SecurityUserVaultLookup";
 import SecurityUserVaultWriter, {
@@ -2465,6 +2468,123 @@ integration("erasing a person from the user vault, against ClickHouse", () => {
       expect(
         readErasureProgress(stored(request).progress).findings?.number,
       ).toBe(2);
+    });
+
+    test("while ClickHouse holds a change it has not applied, a run reads nothing about the request; once applied, the vault and the events are read once (#12246)", async () => {
+      const savedCluster: string | undefined =
+        process.env["CLICKHOUSE_CLUSTER_NAME"];
+      const changed: Array<string> = SecurityUserErasure.getChangedTables();
+
+      // The server's own cluster of one, whose every replica the read asks.
+      process.env["CLICKHOUSE_CLUSTER_NAME"] = "default";
+
+      try {
+        await seedPerson();
+
+        const filedAt: Date = new Date();
+        const request: SecurityUserErasureRequest = fileRequest({
+          user: ALICE,
+          requestedAt: filedAt,
+        });
+
+        // ClickHouse takes the events' change and applies none of it yet.
+        await client.command({ query: `SYSTEM STOP MERGES ${eventsTable}` });
+        await SecurityUserErasure.processOpenRequests(
+          new Date(filedAt.getTime() + SUPPRESSION_SETTLE_MS + 1000),
+        );
+
+        expect(stored(request).status).toBe(
+          SecurityUserErasureRequestStatus.InProgress,
+        );
+        expect(
+          await SecurityUserErasure.isApplyingChanges(stored(request)),
+        ).toBe(true);
+        // Found by the request's tokens, in the tables an erasure changes: not by another person's, nor elsewhere.
+        expect(
+          await SecurityUserErasureMutations.isAnyPending({
+            tables: changed,
+            tokens: [BOB_TOKEN],
+            maxAgeInSeconds: RESUBMIT_AFTER_MS / 1000,
+          }),
+        ).toBe(false);
+        expect(
+          await SecurityUserErasureMutations.isAnyPending({
+            tables: [new ThreatIntelIndicator().tableName],
+            tokens: stored(request).tokens as Array<string>,
+            maxAgeInSeconds: RESUBMIT_AFTER_MS / 1000,
+          }),
+        ).toBe(false);
+
+        const checks: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          SecurityUserErasure,
+          "isVaultAndEventsClean",
+        );
+        const findings: ReturnType<typeof jest.spyOn> = jest.spyOn(
+          SecurityUserErasureFindings,
+          "scanFindings",
+        );
+
+        await SecurityUserErasure.processOpenRequests(
+          new Date(filedAt.getTime() + SUPPRESSION_SETTLE_MS + 61000),
+        );
+
+        expect(checks).not.toHaveBeenCalled();
+        expect(findings).not.toHaveBeenCalled();
+
+        // One queued longer ago than a request is given is not waited for.
+        await new Promise<void>((resolve: () => void): void => {
+          setTimeout(resolve, 2000);
+        });
+        expect(
+          await SecurityUserErasureMutations.isAnyPending({
+            tables: changed,
+            tokens: stored(request).tokens as Array<string>,
+            maxAgeInSeconds: 1,
+          }),
+        ).toBe(false);
+
+        await client.command({ query: `SYSTEM START MERGES ${eventsTable}` });
+        await mutationsApplied();
+
+        expect(
+          await SecurityUserErasure.isApplyingChanges(stored(request)),
+        ).toBe(false);
+
+        const appliedAt: number =
+          filedAt.getTime() + SUPPRESSION_SETTLE_MS + 121000;
+
+        await SecurityUserErasure.processOpenRequests(new Date(appliedAt));
+        await SecurityUserErasure.processOpenRequests(
+          new Date(appliedAt + 60000),
+        );
+
+        expect(checks).toHaveBeenCalledTimes(1);
+        expect(readErasureProgress(stored(request).progress)).toEqual(
+          expect.objectContaining({
+            cleanSince: new Date(appliedAt).toISOString(),
+            checkedAt: new Date(appliedAt).toISOString(),
+          }),
+        );
+
+        // Read once more as it completes.
+        await SecurityUserErasure.processOpenRequests(
+          new Date(appliedAt + DETECTION_TURN_SETTLE_MS),
+        );
+
+        expect(checks).toHaveBeenCalledTimes(2);
+        expect(stored(request).status).toBe(
+          SecurityUserErasureRequestStatus.Completed,
+        );
+      } finally {
+        await client.command({ query: `SYSTEM START MERGES ${eventsTable}` });
+        await mutationsApplied();
+
+        if (savedCluster === undefined) {
+          delete process.env["CLICKHOUSE_CLUSTER_NAME"];
+        } else {
+          process.env["CLICKHOUSE_CLUSTER_NAME"] = savedCluster;
+        }
+      }
     });
 
     test("a person the vault never knew is erased all the same, with nothing to count", async () => {

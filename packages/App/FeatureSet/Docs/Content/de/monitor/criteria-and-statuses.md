@@ -185,7 +185,7 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | **Bereitschaftsrichtlinie** | Jede Richtlinie, die diese Regeln ausführen: wen ihre erste Eskalationsregel gerade erreicht und auf welchem Weg, und wen sie nicht erreicht, und warum. |
 | **Statusseiten** | Die Statusseiten, die es zeigen, jede mit der Monitor-Gruppe, über die sie den Monitor zeigt. |
 | **Chat-Kanäle** | Passende Slack-, Microsoft Teams- und Mattermost-Benachrichtigungsregeln, die bei Statusänderungen, Vorfällen oder Warnungen senden. |
-| **Gruppierungsregel** | Die passende Warnungs- oder Vorfalls-Gruppierungsregel und alle Episoden-Bereitschaftsrichtlinien, an die sie weiterleitet. |
+| **Gruppierungsregel** | Die Warnungs- oder Vorfalls-Gruppierungsregel, die den Vorfall oder die Warnung zu einer Episode gruppiert, und wen diese Episode alarmiert: die Episoden-Bereitschaftsregeln, die darauf passen, die Episoden-Beschriftungsregeln, deren Beschriftungen sie passen lassen, und jede Richtlinie, über die sie alarmiert, mit den Personen, die diese gerade erreicht. Eine Regel, die die Episode erst öffnet, wenn mehrere passende Vorfälle oder Warnungen offen sind, nennt, wie viele. |
 | **Vorfallsregel** | Bei einer Warnung: die Vorfallsregel für Warnungen, die daraus einen Vorfall eröffnet, sofort oder wenn die Warnung offen bleibt, und dieser Vorfall, beschrieben wie jeder Vorfall. |
 | **Arbeitsabläufe** | Aktivierte Arbeitsabläufe, die ausgelöst werden, wenn dieser Monitor seinen Status ändert oder einen öffentlichen Vorfall oder eine Warnung eröffnet. |
 | **Abhängigkeiten** | Übergeordnete Monitore, von denen dieser Monitor abhängt, mit Hinweis, wenn einer derzeit Warnungen unterdrückt. |
@@ -207,7 +207,7 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | Das Projekt hat kein Guthaben mehr für SMS und Anrufe (OneUptime Cloud). | **Abrechnung öffnen** |
 | Der Server kann noch keine E-Mails, SMS oder Anrufe senden. | **Admin-Dashboard öffnen**, für die Administratoren des Servers |
 
-Eine Warnung, die eine Vorfallsregel für Warnungen in einen Vorfall verwandelt, der jemanden alarmiert, ist keine Unterbrechung: Stattdessen werden die Richtlinien des Vorfalls geprüft.
+Eine Warnung, die eine Vorfallsregel für Warnungen in einen Vorfall verwandelt, der jemanden alarmiert, ist keine Unterbrechung: Stattdessen werden die Richtlinien des Vorfalls geprüft. Ebenso wenig ein Vorfall oder eine Warnung, für die nur die Episode alarmiert, die ihre Gruppierungsregel öffnet: Stattdessen werden die Richtlinien der Episode geprüft.
 
 Eigentümer, die keine E-Mail erhalten, stehen nach den Unterbrechungen, jeweils mit dem Grund und der Stelle, an der sie genannt sind: jemand, der kein Mitglied des Projekts ist, ein Team, in dem niemand Mitglied ist (**Team öffnen**), oder ein Team eines anderen Projekts, genannt in den Kriterien (**Kriterien öffnen**), beim Netzwerkgerät, das der Monitor überwacht (**Netzwerkgerät öffnen**), oder durch eine Eigentümerregel (**Eigentümerregeln öffnen**). Die E-Mail geht trotzdem hinaus, an die Eigentümer, die sie erreicht, oder an die Projektinhaber, daher sind sie keine Unterbrechungen. Der Einrichtungsstatus listet sie ebenfalls auf, als Punkte, die behoben werden sollten.
 

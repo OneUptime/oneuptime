@@ -98,6 +98,7 @@ import {
   pushToken,
   sendPush,
 } from "./Helpers/FakePubSub";
+import { expectQueuedAsPlainJson } from "./Helpers/QueuedPlainJson";
 
 /*
  * A FAKE PUB/SUB PUSH AGAINST THE REAL ENDPOINT, OVER A REAL SOCKET.
@@ -172,6 +173,8 @@ let logJobs: Array<{
   body: JSONObject;
   productType: string;
 }>;
+// Every job queued, as it was handed to the queue (#12283).
+let queuedJobs: Array<unknown>;
 let summaries: Map<string, CloudStreamSummary>;
 let rateDecision: TelemetryIngestionKeyLimitOutcome;
 let queueFails: boolean;
@@ -363,6 +366,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   logJobs = [];
+  queuedJobs = [];
   summaries = new Map();
   rateDecision = TelemetryIngestionKeyLimitOutcome.Allowed;
   queueFails = false;
@@ -464,6 +468,7 @@ beforeEach(() => {
         body: request["body"] as JSONObject,
         productType: request["productType"] as string,
       });
+      queuedJobs.push(job);
     },
   );
 
@@ -994,5 +999,32 @@ describe("the path", () => {
     }
 
     expect(isCloudStreamPath("/gcp-pubsub/v1/metrics")).toBe(false);
+  });
+});
+
+describe("what a push queues (#12283)", () => {
+  test("every kind of entry is OTLP JSON it built, stored without the binary replacer", async () => {
+    for (const entry of [
+      cloudRunRequestEntry(),
+      computeSyslogEntry(),
+      cloudFunctionEntry(),
+      // A payload shaped like a Buffer's JSON is a payload, kept as one.
+      cloudFunctionEntry({
+        insertId: "000000-2f0c-5d3b",
+        jsonPayload: { type: "Buffer", data: [1, 2, 3], message: "raw" },
+      }),
+      auditLogEntry(),
+      gkeContainerEntry(),
+    ]) {
+      expectPubSubAnswer(await push({ entry }), 204);
+    }
+
+    expect(allRecords()).toHaveLength(6);
+    expect(queuedJobs.length).toBeGreaterThan(0);
+    expect(queuedJobs).toHaveLength(logJobs.length);
+
+    for (const job of queuedJobs) {
+      expectQueuedAsPlainJson(job);
+    }
   });
 });
