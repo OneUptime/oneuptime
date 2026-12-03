@@ -1283,6 +1283,7 @@ import { AddTelemetryUsageBillingVisitIndexes1809188630000 } from "./18091886300
 import { AddProjectCallMessageTemplate1809188640000 } from "./1809188640000-AddProjectCallMessageTemplate";
 import { CompressInvestigationRecordings1809188650000 } from "./1809188650000-CompressInvestigationRecordings";
 import { AddLlmProviderFastModelName1809188660000 } from "./1809188660000-AddLlmProviderFastModelName";
+import { AddFixPullRequestNextSyncAt1809188670000 } from "./1809188670000-AddFixPullRequestNextSyncAt";
 
 export default [
   InitialMigration,
@@ -2570,4 +2571,5 @@ export default [
   AddProjectCallMessageTemplate1809188640000,
   CompressInvestigationRecordings1809188650000,
   AddLlmProviderFastModelName1809188660000,
+  AddFixPullRequestNextSyncAt1809188670000,
 ];
