@@ -1275,6 +1275,213 @@ describe("SessionReplayIngestService.processFromQueue", () => {
     });
   });
 
+  /*
+   * #12594: a recorder's numbers make rows ClickHouse can store. The parser
+   * leaves out a frame placed past where any session reaches and holds
+   * counts at what an Int32 holds; the header holds the device's own clock
+   * readings at what their columns hold. Before, each of these was a row
+   * ClickHouse refused (or wrapped), and a refused row failed the job's
+   * insert with every other frame of its request.
+   */
+  describe("numbers no row can hold", () => {
+    const OUT_OF_BOUNDS: string = "chunk-offset-out-of-bounds";
+
+    function chunkIndexesOf(rows: Array<JSONObject>): Array<unknown> {
+      return rows.map((row: JSONObject): unknown => {
+        return row["chunkIndex"];
+      });
+    }
+
+    test("a frame past the offset bound in a staged body is left out and counted; the frames beside it are stored", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            { chunkIndex: 0 },
+            {
+              chunkIndex: 1,
+              chunkStartOffsetMs: 15_000,
+              chunkEndOffsetMs: 7_430_000_000_000,
+            },
+            {
+              chunkIndex: 2,
+              chunkStartOffsetMs: 30_000,
+              chunkEndOffsetMs: 45_000,
+            },
+          ]),
+        ),
+      );
+
+      const rows: Array<JSONObject> = getSubmittedRows("RumSessionChunkV1");
+
+      expect(chunkIndexesOf(rows)).toEqual([0, 2]);
+
+      // Every chunk time is one DateTime64(9) holds.
+      for (const row of rows) {
+        expect(String(row["chunkEndTime"])).toMatch(/^2027-01-15 /);
+      }
+
+      expect(recordDropMock).toHaveBeenCalledTimes(1);
+      expect(recordDropMock).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        appIdentifier: APP_IDENTIFIER,
+        reason: OUT_OF_BOUNDS,
+      });
+    });
+
+    test("a start offset past the bound no longer drags the session's start, or its retention, back", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              chunkStartOffsetMs: 30 * 24 * 60 * 60 * 1000,
+              chunkEndOffsetMs: 30 * 24 * 60 * 60 * 1000 + 15_000,
+            },
+          ]),
+        ),
+      );
+
+      expect(getSubmittedRows("RumSessionChunkV1")).toEqual([]);
+
+      // The next chunk of the session is not held to a start 30 days back.
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 1,
+              chunkStartOffsetMs: 15_000,
+              chunkEndOffsetMs: 30_000,
+            },
+          ]),
+        ),
+      );
+
+      const row: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+
+      expect(row["sessionStartTime"]).toBe("2027-01-15 08:00:00.000000000");
+      expect(String(row["retentionDate"])).toMatch(/^2027-01-22 /);
+    });
+
+    test("a body whose every frame is past the bound writes nothing, and says why", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            { chunkIndex: 0, chunkEndOffsetMs: Number.MAX_SAFE_INTEGER },
+            { chunkIndex: 1, chunkStartOffsetMs: 1e21 },
+          ]),
+        ),
+      );
+
+      expect(submitMock).not.toHaveBeenCalled();
+      expect(recordDropMock).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        appIdentifier: APP_IDENTIFIER,
+        reason: `worker-parse-${OUT_OF_BOUNDS}`,
+      });
+    });
+
+    test("a count past Int32 is written held at its largest, never as 1e+21", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(
+          buildBody([
+            {
+              chunkIndex: 0,
+              eventCount: 1e21,
+              signals: {
+                errorCount: 2 ** 31,
+                rageClickCount: 0,
+                deadClickCount: 0,
+                errorClickCount: 0,
+                refreshRageCount: 0,
+                routeCount: 1e300,
+                clickCount: Number.MAX_SAFE_INTEGER,
+              },
+              meta: {
+                entryUrl: "https://shop.example.com/",
+                browserName: "Chrome",
+                browserVersion: "141",
+                osName: "macOS",
+                deviceType: "desktop",
+                viewportWidth: 1e300,
+                viewportHeight: 900,
+              },
+            },
+          ]),
+        ),
+      );
+
+      const chunk: JSONObject = getSubmittedRows("RumSessionChunkV1")[0]!;
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(chunk["eventCount"]).toBe(2_147_483_647);
+      expect(chunk["errorCount"]).toBe(2_147_483_647);
+      expect(chunk["routeCount"]).toBe(2_147_483_647);
+      expect(chunk["clickCount"]).toBe(2_147_483_647);
+      expect(header["viewportWidth"]).toBe(2_147_483_647);
+      expect(header["viewportHeight"]).toBe(900);
+      expect(header["errorCount"]).toBe(2_147_483_647);
+      expect(JSON.stringify([chunk, header])).not.toContain("e+");
+    });
+
+    test.each([
+      ["the year 2286", 1e13, "2262-04-11 23:47:16.000000000"],
+      ["the year 1653", -1e13, "1900-01-01 00:00:00.000000000"],
+      [
+        "8.64e15, the last instant a Date holds",
+        8.64e15,
+        "2262-04-11 23:47:16.000000000",
+      ],
+      ["an ordinary start", 1_800_000_000_000, "2027-01-15 08:00:00.000000000"],
+    ])(
+      "a device clock reading %s is kept as the client-reported start as far as DateTime64(9) holds it",
+      async (_label: string, sessionStartUnixMs: number, expected: string) => {
+        await SessionReplayIngestService.processFromQueue(
+          buildJobData(buildBody([{ chunkIndex: 0, sessionStartUnixMs }])),
+        );
+
+        const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+        expect(header["clientReportedStartTime"]).toBe(expected);
+      },
+    );
+
+    test("a send stamp of 1e300 is written as a clock skew in digits", async () => {
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 0, clientSendUnixMs: 1e300 }])),
+      );
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      expect(header["clockSkewMs"]).toBe(String(Number.MAX_SAFE_INTEGER));
+    });
+
+    test("a carry memo written before the bounds holds no count or chunk end past them", async () => {
+      // What a frame accepted before #12594 could leave in the memo.
+      redisStrings.set(
+        `replay:session-carry:${PROJECT_ID.toString()}:${"a".repeat(32)}`,
+        JSON.stringify({
+          errorCount: 1e21,
+          rageClickCount: 2 ** 31,
+          pageCount: 3,
+          chunkEndOffsetMs: 7_430_000_000_000,
+        }),
+      );
+
+      await SessionReplayIngestService.processFromQueue(
+        buildJobData(buildBody([{ chunkIndex: 0 }])),
+      );
+
+      const header: JSONObject = getSubmittedRows("RumSessionV1")[0]!;
+
+      // The frame's own end (15 s), not the memo's 235 years.
+      expect(header["endTime"]).toBe("2027-01-15 08:00:15.000000000");
+      expect(header["errorCount"]).toBe(2);
+      expect(header["rageClickCount"]).toBe(1);
+      // A count inside the bound is carried as it was.
+      expect(header["pageCount"]).toBeGreaterThanOrEqual(3);
+    });
+  });
+
   describe("erasure tombstone", () => {
     /*
      * A chunk can be staged in Redis, or sitting in the queue, at the moment

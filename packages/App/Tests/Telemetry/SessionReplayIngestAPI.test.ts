@@ -198,8 +198,12 @@ jest.mock(
           return 65536;
         },
         isUnprocessableParseError: (error: string): boolean => {
-          return error === "snapshot-too-large";
+          return (
+            error === "snapshot-too-large" ||
+            error === "chunk-offset-out-of-bounds"
+          );
         },
+        recordRefusedFrames: jest.fn(),
       },
       SessionReplayGateOutcome: {
         Accepted: "accepted",
@@ -240,6 +244,7 @@ import SessionReplayIngestService, {
 import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/TelemetryQueueService";
 import SessionReplayRequestMiddleware from "../../FeatureSet/Telemetry/Middleware/SessionReplayRequestMiddleware";
 import SessionReplayEnvelopeParser, {
+  ParsedSessionReplayFrame,
   SessionReplayParseResult,
 } from "../../FeatureSet/Telemetry/Utils/SessionReplayEnvelopeParser";
 // Importing the router module registers the routes on the mocked router.
@@ -249,6 +254,8 @@ type MockedFn = ReturnType<typeof jest.fn>;
 
 const gateMock: MockedFn =
   SessionReplayIngestService.gateChunkRequest as unknown as MockedFn;
+const recordRefusedFramesMock: MockedFn =
+  SessionReplayIngestService.recordRefusedFrames as unknown as MockedFn;
 const addJobMock: MockedFn =
   TelemetryQueueService.addSessionReplayIngestJob as unknown as MockedFn;
 const sendJsonMock: MockedFn =
@@ -1121,6 +1128,165 @@ describe("POST /session-replay/v1/chunk", () => {
     const payload: JSONObject = sendJsonMock.mock
       .calls[0]![2] as unknown as JSONObject;
     expect(payload["directive"]).toBeUndefined();
+  });
+
+  /*
+   * #12594: a chunk placed past where any session reaches (an offset past
+   * MAX_SESSION_REPLAY_CHUNK_OFFSET_MS) is refused on its own. The frames
+   * beside it are staged byte for byte and the request answered 202, the
+   * refused one counted once the request is taken; a request of nothing
+   * else is a per-chunk 422, which the recorder drops and carries on from.
+   */
+  describe("a chunk past where any session reaches", () => {
+    const OUT_OF_BOUNDS: string = "chunk-offset-out-of-bounds";
+
+    function concat(frames: Array<Buffer>): Buffer {
+      return Buffer.concat(
+        frames.map((frame: Buffer): Uint8Array => {
+          return new Uint8Array(frame);
+        }),
+      );
+    }
+
+    test("the frames beside it are staged byte for byte, the request answered 202, and it is counted", async () => {
+      const first: Buffer = buildBody({ chunkIndex: 0 });
+      const refused: Buffer = buildBody({
+        chunkIndex: 1,
+        chunkEndOffsetMs: 2 ** 31,
+      });
+      const third: Buffer = buildBody({
+        chunkIndex: 2,
+        chunkStartOffsetMs: 30_000,
+        chunkEndOffsetMs: 45_000,
+      });
+
+      const { res } = await invokeChunkRoute({
+        body: concat([first, refused, third]),
+      });
+
+      expect(getStatus(res)).toBe(202);
+
+      const staged: Buffer = (addJobMock.mock.calls[0]![0] as JSONObject)[
+        "body"
+      ] as Buffer;
+
+      expect(staged.toString("base64")).toBe(
+        concat([first, third]).toString("base64"),
+      );
+
+      // What the worker will read back: the two kept frames, nothing refused.
+      const reparsed: SessionReplayParseResult =
+        SessionReplayEnvelopeParser.parse(staged, APP_IDENTIFIER);
+
+      expect(reparsed.isValid).toBe(true);
+
+      if (!reparsed.isValid) {
+        throw new Error(`Unexpected parse failure: ${reparsed.error}`);
+      }
+
+      expect(
+        reparsed.frames.map((frame: ParsedSessionReplayFrame): number => {
+          return frame.envelope.chunkIndex;
+        }),
+      ).toEqual([0, 2]);
+      expect(reparsed.refusedFrames).toEqual([]);
+
+      // The gate judged, and budgets were charged for, what is staged.
+      const gateInput: JSONObject = gateMock.mock.calls[0]![0] as JSONObject;
+      expect(gateInput["chunkCount"]).toBe(2);
+      expect(gateInput["maxChunkIndex"]).toBe(2);
+      expect(gateInput["payloadBytes"]).toBe(first.length + third.length);
+
+      expect(recordRefusedFramesMock).toHaveBeenCalledTimes(1);
+      expect(recordRefusedFramesMock).toHaveBeenCalledWith(
+        [
+          {
+            reason: OUT_OF_BOUNDS,
+            sessionId: "a".repeat(32),
+            tabId: "b".repeat(16),
+            chunkIndex: 1,
+          },
+        ],
+        { projectId: PROJECT_ID, appIdentifier: APP_IDENTIFIER },
+      );
+
+      // Counted only once the chunks it rode with were staged.
+      expect(
+        recordRefusedFramesMock.mock.invocationCallOrder[0]!,
+      ).toBeGreaterThan(addJobMock.mock.invocationCallOrder[0]!);
+    });
+
+    test("a request of nothing else is a per-chunk 422, with no stop, and nothing staged or counted", async () => {
+      const { res } = await invokeChunkRoute({
+        body: concat([
+          buildBody({ chunkIndex: 0, chunkStartOffsetMs: 7_430_000_000_000 }),
+          buildBody({ chunkIndex: 1, chunkEndOffsetMs: 1e21 }),
+        ]),
+      });
+
+      expect(getStatus(res)).toBe(422);
+
+      const payload: JSONObject = sendJsonMock.mock
+        .calls[0]![2] as unknown as JSONObject;
+      expect(payload["error"]).toBe(OUT_OF_BOUNDS);
+      // Per chunk: the recorder drops it and goes on recording.
+      expect(payload["directive"]).toBeUndefined();
+      expect(res.locals["replayGateReason"]).toBe(OUT_OF_BOUNDS);
+
+      expect(gateMock).not.toHaveBeenCalled();
+      expect(addJobMock).not.toHaveBeenCalled();
+      expect(recordRefusedFramesMock).not.toHaveBeenCalled();
+    });
+
+    test("nothing is counted for a request the gate turns away", async () => {
+      gateMock.mockResolvedValue({
+        outcome: SessionReplayGateOutcome.Stop,
+        directive: "stop",
+        configEpoch: 7,
+        reason: "not-enabled",
+      } as never);
+
+      const { res } = await invokeChunkRoute({
+        body: concat([
+          buildBody({ chunkIndex: 0 }),
+          buildBody({ chunkIndex: 1, chunkEndOffsetMs: 2 ** 31 }),
+        ]),
+      });
+
+      expect(res.statusCode).toBe(204);
+      expect(addJobMock).not.toHaveBeenCalled();
+      expect(recordRefusedFramesMock).not.toHaveBeenCalled();
+    });
+
+    test("nothing is counted when the chunks beside it could not be staged", async () => {
+      addJobMock.mockRejectedValue(new Error("redis down") as never);
+
+      const { res } = await invokeChunkRoute({
+        body: concat([
+          buildBody({ chunkIndex: 0 }),
+          buildBody({ chunkIndex: 1, chunkEndOffsetMs: 2 ** 31 }),
+        ]),
+      });
+
+      expect(getStatus(res)).toBe(503);
+      expect(recordRefusedFramesMock).not.toHaveBeenCalled();
+    });
+
+    test("a request with nothing refused is staged as the very body that arrived", async () => {
+      const body: Buffer = concat([
+        buildBody({ chunkIndex: 0 }),
+        buildBody({ chunkIndex: 1, chunkEndOffsetMs: 3 * 60 * 60 * 1000 }),
+      ]);
+
+      await invokeChunkRoute({ body });
+
+      expect((addJobMock.mock.calls[0]![0] as JSONObject)["body"]).toBe(body);
+
+      // Nothing to count: any call made carries no refused frame.
+      for (const call of recordRefusedFramesMock.mock.calls) {
+        expect(call[0]).toEqual([]);
+      }
+    });
   });
 
   test("stages the raw request body, unchanged", async () => {
