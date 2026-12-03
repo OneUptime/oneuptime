@@ -7,6 +7,7 @@ import TelemetryService from "../../Models/DatabaseModels/Service";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import BadDataException from "../../Types/Exception/BadDataException";
 import { JSONObject, JSONValue } from "../../Types/JSON";
+import JSONFunctions from "../../Types/JSONFunctions";
 import {
   LlmConnectionDefinition,
   LlmConnectionField,
@@ -45,6 +46,15 @@ import logger from "../Utils/Logger";
  * caller's column permissions would refuse them.
  */
 export class Service extends DatabaseService<Model> {
+  /*
+   * The updates onBeforeUpdate found to change the account a connection
+   * reads - a setting or a credential unlike the stored one - for
+   * onUpdatePermitted to start its reads over once the update is
+   * permitted. Keyed on the update itself, so nothing outlives it.
+   */
+  private readonly updatesThatChangeTheAccount: WeakSet<UpdateBy<Model>> =
+    new WeakSet<UpdateBy<Model>>();
+
   public constructor() {
     super(Model);
   }
@@ -316,9 +326,14 @@ export class Service extends DatabaseService<Model> {
         ? Service.parseJsonObject(incoming["config"], "Settings")
         : Service.parseJsonObject(current.config, "Settings");
 
+    const storedSecrets: JSONObject = Service.parseJsonObject(
+      current.secrets,
+      "Credentials",
+    );
+
     const merged: JSONObject = Service.mergeSecrets({
       definition,
-      stored: Service.parseJsonObject(current.secrets, "Credentials"),
+      stored: storedSecrets,
       provided:
         incoming["secrets"] !== undefined
           ? Service.parseJsonObject(incoming["secrets"], "Credentials")
@@ -332,6 +347,28 @@ export class Service extends DatabaseService<Model> {
       requireRequiredSecrets: true,
     });
 
+    /*
+     * The edit form sends the settings with every save, a new name alone
+     * included: only settings or credentials unlike the stored ones are
+     * another account to read.
+     */
+    const storedConfig: JSONObject =
+      current.config &&
+      typeof current.config === "object" &&
+      !Array.isArray(current.config)
+        ? Service.withDefaults(
+            definition.configFields,
+            current.config as JSONObject,
+          )
+        : {};
+
+    if (
+      !JSONFunctions.deepEqual(storedConfig, settings.config) ||
+      !JSONFunctions.deepEqual(storedSecrets, merged)
+    ) {
+      this.updatesThatChangeTheAccount.add(updateBy);
+    }
+
     incoming["config"] = settings.config;
     incoming["secrets"] = JSON.stringify(merged);
 
@@ -342,6 +379,17 @@ export class Service extends DatabaseService<Model> {
    * A connection whose settings or credentials changed, or that was switched
    * back on, is read again at once, and its last error - about the old
    * settings - no longer applies.
+   *
+   * Settings or credentials unlike the stored ones - another organization's
+   * key, another subscription, another Region - may be another account, so
+   * its reads start over (#12551): its first read brings in its last 30
+   * days (a company AI tool's, 7), as a new connection's does, and what the
+   * reads had found, the old account's, is forgotten. Kept, the next read
+   * went on from the old account's last day, and the new one's days before
+   * it were never read. Reading days again never counts them twice:
+   * LlmProviderUsageWriter writes a day's difference from what is stored,
+   * and a chat already imported is skipped. Until its first read, the
+   * connection says it is waiting for it.
    */
   protected override async onUpdatePermitted(
     updateBy: UpdateBy<Model>,
@@ -355,6 +403,13 @@ export class Service extends DatabaseService<Model> {
     ) {
       incoming["nextPullAt"] = null;
       incoming["lastError"] = null;
+    }
+
+    if (this.updatesThatChangeTheAccount.delete(updateBy)) {
+      incoming["pullState"] = null;
+      incoming["lastPullResult"] = null;
+      incoming["lastPulledAt"] = null;
+      incoming["lastSuccessfulPullAt"] = null;
     }
   }
 
