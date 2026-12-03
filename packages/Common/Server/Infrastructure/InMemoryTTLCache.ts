@@ -8,12 +8,22 @@ interface CacheEntry<T> {
 }
 
 /*
- * How often, at most, a cache looks through all of its entries for expired
- * ones, on a read or a write. An expired entry can never be read again, yet
- * it used to stay in memory until a read of its own key or until enough newer
+ * How often, at most, a cache looks through its entries for expired ones,
+ * on a read or a write. An expired entry can never be read again, yet it
+ * used to stay in memory until a read of its own key or until enough newer
  * entries pushed it out - for a 15-second status page overview, until 500
- * newer overviews had been built. A pass over 10,000 entries takes well under
- * a millisecond, so once a second costs nothing a caller can see.
+ * newer overviews had been built.
+ *
+ * A sweep reads the entries in the order they were written, and when they
+ * also expire in that order - a cache written with one TTL, as most are -
+ * it stops at the first one still live: it reads the entries that expired
+ * and one more (#12179). A busy cache with one TTL has something expire
+ * every second, so it walked every entry every second, about 0.1 ms at
+ * 10,000 entries (0.2 ms at the 90th percentile) inside whichever request
+ * came by; stopping early takes about 2 microseconds. A cache whose entries
+ * do not expire in the order written - a short TTL for a failed read beside
+ * a long one for a found row - reads them all, as before, until the entries
+ * it keeps expire in order again.
  */
 export const EXPIRED_ENTRY_SWEEP_INTERVAL_MS: number = 1_000;
 
@@ -62,6 +72,19 @@ export default class InMemoryTTLCache<T> {
    * walking the map in O(1).
    */
   private earliestExpiresAt: number = Number.POSITIVE_INFINITY;
+  /*
+   * Whether the entries expire in the order the store holds them - the order
+   * they were last written in, since a write moves its key to the end: true
+   * while no write has expired earlier than the one before it, as in a cache
+   * written with one TTL on a clock that does not go back. Then a sweep stops
+   * at the first entry still live, since none after it can have expired.
+   * Taking entries out never breaks the order. A write that expires before
+   * the last does, until the store is empty again or a sweep that read every
+   * entry finds the order holds again.
+   */
+  private inExpiryOrder: boolean = true;
+  // When the entry written last expires.
+  private lastWrittenExpiresAt: number = Number.NEGATIVE_INFINITY;
 
   public constructor(maxEntries: number = 10_000) {
     this.maxEntries = maxEntries;
@@ -84,7 +107,14 @@ export default class InMemoryTTLCache<T> {
     }
     const expiresAt: number = now + ttlMs;
     this.store.delete(key);
+    if (this.store.size === 0) {
+      // Alone in the store, an entry is in order whatever was written before.
+      this.inExpiryOrder = true;
+    } else if (expiresAt < this.lastWrittenExpiresAt) {
+      this.inExpiryOrder = false;
+    }
     this.store.set(key, { value, expiresAt });
+    this.lastWrittenExpiresAt = expiresAt;
     if (expiresAt < this.earliestExpiresAt) {
       this.earliestExpiresAt = expiresAt;
     }
@@ -144,6 +174,8 @@ export default class InMemoryTTLCache<T> {
   public clear(): void {
     this.store.clear();
     this.earliestExpiresAt = Number.POSITIVE_INFINITY;
+    this.inExpiryOrder = true;
+    this.lastWrittenExpiresAt = Number.NEGATIVE_INFINITY;
     this.forgetOldest();
   }
 
@@ -155,7 +187,8 @@ export default class InMemoryTTLCache<T> {
    * Drops every entry whose TTL has passed - exactly the entries a read
    * would already miss - once EXPIRED_ENTRY_SWEEP_INTERVAL_MS has gone by
    * since the last sweep. A clock that moved backwards sweeps at once rather
-   * than waiting for it to catch up.
+   * than waiting for it to catch up. Entries in expiry order are read up to
+   * the first one still live; others, every one (see inExpiryOrder).
    */
   private sweepExpiredEntriesWhenDue(now: number): void {
     const clockMovedBackwards: boolean = now < this.lastSweepAt;
@@ -180,15 +213,39 @@ export default class InMemoryTTLCache<T> {
 
     let nextEarliest: number = Number.POSITIVE_INFINITY;
     let expiredCount: number = 0;
+    // For a sweep that reads every entry: whether those it keeps are in order.
+    let keptInOrder: boolean = true;
+    let lastKeptExpiresAt: number = Number.NEGATIVE_INFINITY;
 
     // Deleting the entry being visited is safe while iterating a Map.
     for (const [key, entry] of this.store) {
       if (now > entry.expiresAt) {
         this.removeEntry(key);
         expiredCount++;
-      } else if (entry.expiresAt < nextEarliest) {
+        continue;
+      }
+
+      if (this.inExpiryOrder) {
+        // The first entry still live: every one after it expires no earlier.
+        nextEarliest = entry.expiresAt;
+        break;
+      }
+
+      if (entry.expiresAt < nextEarliest) {
         nextEarliest = entry.expiresAt;
       }
+
+      if (entry.expiresAt < lastKeptExpiresAt) {
+        keptInOrder = false;
+      }
+
+      lastKeptExpiresAt = entry.expiresAt;
+    }
+
+    if (!this.inExpiryOrder && keptInOrder) {
+      // What is left expires in the order it is held: the next sweep stops early.
+      this.inExpiryOrder = true;
+      this.lastWrittenExpiresAt = lastKeptExpiresAt;
     }
 
     if (expiredCount > 0) {
