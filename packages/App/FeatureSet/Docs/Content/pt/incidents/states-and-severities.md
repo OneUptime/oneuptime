@@ -265,6 +265,8 @@ O item do menu lateral leva um selo vermelho com uma contagem que usa a mesma co
 
 A consequência prática: um estado personalizado que você adiciona acima do estado resolvido mantém os incidentes nesta lista — «Mitigated» não é «concluído» — e um que você coloca depois os tira dela, como faz o estado resolvido. Alertas e episódios seguem a mesma regra com seus próprios estados, e as contagens do menu lateral, os lembretes, as páginas de status e o aplicativo móvel leem todos essa regra.
 
+**Todos os projetos**, no topo desta lista quando você faz parte de mais de um projeto, a abre para todos os projetos de que você faz parte de uma vez, com o projeto de cada incidente ao lado. O sino de notificações e **Incidentes ativos** na paleta de comandos também a abrem. Os incidentes de cada projeto seguem os estados desse projeto, cada incidente abre no próprio projeto e você vê o que poderia ver naquele projeto: nada de um projeto em que seu papel não pode ler incidentes, ou que exige login único até você entrar com ele, e um incidente privado só se ele for seu ou de uma das suas equipes. **Não confirmado** restringe a lista aos incidentes que ainda estão no estado de criação do projeto deles. São esses que o sino conta, e ele abre a lista mostrando-os.
+
 ## Avisar os assinantes da página de status sobre uma mudança de estado
 
 Uma mudança de estado pode notificar os assinantes da sua página de status, mas passa por várias barreiras. Entendê-las poupa muita investigação do tipo «por que ninguém foi notificado».
