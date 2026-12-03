@@ -87,6 +87,10 @@ import {
   FrontendTailwindStylesheet,
   FrontendTailwindStylesheetLocator,
 } from "./FrontendTailwindStylesheet";
+import {
+  createFrontendEntryScriptLocator,
+  FrontendEntryScriptLocator,
+} from "Common/Server/Utils/FrontendEntryScript";
 
 const app: ExpressApplication = Express.getExpressApp();
 
@@ -170,6 +174,39 @@ const getTailwindStylesheetHref: (frontend: {
   const stylesheet: FrontendTailwindStylesheet | null = locate();
 
   return stylesheet ? stylesheet.href : null;
+};
+
+/*
+ * Each frontend's entry script (FrontendEntryScript.ts): the address its
+ * index.ejs loads as entryScriptSrc - the Index-<HASH>.js a production
+ * build named for its content, which a browser keeps for a year, or
+ * Index.js where its build.json names none.
+ */
+const entryScripts: Map<string, FrontendEntryScriptLocator> = new Map<
+  string,
+  FrontendEntryScriptLocator
+>();
+
+const getEntryScriptSrc: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => string = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): string => {
+  let locate: FrontendEntryScriptLocator | undefined = entryScripts.get(
+    frontend.publicPath,
+  );
+
+  if (!locate) {
+    locate = createFrontendEntryScriptLocator({
+      distDirectory: `${frontend.publicPath}/dist`,
+      srcPrefix: `${frontend.routePrefix}/dist/`,
+    });
+    entryScripts.set(frontend.publicPath, locate);
+  }
+
+  return locate();
 };
 
 const StatusPageFrontendConfig: FrontendConfig = {
@@ -471,6 +508,8 @@ const renderFrontendIndexPage: (
       ...getProductBrandingViewVariables(),
       // The stylesheet its build wrote; a frontend's own variables may say none.
       tailwindStylesheetHref: getTailwindStylesheetHref(frontendConfig),
+      // The entry script its build named.
+      entryScriptSrc: getEntryScriptSrc(frontendConfig),
     };
 
     if (frontendConfig.getVariablesToRenderIndexPage) {
@@ -664,6 +703,11 @@ const serveFormDomainPage: (data: {
       ...getProductBrandingViewVariables(),
       // The sign-in app's stylesheet: its files are served on the form's domain too.
       tailwindStylesheetHref: getTailwindStylesheetHref({
+        routePrefix: AccountsRoutePrefix,
+        publicPath: AccountsPublicPath,
+      }),
+      // And the sign-in app's entry, which draws the form.
+      entryScriptSrc: getEntryScriptSrc({
         routePrefix: AccountsRoutePrefix,
         publicPath: AccountsPublicPath,
       }),

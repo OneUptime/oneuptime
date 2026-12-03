@@ -2005,13 +2005,15 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
     # nothing a later build serves could be poisoned by it.
     #
     # The regex deliberately requires a "-<uppercase hash>" segment before the
-    # extension rather than matching /dist/ wholesale. The esbuild ENTRY file is
-    # /<app>/dist/Index.js, which is NOT content-hashed and must keep
-    # revalidating, or a client would pin itself to one build forever; the
-    # uppercase class is esbuild's base32 hash alphabet, so a lowercase
-    # hand-written filename can never match by accident. index.html and the
-    # .ejs-rendered pages cannot match at all -- they are not under /dist/ and
-    # do not end in .js/.css.
+    # extension rather than matching /dist/ wholesale. A production build names
+    # its esbuild ENTRY file for its content too, /<app>/dist/Index-<HASH>.js,
+    # which the page - never cached - names (Common/UI/esbuild-config.js,
+    # #12411), so it is cached here like any chunk. A development build's
+    # /<app>/dist/Index.js is NOT content-hashed and must keep revalidating, or
+    # a client would pin itself to one build forever; the uppercase class is
+    # esbuild's base32 hash alphabet, so a lowercase hand-written filename can
+    # never match by accident. index.html and the .ejs-rendered pages cannot
+    # match at all -- they are not under /dist/ and do not end in .js/.css.
     #
     # No "always" on the Cache-Control: it must not be attached to a 4xx/5xx,
     # or a transient upstream error would be cached by the client for a year.

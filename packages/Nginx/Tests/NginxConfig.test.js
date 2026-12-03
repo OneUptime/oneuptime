@@ -1167,6 +1167,10 @@ test("the immutable regex matches content-hashed chunks only", () => {
     "/status-page/dist/chunk-QWERTY23.js",
     "/public-dashboard/dist/chunk-ABCDEFGH.js",
     "/dashboard/dist/nested/chunk-ABCDEFGH.js",
+    // A production build's entry, named for its content (#12411).
+    "/dashboard/dist/Index-VBWK6RSS.js",
+    "/accounts/dist/Index-ABCDEFGH.js",
+    "/status-page/dist/Index-A2B3C4D5.js",
   ];
 
   for (const uri of shouldMatch) {
@@ -1174,8 +1178,8 @@ test("the immutable regex matches content-hashed chunks only", () => {
   }
 
   const shouldNotMatch = [
-    // The esbuild ENTRY file is not content-hashed. A year-long cache entry
-    // here would pin a client to one build forever.
+    // A development build's esbuild ENTRY file is not content-hashed. A
+    // year-long cache entry here would pin a client to one build forever.
     "/dashboard/dist/Index.js",
     "/accounts/dist/Index.js",
     // HTML entrypoints must keep revalidating.
@@ -1306,6 +1310,12 @@ test("nginx location precedence sends chunks to the immutable block and pages to
     resolveLocation(locations, "/dashboard/dist/Index.js").spec,
     "/dashboard",
     "the unhashed entry file must fall through to the revalidating prefix location",
+  );
+
+  assert.equal(
+    resolveLocation(locations, "/dashboard/dist/Index-VBWK6RSS.js").spec,
+    immutableLocation.spec,
+    "a production build's entry, named for its content, is cached like a chunk",
   );
 
   assert.equal(resolveLocation(locations, "/dashboard").spec, "/dashboard");

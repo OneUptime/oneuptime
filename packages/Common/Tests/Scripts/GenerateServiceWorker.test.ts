@@ -30,9 +30,11 @@ import { FRONTEND_ENVIRONMENT_CACHE_CONTROL } from "../../Server/Utils/FrontendE
  *      Cache-Control: no-store to a cache.
  *
  *   4. A new version of the Dashboard reaches a browser the worker controls.
- *      The bundle's entry (/dist/Index.js) has the same name in every build,
- *      so it is network first (cache first, a reload after a deploy still
- *      ran the build the worker had cached); build.json, which says which
+ *      A development build's entry (/dist/Index.js) has the same name in
+ *      every build, so it is network first (cache first, a reload after a
+ *      deploy still ran the build the worker had cached), where a production
+ *      build's, named for its content (/dist/Index-<HASH>.js, #12411), is
+ *      kept like a chunk; build.json, which says which
  *      build the server serves, is network only; the content-hashed chunks
  *      stay cache first; and a page the server answers in place of a chunk a
  *      deploy removed is never kept under the chunk's name.
@@ -885,6 +887,29 @@ describe("generate-service-worker.js", () => {
       }
 
       expect(worker.network.requests).toEqual([]);
+    });
+
+    test("serves the entry a production build named for its content from the copy it kept, as every chunk is (#12411)", async () => {
+      const started: StartedWorker = startEnterpriseWorker();
+      const worker: RunningWorker = started.worker;
+      const cacheVersion: string = started.cacheVersion;
+      const kept: string = `${ORIGIN}/dashboard/dist/Index-VBWK6RSS.js`;
+      const deployed: string = `${ORIGIN}/dashboard/dist/Index-ABCDEFGH.js`;
+      await seedCache(worker, `${cacheVersion}-static`, kept, "kept entry");
+
+      expect((await fetchThroughWorker(worker, kept)).body).toBe("kept entry");
+      expect(worker.network.requests).toEqual([]);
+
+      // A deploy's page names its own entry, which is not kept yet.
+      expect((await fetchThroughWorker(worker, deployed)).body).toBe(
+        `network:${deployed}`,
+      );
+      await settle();
+
+      expect(worker.network.requests).toEqual([deployed]);
+      expect(cachesHolding(worker, deployed)).toEqual([
+        `${cacheVersion}-static`,
+      ]);
     });
 
     test("serves the bundle's entry from the network: a reload after a deploy runs the new Dashboard", async () => {
