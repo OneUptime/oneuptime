@@ -158,22 +158,49 @@ export function spyOnApi(method: "get" | "post"): SpiedApi {
   return jest.spyOn(API, method) as unknown as SpiedApi;
 }
 
-export function answerSeo(apiGet: SpiedApi, answers: SeoAnswers): void {
+export function answerSeo(
+  apiGet: SpiedApi,
+  answers: SeoAnswers,
+  options?: {
+    /*
+     * The status pages (or domains), by their keys in answers, that anyone
+     * may read - public, with no allow list, single sign-on or master
+     * password (StatusPageSeoEntry.isOpenToEveryone). Any other is not.
+     */
+    openToEveryone?: Array<string> | undefined;
+  },
+): void {
   const recorded: Array<string> = [];
   inProcessSeoLookups.set(apiGet, recorded);
+
+  const keyOf: (keyOrDomain: string) => string | null = (
+    keyOrDomain: string,
+  ): string | null => {
+    for (const key of Object.keys(answers)) {
+      if (keyOrDomain === key || keyOrDomain.endsWith(`/seo/${key}`)) {
+        return key;
+      }
+    }
+
+    return null;
+  };
 
   const resolveAnswer: (
     keyOrDomain: string,
   ) => HTTPResponse<JSONObject> | HTTPErrorResponse = (
     keyOrDomain: string,
   ): HTTPResponse<JSONObject> | HTTPErrorResponse => {
-    for (const key of Object.keys(answers)) {
-      if (keyOrDomain === key || keyOrDomain.endsWith(`/seo/${key}`)) {
-        return answers[key]!;
-      }
-    }
+    const key: string | null = keyOf(keyOrDomain);
 
-    return new HTTPErrorResponse(500, {}, {});
+    return key ? answers[key]! : new HTTPErrorResponse(500, {}, {});
+  };
+
+  const isOpenToEveryone: (keyOrDomain: string) => boolean = (
+    keyOrDomain: string,
+  ): boolean => {
+    const key: string | null = keyOf(keyOrDomain);
+
+    return Boolean(key && (options?.openToEveryone || []).includes(key));
   };
 
   apiGet.mockImplementation(
@@ -211,6 +238,7 @@ export function answerSeo(apiGet: SpiedApi, answers: SeoAnswers): void {
         statusPageId: ObjectID.isValidUUID(idRaw)
           ? new ObjectID(idRaw)
           : ObjectID.getZeroObjectID(),
+        isOpenToEveryone: isOpenToEveryone(statusPageIdOrDomain),
       };
     });
 

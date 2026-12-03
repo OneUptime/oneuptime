@@ -76,6 +76,14 @@ export interface StatusPageData {
    * app which page it is at this address (StatusPageBootstrap, #12396).
    */
   host?: string | undefined;
+  /*
+   * Whether anyone may read the page - public, with no allow list, single
+   * sign-on or master password (StatusPageAccessRulesUtil.isOpenToEveryone)
+   * - as the lookup found it. The page's HTML tells the app so, which then
+   * asks for its overview alongside its settings (StatusPageBootstrap).
+   * Not set, or false, when the lookup did not say.
+   */
+  isOpenToEveryone?: boolean | undefined;
 }
 
 /*
@@ -142,6 +150,7 @@ export const getStatusPageData: (
 
     let seoData: JSONObject | null = null;
     let hasCustomCode: boolean = false;
+    let isOpenToEveryone: boolean = false;
 
     const seoResult:
       | {
@@ -149,6 +158,7 @@ export const getStatusPageData: (
           data: JSONObject;
           statusPageId: ObjectID;
           hasCustomCode?: boolean | undefined;
+          isOpenToEveryone?: boolean | undefined;
         }
       | { status: "not_found" }
       | { status: "error" } =
@@ -168,6 +178,7 @@ export const getStatusPageData: (
     if (seoResult.status === "ok") {
       seoData = seoResult.data || null;
       hasCustomCode = seoResult.hasCustomCode === true;
+      isOpenToEveryone = seoResult.isOpenToEveryone === true;
     }
 
     if (isPreview) {
@@ -208,6 +219,7 @@ export const getStatusPageData: (
       defaultLanguage: (seoData?.["defaultLanguage"] as string | null) || null,
       hasCustomCode: hasCustomCode,
       host: isPreview ? undefined : statusPageIdOrDomain,
+      isOpenToEveryone: isOpenToEveryone,
     };
   } catch (err) {
     logger.error("Error getting status page data:", { service: "frontend" });

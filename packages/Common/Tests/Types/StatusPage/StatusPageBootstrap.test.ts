@@ -1,4 +1,5 @@
 import {
+  getBootstrappedStatusPage,
   getBootstrappedStatusPageId,
   getStatusPageBootstrap,
   getStatusPageBootstrapScriptJson,
@@ -12,7 +13,8 @@ import { describe, expect, test } from "@jest/globals";
 /*
  * The page a status page's HTML was rendered for (#12396): what the server
  * writes, and when the app takes it rather than asking the API which page
- * its address is.
+ * its address is - and, with it, whether anyone may read the page, when
+ * the app asks for its overview alongside its settings.
  */
 
 const PAGE_ID: string = "5c000000-0000-4000-8000-000000000001";
@@ -65,7 +67,27 @@ describe("getStatusPageBootstrap, on the server", () => {
         statusPageId: PAGE_ID,
         host: "Status.Acme.Example:443",
       }),
-    ).toEqual({ statusPageId: PAGE_ID, host: DOMAIN });
+    ).toEqual({ statusPageId: PAGE_ID, host: DOMAIN, isOpenToEveryone: false });
+  });
+
+  test("says anyone may read the page only when the lookup said exactly that", () => {
+    expect(
+      getStatusPageBootstrap({
+        statusPageId: PAGE_ID,
+        host: DOMAIN,
+        isOpenToEveryone: true,
+      }),
+    ).toEqual({ statusPageId: PAGE_ID, host: DOMAIN, isOpenToEveryone: true });
+
+    for (const isOpenToEveryone of [false, undefined]) {
+      expect(
+        getStatusPageBootstrap({
+          statusPageId: PAGE_ID,
+          host: DOMAIN,
+          isOpenToEveryone: isOpenToEveryone,
+        })?.isOpenToEveryone,
+      ).toBe(false);
+    }
   });
 
   test("writes nothing for an id that is not one", () => {
@@ -95,18 +117,22 @@ describe("getStatusPageBootstrapScriptJson", () => {
     const bootstrap: StatusPageBootstrap = {
       statusPageId: PAGE_ID,
       host: DOMAIN,
+      isOpenToEveryone: true,
     };
 
     const json: string = getStatusPageBootstrapScriptJson(bootstrap);
 
     expect(JSON.parse(json)).toEqual(bootstrap);
-    expect(json).toBe(`{"statusPageId":"${PAGE_ID}","host":"${DOMAIN}"}`);
+    expect(json).toBe(
+      `{"statusPageId":"${PAGE_ID}","host":"${DOMAIN}","isOpenToEveryone":true}`,
+    );
   });
 
   test("cannot end the <script> it is written into, whatever it is handed", () => {
     const json: string = getStatusPageBootstrapScriptJson({
       statusPageId: PAGE_ID,
       host: "</script><script>alert(1)</script>",
+      isOpenToEveryone: false,
     });
 
     expect(json).not.toMatch(/[<>&]/);
@@ -118,6 +144,7 @@ describe("getBootstrappedStatusPageId, in the app", () => {
   const bootstrap: StatusPageBootstrap = {
     statusPageId: PAGE_ID,
     host: DOMAIN,
+    isOpenToEveryone: false,
   };
 
   test("takes the id at the address it was found by", () => {
@@ -187,5 +214,69 @@ describe("getBootstrappedStatusPageId, in the app", () => {
         hostname: DOMAIN,
       }),
     ).toBe(PAGE_ID);
+  });
+});
+
+describe("getBootstrappedStatusPage, in the app", () => {
+  test("takes the page, and that anyone may read it, at the address it was found by", () => {
+    expect(
+      getBootstrappedStatusPage({
+        bootstrap: {
+          statusPageId: PAGE_ID,
+          host: DOMAIN,
+          isOpenToEveryone: true,
+        },
+        hostname: DOMAIN,
+      }),
+    ).toEqual({ statusPageId: PAGE_ID, isOpenToEveryone: true });
+  });
+
+  test.each([
+    ["false", false],
+    ["the string true", "true"],
+    ["1", 1],
+    ["nothing", undefined],
+  ])(
+    "open to everyone only when the HTML says true, not %s",
+    (_label: string, isOpenToEveryone: unknown) => {
+      expect(
+        getBootstrappedStatusPage({
+          bootstrap: {
+            statusPageId: PAGE_ID,
+            host: DOMAIN,
+            isOpenToEveryone: isOpenToEveryone,
+          },
+          hostname: DOMAIN,
+        }),
+      ).toEqual({ statusPageId: PAGE_ID, isOpenToEveryone: false });
+    },
+  );
+
+  test("nothing at another address, whatever it says of the page", () => {
+    expect(
+      getBootstrappedStatusPage({
+        bootstrap: {
+          statusPageId: PAGE_ID,
+          host: "status.other.example",
+          isOpenToEveryone: true,
+        },
+        hostname: DOMAIN,
+      }),
+    ).toBeNull();
+  });
+
+  test("reads what the server wrote", () => {
+    const written: StatusPageBootstrap | null = getStatusPageBootstrap({
+      statusPageId: PAGE_ID,
+      host: DOMAIN,
+      isOpenToEveryone: true,
+    });
+
+    expect(
+      getBootstrappedStatusPage({
+        bootstrap: JSON.parse(getStatusPageBootstrapScriptJson(written!)),
+        hostname: DOMAIN,
+      }),
+    ).toEqual({ statusPageId: PAGE_ID, isOpenToEveryone: true });
   });
 });

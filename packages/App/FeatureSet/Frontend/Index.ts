@@ -300,13 +300,16 @@ const StatusPageFrontendConfig: FrontendConfig = {
       /*
        * Which page this address is, for the app to start from rather than
        * ask the API (StatusPageBootstrap, #12396): on the page's own domain,
-       * with the address it was found by. A preview link names its page.
+       * with the address it was found by, and whether anyone may read it -
+       * then the app asks for its overview with its settings. A preview
+       * link names its page.
        */
       const bootstrap: StatusPageBootstrap | null =
         !isPreviewPage && statusPageData.host
           ? getStatusPageBootstrap({
               statusPageId: statusPageData.id,
               host: statusPageData.host,
+              isOpenToEveryone: statusPageData.isOpenToEveryone === true,
             })
           : null;
 

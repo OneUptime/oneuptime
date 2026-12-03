@@ -3,8 +3,9 @@
  * page starts from its HTML (#12396): the app's environment, which the page
  * waited on as env.js before its scripts could run, and - on the page's own
  * domain - which page the address is, which the app asked the API for
- * before it could ask for anything else (Common/Types/StatusPage/
- * StatusPageBootstrap). The template's half is Common/Tests/App/StatusPage/
+ * before it could ask for anything else, and whether anyone may read it,
+ * when the app asks for its overview alongside its settings (Common/Types/
+ * StatusPage/StatusPageBootstrap). The template's half is Common/Tests/App/StatusPage/
  * StatusPageStartsFromItsHtml.test.ts; the app's, StatusPageStartsWithout
  * AskingWhichPage.test.tsx there.
  *
@@ -30,6 +31,7 @@ import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  getBootstrappedStatusPage,
   getBootstrappedStatusPageId,
   STATUS_PAGE_BOOTSTRAP_VIEW_VARIABLE,
 } from "Common/Types/StatusPage/StatusPageBootstrap";
@@ -57,6 +59,9 @@ const MISSING_PAGE_ID: string = "5c000000-0000-4000-8000-000000032396";
 const DASHBOARD_ID: string = "5d000000-0000-4000-8000-000000012396";
 const DOMAIN: string = "status.acme.example";
 const OTHER_DOMAIN: string = "status.other.example";
+// A page anyone may read, on its own domain.
+const OPEN_PAGE_ID: string = "5c000000-0000-4000-8000-000000042396";
+const OPEN_DOMAIN: string = "status.open.example";
 
 const seoAnswer: (id: string) => HTTPResponse<JSONObject> = (
   id: string,
@@ -82,22 +87,28 @@ beforeAll(async () => {
 
 beforeEach(() => {
   apiGet = spyOnApi("get");
-  answerSeo(apiGet, {
-    [PAGE_ID]: seoAnswer(PAGE_ID),
-    [DOMAIN]: seoAnswer(PAGE_ID),
-    [OTHER_DOMAIN]: seoAnswer(OTHER_PAGE_ID),
-    [DASHBOARD_ID]: seoAnswer(DASHBOARD_ID),
-    [MISSING_PAGE_ID]: new HTTPErrorResponse(
-      404,
-      { message: "Status Page not found" },
-      {},
-    ),
-    "status.missing.example": new HTTPErrorResponse(
-      404,
-      { message: "Status Page not found" },
-      {},
-    ),
-  });
+  answerSeo(
+    apiGet,
+    {
+      [PAGE_ID]: seoAnswer(PAGE_ID),
+      [DOMAIN]: seoAnswer(PAGE_ID),
+      [OTHER_DOMAIN]: seoAnswer(OTHER_PAGE_ID),
+      [OPEN_PAGE_ID]: seoAnswer(OPEN_PAGE_ID),
+      [OPEN_DOMAIN]: seoAnswer(OPEN_PAGE_ID),
+      [DASHBOARD_ID]: seoAnswer(DASHBOARD_ID),
+      [MISSING_PAGE_ID]: new HTTPErrorResponse(
+        404,
+        { message: "Status Page not found" },
+        {},
+      ),
+      "status.missing.example": new HTTPErrorResponse(
+        404,
+        { message: "Status Page not found" },
+        {},
+      ),
+    },
+    { openToEveryone: [OPEN_PAGE_ID, OPEN_DOMAIN] },
+  );
 
   // A custom domain here is a status page's, not a public dashboard's.
   jest.spyOn(DashboardDomainService, "findOneBy").mockResolvedValue(null);
@@ -129,7 +140,44 @@ describe("the combined App container's status page, on its own domain", () => {
     );
 
     expect(res.statusCode).toBe(200);
-    expect(bootstrapOf(res)).toEqual({ statusPageId: PAGE_ID, host: DOMAIN });
+    expect(bootstrapOf(res)).toEqual({
+      statusPageId: PAGE_ID,
+      host: DOMAIN,
+      isOpenToEveryone: false,
+    });
+  });
+
+  it("says when anyone may read the page: the app asks for its overview with its settings", async () => {
+    const res: FakeResponse = await servers.combined.customDomain(
+      pageRequest({ host: OPEN_DOMAIN, path: "/" }),
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(bootstrapOf(res)).toEqual({
+      statusPageId: OPEN_PAGE_ID,
+      host: OPEN_DOMAIN,
+      isOpenToEveryone: true,
+    });
+    expect(
+      getBootstrappedStatusPage({
+        bootstrap: bootstrapOf(res),
+        hostname: OPEN_DOMAIN,
+      }),
+    ).toEqual({ statusPageId: OPEN_PAGE_ID, isOpenToEveryone: true });
+  });
+
+  it("says no page is open to everyone that the lookup did not say is", async () => {
+    // A page behind a sign-in, an allow list or a master password: as any other.
+    const res: FakeResponse = await servers.combined.customDomain(
+      pageRequest({ host: DOMAIN, path: "/" }),
+    );
+
+    expect(
+      getBootstrappedStatusPage({
+        bootstrap: bootstrapOf(res),
+        hostname: DOMAIN,
+      }),
+    ).toEqual({ statusPageId: PAGE_ID, isOpenToEveryone: false });
   });
 
   it("on every page of the domain, the address with its port or not", async () => {
@@ -141,7 +189,11 @@ describe("the combined App container's status page, on its own domain", () => {
       }),
     );
 
-    expect(bootstrapOf(res)).toEqual({ statusPageId: PAGE_ID, host: DOMAIN });
+    expect(bootstrapOf(res)).toEqual({
+      statusPageId: PAGE_ID,
+      host: DOMAIN,
+      isOpenToEveryone: false,
+    });
   });
 
   it("names the address it looked the page up by, which the app takes only there", async () => {
@@ -158,6 +210,7 @@ describe("the combined App container's status page, on its own domain", () => {
     expect(bootstrapOf(res)).toEqual({
       statusPageId: OTHER_PAGE_ID,
       host: OTHER_DOMAIN,
+      isOpenToEveryone: false,
     });
     expect(
       getBootstrappedStatusPageId({
@@ -199,6 +252,18 @@ describe("the combined App container's status page, on its preview link", () => 
       pageRequest({
         host: "oneuptime.example",
         path: `/status-page/${PAGE_ID}/incidents`,
+      }),
+    );
+
+    expect(res.statusCode).toBe(200);
+    expect(bootstrapOf(res)).toBeNull();
+  });
+
+  it("names no page for a page anyone may read either: a preview reads its overview as it did", async () => {
+    const res: FakeResponse = await servers.combined.statusPage(
+      pageRequest({
+        host: "oneuptime.example",
+        path: `/status-page/${OPEN_PAGE_ID}`,
       }),
     );
 
@@ -279,6 +344,14 @@ describe("the standalone status page container", () => {
     );
 
     expect(environmentOf(res)).toBeUndefined();
+    expect(bootstrapOf(res)).toBeUndefined();
+  });
+
+  it("writes no page for a page anyone may read: its app reads the overview as it did", async () => {
+    const res: FakeResponse = await servers.standalone.statusPage(
+      pageRequest({ host: OPEN_DOMAIN, path: "/" }),
+    );
+
     expect(bootstrapOf(res)).toBeUndefined();
   });
 });
