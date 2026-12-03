@@ -80,11 +80,12 @@ BasicCron({
     await CodeRepositoryUtil.pullChanges({
       repoPath: BlogRootPath,
     });
-    BlogPostUtil.clearAllCaches();
+    BlogPostUtil.clearCachesAfterPull();
     /*
-     * Warm git-history contributors in the background (off the request path) so
-     * the first /blog hit doesn't pay the ~60s+ full-history `git log`. Bounded
-     * internally; fire-and-forget so the pull/cache-clear stays snappy.
+     * Read the git history in the background (off the request path): the
+     * whole of it at boot, which takes minutes, and after a pull only the
+     * commits the pull brought. Bounded internally; fire-and-forget so the
+     * pull/cache-clear stays snappy.
      */
     BlogPostUtil.warmContributors().catch((err: unknown) => {
       logger.debug("UpdateBlog: contributor warm failed");
