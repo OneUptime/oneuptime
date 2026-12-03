@@ -1051,12 +1051,18 @@ jobs:
         if: matrix.shard == 3
         working-directory: packages/Common
         env:
+          NEWEST_FIRST_PAGES_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          NEWEST_FIRST_PAGES_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          RUN_POSTGRES_NEWEST_FIRST_PAGES_TESTS: "true"
           RUN_POSTGRES_SERVER_ALERTS_TESTS: "true"
           SERVER_ALERTS_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           SERVER_ALERTS_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           SERVER_ALERTS_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
         run: >-
-          node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath Tests/Server/Infrastructure/Postgres/AddServerAlertsPostgres.test.ts --forceExit
+          node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
+          Tests/Server/Infrastructure/Postgres/AddServerAlertsPostgres.test.ts
+          Tests/Server/Utils/Database/NewestFirstPagesPostgres.test.ts
+          --forceExit
 
       - name: Run shard 3 App Postgres suites (batch 1/2)
         if: matrix.shard == 3
