@@ -1277,7 +1277,7 @@ import { AddIncidentPostmortemDocumentEditLog1809188570000 } from "./18091885700
 import { MakeSparseLogKeyIndexesPartial1809188580000 } from "./1809188580000-MakeSparseLogKeyIndexesPartial";
 import { AddOnCallPoliciesStartedAt1809188590000 } from "./1809188590000-AddOnCallPoliciesStartedAt";
 import { DropMonitorProbeMonitorProjectIndex1809188600000 } from "./1809188600000-DropMonitorProbeMonitorProjectIndex";
-import { AddProjectCallMessageTemplate1809188600000 } from "./1809188600000-AddProjectCallMessageTemplate";
+import { AddProjectCallMessageTemplate1809188610000 } from "./1809188610000-AddProjectCallMessageTemplate";
 
 export default [
   InitialMigration,
@@ -2559,5 +2559,5 @@ export default [
   MakeSparseLogKeyIndexesPartial1809188580000,
   AddOnCallPoliciesStartedAt1809188590000,
   DropMonitorProbeMonitorProjectIndex1809188600000,
-  AddProjectCallMessageTemplate1809188600000,
+  AddProjectCallMessageTemplate1809188610000,
 ];

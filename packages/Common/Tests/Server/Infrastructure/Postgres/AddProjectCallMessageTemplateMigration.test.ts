@@ -4,7 +4,7 @@ import path from "path";
 import { QueryRunner, getMetadataArgsStorage } from "typeorm";
 import { ColumnMetadataArgs } from "typeorm/metadata-args/ColumnMetadataArgs";
 import SchemaMigrations from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/Index";
-import { AddProjectCallMessageTemplate1809188600000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188600000-AddProjectCallMessageTemplate";
+import { AddProjectCallMessageTemplate1809188610000 } from "../../../../Server/Infrastructure/Postgres/SchemaMigrations/1809188610000-AddProjectCallMessageTemplate";
 import Project from "../../../../Models/DatabaseModels/Project";
 import ColumnLength from "../../../../Types/Database/ColumnLength";
 import ColumnType from "../../../../Types/Database/ColumnType";
@@ -55,11 +55,11 @@ function typeOrmColumn(propertyName: string): ColumnMetadataArgs {
   return column!;
 }
 
-describe("AddProjectCallMessageTemplate1809188600000", () => {
+describe("AddProjectCallMessageTemplate1809188610000", () => {
   test("adds the project's call message, and nothing else", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddProjectCallMessageTemplate1809188600000().up(runner);
+        return new AddProjectCallMessageTemplate1809188610000().up(runner);
       }),
     ).toEqual([
       `ALTER TABLE "Project" ADD "callMessageTemplate" character varying(500)`,
@@ -69,7 +69,7 @@ describe("AddProjectCallMessageTemplate1809188600000", () => {
   test("no NOT NULL, no default, no index, no key, no row rewritten", async () => {
     const statements: Array<string> = await statementsOf(
       (runner: QueryRunner) => {
-        return new AddProjectCallMessageTemplate1809188600000().up(runner);
+        return new AddProjectCallMessageTemplate1809188610000().up(runner);
       },
     );
 
@@ -99,7 +99,7 @@ describe("AddProjectCallMessageTemplate1809188600000", () => {
   test("down drops what up added", async () => {
     expect(
       await statementsOf((runner: QueryRunner) => {
-        return new AddProjectCallMessageTemplate1809188600000().down(runner);
+        return new AddProjectCallMessageTemplate1809188610000().down(runner);
       }),
     ).toEqual([`ALTER TABLE "Project" DROP COLUMN "callMessageTemplate"`]);
   });
@@ -109,26 +109,25 @@ describe("AddProjectCallMessageTemplate1809188600000", () => {
 
     expect(
       registered.filter((candidate: unknown): boolean => {
-        return candidate === AddProjectCallMessageTemplate1809188600000;
+        return candidate === AddProjectCallMessageTemplate1809188610000;
       }),
     ).toHaveLength(1);
 
     const position: number = registered.indexOf(
-      AddProjectCallMessageTemplate1809188600000,
+      AddProjectCallMessageTemplate1809188610000,
     );
 
     expect(
       Math.max(...registered.slice(0, position).map(timestampOf)),
-    ).toBeLessThan(timestampOf(AddProjectCallMessageTemplate1809188600000));
-    expect(new AddProjectCallMessageTemplate1809188600000().name).toBe(
-      "AddProjectCallMessageTemplate1809188600000",
+    ).toBeLessThan(timestampOf(AddProjectCallMessageTemplate1809188610000));
+    expect(new AddProjectCallMessageTemplate1809188610000().name).toBe(
+      "AddProjectCallMessageTemplate1809188610000",
     );
   });
 
   /*
    * The only migration file of its number: another branch's migration
    * merged in under the same number would run in an order nobody chose.
-   * Its number was taken twice before it landed.
    */
   test("the only migration file of its number", () => {
     const files: Array<string> = fs.readdirSync(
@@ -141,9 +140,9 @@ describe("AddProjectCallMessageTemplate1809188600000", () => {
     expect(
       files.filter((file: string): boolean => {
         return file.startsWith(
-          `${timestampOf(AddProjectCallMessageTemplate1809188600000)}-`,
+          `${timestampOf(AddProjectCallMessageTemplate1809188610000)}-`,
         );
       }),
-    ).toEqual(["1809188600000-AddProjectCallMessageTemplate.ts"]);
+    ).toEqual(["1809188610000-AddProjectCallMessageTemplate.ts"]);
   });
 });

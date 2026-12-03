@@ -14,10 +14,10 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * message, so every call says its title exactly as it did. Adding a
  * nullable column with no default rewrites nothing.
  */
-export class AddProjectCallMessageTemplate1809188600000
+export class AddProjectCallMessageTemplate1809188610000
   implements MigrationInterface
 {
-  public name: string = "AddProjectCallMessageTemplate1809188600000";
+  public name: string = "AddProjectCallMessageTemplate1809188610000";
 
   public async up(queryRunner: QueryRunner): Promise<void> {
     await queryRunner.query(
