@@ -142,7 +142,8 @@ const PAGES = [
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
     // 2026-12-03: counted as a browser is sent it (#12520): 653,799 bytes (638.5 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 785,966 - 2.5 KiB under 770 KiB - and plain http's gzip level 9 counts 773,359. The ceiling about 2% above it.
     // 2026-12-03: 644,545 bytes (629.4 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,360 bytes less; plain http's gzip counts 757,453, 16,087 less. The ceiling lowered to about 2% above it.
-    ceiling: 643 * KIB,
+    // 2026-12-03: 632,376 bytes (617.6 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,141 bytes less; plain http's gzip counts 742,712, 14,772 less. The ceiling lowered to about 2% above it.
+    ceiling: 630 * KIB,
   },
   {
     frontend: "Accounts",
@@ -159,7 +160,8 @@ const PAGES = [
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the Accounts build compiles, 19,006 bytes (18.6 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
     // 2026-12-03: counted as a browser is sent it (#12520): 642,752 bytes (627.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 773,862, and plain http's gzip level 9 counts 760,790. The ceiling about 2% above it.
     // 2026-12-03: 633,471 bytes (618.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,404 bytes less; plain http's gzip counts 744,884, 16,092 less. The ceiling lowered to about 2% above it.
-    ceiling: 631 * KIB,
+    // 2026-12-03: 621,313 bytes (606.8 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,095 bytes less; plain http's gzip counts 730,140, 14,767 less. The ceiling lowered to about 2% above it.
+    ceiling: 619 * KIB,
   },
   {
     frontend: "StatusPage",
@@ -175,7 +177,8 @@ const PAGES = [
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the status page build compiles, 26,508 bytes (25.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). A page whose own header, footer or JavaScript is served loads the runtime still, as it did. The ceiling raised by the stylesheet and 1 KiB for the classes code adds to it.
     // 2026-12-03: counted as a browser is sent it (#12520): 756,815 bytes (739.1 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 935,989, and plain http's gzip level 9 counts 919,518. The ceiling about 2% above it.
     // 2026-12-03: 747,765 bytes (730.2 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,478 bytes less; plain http's gzip counts 904,102, 16,106 less. The ceiling lowered to about 2% above it.
-    ceiling: 745 * KIB,
+    // 2026-12-03: 736,086 bytes (718.8 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,347 bytes less; plain http's gzip counts 890,025, 14,691 less. The ceiling lowered to about 2% above it.
+    ceiling: 734 * KIB,
   },
   {
     frontend: "PublicDashboard",
@@ -193,7 +196,8 @@ const PAGES = [
     // 2026-12-03: its <head> counted too (headAssets): the Tailwind stylesheet the public dashboard build compiles, 25,481 bytes (24.9 KiB), which it links in place of Tailwind's runtime - 135,919 bytes (132.7 KiB) the page waited for, then ran, and no ceiling counted (#12407). The ceiling has room for it: 877.5 KiB with it that day.
     // 2026-12-03: counted as a browser is sent it (#12520): 753,310 bytes (735.7 KiB), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 899,031, and plain http's gzip level 9 counts 886,150. The ceiling about 2% above it again: it stayed at 1,375 KiB when code-splitting the widgets (2026-11-29) took a third off the page.
     // 2026-12-03: 744,159 bytes (726.7 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,546 bytes less; plain http's gzip counts 870,301, 16,126 less. The ceiling lowered to about 2% above it.
-    ceiling: 742 * KIB,
+    // 2026-12-03: 731,855 bytes (714.7 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,504 bytes less; plain http's gzip counts 855,642, 14,736 less. The ceiling lowered to about 2% above it.
+    ceiling: 729 * KIB,
   },
   {
     frontend: "Dashboard",
@@ -202,6 +206,7 @@ const PAGES = [
     // 2026-12-03: first held to a ceiling (#12415): 2,192,183 bytes (2140.8 KiB) in 549 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 2,589,039. The ceiling about 2% above it. Every page of the Dashboard loads this before its own: a page a route loads lazily adds its route's chunks to it.
     // 2026-12-03: 2,183,448 bytes (2132.3 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,017 bytes less; plain http's gzip counts 2,573,706, 16,004 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,197,020 bytes (2145.5 KiB) in 578 files, the monitors' pages loading when they are first opened (#12616): the same 2,416 modules, but the ones those pages share with it are cut into 29 more files, 13,696 bytes more; plain http's gzip counts 2,587,022, 13,383 more. The ceiling kept, 29.5 KiB above it.
+    // 2026-12-03: 2,186,093 bytes (2134.9 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 11,437 bytes less; plain http's gzip counts 2,573,540, 13,903 less. The ceiling kept, 40.1 KiB above it.
     ceiling: 2175 * KIB,
   },
   {
@@ -212,7 +217,8 @@ const PAGES = [
     // 2026-12-03: 4,162,659 bytes (4065.1 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,178 bytes less; plain http's gzip counts 4,858,032, 15,817 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,538,429 bytes (2478.9 KiB) in 689 files, loading each page but the list when it is first opened (#12616): 1,624,266 bytes and 289 files less; plain http's gzip counts 2,970,444, 1,887,377 less. The ceiling lowered to about 2% above it. Its route brings the list and a monitor's frame; a monitor's tabs, create, guided setup, the settings, the workspace connections and the Developer pages each load when opened.
     // 2026-12-03: 2,505,211 bytes (2446.5 KiB) in 686 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,586 bytes and 3 files less; plain http's gzip counts 2,932,645, 37,877 less. The ceiling lowered to about 2% above it.
-    ceiling: 2496 * KIB,
+    // 2026-12-03: 2,493,629 bytes (2435.2 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 11,411 bytes less; plain http's gzip counts 2,918,859, 13,922 less. The ceiling lowered to about 2% above it.
+    ceiling: 2484 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -221,7 +227,8 @@ const PAGES = [
     // 2026-12-03: first held to a ceiling (#12415): 1,321,254 bytes (1290.3 KiB) in 133 files as a browser is sent them over https, the entry 324,043 of it and its <head>'s Tailwind stylesheet 17,538; plain http's gzip counts 1,568,881. The ceiling about 2% above it.
     // 2026-12-03: 1,312,318 bytes (1281.6 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 8,628 bytes less; plain http's gzip counts 1,553,300, 16,140 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 1,282,662 bytes (1252.6 KiB) in 132 files, react-beautiful-dnd and the react-redux it runs on loaded by the first list that drags, not with the column picker and the cards view every table imports (#12416): 33,125 bytes and 1 file less; plain http's gzip counts 1,520,464, 37,674 less. The ceiling lowered to about 2% above it.
-    ceiling: 1278 * KIB,
+    // 2026-12-03: 1,271,143 bytes (1241.4 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,198 bytes less; plain http's gzip counts 1,507,007, 13,985 less. The ceiling lowered to about 2% above it.
+    ceiling: 1267 * KIB,
   },
 ];
 

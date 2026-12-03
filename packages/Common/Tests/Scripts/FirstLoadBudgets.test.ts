@@ -932,8 +932,11 @@ describe("the pages' ceilings", () => {
     expect(note).not.toBeNull();
     // At least the 1 MB the issue asked for.
     expect(bytes(note![2]!)).toBeGreaterThan(1024 * 1024);
-    // About 2% above what it measured, in whole KiB.
-    expect(monitors?.ceiling).toBe(
+    /*
+     * Lowered to about 2% above what it measured, in whole KiB, or lower
+     * since, as the notes after it say (#12416, #12424).
+     */
+    expect(monitors?.ceiling).toBeLessThanOrEqual(
       Math.ceil((bytes(note![1]!) * 1.02) / 1024) * 1024,
     );
     /*
@@ -943,6 +946,35 @@ describe("the pages' ceilings", () => {
     expect(source).toMatch(
       /\/\/ 2026-12-03: [\d,]+ bytes \([\d.]+ KiB\) in [\d,]+ files, the monitors' pages loading when they are first opened \(#12616\): the same [\d,]+ modules, but the ones those pages share with it are cut into [\d,]+ more files, [\d,]+ bytes more; plain http's gzip counts [\d,]+, [\d,]+ more\. The ceiling kept, [\d.]+ KiB above it\./,
     );
+  });
+
+  test("each says beside it what loading the permissions' descriptions only where one is shown took off it, its ceiling lowered with it where 2% above was lower (#12424)", () => {
+    const notes: Array<RegExpMatchArray> = [
+      ...source.matchAll(
+        /\/\/ 2026-12-03: ([\d,]+) bytes \([\d.]+ KiB\), the permissions' descriptions loaded only by the pages that show one \(#12424\): ([\d,]+) bytes less; plain http's gzip counts [\d,]+, [\d,]+ less\. The ceiling (lowered to about 2% above it|kept, [\d.]+ KiB above it)\.\n\s*ceiling: (\d+) \* KIB,/g,
+      ),
+    ];
+    const bytes: (written: string) => number = (written: string): number => {
+      return Number(written.replace(/,/g, ""));
+    };
+
+    expect(notes).toHaveLength(Budgets.PAGES.length);
+
+    for (const note of notes) {
+      const twoPercentAbove: number = Math.ceil(
+        (bytes(note[1]!) * 1.02) / 1024,
+      );
+      const ceiling: number = Number(note[4]);
+
+      // The descriptions were about 12 KB of every page's brotli.
+      expect(bytes(note[2]!)).toBeGreaterThan(11 * 1024);
+      // Never more than about 2% above what it measured...
+      expect(ceiling).toBeLessThanOrEqual(twoPercentAbove);
+      // ...and lowered to it, unless it was already under it.
+      if (note[3]!.startsWith("lowered")) {
+        expect(ceiling).toBe(twoPercentAbove);
+      }
+    }
   });
 
   test("a page its entry draws has no route, and one a route draws names it", () => {
