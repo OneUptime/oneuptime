@@ -851,6 +851,11 @@ export interface OnCallTestPagePreviewMethod {
   address?: string | undefined;
   // "After 5 minutes" on a real page; a test sends it at once.
   notifyAfterMinutes: number;
+  /*
+   * Whether a page may use it: verified - or an SMS or a call to a number
+   * an administrator added, on a server that pages such numbers before
+   * they are verified (#11265, #12627).
+   */
   isVerified: boolean;
   canAcknowledge: boolean;
   /*
