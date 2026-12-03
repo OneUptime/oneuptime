@@ -71308,5 +71308,17 @@
   "Hide comments": "隐藏评论",
   "Show comments": "显示评论",
   "Bold (text formatting)": "粗体",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "检查只在有限时间内完整保存，因此此检查仅保存了摘要。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "检查只在有限时间内完整保存，因此此检查仅保存了摘要。",
+  "A call message holds up to {{count}} characters. Make it shorter.": "通话消息最多 {{count}} 个字符。请缩短。",
+  "A call message is text. Write it as text, or leave it empty.": "通话消息是文本。请以文本填写，或留空。",
+  "A page's call in English, for an example incident:": "以示例事件为例，呼叫电话的英语内容：",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "提到事件或警报所没有的内容的句子会被跳过。若没有剩下可说的内容，通话会说出标题。",
+  "Call Message": "通话消息",
+  "Calls say up to {{count}} characters of the message.": "通话最多说出消息的 {{count}} 个字符。",
+  "Edit Call Message": "编辑通话消息",
+  "Filled in from the incident, alert or episode the call is about.": "取自通话所涉及的事件、警报或片段。",
+  "None: calls say the title.": "无：通话会说出标题。",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "值班电话在按键提示之后代替标题，就事件或警报所说的内容。",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} 出现 {{severity}}。{{title}}。",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} 不是通话可以说出的内容。请从“模板变量”中选择变量，或将其删除。"
 }

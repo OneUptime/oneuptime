@@ -71308,5 +71308,17 @@
   "Hide comments": "Ocultar comentarios",
   "Show comments": "Mostrar comentarios",
   "Bold (text formatting)": "Negrita",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Solo se guarda el resumen de esta comprobación, porque las comprobaciones se guardan completas solo durante un tiempo limitado."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Solo se guarda el resumen de esta comprobación, porque las comprobaciones se guardan completas solo durante un tiempo limitado.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Un mensaje de las llamadas admite hasta {{count}} caracteres. Acórtalo.",
+  "A call message is text. Write it as text, or leave it empty.": "Un mensaje de las llamadas es texto. Escríbelo como texto o déjalo vacío.",
+  "A page's call in English, for an example incident:": "La llamada de un aviso en inglés, para un incidente de ejemplo:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "Se omite la frase que nombra algo que el incidente o la alerta no tiene. Si no queda nada que decir, las llamadas dicen el título.",
+  "Call Message": "Mensaje de las llamadas",
+  "Calls say up to {{count}} characters of the message.": "Las llamadas dicen hasta {{count}} caracteres del mensaje.",
+  "Edit Call Message": "Editar mensaje de las llamadas",
+  "Filled in from the incident, alert or episode the call is about.": "Se rellenan con el incidente, la alerta o el episodio del que trata la llamada.",
+  "None: calls say the title.": "Ninguno: las llamadas dicen el título.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Lo que dicen las llamadas de guardia sobre el incidente o la alerta después de indicar las teclas, en lugar de su título.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} en {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} no es algo que una llamada pueda decir. Elige una variable de Variables de plantilla, o quítala."
 }

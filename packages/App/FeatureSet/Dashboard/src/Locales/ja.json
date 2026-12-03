@@ -71308,5 +71308,17 @@
   "Hide comments": "コメントを非表示",
   "Show comments": "コメントを表示",
   "Bold (text formatting)": "太字",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。"
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "チェックの全体は一定期間のみ保存されるため、このチェックは概要のみを保存しています。",
+  "A call message holds up to {{count}} characters. Make it shorter.": "通話のメッセージは {{count}} 文字までです。短くしてください。",
+  "A call message is text. Write it as text, or leave it empty.": "通話のメッセージはテキストです。テキストで書くか、空欄のままにしてください。",
+  "A page's call in English, for an example incident:": "例のインシデントについての、英語の呼び出しの電話:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "インシデントやアラートにない値を含む文は読み上げません。読み上げる文が残らない場合は、タイトルを読み上げます。",
+  "Call Message": "通話のメッセージ",
+  "Calls say up to {{count}} characters of the message.": "通話で読み上げるのは、メッセージの最初の {{count}} 文字までです。",
+  "Edit Call Message": "通話のメッセージを編集",
+  "Filled in from the incident, alert or episode the call is about.": "通話の対象となるインシデント、アラート、エピソードの値が入ります。",
+  "None: calls say the title.": "なし: 通話ではタイトルを読み上げます。",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "オンコール通話がキーの案内の後に、タイトルの代わりにインシデントやアラートについて話す内容です。",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}} で {{severity}}。{{title}}。",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} は通話で読み上げられません。「テンプレート変数」から変数を選ぶか、削除してください。"
 }

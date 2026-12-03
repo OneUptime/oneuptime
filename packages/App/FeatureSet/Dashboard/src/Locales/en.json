@@ -71308,5 +71308,17 @@
   "Hide comments": "Hide comments",
   "Show comments": "Show comments",
   "Bold (text formatting)": "Bold (text formatting)",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Only this check's summary is kept, as checks are kept in full for a limited time.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "A call message holds up to {{count}} characters. Make it shorter.",
+  "A call message is text. Write it as text, or leave it empty.": "A call message is text. Write it as text, or leave it empty.",
+  "A page's call in English, for an example incident:": "A page's call in English, for an example incident:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.",
+  "Call Message": "Call Message",
+  "Calls say up to {{count}} characters of the message.": "Calls say up to {{count}} characters of the message.",
+  "Edit Call Message": "Edit Call Message",
+  "Filled in from the incident, alert or episode the call is about.": "Filled in from the incident, alert or episode the call is about.",
+  "None: calls say the title.": "None: calls say the title.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "What on-call calls say about the incident or alert after the keys, in place of its title.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} on {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out."
 }

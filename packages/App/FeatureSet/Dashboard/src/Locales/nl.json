@@ -71308,5 +71308,17 @@
   "Hide comments": "Opmerkingen verbergen",
   "Show comments": "Opmerkingen tonen",
   "Bold (text formatting)": "Vet",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Van deze controle is alleen de samenvatting bewaard, omdat controles maar een beperkte tijd volledig worden bewaard."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Van deze controle is alleen de samenvatting bewaard, omdat controles maar een beperkte tijd volledig worden bewaard.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Een bericht voor oproepen bevat maximaal {{count}} tekens. Maak het korter.",
+  "A call message is text. Write it as text, or leave it empty.": "Een bericht voor oproepen is tekst. Schrijf het als tekst, of laat het leeg.",
+  "A page's call in English, for an example incident:": "Een oproep voor dienst in het Engels, voor een voorbeeldincident:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "Een zin die iets noemt wat het incident of de waarschuwing niet heeft, wordt overgeslagen. Blijft er niets te zeggen over, dan zeggen oproepen de titel.",
+  "Call Message": "Bericht voor oproepen",
+  "Calls say up to {{count}} characters of the message.": "Oproepen zeggen maximaal {{count}} tekens van het bericht.",
+  "Edit Call Message": "Bericht voor oproepen bewerken",
+  "Filled in from the incident, alert or episode the call is about.": "Ingevuld vanuit het incident, de waarschuwing of de episode waar de oproep over gaat.",
+  "None: calls say the title.": "Geen: oproepen zeggen de titel.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Wat oproepen voor dienst na de uitleg van de toetsen over het incident of de waarschuwing zeggen, in plaats van de titel.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} op {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} is niet iets wat een oproep kan zeggen. Kies een variabele uit Sjabloonvariabelen, of haal hem weg."
 }

@@ -71308,5 +71308,17 @@
   "Hide comments": "댓글 숨기기",
   "Show comments": "댓글 보기",
   "Bold (text formatting)": "굵게",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "검사 전체는 제한된 기간만 보관되므로 이 검사는 요약만 보관하고 있습니다.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "통화 메시지는 최대 {{count}}자까지 쓸 수 있습니다. 더 짧게 줄이세요.",
+  "A call message is text. Write it as text, or leave it empty.": "통화 메시지는 텍스트입니다. 텍스트로 쓰거나 비워 두세요.",
+  "A page's call in English, for an example incident:": "예시 인시던트에 대한 영어 호출 전화:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "인시던트나 경고에 없는 값을 언급하는 문장은 건너뜁니다. 말할 내용이 남지 않으면 통화에서 제목을 말합니다.",
+  "Call Message": "통화 메시지",
+  "Calls say up to {{count}} characters of the message.": "통화에서는 메시지를 최대 {{count}}자까지 말합니다.",
+  "Edit Call Message": "통화 메시지 편집",
+  "Filled in from the incident, alert or episode the call is about.": "통화 대상인 인시던트, 경고 또는 에피소드의 값으로 채워집니다.",
+  "None: calls say the title.": "없음: 통화에서 제목을 말합니다.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "온콜 전화가 키 안내 뒤에 제목 대신 인시던트나 경고에 대해 말하는 내용입니다.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{resourcesAffected}}에서 {{severity}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}}은(는) 통화에서 말할 수 없는 값입니다. 템플릿 변수에서 변수를 고르거나 지우세요."
 }

@@ -71308,5 +71308,17 @@
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
   "Bold (text formatting)": "Fed",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Kun resuméet af dette tjek er gemt, da tjek kun gemmes i deres helhed i en begrænset periode."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Kun resuméet af dette tjek er gemt, da tjek kun gemmes i deres helhed i en begrænset periode.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "En besked til opkald kan rumme op til {{count}} tegn. Gør den kortere.",
+  "A call message is text. Write it as text, or leave it empty.": "En besked til opkald er tekst. Skriv den som tekst, eller lad den være tom.",
+  "A page's call in English, for an example incident:": "Et vagtopkald på engelsk, for en eksempelhændelse:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "En sætning, der nævner noget, hændelsen eller advarslen ikke har, springes over. Er der intet tilbage at sige, siger opkald titlen.",
+  "Call Message": "Besked til opkald",
+  "Calls say up to {{count}} characters of the message.": "Opkald siger op til {{count}} tegn af beskeden.",
+  "Edit Call Message": "Rediger besked til opkald",
+  "Filled in from the incident, alert or episode the call is about.": "Udfyldes fra den hændelse, advarsel eller episode, opkaldet handler om.",
+  "None: calls say the title.": "Ingen: opkald siger titlen.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Hvad vagtopkald siger om hændelsen eller advarslen efter vejledningen om tasterne, i stedet for titlen.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noget, et opkald kan sige. Vælg en variabel under Skabelonvariabler, eller fjern den."
 }

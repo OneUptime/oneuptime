@@ -71308,5 +71308,17 @@
   "Hide comments": "Skjul kommentarer",
   "Show comments": "Vis kommentarer",
   "Bold (text formatting)": "Fet",
-  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid."
+  "Only this check's summary is kept, as checks are kept in full for a limited time.": "Bare sammendraget av denne kontrollen er lagret, siden kontroller bare lagres i sin helhet en begrenset tid.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "En melding for anrop kan inneholde opptil {{count}} tegn. Gjør den kortere.",
+  "A call message is text. Write it as text, or leave it empty.": "En melding for anrop er tekst. Skriv den som tekst, eller la den stå tom.",
+  "A page's call in English, for an example incident:": "Et vaktanrop på engelsk, for en eksempelhendelse:",
+  "A sentence that names something the incident or alert does not have is skipped. With nothing left to say, calls say the title.": "En setning som nevner noe hendelsen eller varselet ikke har, hoppes over. Er det ingenting igjen å si, sier anrop tittelen.",
+  "Call Message": "Melding for anrop",
+  "Calls say up to {{count}} characters of the message.": "Anrop sier opptil {{count}} tegn av meldingen.",
+  "Edit Call Message": "Rediger melding for anrop",
+  "Filled in from the incident, alert or episode the call is about.": "Fylles ut fra hendelsen, varselet eller episoden anropet gjelder.",
+  "None: calls say the title.": "Ingen: anrop sier tittelen.",
+  "What on-call calls say about the incident or alert after the keys, in place of its title.": "Hva vaktanrop sier om hendelsen eller varselet etter beskjeden om tastene, i stedet for tittelen.",
+  "{{severity}} on {{resourcesAffected}}. {{title}}.": "{{severity}} på {{resourcesAffected}}. {{title}}.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} er ikke noe et anrop kan si. Velg en variabel under Malvariabler, eller fjern den."
 }
