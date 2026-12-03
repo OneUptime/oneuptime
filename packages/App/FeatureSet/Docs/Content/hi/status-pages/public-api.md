@@ -78,6 +78,8 @@ flowchart TB
 
 अपटाइम बार के दिन UTC दिन होते हैं, जब तक आप कोई टाइम ज़ोन न बताएँ: किसी `GET` में `?timezone=Asia/Shanghai` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"timezone": "Asia/Shanghai"}` भेजें, तो `uptimeDailyAggregate` और `monitorGroupUptimeDailyAggregate` उस ज़ोन के दिनों में बाँटे जाते हैं, जैसे स्थिति पृष्ठ हर आगंतुक के लिए माँगता है। जिस ज़ोन को सर्वर नहीं जानता वह UTC माना जाता है, और दोनों अपने `timezone` में बताते हैं कि उन्हें किस ज़ोन में बाँटा गया।
 
+`monitorStatusTimelines` में अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव होते हैं, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000: जिस पृष्ठ के मॉनिटरों की स्थिति बार-बार बदलती है, उस पर यह जवाब का अधिकांश हिस्सा होता है। स्थिति पृष्ठ इनसे कुछ नहीं बनाता और इनके बिना अवलोकन माँगता है, और आप भी ऐसा कर सकते हैं: किसी `GET` में `?monitorStatusTimelines=false` जोड़ें, या किसी `POST` की बॉडी के रूप में `{"monitorStatusTimelines": false}` भेजें। बार और अपटाइम प्रतिशत `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` और `monitorGroupMergedDowntime` से पढ़े जाते हैं, जिन्हें सर्वर हर स्थिति बदलाव से मापता है।
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | पृष्ठ पर हर मॉनिटर समूह की मौजूदा स्थिति, और उसमें शामिल मॉनिटर। |
 | `notMonitoredResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी निगरानी बंद है, या ऐसा मॉनिटर समूह जिसके सभी मॉनिटरों की निगरानी बंद है। इसमें `notMonitoredYetResourceIds` के संसाधन भी शामिल हैं। ये कोई स्थिति तय नहीं करते, और ऐसे समूह की `monitorGroupCurrentStatuses` में कोई प्रविष्टि नहीं होती। |
 | `notMonitoredYetResourceIds` | उन संसाधनों की ID जिन्हें पृष्ठ **अभी तक निगरानी नहीं** के रूप में दिखाता है: ऐसा मॉनिटर जिसकी अभी तक कोई जांच नहीं हुई और जो अब भी उसी चालू स्थिति में है जिसमें हर मॉनिटर शुरू होता है, या ऐसा मॉनिटर समूह जिसके किसी भी मॉनिटर की अभी तक जांच नहीं हुई। |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | वह डेटा जिससे अपटाइम बार बनते हैं, और पृष्ठ के बार रंग नियम। |
+| `monitorStatusTimelines` | अपटाइम बार की अवधि के दौरान पृष्ठ के मॉनिटरों के स्थिति बदलाव, सबसे नए पहले, ज़्यादा से ज़्यादा 10,000। इनके बिना अवलोकन माँगने पर ये नहीं आते। |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | पृष्ठ पर दिखने वाली अनसुलझी घटनाएं, उनके सार्वजनिक नोट और स्थिति बदलाव, और प्रोजेक्ट की घटना स्थितियां। |
 | `timelineIncidents` | अपटाइम बार की अवधि की घटनाएं, सुलझी हुई भी, बार के टूलटिप के लिए। |
 | `timelineEpisodes` | ऐसे पृष्ठ पर जो एपिसोड दिखाता है पर घटनाएँ नहीं, वह जो अपटाइम बार के टूलटिप और हर दिन के डायलॉग इसके बजाय दिखाते हैं: बार की अवधि में हर घटना के पीछे का एपिसोड, उसकी हर उस घटना के केवल `declaredAt` और पृष्ठ के `monitors` के साथ जिसे पृष्ठ अपने-आप में दिखाता। बाकी हर पृष्ठ पर खाली। |

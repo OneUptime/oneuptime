@@ -78,6 +78,8 @@ La vue d'ensemble, c'est une requête pour toute la page. Ce sont les mêmes don
 
 Les jours des barres de disponibilité sont des jours UTC, sauf si vous indiquez un fuseau horaire : ajoutez `?timezone=Asia/Shanghai` à un `GET`, ou envoyez `{"timezone": "Asia/Shanghai"}` comme corps d'un `POST`, et `uptimeDailyAggregate` et `monitorGroupUptimeDailyAggregate` sont découpés selon les jours de ce fuseau, comme la page de statut le demande pour chaque visiteur. Un fuseau que le serveur ne connaît pas vaut UTC, et les deux indiquent dans leur `timezone` le fuseau dans lequel ils ont été découpés.
 
+`monitorStatusTimelines` contient les changements de statut des moniteurs de la page sur la période des barres de disponibilité, les plus récents d'abord, 10 000 au plus : sur une page dont les moniteurs oscillent, l'essentiel de la réponse. La page de statut n'en dessine rien et demande la vue d'ensemble sans eux, et vous le pouvez aussi : ajoutez `?monitorStatusTimelines=false` à un `GET`, ou envoyez `{"monitorStatusTimelines": false}` comme corps d'un `POST`. Les barres et les pourcentages de disponibilité sont lus dans `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` et `monitorGroupMergedDowntime`, que le serveur mesure à partir de chaque changement de statut.
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ Le statut global est le pire statut actuel des moniteurs et groupes de moniteurs
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Le statut actuel de chaque groupe de moniteurs de la page, et les moniteurs qu'il contient. |
 | `notMonitoredResourceIds` | Les ID des ressources que la page affiche comme **Non surveillé** : un moniteur dont la surveillance est désactivée, ou un groupe de moniteurs dont tous les moniteurs l'ont désactivée. La liste inclut aussi les ressources de `notMonitoredYetResourceIds`. Elles ne décident d'aucun statut, et un tel groupe n'a pas d'entrée dans `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | Les ID des ressources que la page affiche comme **Pas encore surveillé** : un moniteur que rien n'a encore vérifié, toujours dans le statut opérationnel dans lequel tout moniteur démarre, ou un groupe de moniteurs dont aucun moniteur n'a encore été vérifié. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ce à partir de quoi les barres de disponibilité sont dessinées, et les règles de couleur des barres de la page. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Ce à partir de quoi les barres de disponibilité sont dessinées, et les règles de couleur des barres de la page. |
+| `monitorStatusTimelines` | Les changements de statut des moniteurs de la page sur la période des barres de disponibilité, les plus récents d'abord, 10 000 au plus. Absents quand vous demandez la vue d'ensemble sans eux. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | Les incidents non résolus que la page montre, leurs notes publiques et leurs changements d'état, et les états d'incident du projet. |
 | `timelineIncidents` | Les incidents de la fenêtre des barres de disponibilité, résolus compris, pour les infobulles des barres. |
 | `timelineEpisodes` | Sur une page qui montre les épisodes mais pas les incidents, ce que listent à la place les infobulles des barres de disponibilité et la boîte de dialogue de chaque jour : chaque épisode derrière un incident de la fenêtre des barres, avec, pour chacun de ses incidents que la page montrerait individuellement, uniquement son `declaredAt` et les `monitors` de la page. Vide sur toute autre page. |

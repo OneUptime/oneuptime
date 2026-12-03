@@ -39,6 +39,8 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
 import { getStatusPageHistoryInDays } from "Common/Utils/StatusPage/HistoryWindow";
+import StatusPageOverviewTimelines from "Common/Utils/StatusPage/StatusPageOverviewTimelines";
+import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
 import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngestionKey";
 import Color from "Common/Types/Color";
@@ -3409,6 +3411,47 @@ describe("the Public API page", () => {
     expect(page).toContain('`{"timezone": "Asia/Shanghai"}`');
     expect(page).toContain(
       "A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.",
+    );
+  });
+
+  it("says how to ask for the overview without its timeline rows, as the status page does", () => {
+    const page: string = englishPage(PUBLIC_API);
+
+    // the handler reads it from the body of a POST or the query of a GET.
+    expect(oneLine(STATUS_PAGE_API_SOURCE)).toContain(
+      "withMonitorStatusTimelines: StatusPageOverviewTimelines.areAskedFor( (req.body as JSONObject | undefined)?.[ StatusPageOverviewTimelines.PARAMETER ] ?? req.query?.[StatusPageOverviewTimelines.PARAMETER], ),",
+    );
+    expect(StatusPageOverviewTimelines.PARAMETER).toBe(
+      "monitorStatusTimelines",
+    );
+
+    // what the page says leaves them out does, as a GET's query and as a POST's body.
+    expect(page).toContain("`?monitorStatusTimelines=false`");
+    expect(page).toContain('`{"monitorStatusTimelines": false}`');
+    expect(StatusPageOverviewTimelines.areAskedFor("false")).toBe(false);
+    expect(
+      StatusPageOverviewTimelines.areAskedFor(
+        (JSON.parse('{"monitorStatusTimelines": false}') as JSONObject)[
+          StatusPageOverviewTimelines.PARAMETER
+        ],
+      ),
+    ).toBe(false);
+
+    // and without it, a reader is sent them, as many as the overview reads.
+    expect(StatusPageOverviewTimelines.areAskedFor(undefined)).toBe(true);
+    expect(LIMIT_MAX).toBe(10000);
+    expect(page).toContain("newest first, at most 10,000 of them");
+
+    // the status page asks without them.
+    expect(
+      oneLine(
+        readSource("App/FeatureSet/StatusPage/src/Pages/Overview/Overview.tsx"),
+      ),
+    ).toContain(
+      "[StatusPageOverviewTimelines.PARAMETER]: StatusPageOverviewTimelines.LEAVE_OUT,",
+    );
+    expect(page).toContain(
+      "The status page draws nothing from them and asks for the overview without them",
     );
   });
 

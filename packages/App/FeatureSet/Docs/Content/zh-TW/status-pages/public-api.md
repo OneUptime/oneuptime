@@ -78,6 +78,8 @@ flowchart TB
 
 除非您指定時區，否則運作率長條的日期都是 UTC 日期：在 `GET` 中加上 `?timezone=Asia/Shanghai`，或將 `{"timezone": "Asia/Shanghai"}` 作為 `POST` 的要求本文送出，`uptimeDailyAggregate` 和 `monitorGroupUptimeDailyAggregate` 就會按該時區的日期劃分，就像狀態頁為每位訪客所要求的那樣。伺服器不認得的時區按 UTC 處理，兩者都會在各自的 `timezone` 中說明是按哪個時區劃分的。
 
+`monitorStatusTimelines` 包含運作率長條時間範圍內頁面上監測器的狀態變化，最新的在前，最多 10,000 筆：在監測器狀態頻繁切換的頁面上，它占了回應的大部分。狀態頁不會用它繪製任何內容，並會要求不含它的概覽，您也可以這樣做：在 `GET` 中加上 `?monitorStatusTimelines=false`，或將 `{"monitorStatusTimelines": false}` 作為 `POST` 的要求本文送出。運作率長條和運作率百分比讀取自 `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate` 和 `monitorGroupMergedDowntime`，它們由伺服器根據每一次狀態變化測得。
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | 頁面上每個監測器群組的目前狀態，以及其中的監測器。 |
 | `notMonitoredResourceIds` | 頁面顯示為 **未監控** 的資源的 ID：監測已關閉的監測器，或所有監測器的監測都已關閉的監測器群組。`notMonitoredYetResourceIds` 中的資源也列在這裡。它們不決定任何狀態，這樣的群組在 `monitorGroupCurrentStatuses` 中沒有項目。 |
 | `notMonitoredYetResourceIds` | 頁面顯示為 **尚未監控** 的資源的 ID：尚未被檢查過、仍處於每個監測器開始時的正常運作狀態的監測器，或其中沒有任何監測器被檢查過的監測器群組。 |
-| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 繪製運作率長條所用的資料，以及頁面的長條顏色規則。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 繪製運作率長條所用的資料，以及頁面的長條顏色規則。 |
+| `monitorStatusTimelines` | 運作率長條時間範圍內頁面上監測器的狀態變化，最新的在前，最多 10,000 筆。要求不含它的概覽時不會回傳。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | 頁面顯示的未解決事件、它們的公開備註與狀態變化，以及專案的事件狀態。 |
 | `timelineIncidents` | 運作率長條時間範圍內的事件（包括已解決的），用於長條的提示說明。 |
 | `timelineEpisodes` | 在顯示片段但不顯示事件的頁面上，運作率長條的提示說明與每天的對話框改為列出的內容：運作率長條時間範圍內每個事件背後的片段，對於頁面本來就會單獨顯示的它的每個事件，只帶有 `declaredAt` 和頁面的 `monitors`。在其他所有頁面上為空。 |

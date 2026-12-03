@@ -78,6 +78,8 @@ The overview is one request for the whole page. It is the same data the status p
 
 The uptime bars' days are UTC days unless you name a time zone: add `?timezone=Asia/Shanghai` to a `GET`, or send `{"timezone": "Asia/Shanghai"}` as the body of a `POST`, and `uptimeDailyAggregate` and `monitorGroupUptimeDailyAggregate` are cut into that zone's days, as the status page asks for each visitor's. A zone the server does not know is UTC, and both say which zone they were cut in, in their `timezone`.
 
+`monitorStatusTimelines` holds the status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000 of them: on a page whose monitors flap, most of the response. The status page draws nothing from them and asks for the overview without them, and so can you: add `?monitorStatusTimelines=false` to a `GET`, or send `{"monitorStatusTimelines": false}` as the body of a `POST`. The bars and uptime percentages are read from `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` and `monitorGroupMergedDowntime`, which the server measures from every status change.
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ The overall status is the worst current status of the monitors and monitor group
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | The current status of each monitor group on the page, and the monitors in it. |
 | `notMonitoredResourceIds` | The IDs of the resources the page shows as **Not monitored**: a monitor whose monitoring is off, or a monitor group whose monitors all have it off. It lists the resources in `notMonitoredYetResourceIds` too. They decide no status, and such a group has no entry in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | The IDs of the resources the page shows as **Not monitored yet**: a monitor nothing has checked yet, still in the operational status every monitor starts in, or a monitor group none of whose monitors has been checked yet. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | What the uptime bars are drawn from, and the page's bar color rules. |
+| `monitorStatusTimelines` | The status changes of the page's monitors over the uptime bars' window, newest first, at most 10,000. Left out when you ask for the overview without them. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | The unresolved incidents the page shows, their public notes and state changes, and the project's incident states. |
 | `timelineIncidents` | The incidents in the uptime bars' window, resolved ones included, for the bars' tooltips. |
 | `timelineEpisodes` | On a page that shows episodes but not incidents, what the uptime bars' tooltips and day dialogs list instead: each episode behind an incident in the bars' window, with only the `declaredAt` and the page's `monitors` of each of its incidents the page would show on its own. Empty on every other page. |

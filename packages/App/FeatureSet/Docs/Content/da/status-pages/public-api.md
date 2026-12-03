@@ -78,6 +78,8 @@ Oversigten er én request for hele siden. Det er de samme data, som statussiden 
 
 Oppetidsbjælkernes dage er UTC-dage, medmindre du angiver en tidszone: tilføj `?timezone=Asia/Shanghai` til en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` op i den zones dage, sådan som statussiden beder om for hver besøgende. En zone, serveren ikke kender, er UTC, og begge fortæller i deres `timezone`, hvilken zone de blev delt op i.
 
+`monitorStatusTimelines` indeholder statusændringerne for sidens monitorer i oppetidsbjælkernes periode, de nyeste først, højst 10.000: på en side, hvis monitorer blafrer, størstedelen af svaret. Statussiden tegner intet ud fra dem og beder om oversigten uden dem, og det kan du også: tilføj `?monitorStatusTimelines=false` til en `GET`, eller send `{"monitorStatusTimelines": false}` som body i en `POST`. Bjælkerne og oppetidsprocenterne læses fra `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` og `monitorGroupMergedDowntime`, som serveren måler ud fra hver statusændring.
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ Den samlede status er den værste aktuelle status blandt sidens monitorer og mon
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Den aktuelle status for hver monitorgruppe på siden og monitorerne i den. |
 | `notMonitoredResourceIds` | ID'erne for de ressourcer, siden viser som **Ikke overvåget**: en monitor med overvågning slået fra, eller en monitorgruppe, hvor alle monitorer har den slået fra. Den lister også ressourcerne i `notMonitoredYetResourceIds`. De afgør ingen status, og sådan en gruppe har ingen post i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID'erne for de ressourcer, siden viser som **Ikke overvåget endnu**: en monitor, som intet har tjekket endnu, stadig med den status i drift, som hver monitor starter med, eller en monitorgruppe, hvor ingen af monitorerne er blevet tjekket endnu. |
-| `monitorStatusTimelines`, `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det, oppetidsbjælkerne tegnes ud fra, og sidens farveregler for bjælkerne. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det, oppetidsbjælkerne tegnes ud fra, og sidens farveregler for bjælkerne. |
+| `monitorStatusTimelines` | Statusændringerne for sidens monitorer i oppetidsbjælkernes periode, de nyeste først, højst 10.000. Udelades, når du beder om oversigten uden dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De uløste hændelser, siden viser, deres offentlige noter og tilstandsskift samt projektets hændelsestilstande. |
 | `timelineIncidents` | Hændelserne i oppetidsbjælkernes tidsvindue, løste hændelser medregnet, til bjælkernes værktøjstip. |
 | `timelineEpisodes` | På en side, der viser episoder, men ikke hændelser, det, som bjælkernes værktøjstip og hver dags dialog viser i stedet: hver episode bag en hændelse i oppetidsbjælkernes tidsvindue, med kun `declaredAt` og sidens `monitors` for hver af dens hændelser, som siden ville vise uafhængigt af episoden. Tom på alle andre sider. |

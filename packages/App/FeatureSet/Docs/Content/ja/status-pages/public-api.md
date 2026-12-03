@@ -78,6 +78,8 @@ flowchart TB
 
 稼働率バーの日は、タイムゾーンを指定しない限り UTC の日です。`GET` に `?timezone=Asia/Shanghai` を付けるか、`POST` の本文として `{"timezone": "Asia/Shanghai"}` を送ると、ステータスページが訪問者ごとに求めるのと同じように、`uptimeDailyAggregate` と `monitorGroupUptimeDailyAggregate` がそのタイムゾーンの日で区切られます。サーバーが知らないタイムゾーンは UTC になり、どちらも区切りに使ったタイムゾーンを `timezone` で示します。
 
+`monitorStatusTimelines` には、稼働率バーの期間におけるページのモニターのステータス変化が、新しい順に最大 10,000 件入ります。モニターのステータスが頻繁に切り替わるページでは、これがレスポンスの大半を占めます。ステータスページはここから何も描画せず、これを除いた概要を求めます。同じことができます。`GET` に `?monitorStatusTimelines=false` を付けるか、`POST` の本文として `{"monitorStatusTimelines": false}` を送ってください。バーと稼働率は、サーバーがすべてのステータス変化から測る `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime` から読み取られます。
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`、`monitorsInGroup` | ページ上の各モニターグループの現在のステータスと、そのグループ内のモニター。 |
 | `notMonitoredResourceIds` | ページが **未監視** と表示するリソースの ID。監視がオフのモニターや、すべてのモニターで監視がオフのモニターグループです。`notMonitoredYetResourceIds` のリソースもここに含まれます。どのステータスも左右せず、そのようなグループは `monitorGroupCurrentStatuses` に含まれません。 |
 | `notMonitoredYetResourceIds` | ページが **まだ監視されていません** と表示するリソースの ID。まだ何にもチェックされておらず、どのモニターも最初に置かれる稼働中のステータスのままのモニターや、どのモニターもまだチェックされていないモニターグループです。 |
-| `monitorStatusTimelines`、`uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。 |
+| `uptimeDailyAggregate`、`monitorGroupUptimeDailyAggregate`、`monitorGroupMergedDowntime`、`statusPageHistoryChartBarColorRules` | 稼働率バーを描く元データと、ページのバーの色ルール。 |
+| `monitorStatusTimelines` | 稼働率バーの期間におけるページのモニターのステータス変化。新しい順に最大 10,000 件。これを除いた概要を求めると含まれません。 |
 | `activeIncidents`、`incidentPublicNotes`、`incidentStateTimelines`、`incidentStates` | ページが表示する未解決のインシデント、その公開メモと状態の変化、そしてプロジェクトのインシデントの状態。 |
 | `timelineIncidents` | 稼働率バーの期間内のインシデント (解決済みを含む)。バーのツールチップ用です。 |
 | `timelineEpisodes` | エピソードは表示するがインシデントは表示しないページで、稼働率バーのツールチップと各日のダイアログが代わりに一覧するもの: バーの期間内のインシデントが属する各エピソードで、そのインシデントのうちページが単独でも表示するものそれぞれについて、`declaredAt` とページの `monitors` だけが付きます。ほかのページではすべて空です。 |

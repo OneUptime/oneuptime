@@ -78,6 +78,8 @@ flowchart TB
 
 روزهای نوارهای زمان کارکرد روزهای UTC هستند، مگر اینکه منطقه زمانی‌ای نام ببرید: `?timezone=Asia/Shanghai` را به یک `GET` اضافه کنید، یا `{"timezone": "Asia/Shanghai"}` را به‌عنوان بدنهٔ یک `POST` بفرستید، تا `uptimeDailyAggregate` و `monitorGroupUptimeDailyAggregate` به روزهای آن منطقه بریده شوند، همان‌طور که صفحهٔ وضعیت برای هر بازدیدکننده درخواست می‌کند. منطقه‌ای که سرور نمی‌شناسد UTC است، و هر دو در `timezone` خود می‌گویند در کدام منطقه بریده شده‌اند.
 
+`monitorStatusTimelines` تغییرات وضعیت مانیتورهای صفحه را در بازهٔ نوارهای زمان کارکرد در خود دارد، جدیدترین‌ها اول، حداکثر ۱۰٬۰۰۰ مورد: در صفحه‌ای که وضعیت مانیتورهایش مدام عوض می‌شود، بیشتر پاسخ همین است. صفحهٔ وضعیت چیزی از آن‌ها ترسیم نمی‌کند و نمای کلی را بدون آن‌ها درخواست می‌کند، و شما هم می‌توانید: `?monitorStatusTimelines=false` را به یک `GET` اضافه کنید، یا `{"monitorStatusTimelines": false}` را به‌عنوان بدنهٔ یک `POST` بفرستید. نوارها و درصدهای زمان کارکرد از `uptimeDailyAggregate`، `monitorGroupUptimeDailyAggregate` و `monitorGroupMergedDowntime` خوانده می‌شوند، که سرور آن‌ها را از هر تغییر وضعیت اندازه می‌گیرد.
+
 :::tabs
 @tab curl
 ```bash
@@ -139,7 +141,8 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 | `monitorGroupCurrentStatuses`، `monitorsInGroup` | وضعیت فعلی هر گروه مانیتور در صفحه، و مانیتورهای درون آن. |
 | `notMonitoredResourceIds` | شناسه‌های منابعی که صفحه آن‌ها را **پایش نشده** نشان می‌دهد: مانیتوری که پایشش خاموش است، یا گروه مانیتوری که پایش همهٔ مانیتورهایش خاموش است. منابع `notMonitoredYetResourceIds` هم در این فهرست هستند. این منابع هیچ وضعیتی را تعیین نمی‌کنند، و چنین گروهی در `monitorGroupCurrentStatuses` هیچ مدخلی ندارد. |
 | `notMonitoredYetResourceIds` | شناسه‌های منابعی که صفحه آن‌ها را **هنوز پایش نشده** نشان می‌دهد: مانیتوری که هنوز هیچ چیز آن را بررسی نکرده و هنوز در وضعیت عملیاتی‌ای است که هر مانیتور با آن شروع می‌شود، یا گروه مانیتوری که هنوز هیچ‌کدام از مانیتورهایش بررسی نشده است. |
-| `monitorStatusTimelines`، `uptimeDailyAggregate`، `monitorGroupUptimeDailyAggregate`، `monitorGroupMergedDowntime`، `statusPageHistoryChartBarColorRules` | داده‌هایی که نوارهای زمان کارکرد از آن‌ها ترسیم می‌شوند، و قواعد رنگ نوارهای صفحه. |
+| `uptimeDailyAggregate`، `monitorGroupUptimeDailyAggregate`، `monitorGroupMergedDowntime`، `statusPageHistoryChartBarColorRules` | داده‌هایی که نوارهای زمان کارکرد از آن‌ها ترسیم می‌شوند، و قواعد رنگ نوارهای صفحه. |
+| `monitorStatusTimelines` | تغییرات وضعیت مانیتورهای صفحه در بازهٔ نوارهای زمان کارکرد، جدیدترین‌ها اول، حداکثر ۱۰٬۰۰۰ مورد. وقتی نمای کلی را بدون آن‌ها درخواست کنید، حذف می‌شوند. |
 | `activeIncidents`، `incidentPublicNotes`، `incidentStateTimelines`، `incidentStates` | حادثه‌های حل‌نشده‌ای که صفحه نشان می‌دهد، یادداشت‌های عمومی و تغییرات وضعیتشان، و وضعیت‌های حادثهٔ پروژه. |
 | `timelineIncidents` | حادثه‌های درون بازهٔ نوارهای زمان کارکرد، از جمله حل‌شده‌ها، برای راهنمای نوارها. |
 | `timelineEpisodes` | در صفحه‌ای که اپیزودها را نشان می‌دهد اما حادثه‌ها را نه، آنچه راهنمای نوارهای زمان کارکرد و پنجرهٔ گفت‌وگوی هر روز به‌جای آن فهرست می‌کنند: هر اپیزودی که پشت حادثه‌ای درون بازهٔ نوارهاست، فقط با `declaredAt` و `monitors` صفحه برای هر کدام از حادثه‌هایش که صفحه به‌تنهایی نشان می‌داد. در هر صفحهٔ دیگری خالی است. |
