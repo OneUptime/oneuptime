@@ -10,6 +10,7 @@ import Permission, {
   UserTenantAccessPermission,
 } from "../../../../../Types/Permission";
 import { FindOperator } from "typeorm";
+import readOwnedRecordsAsLists from "../../../TestingUtils/OwnedRecordsAsLists";
 
 /*
  * github.com/OneUptime/oneuptime/issues/3550 reported that a user holding only
@@ -263,6 +264,7 @@ describe("Dashboard access control (issue #3550)", () => {
       jest
         .spyOn(OwnedScopePermission as any, "getAllowedResourceIds")
         .mockResolvedValue([ownedDashboardId]);
+      readOwnedRecordsAsLists();
 
       const query: any = await OwnedScopePermission.addOwnedScopeToQuery(
         Dashboard,
@@ -279,6 +281,7 @@ describe("Dashboard access control (issue #3550)", () => {
       jest
         .spyOn(OwnedScopePermission as any, "getAllowedResourceIds")
         .mockResolvedValue([]);
+      readOwnedRecordsAsLists();
 
       const query: any = await OwnedScopePermission.addOwnedScopeToQuery(
         Dashboard,
@@ -294,9 +297,39 @@ describe("Dashboard access control (issue #3550)", () => {
        * for.
        */
       expect(query._id).toBeInstanceOf(FindOperator);
-      expect(boundValues(query._id)).toEqual([
-        ObjectID.getZeroObjectID().toString(),
-      ]);
+      expect(query._id.getSql("Dashboard._id")).toBe("TRUE = FALSE");
+      expect(boundValues(query._id)).toEqual([]);
+    });
+
+    /*
+     * Who owns a dashboard is read in the read's own statement (#12191): its
+     * id among those DashboardOwnerUser and DashboardOwnerTeam name, of the
+     * project - a dashboard with an empty Owners list is in neither.
+     */
+    test("an Owned-scoped Viewer's read keeps to the dashboards the owner tables name", async () => {
+      const props: DatabaseCommonInteractionProps = makeProps(
+        [Permission.Viewer],
+        PermissionScope.Owned,
+      );
+
+      const query: any = await OwnedScopePermission.addOwnedScopeToQuery(
+        Dashboard,
+        { projectId } as any,
+        props,
+        DatabaseRequestType.Read,
+      );
+
+      expect(
+        String(query._id.getSql("Dashboard._id")).replace(
+          /:(\.\.\.)?\w+/g,
+          "?",
+        ),
+      ).toBe(
+        '(Dashboard._id IN (SELECT "DashboardOwnerUser"."dashboardId" FROM "DashboardOwnerUser" WHERE "DashboardOwnerUser"."userId" = ? AND "DashboardOwnerUser"."projectId" = ? AND "DashboardOwnerUser"."deletedAt" IS NULL AND "DashboardOwnerUser"."dashboardId" IS NOT NULL))',
+      );
+      expect(boundValues(query._id).sort()).toEqual(
+        [props.userId!.toString(), projectId.toString()].sort(),
+      );
     });
 
     /*
@@ -307,6 +340,7 @@ describe("Dashboard access control (issue #3550)", () => {
       jest
         .spyOn(OwnedScopePermission as any, "getAllowedResourceIds")
         .mockResolvedValue([ownedDashboardId]);
+      readOwnedRecordsAsLists();
 
       const query: any = await OwnedScopePermission.addOwnedScopeToQuery(
         Dashboard,
