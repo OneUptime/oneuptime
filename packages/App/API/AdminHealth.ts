@@ -49,7 +49,7 @@ import Probe, {
   ProbeConnectionStatus,
 } from "Common/Models/DatabaseModels/Probe";
 import DataMigrationsList from "../FeatureSet/Workers/DataMigrations/Index";
-import { getInstanceCapacityAnswer } from "../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
+import { getInstanceCapacityAnswer } from "Common/Server/Utils/InstanceHealth/InstanceCapacityReader";
 import { InstanceCapacityAnswer } from "Common/Types/InstanceCapacity/InstanceCapacity";
 import MasterAdminAuthorization from "Common/Server/Middleware/MasterAdminAuthorization";
 import Express, {
