@@ -39,6 +39,9 @@ interface ProcessorSpec {
   name: string;
   processorType: string;
   configuration: unknown;
+  // The pipeline it belongs to, as the one read of a project's processors returns it.
+  logPipelineId?: string;
+  tracePipelineId?: string;
 }
 
 interface PipelineSpec {
@@ -106,11 +109,14 @@ function categoryConfiguration(name: string = "errors"): JSONObject {
 function categoryProcessor(
   adapter: PipelineAdapter,
   configuration: unknown,
+  pipelineId: string = "pipeline",
 ): ProcessorSpec {
   return {
     name: "categorize",
     processorType: adapter.categoryType,
     configuration,
+    logPipelineId: pipelineId,
+    tracePipelineId: pipelineId,
   };
 }
 

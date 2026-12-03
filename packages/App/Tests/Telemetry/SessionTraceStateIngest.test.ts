@@ -299,10 +299,8 @@ function setupIngestMocks(dropFilters: Array<LoadedTraceDropFilter>): void {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     .mockResolvedValue([] as any);
   /*
-   * Loaded in the same Promise.all as the drop filters. Left unmocked it
-   * hits the database, the Promise.all rejects, and the catch resets every
-   * rule set to empty - silently disabling the drop filters asserted on
-   * below.
+   * Loaded alongside the drop filters, each on its own (#12281): left
+   * unmocked it would ask the database, so it is replaced like the others.
    */
   jest
     .spyOn(LlmModelPriceService, "loadModelPrices")

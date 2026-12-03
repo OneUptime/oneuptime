@@ -4,7 +4,8 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONObject } from "Common/Types/JSON";
-import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
+import ConfiguredProjects from "../Utils/ConfiguredProjects";
+import PipelineCache from "../Utils/PipelineCache";
 import { ScrubHashedAddressRecorder } from "Common/Server/Utils/Telemetry/ScrubAction";
 import {
   compileScrubRule,
@@ -37,22 +38,36 @@ export type { ExceptionContent };
 const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
-const scrubRuleCache: InMemoryTTLCache<Array<CompiledRule>> =
-  new InMemoryTTLCache<Array<CompiledRule>>(MAX_CACHED_PROJECTS);
+/*
+ * A project's, kept a minute: loads that overlap share one read
+ * (PipelineCache). Only a project with an enabled row is read at all
+ * (ConfiguredProjects, #12281): any other has none.
+ */
+const scrubRuleCache: PipelineCache<Array<CompiledRule>> = new PipelineCache<
+  Array<CompiledRule>
+>(MAX_CACHED_PROJECTS, CACHE_TTL_MS);
+
+const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
+  modelType: TraceScrubRule,
+  what: "trace scrub rules",
+});
 
 export class TraceScrubRuleService {
   public static async loadScrubRules(
     projectId: ObjectID,
   ): Promise<Array<CompiledRule>> {
-    const cacheKey: string = projectId.toString();
-    const cached: Array<CompiledRule> | undefined =
-      scrubRuleCache.get(cacheKey);
-
-    // Empty arrays are truthy — zero-rule projects stay negatively cached.
-    if (cached) {
-      return cached;
+    if (!(await configuredProjects.mayHave(projectId))) {
+      return [];
     }
 
+    return scrubRuleCache.getOrLoad(projectId.toString(), () => {
+      return TraceScrubRuleService.loadScrubRulesFromDatabase(projectId);
+    });
+  }
+
+  private static async loadScrubRulesFromDatabase(
+    projectId: ObjectID,
+  ): Promise<Array<CompiledRule>> {
     const service: DatabaseService<TraceScrubRule> =
       new DatabaseService<TraceScrubRule>(TraceScrubRule);
 
@@ -95,8 +110,6 @@ export class TraceScrubRuleService {
         compiledPatterns.push(compiled);
       }
     }
-
-    scrubRuleCache.set(cacheKey, compiledPatterns, CACHE_TTL_MS);
 
     return compiledPatterns;
   }

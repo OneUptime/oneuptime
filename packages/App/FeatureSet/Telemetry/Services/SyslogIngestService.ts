@@ -34,6 +34,7 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
 import SecurityAddressVaultWriter, {
   SecurityAddressVaultBatch,
 } from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
@@ -246,22 +247,42 @@ export default class SyslogIngestService extends OtelIngestBaseService {
        * deployments. A load failure is logged and swallowed so a config
        * lookup error can never fail ingest.
        */
-      let loadedPipelines: Array<LoadedPipeline> = [];
-      let loadedDropFilters: Array<LoadedLogDropFilter> = [];
-      let loadedScrubRules: Awaited<
-        ReturnType<typeof LogScrubRuleService.loadScrubRules>
-      > = [];
-      try {
-        loadedPipelines = await LogPipelineService.loadPipelines(projectId);
-        loadedDropFilters =
-          await LogDropFilterService.loadDropFilters(projectId);
-        loadedScrubRules = await LogScrubRuleService.loadScrubRules(projectId);
-      } catch (loadError) {
-        logger.error(
-          "Syslog ingest: error loading pipelines/drop filters/scrub rules:",
-        );
-        logger.error(loadError);
-      }
+      // All at once, each on its own (#12281).
+      const [loadedPipelines, loadedDropFilters, loadedScrubRules]: [
+        Array<LoadedPipeline>,
+        Array<LoadedLogDropFilter>,
+        Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>,
+      ] = await Promise.all([
+        loadProjectConfigOrNone({
+          surface: "Syslog ingest",
+          what: "log pipelines",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedPipeline>> => {
+            return LogPipelineService.loadPipelines(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "Syslog ingest",
+          what: "log drop filters",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedLogDropFilter>> => {
+            return LogDropFilterService.loadDropFilters(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "Syslog ingest",
+          what: "log scrub rules",
+          projectId: projectId,
+          load: (): Promise<
+            Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>
+          > => {
+            return LogScrubRuleService.loadScrubRules(projectId);
+          },
+          none: [],
+        }),
+      ]);
 
       /*
        * The addresses this batch's IP Address Hash rules hide, kept for

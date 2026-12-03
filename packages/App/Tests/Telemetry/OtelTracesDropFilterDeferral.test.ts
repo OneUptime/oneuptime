@@ -261,10 +261,9 @@ function setupIngestMocks(
     .mockResolvedValue([] as any);
   /*
    * Ingest loads project LLM price overrides alongside the drop/scrub/pipeline
-   * rules in the same Promise.all. Without this mock the real loader hits the
-   * database, the Promise.all rejects, and the catch resets EVERY rule set
-   * (drop filters included) to empty — silently disabling the drop filters
-   * this suite is asserting on.
+   * rules. Each loads on its own (#12281), so a failed price load no longer
+   * costs the batch its drop filters; still, the real loader would ask the
+   * database, so it is replaced like the others.
    */
   jest
     .spyOn(LlmModelPriceService, "loadModelPrices")

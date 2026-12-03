@@ -1,6 +1,7 @@
 import LlmModelPriceModel from "Common/Models/DatabaseModels/LlmModelPrice";
 import DatabaseService from "Common/Server/Services/DatabaseService";
-import InMemoryTTLCache from "Common/Server/Infrastructure/InMemoryTTLCache";
+import ConfiguredProjects from "../Utils/ConfiguredProjects";
+import PipelineCache from "../Utils/PipelineCache";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import LIMIT_MAX from "Common/Types/Database/LimitMax";
 import ObjectID from "Common/Types/ObjectID";
@@ -9,8 +10,19 @@ import { LlmModelPrice } from "Common/Types/Telemetry/LlmCostCatalog";
 const CACHE_TTL_MS: number = 60 * 1000; // 60 seconds
 const MAX_CACHED_PROJECTS: number = 10_000;
 
-const modelPriceCache: InMemoryTTLCache<Array<LlmModelPrice>> =
-  new InMemoryTTLCache<Array<LlmModelPrice>>(MAX_CACHED_PROJECTS);
+/*
+ * A project's, kept a minute: loads that overlap share one read
+ * (PipelineCache). Only a project with an enabled row is read at all
+ * (ConfiguredProjects, #12281): any other has none.
+ */
+const modelPriceCache: PipelineCache<Array<LlmModelPrice>> = new PipelineCache<
+  Array<LlmModelPrice>
+>(MAX_CACHED_PROJECTS, CACHE_TTL_MS);
+
+const configuredProjects: ConfiguredProjects = new ConfiguredProjects({
+  modelType: LlmModelPriceModel,
+  what: "LLM model prices",
+});
 
 /*
  * Per-project custom LLM prices for span-ingest cost computation. Loaded
@@ -23,15 +35,18 @@ export class LlmModelPriceService {
   public static async loadModelPrices(
     projectId: ObjectID,
   ): Promise<Array<LlmModelPrice>> {
-    const cacheKey: string = projectId.toString();
-    const cached: Array<LlmModelPrice> | undefined =
-      modelPriceCache.get(cacheKey);
-
-    // Empty arrays are truthy — zero-override projects stay negatively cached.
-    if (cached) {
-      return cached;
+    if (!(await configuredProjects.mayHave(projectId))) {
+      return [];
     }
 
+    return modelPriceCache.getOrLoad(projectId.toString(), () => {
+      return LlmModelPriceService.loadModelPricesFromDatabase(projectId);
+    });
+  }
+
+  private static async loadModelPricesFromDatabase(
+    projectId: ObjectID,
+  ): Promise<Array<LlmModelPrice>> {
     const service: DatabaseService<LlmModelPriceModel> =
       new DatabaseService<LlmModelPriceModel>(LlmModelPriceModel);
 
@@ -87,8 +102,6 @@ export class LlmModelPriceService {
         outputPricePerMillionTokensInUSD: outputPrice,
       });
     }
-
-    modelPriceCache.set(cacheKey, entries, CACHE_TTL_MS);
 
     return entries;
   }

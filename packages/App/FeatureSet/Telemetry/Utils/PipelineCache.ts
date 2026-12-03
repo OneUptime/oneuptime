@@ -85,4 +85,10 @@ export default class PipelineCache<T> {
 
     return pending;
   }
+
+  // Forget every project, and let a load in flight store nothing: for tests.
+  public clear(): void {
+    this.cache.clear();
+    this.loading.clear();
+  }
 }

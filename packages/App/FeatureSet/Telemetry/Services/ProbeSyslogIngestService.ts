@@ -6,6 +6,7 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
 import SecurityAddressVaultWriter, {
   SecurityAddressVaultBatch,
 } from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
@@ -1093,32 +1094,77 @@ export default class ProbeSyslogIngestService {
       context = await PatternWorkScope.run(
         patternWork,
         async (): Promise<LogProcessingContext> => {
-          const scrubRules: Awaited<
-            ReturnType<typeof LogScrubRuleService.loadScrubRules>
-          > = await LogScrubRuleService.loadScrubRules(projectId);
+          // All at once, each on its own (#12281).
+          const [pipelines, dropFilters, scrubRules]: [
+            Array<LoadedPipeline>,
+            Array<LoadedLogDropFilter>,
+            Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>,
+          ] = await Promise.all([
+            loadProjectConfigOrNone({
+              surface: "Probe syslog ingest",
+              what: "log pipelines",
+              projectId: projectId,
+              load: (): Promise<Array<LoadedPipeline>> => {
+                return LogPipelineService.loadPipelines(projectId);
+              },
+              none: [],
+            }),
+            loadProjectConfigOrNone({
+              surface: "Probe syslog ingest",
+              what: "log drop filters",
+              projectId: projectId,
+              load: (): Promise<Array<LoadedLogDropFilter>> => {
+                return LogDropFilterService.loadDropFilters(projectId);
+              },
+              none: [],
+            }),
+            loadProjectConfigOrNone({
+              surface: "Probe syslog ingest",
+              what: "log scrub rules",
+              projectId: projectId,
+              load: (): Promise<
+                Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>
+              > => {
+                return LogScrubRuleService.loadScrubRules(projectId);
+              },
+              none: [],
+            }),
+          ]);
+
+          // The two vaults are independent: started at once, as OTLP logs' are.
+          const [addressVault, userVault]: [
+            SecurityAddressVaultBatch | null,
+            SecurityUserVaultBatch | null,
+          ] = await Promise.all([
+            SecurityAddressVaultWriter.startBatch({
+              projectId: projectId,
+              signal: "log",
+              scrubRules: scrubRules,
+            }),
+            SecurityUserVaultWriter.startBatch({
+              projectId: projectId,
+              signal: "log",
+              scrubRules: scrubRules,
+            }),
+          ]);
 
           return {
-            pipelines: await LogPipelineService.loadPipelines(projectId),
-            dropFilters: await LogDropFilterService.loadDropFilters(projectId),
+            pipelines: pipelines,
+            dropFilters: dropFilters,
             scrubRules: scrubRules,
-            addressVault: await SecurityAddressVaultWriter.startBatch({
-              projectId: projectId,
-              signal: "log",
-              scrubRules: scrubRules,
-            }),
-            userVault: await SecurityUserVaultWriter.startBatch({
-              projectId: projectId,
-              signal: "log",
-              scrubRules: scrubRules,
-            }),
+            addressVault: addressVault,
+            userVault: userVault,
             patternWork: patternWork,
           };
         },
       );
     } catch (loadError) {
-      // A config lookup error must never fail ingest.
+      /*
+       * A config lookup error must never fail ingest. Each configuration
+       * already answers none on its own when it cannot be read.
+       */
       logger.error(
-        "Probe syslog ingest: error loading pipelines/drop filters/scrub rules:",
+        `Probe syslog ingest: could not prepare the log processing of project ${projectId.toString()}:`,
       );
       logger.error(loadError);
     }

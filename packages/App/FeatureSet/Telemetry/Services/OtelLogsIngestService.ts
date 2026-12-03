@@ -98,6 +98,7 @@ import LogDropFilterService, {
   LoadedLogDropFilter,
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
+import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
 import LogScrubRule from "Common/Models/DatabaseModels/LogScrubRule";
 import {
   CompiledScrubRule,
@@ -528,22 +529,42 @@ export default class OtelLogsIngestService extends OtelIngestBaseService {
        * pure repeated work.
        */
       const projectIdString: string = projectId.toString();
-      let loadedPipelines: Array<LoadedPipeline> = [];
-      let loadedDropFilters: Array<LoadedLogDropFilter> = [];
-      let loadedScrubRules: Awaited<
-        ReturnType<typeof LogScrubRuleService.loadScrubRules>
-      > = [];
-      try {
-        [loadedPipelines, loadedDropFilters, loadedScrubRules] =
-          await Promise.all([
-            LogPipelineService.loadPipelines(projectId),
-            LogDropFilterService.loadDropFilters(projectId),
-            LogScrubRuleService.loadScrubRules(projectId),
-          ]);
-      } catch (loadError) {
-        logger.error("Error loading pipelines/drop filters/scrub rules:");
-        logger.error(loadError);
-      }
+      // Each on its own: one that cannot be read is skipped (#12281).
+      const [loadedPipelines, loadedDropFilters, loadedScrubRules]: [
+        Array<LoadedPipeline>,
+        Array<LoadedLogDropFilter>,
+        Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>,
+      ] = await Promise.all([
+        loadProjectConfigOrNone({
+          surface: "OTLP logs",
+          what: "log pipelines",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedPipeline>> => {
+            return LogPipelineService.loadPipelines(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "OTLP logs",
+          what: "log drop filters",
+          projectId: projectId,
+          load: (): Promise<Array<LoadedLogDropFilter>> => {
+            return LogDropFilterService.loadDropFilters(projectId);
+          },
+          none: [],
+        }),
+        loadProjectConfigOrNone({
+          surface: "OTLP logs",
+          what: "log scrub rules",
+          projectId: projectId,
+          load: (): Promise<
+            Awaited<ReturnType<typeof LogScrubRuleService.loadScrubRules>>
+          > => {
+            return LogScrubRuleService.loadScrubRules(projectId);
+          },
+          none: [],
+        }),
+      ]);
 
       /*
        * The addresses and users this batch's Hash rules hide, kept for
