@@ -33,6 +33,7 @@ import MonitorStatusTimelineService, {
   MONITOR_STATUS_SAME_AS_PREVIOUS_ERROR_MESSAGE,
   MONITOR_STATUS_TIMELINE_LOCK_ERROR_MESSAGE,
 } from "./MonitorStatusTimelineService";
+import MonitorStatusChangeBatch from "../Utils/Monitor/MonitorStatusChangeBatch";
 import ServerException from "../../Types/Exception/ServerException";
 import Sleep from "../../Types/Sleep";
 import ProbeService from "./ProbeService";
@@ -221,6 +222,19 @@ const WRITES_TIED_BY_ADDRESS: WeakSet<NetworkDeviceWrite> =
  * this size instead of all at once, so it cannot exhaust the connection pool.
  */
 const PROBE_FAN_OUT_CONCURRENCY: number = 50;
+
+/*
+ * How many monitors' status changes one change of many makes at once
+ * (changeMonitorStatus, #12189): a maintenance event starting or ending, an
+ * incident declared on them or resolved. Each is a status timeline row
+ * written under its own monitor's lock - the row before it read and
+ * closed, the monitor's status written, its feed item filed - so two
+ * monitors never wait on each other, and an event on 1,000 monitors no
+ * longer waits for each one's writes before it starts the next. Few
+ * enough to leave the server's other work most of its database
+ * connections (DATABASE_MAX_OPEN_CONNECTIONS, 50 by default).
+ */
+export const MONITOR_STATUS_CHANGES_AT_ONCE: number = 8;
 
 export interface MonitorDestinationInfo {
   monitorDestination: string;
@@ -5943,7 +5957,28 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     return await MonitorStatusTimelineService.followUpTogether(work);
   }
 
-  // Each monitor's status changed, one at a time (changeMonitorStatus).
+  /*
+   * Each monitor's status changed (changeMonitorStatus), a few at a time
+   * (MONITOR_STATUS_CHANGES_AT_ONCE, #12189):
+   *
+   *   - The status each monitor is in is read for all of them at once, not
+   *     one read a monitor (MonitorStatusTimelineService
+   *     .getCurrentStatusIdsOfMonitors). One already in this status is left
+   *     as it is, as before: its lock is not taken, nor its timeline read
+   *     again.
+   *   - The others' status changes are made at most
+   *     MONITOR_STATUS_CHANGES_AT_ONCE at once, in the order given. Each is
+   *     made under its own monitor's lock, so none waits on another's, and
+   *     one whose lock is busy waits for it without holding up the rest.
+   *   - What follows them is as it was one at a time: in a change of many
+   *     (MonitorStatusChangeBatch), they are followed up together, in the
+   *     order given (forEachInOrder).
+   *   - An error a status change does not absorb (createStatusTimelineWithRetry)
+   *     stops the monitors not yet started, waits for those started, and is
+   *     passed on.
+   *
+   * A monitor listed twice is changed once.
+   */
   private async changeEachMonitorStatus(
     projectId: ObjectID,
     monitorIds: Array<ObjectID>,
@@ -5954,77 +5989,104 @@ ${FeedMarkdown.asMarkdown(createdItem.description?.trim() || "No description pro
     props: DatabaseCommonInteractionProps,
     startsAt?: Date | undefined,
   ): Promise<void> {
+    const uniqueMonitorIds: Array<ObjectID> = [];
+    const listed: Set<string> = new Set<string>();
+
     for (const monitorId of monitorIds) {
-      // get last monitor status timeline.
-      const lastMonitorStatusTimeline: MonitorStatusTimeline | null =
-        await MonitorStatusTimelineService.findOneBy({
-          query: {
-            monitorId: monitorId,
-            projectId: projectId,
-          },
-          select: {
-            _id: true,
-            monitorStatusId: true,
-          },
-          sort: {
-            startsAt: SortOrder.Descending,
-          },
-          props: {
-            isRoot: true,
-          },
-        });
+      const key: string = monitorId.toString().toLowerCase();
 
-      if (
-        lastMonitorStatusTimeline &&
-        lastMonitorStatusTimeline.monitorStatusId &&
-        lastMonitorStatusTimeline.monitorStatusId.toString() ===
-          monitorStatusId.toString()
-      ) {
-        // status is same as last status. do not create new status timeline.
-        continue;
+      if (!listed.has(key)) {
+        listed.add(key);
+        uniqueMonitorIds.push(monitorId);
       }
-
-      const statusTimeline: MonitorStatusTimeline = new MonitorStatusTimeline();
-
-      statusTimeline.monitorId = monitorId;
-      statusTimeline.monitorStatusId = monitorStatusId;
-      statusTimeline.projectId = projectId;
-
-      /*
-       * Whether the owners are told, and the evidence of the change, are
-       * OneUptime's to give, also when the row is written as the person
-       * whose incident changed the status (createStatusTimelineWithRetry):
-       * nobody may create either column, so the values are marked as
-       * OneUptime's on the row (ServerSetColumns).
-       */
-      ServerSetColumns.set(statusTimeline, {
-        isOwnerNotified: !notifyOwners,
-        statusChangeLog: statusChangeLog || undefined,
-      });
-
-      if (rootCause) {
-        statusTimeline.rootCause = rootCause;
-      }
-
-      if (startsAt) {
-        statusTimeline.startsAt = startsAt;
-      }
-
-      /*
-       * The network-site rollup bridge (stamping the NetworkDevices these
-       * monitors report on and refreshing their sites) is NOT called from
-       * here. It runs inside MonitorStatusTimelineService.onCreateSuccess,
-       * which this create reaches, so calling it here as well stamped every
-       * device twice - and that hook is the only place the PROBE path
-       * (which never comes through changeMonitorStatus) passes through.
-       */
-      await this.createStatusTimelineWithRetry({
-        statusTimeline: statusTimeline,
-        props: props,
-        projectId: projectId,
-        monitorId: monitorId,
-      });
     }
+
+    const currentStatusIds: Map<string, string> =
+      await MonitorStatusTimelineService.getCurrentStatusIdsOfMonitors({
+        projectId: projectId,
+        monitorIds: uniqueMonitorIds,
+      });
+
+    const statusId: string = monitorStatusId.toString().toLowerCase();
+
+    // A monitor already in this status gets no new status timeline row.
+    const monitorsToChange: Array<ObjectID> = uniqueMonitorIds.filter(
+      (monitorId: ObjectID): boolean => {
+        return (
+          currentStatusIds.get(monitorId.toString().toLowerCase()) !== statusId
+        );
+      },
+    );
+
+    await MonitorStatusChangeBatch.forEachInOrder({
+      items: monitorsToChange,
+      concurrency: MONITOR_STATUS_CHANGES_AT_ONCE,
+      work: (monitorId: ObjectID): Promise<void> => {
+        return this.changeOneMonitorStatus({
+          projectId: projectId,
+          monitorId: monitorId,
+          monitorStatusId: monitorStatusId,
+          notifyOwners: notifyOwners,
+          rootCause: rootCause,
+          statusChangeLog: statusChangeLog,
+          props: props,
+          startsAt: startsAt,
+        });
+      },
+    });
+  }
+
+  // One monitor's status changed, as one of many (changeEachMonitorStatus).
+  private async changeOneMonitorStatus(data: {
+    projectId: ObjectID;
+    monitorId: ObjectID;
+    monitorStatusId: ObjectID;
+    notifyOwners: boolean;
+    rootCause: string | undefined;
+    statusChangeLog: JSONObject | undefined;
+    props: DatabaseCommonInteractionProps;
+    startsAt?: Date | undefined;
+  }): Promise<void> {
+    const statusTimeline: MonitorStatusTimeline = new MonitorStatusTimeline();
+
+    statusTimeline.monitorId = data.monitorId;
+    statusTimeline.monitorStatusId = data.monitorStatusId;
+    statusTimeline.projectId = data.projectId;
+
+    /*
+     * Whether the owners are told, and the evidence of the change, are
+     * OneUptime's to give, also when the row is written as the person
+     * whose incident changed the status (createStatusTimelineWithRetry):
+     * nobody may create either column, so the values are marked as
+     * OneUptime's on the row (ServerSetColumns).
+     */
+    ServerSetColumns.set(statusTimeline, {
+      isOwnerNotified: !data.notifyOwners,
+      statusChangeLog: data.statusChangeLog || undefined,
+    });
+
+    if (data.rootCause) {
+      statusTimeline.rootCause = data.rootCause;
+    }
+
+    if (data.startsAt) {
+      statusTimeline.startsAt = data.startsAt;
+    }
+
+    /*
+     * The network-site rollup bridge (stamping the NetworkDevices these
+     * monitors report on and refreshing their sites) is NOT called from
+     * here. It runs inside MonitorStatusTimelineService.onCreateSuccess,
+     * which this create reaches, so calling it here as well stamped every
+     * device twice - and that hook is the only place the PROBE path
+     * (which never comes through changeMonitorStatus) passes through.
+     */
+    await this.createStatusTimelineWithRetry({
+      statusTimeline: statusTimeline,
+      props: data.props,
+      projectId: data.projectId,
+      monitorId: data.monitorId,
+    });
   }
 
   /*

@@ -2097,6 +2097,9 @@ jobs:
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           MONITOR_LIST_TELEMETRY_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          MONITOR_STATUS_CHANGES_AT_ONCE_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          MONITOR_STATUS_CHANGES_AT_ONCE_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          MONITOR_STATUS_CHANGES_AT_ONCE_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           ON_CALL_POLICIES_START_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           ON_CALL_POLICIES_START_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           ON_CALL_POLICIES_START_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -2119,6 +2122,7 @@ jobs:
           RUN_POSTGRES_DELETE_WORKFLOW_EVENTS_TESTS: "true"
           RUN_POSTGRES_FIND_ALL_BY_KEYSET_TESTS: "true"
           RUN_POSTGRES_MONITOR_LIST_TELEMETRY_TESTS: "true"
+          RUN_POSTGRES_MONITOR_STATUS_CHANGES_AT_ONCE_TESTS: "true"
           RUN_POSTGRES_ON_CALL_POLICIES_START_TESTS: "true"
           RUN_POSTGRES_PARALLEL_LIST_COUNT_TESTS: "true"
           RUN_POSTGRES_PICKER_SEARCH_TESTS: "true"
@@ -2153,6 +2157,7 @@ jobs:
           Tests/Server/Services/FindAllByKeysetPostgres.test.ts
           Tests/Server/Services/TelemetryUsageClaimPostgres.test.ts
           Tests/Server/Services/OnCallPoliciesStartPostgres.test.ts
+          Tests/Server/Services/MonitorStatusChangesAtOncePostgres.test.ts
           --forceExit
 
       - name: Test that a probe whose round passes the next minute brings its moment earlier, and misses no minute after

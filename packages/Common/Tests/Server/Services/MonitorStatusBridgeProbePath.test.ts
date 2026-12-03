@@ -887,9 +887,10 @@ describe("MonitorService.changeMonitorStatus - no longer bridges directly", () =
   });
 
   it("creates the timeline row and leaves the bridge to MonitorStatusTimelineService.create", async () => {
+    // The monitor's current status, as changeMonitorStatus reads it first: none.
     jest
-      .spyOn(MonitorStatusTimelineService, "findOneBy")
-      .mockResolvedValue(null);
+      .spyOn(MonitorStatusTimelineService, "getCurrentStatusIdsOfMonitors")
+      .mockResolvedValue(new Map<string, string>());
     /*
      * The timeline create is stubbed, so MonitorStatusTimelineService.create
      * (the one place the bridge now lives on the create path, after its
