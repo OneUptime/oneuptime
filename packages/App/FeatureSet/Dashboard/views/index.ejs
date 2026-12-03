@@ -211,8 +211,22 @@
     }
   </style>
 
+  <%#
+    The stylesheet this frontend's build compiled (#12407), linked last in
+    <head> (Partials/TailwindStylesheet.ejs). Where the partial has none
+    to link - npm run dev before the first build - it draws nothing, and
+    the page loads Tailwind's runtime, as before.
+  -%>
+  <%
+    var tailwindStylesheet = include('../../../../Common/Server/Views/Partials/TailwindStylesheet', {
+      href: typeof tailwindStylesheetHref === 'string' ? tailwindStylesheetHref : '',
+      runtimeDirectory: '/dashboard/assets/js/'
+    }).trim();
+  -%>
+  <% if (!tailwindStylesheet) { -%>
   <!-- Preload Tailwind to reduce FOUC/CLS -->
   <link rel="preload" href="/dashboard/assets/js/tailwind-3.4.5.js" as="script">
+  <% } -%>
 
   <!-- Critical CSS to prevent layout shift before Tailwind loads -->
   <style>
@@ -223,9 +237,11 @@
     #root { min-height: 100vh; }
   </style>
 
+  <% if (!tailwindStylesheet) { -%>
   <script src="/dashboard/assets/js/tailwind-3.4.5.js"></script>
   <%# Left and right follow the reading direction (Common/UI/Styles/TailwindReadingDirection.js) -%>
   <script src="/dashboard/assets/js/tailwind-reading-direction.js"></script>
+  <% } -%>
 
   <script src="/dashboard/env.js"></script>
 
@@ -246,6 +262,7 @@
       work correctly both with client-side routing and a non-root public URL.
       Learn how to configure a non-root public URL by running `npm run build`.
     -->
+  <%- tailwindStylesheet %>
 </head>
 
 <body class="h-full bg-gray-50">
@@ -262,7 +279,7 @@
     arrived: there is nothing to configure, and the card the page draws then
     (Partials/EntryLoadFailure.ejs) brings its own styles.
   -%>
-  <script>
+  <script id="oneuptime-tailwind-config">
     if (window.tailwind) tailwind.config = {
       darkMode: 'class',
       theme: {

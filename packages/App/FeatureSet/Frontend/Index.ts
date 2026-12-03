@@ -21,6 +21,7 @@ import {
   handleLlmsTxt,
   StatusPageData,
   getStatusPageData,
+  statusPageLoadsTailwindRuntime,
 } from "./Utils/StatusPage";
 import applyStatusPageRobotsHeader from "Common/Server/Utils/StatusPageSearchEngineIndexing";
 import applyPublicPageNotFound, {
@@ -81,9 +82,16 @@ import { sendToRegisterBeforeFirstAccount } from "../Identity/Utils/FirstAccount
 import StatusPageMaintenanceCalendarFeed from "Common/Server/Utils/StatusPage/StatusPageMaintenanceCalendarFeed";
 import HostAddressUtil from "Common/Utils/HostAddressUtil";
 import fsp from "fs/promises";
+import {
+  createFrontendTailwindStylesheetLocator,
+  FrontendTailwindStylesheet,
+  FrontendTailwindStylesheetLocator,
+} from "./FrontendTailwindStylesheet";
 
 const app: ExpressApplication = Express.getExpressApp();
 
+// Where the sign-in app's files are served (registerFrontendApp, in init).
+const AccountsRoutePrefix: string = "/accounts";
 const AccountsPublicPath: string = "/usr/src/app/FeatureSet/Accounts/public";
 const AccountsViewPath: string =
   "/usr/src/app/FeatureSet/Accounts/views/index.ejs";
@@ -132,6 +140,38 @@ interface RenderFrontendOptions {
   frontendConfig: FrontendConfig;
 }
 
+/*
+ * Each frontend's Tailwind stylesheet, which its build writes beside its
+ * bundle (FrontendTailwindStylesheet.ts): the address its index.ejs links
+ * as tailwindStylesheetHref, or null where nothing was built, and the page
+ * loads Tailwind's runtime as it always did.
+ */
+const tailwindStylesheets: Map<string, FrontendTailwindStylesheetLocator> =
+  new Map<string, FrontendTailwindStylesheetLocator>();
+
+const getTailwindStylesheetHref: (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}) => string | null = (frontend: {
+  routePrefix: string;
+  publicPath: string;
+}): string | null => {
+  let locate: FrontendTailwindStylesheetLocator | undefined =
+    tailwindStylesheets.get(frontend.publicPath);
+
+  if (!locate) {
+    locate = createFrontendTailwindStylesheetLocator({
+      distDirectory: `${frontend.publicPath}/dist`,
+      hrefPrefix: `${frontend.routePrefix}/dist/`,
+    });
+    tailwindStylesheets.set(frontend.publicPath, locate);
+  }
+
+  const stylesheet: FrontendTailwindStylesheet | null = locate();
+
+  return stylesheet ? stylesheet.href : null;
+};
+
 const StatusPageFrontendConfig: FrontendConfig = {
   routePrefix: "/status-page",
   publicPath: StatusPagePublicPath,
@@ -159,6 +199,21 @@ const StatusPageFrontendConfig: FrontendConfig = {
         ? `/status-page/${previewStatusPageId}/rss`
         : "/rss";
 
+    /*
+     * A page whose own code - header or footer HTML, or JavaScript - is
+     * served here may write any Tailwind class, which only the runtime
+     * styles: it loads the runtime, as every page did before the
+     * stylesheet was built (#12407).
+     */
+    const tailwindRuntimeVariables: JSONObject =
+      (await statusPageLoadsTailwindRuntime({
+        req: req,
+        statusPageData: statusPageData,
+        isPreviewPage: isPreviewPage,
+      }))
+        ? { tailwindStylesheetHref: null }
+        : {};
+
     if (statusPageData === PUBLIC_PAGE_NOT_FOUND) {
       /*
        * There is no such page: none was made, it is archived, or a master
@@ -185,6 +240,7 @@ const StatusPageFrontendConfig: FrontendConfig = {
       );
 
       return {
+        ...tailwindRuntimeVariables,
         title: statusPageData.title,
         description: statusPageData.description,
         faviconUrl: statusPageData.faviconUrl,
@@ -218,6 +274,7 @@ const StatusPageFrontendConfig: FrontendConfig = {
     applyStatusPageRobotsHeader(res, isSearchEngineIndexingEnabled);
 
     return {
+      ...tailwindRuntimeVariables,
       title: "Status Page",
       description:
         "Status Page lets you see real-time information about the status of our services.",
@@ -409,8 +466,12 @@ const renderFrontendIndexPage: (
   const { req, res, next, frontendConfig } = options;
 
   try {
-    // The installation's name and tab icon, for the page title and icons.
-    let variables: JSONObject = getProductBrandingViewVariables();
+    let variables: JSONObject = {
+      // The installation's name and tab icon, for the page title and icons.
+      ...getProductBrandingViewVariables(),
+      // The stylesheet its build wrote; a frontend's own variables may say none.
+      tailwindStylesheetHref: getTailwindStylesheetHref(frontendConfig),
+    };
 
     if (frontendConfig.getVariablesToRenderIndexPage) {
       try {
@@ -614,6 +675,11 @@ const serveFormDomainPage: (data: {
     res.render(AccountsViewPath, {
       // The installation's name and tab icon.
       ...getProductBrandingViewVariables(),
+      // The sign-in app's stylesheet: its files are served on the form's domain too.
+      tailwindStylesheetHref: getTailwindStylesheetHref({
+        routePrefix: AccountsRoutePrefix,
+        publicPath: AccountsPublicPath,
+      }),
       // Not OneUptime's to measure: the page is its owner's.
       enableGoogleTagManager: false,
       ...getFormDomainPageVariables({
