@@ -1046,7 +1046,7 @@ Dans l'historique des traps, un trap SNMPv3 dit ce qui est arrivé, à côté de
 
 Les traps sont associés via l'inventaire des équipements :
 
-1. Un trap arrive au récepteur d'une sonde et est transmis à OneUptime.
+1. Un trap arrive au récepteur d'une sonde, qui attend jusqu'à une seconde d'autres traps et les transmet ensemble à OneUptime, dans l'ordre où il les a reçus.
 2. OneUptime cherche les équipements réseau assignés à cette sonde dont le nom d'hôte, ou l'une des **Autres adresses**, est l'adresse IP source du trap, ou dont le nom DNS se résout en cette adresse.
 3. Le trap est journalisé dans l'historique des traps de l'équipement, et chaque moniteur Équipement réseau d'un équipement correspondant l'évalue au regard de ses critères, généralement un filtre **Trap SNMP reçu (OID du trap)**. Sur un serveur auto-hébergé où l'ingestion de télémétrie est désactivée (`DISABLE_TELEMETRY_INGESTION=true`), les traps ne sont pas journalisés, mais les moniteurs les évaluent toujours et déclenchent des incidents et des alertes.
 

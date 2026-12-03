@@ -1046,7 +1046,7 @@ I trap-historiken säger en SNMPv3-trap vad som kom, bredvid dess OID och varbin
 
 Traps matchas via enhetsinventariet:
 
-1. En trap kommer in till en sonds mottagare och vidarebefordras till OneUptime.
+1. En trap kommer in till en sonds mottagare, som väntar upp till en sekund på fler och vidarebefordrar dem tillsammans till OneUptime, i den ordning den tog emot dem.
 2. OneUptime letar efter de nätverksenheter som är tilldelade den sonden vars värdnamn, eller någon av vars **Övriga adresser**, är trapens käll-IP-adress, eller vars DNS-namn slås upp till den.
 3. Trapen loggas i enhetens traphistorik, och varje nätverksenhetsmonitor på en matchande enhet utvärderar den mot sina kriterier, oftast ett filter **SNMP-trap mottagen (trap-OID)**. På en egen server med telemetriinsamling avstängd (`DISABLE_TELEMETRY_INGESTION=true`) loggas inte traps, men monitorerna utvärderar dem fortfarande och skapar incidenter och larm.
 
