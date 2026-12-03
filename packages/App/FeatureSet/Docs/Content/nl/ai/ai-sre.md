@@ -126,11 +126,11 @@ De pagina van elk cluster heeft een sectie **AI** in het zijmenu:
 
 Het **Overzicht** van het cluster eindigt met een kaart **AI-agent** die de pagina van de AI-agent samenvat: of de agent verbonden is, of **Onderzoeken met kubectl** aan staat, hoe fixes worden uitgevoerd (**Uit**, **Om goedkeuring vragen**, **Automatisch** of **Goedkeuring overslaan**) en wat aandacht nodig heeft, met een link naar de pagina van de AI-agent, waar ze worden gewijzigd.
 
-### De Kubernetes-AI-agent: standaard aan, alleen-lezen
+### De Kubernetes-AI-agent: standaard uit, alleen-lezen
 
-De chart van de [Kubernetes-agent van OneUptime](/docs/telemetry/kubernetes-agent) draait standaard de Kubernetes-AI-agent: één kleine pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) met een **alleen-lezen** ServiceAccount. Hij maakt verbinding met de API-sleutel die de chart al gebruikt, dus in het dashboard hoeft niets te worden ingesteld: binnen een minuut toont de pagina van de AI-agent van het cluster hem als **Verbonden** en staat **Onderzoeken met kubectl** aan, tenzij iemand daar al AI-instellingen voor het cluster had gekozen, die blijven zoals ze zijn.
+De chart van de [Kubernetes-agent van OneUptime](/docs/telemetry/kubernetes-agent) draait de Kubernetes-AI-agent als `aiAgent.enabled` true is, zoals elke installatieopdracht in deze documentatie en het dashboard het zet, of met `profile=full`: één kleine pod (`component=ai-agent`, image `oneuptime/kubernetes-ai-agent`) met een **alleen-lezen** ServiceAccount. Hij maakt verbinding met de API-sleutel die de chart al gebruikt, dus in het dashboard hoeft niets te worden ingesteld: binnen een minuut toont de pagina van de AI-agent van het cluster hem als **Verbonden** en staat **Onderzoeken met kubectl** aan, tenzij iemand daar al AI-instellingen voor het cluster had gekozen, die blijven zoals ze zijn.
 
-Werk bij een agent die is geïnstalleerd voordat de Kubernetes-AI-agent bestond eerst je chartindex bij en voer daarna de upgrade uit:
+Werk bij een agent die zonder hem is geïnstalleerd, of voordat de Kubernetes-AI-agent bestond, eerst je chartindex bij en voer daarna de upgrade uit:
 
 ```bash
 helm repo update

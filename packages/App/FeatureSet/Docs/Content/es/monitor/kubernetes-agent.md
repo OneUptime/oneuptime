@@ -213,15 +213,15 @@ El lector de registros se ejecuta entonces junto a los colectores de nodo, solo 
 
 ## Trazas de aplicación con eBPF
 
-El chart ejecuta [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) en cada nodo. OBI carga programas eBPF en el kernel de Linux y observa el tráfico de red de cada pod, de modo que puede reconstruir las llamadas HTTP y HTTPS, gRPC, y SQL y Redis sin ningún cambio en sus aplicaciones: sin SDK, sin sidecar. Las envía a OneUptime como trazas y métricas de solicitudes.
+Con `--set ebpf.enabled=true` (o `--set profile=full`), el chart ejecuta [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) en cada nodo. OBI carga programas eBPF en el kernel de Linux y observa el tráfico de red de cada pod, de modo que puede reconstruir las llamadas HTTP y HTTPS, gRPC, y SQL y Redis sin ningún cambio en sus aplicaciones: sin SDK, sin sidecar. Las envía a OneUptime como trazas y métricas de solicitudes.
 
 Sus servicios aparecen en **Productos → Trazas** y en el mapa de servicios en uno o dos minutos, con `k8s.cluster.name` establecido al nombre del clúster, para que pueda filtrar por clúster.
 
-### Cuándo desactivar eBPF
+### Activar eBPF
 
-eBPF está activado por defecto. Desactívelo con `--set ebpf.enabled=false` cuando:
+eBPF está desactivado por defecto. Actívelo con `--set ebpf.enabled=true`, excepto cuando:
 
-- El clúster es **GKE Autopilot** o **EKS Fargate**. Sus presets lo hacen por usted: esas plataformas rechazan los pods privilegiados, y OBI debe ser privilegiado para cargar sus programas.
+- El clúster es **GKE Autopilot** o **EKS Fargate**. Sus presets dejan eBPF desactivado, diga lo que diga `ebpf.enabled`: esas plataformas rechazan los pods privilegiados, y OBI debe ser privilegiado para cargar sus programas.
 - Los nodos ejecutan un kernel anterior a **Linux 5.8** sin BTF. Debian 11, Ubuntu 20.10, Fedora 34, RHEL 9 y posteriores sirven.
 - Sus aplicaciones ya envían trazas con un SDK de OpenTelemetry, y no las quiere por duplicado.
 

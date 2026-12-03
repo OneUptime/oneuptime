@@ -1,9 +1,9 @@
 # Kubernetes Cost Observability
 
-See what every Kubernetes workload costs — spend per namespace, workload and pod, idle capacity, and how much of each request is used — next to the metrics, logs and traces the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) already collects. It is on by default, with no cloud credentials: the cluster's overview says what it costs, its **Costs** page tells you which requests to shrink, and the cost metrics can be charted and alerted on like any other.
+See what every Kubernetes workload costs — spend per namespace, workload and pod, idle capacity, and how much of each request is used — next to the metrics, logs and traces the [Kubernetes Agent](/docs/telemetry/kubernetes-agent) already collects. One `helm upgrade` turns it on, with no cloud credentials: the cluster's overview says what it costs, its **Costs** page tells you which requests to shrink, and the cost metrics can be charted and alerted on like any other.
 
 :::cards
-- [Turn it on](#turn-on-cost-observability): On by default; one `helm upgrade` where it is not.
+- [Turn it on](#turn-on-cost-observability): Off by default; one `helm upgrade` turns it on.
 - [Alerting on cost](#alerting-on-cost): Cost per cluster, namespace and workload, as metrics.
 - [Your own engine](#already-running-kubecost-or-opencost): Kubecost or OpenCost you already run is found and read.
 - [Right-sizing](#right-sizing): Request recommendations, and how they are made.
@@ -12,7 +12,7 @@ See what every Kubernetes workload costs — spend per namespace, workload and p
 
 ## How it works
 
-With cost monitoring on, as it is by default (`cost.enabled: auto`), the chart runs four things beside the agent:
+With cost monitoring on (`cost.enabled: true`, or `auto`), the chart runs four things beside the agent:
 
 ```mermaid title="Where the cost numbers come from"
 flowchart TB
@@ -32,11 +32,11 @@ flowchart TB
 
 OpenCost prices nodes from your cloud provider's public list prices (AWS, Google Cloud, Azure) with no credentials. Elsewhere it uses its default rates, which a [rate card](#on-prem-and-bare-metal-pricing) of your own replaces.
 
-The three pods request about 150m of CPU and 450Mi of memory between them. Cost monitoring is off by default on the `gke-autopilot` and `eks-fargate` presets: those platforms bill every pod by what it requests, so the cost pods would add to the bill they measure, and OpenCost prices nodes, which is not how either platform charges.
+The three pods request about 150m of CPU and 450Mi of memory between them. `cost.enabled: auto` and `profile=full` leave cost monitoring off on the `gke-autopilot` and `eks-fargate` presets: those platforms bill every pod by what it requests, so the cost pods would add to the bill they measure, and OpenCost prices nodes, which is not how either platform charges.
 
 ## Turn on cost observability
 
-A new install needs nothing: cost monitoring is on by default. Upgrade an agent installed before it was, or turn it on with the `gke-autopilot` or `eks-fargate` preset:
+Cost monitoring is off by default. Turn it on with one upgrade, on any preset:
 
 :::steps
 ### Upgrade the agent
@@ -112,7 +112,7 @@ All optional; the chart's `values.yaml` has the full list:
 
 ```yaml title="values.yaml"
 cost:
-  enabled: auto           # on, except with the gke-autopilot and eks-fargate presets
+  enabled: true           # default false; auto: on, except with the gke-autopilot and eks-fargate presets
   agent:
     windowSeconds: 3600   # allocation window length (hourly = native)
     includeIdle: true     # ship the engine's __idle__ allocation
@@ -183,7 +183,7 @@ Cost rows are stored in ClickHouse, one per cluster, window, namespace, controll
 ## Troubleshooting
 
 :::details The Costs pages are empty
-On the `gke-autopilot` and `eks-fargate` presets cost monitoring is off by default: turn it on with `--set cost.enabled=true`. Otherwise, read the cost poller's logs: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (The deployment is `<release>-kubernetes-agent-cost` when the release name does not contain `kubernetes-agent`; `kubectl get deploy -n oneuptime-agent` lists them.) `HTTP 401` means OneUptime refused the ingestion key. `did not answer any known allocation path` means the engine is not up yet (the bundled OpenCost needs a few minutes to price its first hours) or `cost.engine.url` is wrong.
+Cost monitoring is off by default: turn it on with `--set cost.enabled=true` (on the `gke-autopilot` and `eks-fargate` presets, `auto` and `profile=full` leave it off). Otherwise, read the cost poller's logs: `kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`. (The deployment is `<release>-kubernetes-agent-cost` when the release name does not contain `kubernetes-agent`; `kubectl get deploy -n oneuptime-agent` lists them.) `HTTP 401` means OneUptime refused the ingestion key. `did not answer any known allocation path` means the engine is not up yet (the bundled OpenCost needs a few minutes to price its first hours) or `cost.engine.url` is wrong.
 :::
 
 :::details The bundled OpenCost is not ready

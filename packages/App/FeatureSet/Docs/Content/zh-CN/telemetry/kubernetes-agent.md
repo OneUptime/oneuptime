@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**AI 调查默认开启。** `aiAgent.enabled=true` 会在 Collector 旁边运行 [Kubernetes AI 代理](#kubernetes-ai-代理)：当此集群上出现事件或警报时，OneUptime AI 会使用只读的 `kubectl`（`get`、`describe`、`logs`、`events`、`top`）进行调查，不做任何更改。在你允许之前，修复保持关闭。要在不启用它的情况下安装，请改用 `--set aiAgent.enabled=false`。
+**每条命令都会开启 AI 调查。** `aiAgent.enabled=true` 会在 Collector 旁边运行 [Kubernetes AI 代理](#kubernetes-ai-代理)：当此集群上出现事件或警报时，OneUptime AI 会使用只读的 `kubectl`（`get`、`describe`、`logs`、`events`、`top`）进行调查，不做任何更改。在你允许之前，修复保持关闭。未设置 `aiAgent.enabled` 时，chart 会让 AI 代理保持关闭：要在不启用它的情况下安装，请改用 `--set aiAgent.enabled=false`。
 
 ### 检查 Pod 是否在运行
 
@@ -270,12 +270,12 @@ aws eks update-addon --cluster-name my-cluster --addon-name oneuptime_kubernetes
 | Pod 日志 | 每个容器的 stdout 和 stderr（标准集群上通过 `hostPath`，Autopilot 和 Fargate 上通过 Kubernetes API） |
 | OpenShift 对象（OpenShift 预设） | ClusterOperator、ClusterVersion、Route、DeploymentConfig 和 Service：请参阅 [OpenShift](#openshift) |
 | RBAC、服务账号和 NetworkPolicy | Role、ClusterRole 及其绑定、ServiceAccount 和 NetworkPolicy，只读，每隔 `resourceSpecs.interval` 读取一次，用于为集群加固评分：请参阅 [集群加固](#集群加固)。从不读取任何 Secret |
-| 应用追踪（eBPF，默认开启） | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis Span，无需 SDK 或修改代码 |
+| 应用追踪（eBPF，默认关闭） | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis Span，无需 SDK 或修改代码 |
 | HTTP RED 指标（eBPF） | 每个服务的 `http.server.request.duration`，以及请求和响应的正文大小 |
 | 服务图（eBPF） | 调用方到被调用方的请求速率、延迟和错误边，用于绘制服务地图 |
 | 网络流指标（eBPF） | Pod 之间的 TCP 和 UDP 字节与数据包计数器，附带 Kubernetes 元数据 |
 | TCP 统计（eBPF） | 节点级的往返时间、连接失败和重传计数器 |
-| 工作负载成本（默认开启，GKE Autopilot 和 EKS Fargate 除外） | 按命名空间、工作负载和 Pod 统计的支出（含空闲和效率，也以可设置警报的指标形式提供），以及节点和卷的每小时成本：见 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost) |
+| 工作负载成本（默认关闭） | 按命名空间、工作负载和 Pod 统计的支出（含空闲和效率，也以可设置警报的指标形式提供），以及节点和卷的每小时成本：见 [Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost) |
 
 ## Kubernetes 事件
 
@@ -740,7 +740,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
 
 ### 启用成本可观测性
 
-成本可观测性默认开启：集群的概览和它的 **成本** 页面会显示每个命名空间、工作负载和 Pod 的成本，以及空闲容量和每个 request 的使用比例，成本指标也可以绘制成图表并设置警报。在按每个 Pod 的 request 计费的 `gke-autopilot` 和 `eks-fargate` 预设下，以及在默认开启之前安装的代理上，它默认关闭。在这些地方这样开启它：
+成本可观测性默认关闭。开启后，集群的概览和它的 **成本** 页面会显示每个命名空间、工作负载和 Pod 的成本，以及空闲容量和每个 request 的使用比例，成本指标也可以绘制成图表并设置警报。`cost.enabled=auto` 和 `profile=full` 也会开启它，但按每个 Pod 的 request 计费的 `gke-autopilot` 和 `eks-fargate` 预设除外。用一次升级开启它：
 
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
@@ -782,9 +782,9 @@ clusterName: prod
 
 标签匹配不区分大小写，因此你手动创建的已有 `Production` 标签会被复用而不是重复创建，在 OneUptime 中添加的标签也永远不会被代理删除。
 
-## 通过 eBPF 获取应用追踪和 HTTP 指标（默认开启）
+## 通过 eBPF 获取应用追踪和 HTTP 指标（默认关闭）
 
-该 chart 在每个节点上运行一个 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) DaemonSet。它把 eBPF 程序加载到内核中，捕获每种受支持运行时（Go、.NET、Java、Node.js、Python、Ruby、Rust）的 HTTP 和 HTTPS、gRPC、SQL 及 Redis 流量，无需 SDK，也无需 sidecar。随后，追踪和请求指标经由集群内的 Collector 发送到 OneUptime。
+设置 `ebpf.enabled=true`（或 `profile=full`）后，该 chart 在每个节点上运行一个 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) DaemonSet。它把 eBPF 程序加载到内核中，捕获每种受支持运行时（Go、.NET、Java、Node.js、Python、Ruby、Rust）的 HTTP 和 HTTPS、gRPC、SQL 及 Redis 流量，无需 SDK，也无需 sidecar。随后，追踪和请求指标经由集群内的 Collector 发送到 OneUptime。
 
 它需要带 BTF 的 Linux 内核 5.8 或更高版本（Debian 11+、Ubuntu 20.10+、Fedora 34+、RHEL 和 Stream 9+ 上默认具备），并且其 DaemonSet 以特权模式运行，因为加载 eBPF 程序需要这样做。
 
@@ -813,22 +813,19 @@ eBPF 看到的是网络调用，而不是你的代码，因此一条追踪由服
 
 如果某个应用已经通过 OpenTelemetry SDK 导出追踪，OBI 会察觉到并停止为它发送 eBPF 追踪，因此它不会被追踪两次（`ebpf.excludeOtelInstrumentedServices=true`，OBI 的默认值）。如果该 SDK 向另一个项目报告，而你也想在这个项目中获得该应用的 eBPF 追踪，请将其设置为 `false`。
 
-### 禁用 eBPF 自动插桩
+### 启用 eBPF 自动插桩
 
-在以下情况下关闭 eBPF：
+eBPF 默认关闭。除以下情况外，请用下面的升级开启它：
 
 - 你在 **GKE Autopilot** 或 **EKS Fargate** 上安装：这些平台拒绝特权 Pod，因此 `preset=gke-autopilot` 和 `preset=eks-fargate` 已经为你排除了 eBPF，连同性能剖析器。`preset=openshift-restricted` 在 OpenShift 上也是如此。
 - 节点运行的内核早于 5.8，且没有 BTF 向后移植。
 - 你已经在每个应用中通过 OpenTelemetry SDK 发送追踪，也不需要 eBPF 指标。（如果只是追踪，则无需关闭：如上所述，OBI 会对它发现自行导出追踪的应用停止发送 eBPF 追踪。）
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### 单独开关各个信号族
@@ -852,7 +849,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 当此集群上出现事件或警报时，OneUptime AI 会进行调查。chart 中的 **Kubernetes AI 代理** 为它提供一个终端：它像值班工程师那样运行只读的 `kubectl`（describe 出故障的 Pod、读取其事件、查看崩溃容器的日志、检查节点容量），并在事件页面上引用它运行的每一条命令。
 
-该代理 **默认开启** 且 **只读**：一个小型 Deployment（`kubernetes-agent-ai-agent`，Pod 标签 `component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），其 ServiceAccount 只能读取。它使用与 Collector 相同的 `oneuptime.ingestionKey` (或旧的 `oneuptime.apiKey`) 和 `clusterName` 自行注册，因此无需在仪表板中进行任何设置：集群的 **AI 代理** 页面（Kubernetes → 集群 → 人工智能 → 智能体）会在一分钟内显示其为已连接，该状态旁边 **⋯** 菜单中的 **测试连接** 会通过它运行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做过的一切都在集群的 **AI 日志** 页面（人工智能 → 日志）上，而关于该集群值得了解的内容——反复出现的问题及其原因、导致其中大多数问题的节点或工作负载、AI 修复了什么——则在 **AI 洞察** 页面（人工智能 → Insights）上。该代理内置一个固定版本的 kubectl（v1.36.7）。它不是 Runner，也永远不会出现在 Runbooks → Runners 下：OneUptime 从不向它提供凭据，从不在它上面运行 runbook，它也永远不会被接受为 AI 规则的命令 Runner。
+该代理 **默认关闭** 且 **只读**：上面的每条安装命令都会开启它（`--set aiAgent.enabled=true`），`profile=full` 也会。它是一个小型 Deployment（`kubernetes-agent-ai-agent`，Pod 标签 `component=ai-agent`，镜像 `oneuptime/kubernetes-ai-agent`），其 ServiceAccount 只能读取。它使用与 Collector 相同的 `oneuptime.ingestionKey` (或旧的 `oneuptime.apiKey`) 和 `clusterName` 自行注册，因此无需在仪表板中进行任何设置：集群的 **AI 代理** 页面（Kubernetes → 集群 → 人工智能 → 智能体）会在一分钟内显示其为已连接，该状态旁边 **⋯** 菜单中的 **测试连接** 会通过它运行 `kubectl version` 和 `kubectl auth can-i --list`。AI 用它做过的一切都在集群的 **AI 日志** 页面（人工智能 → 日志）上，而关于该集群值得了解的内容——反复出现的问题及其原因、导致其中大多数问题的节点或工作负载、AI 修复了什么——则在 **AI 洞察** 页面（人工智能 → Insights）上。该代理内置一个固定版本的 kubectl（v1.36.7）。它不是 Runner，也永远不会出现在 Runbooks → Runners 下：OneUptime 从不向它提供凭据，从不在它上面运行 runbook，它也永远不会被接受为 AI 规则的命令 Runner。
 
 对于在 AI 代理出现之前安装的代理，请先刷新 chart 索引，然后升级（在自托管的 OneUptime 上，请先升级 OneUptime——见 [升级代理](#升级代理)）：
 
@@ -970,13 +967,15 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 
 如果升级以 `namespaces "<name>" not found` 失败，说明 `aiAgent.remediation.namespaces`（或较旧的 `aiAccess.remediation.namespaces`）列出了一个不存在（或已不再存在）的命名空间：chart 会在每个列出的命名空间中放置一个 RoleBinding，但从不创建命名空间。请创建该命名空间，或用去掉该命名空间的列表进行升级（`--set "aiAgent.remediation.namespaces={web}"`），或使用 `--set-json 'aiAgent.remediation.namespaces=[]'` 恢复为整个集群范围的绑定。在 `--reuse-values` 下，`--set aiAgent.remediation.namespaces=null` 不会重置已存储的列表，因此会以同样的错误失败。
 
+> **Kubernetes AI 代理、eBPF 自动插桩和成本监控现在只在你开启时才运行。** 早期的 chart 默认运行这三项（`aiAgent.enabled` 和 `ebpf.enabled` 为 `true`，`cost.enabled` 为 `auto`），而上面的升级会对你未设置的每个值采用新 chart 的默认值，因此会关闭你的代理沿用旧默认值的每一项。依赖 AI 代理旧默认值的集群必须设置 `aiAgent.enabled: true`，否则 OneUptime AI 会失去它在集群上的 `kubectl`；对 eBPF 追踪用 `ebpf.enabled: true`、对成本监控用 `cost.enabled: auto` 同样处理。把它们加到升级中（`--set aiAgent.enabled=true`），或者设置会开启全部三项的 `profile=full`。
+
 > **CIS Benchmark 的 RBAC 控制项需要升级后的代理。** `resourceSpecs.compliance` 推出之前的代理不会发送 RBAC、服务账号或 NetworkPolicy，因此集群的 **合规** 页面会显示该基准的 RBAC、服务账号和 NetworkPolicy 控制项为 *未评估*，并说明如何解决。请在开启 `resourceSpecs.compliance` 的情况下升级代理（它默认即开启）：这需要 Collector 0.125.0 或更高版本。升级后，在没有节点需要 `nodes/proxy` 的地方也不再授予它：请参阅 [代理自身的权限](#代理自身的权限)。
 
 > **eBPF Span 指标有了新名称。** `ebpf.features.spanMetrics` 现在发送 `traces.span.metrics.calls` 和 `traces.span.metrics.duration`（秒），而不是 `traces_spanmetrics_calls_total` 和 `traces_spanmetrics_latency`：同样的序列，使用 OBI 保留的名称（它已弃用旧名称）。基于旧名称的仪表板、图表或指标监视器在升级后不会再收到新数据，也不会报错——请把它迁移到新名称，并更新任何引用旧名称的 `filters.metrics` 条目。
 
 ### 升级到 Kubernetes AI 代理
 
-chart 现在默认运行 [Kubernetes AI 代理](#kubernetes-ai-代理)。它取代了早期版本中由 `aiAccess.enabled=true` 安装的集群内 Runner（`component=ai-runner`）。升级之前：
+当 `aiAgent.enabled` 为 true 或使用 `profile=full` 时，chart 会运行 [Kubernetes AI 代理](#kubernetes-ai-代理)：请在升级中加上 `--set aiAgent.enabled=true`。它取代了早期版本中由 `aiAccess.enabled=true` 安装的集群内 Runner（`component=ai-runner`）。升级之前：
 
 - **自托管 OneUptime：请先升级 OneUptime 服务器。** AI 代理需要一个旧服务器所没有的 API。面对旧服务器，它会记录 "This OneUptime server does not have the Kubernetes AI agent API" 并每 5 分钟重试一次——而升级已经移除了旧的集群内 Runner，因此在服务器升级之前，OneUptime AI 无法使用 kubectl。如果你暂时无法升级服务器，请安装与其匹配的 chart 版本（`--version <your OneUptime version>`）。
 - **升级会新增一个拉取 `docker.io/oneuptime/kubernetes-ai-agent` 的 Pod。** 如果你的节点通过镜像仓库或镜像允许列表拉取，并且你使用 `--wait` 或 `--atomic`、Terraform 或 Flux（两者默认都会等待）进行升级，请先镜像该镜像并设置 `aiAgent.image.repository`（对于私有仓库还需设置 `aiAgent.imagePullSecrets`）——或者传入 `--set aiAgent.enabled=false`。否则该 Pod 永远不会就绪，升级会超时，而 `--atomic` 会回滚整个发布，包括 Collector。

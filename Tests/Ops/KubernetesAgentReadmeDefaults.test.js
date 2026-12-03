@@ -2,28 +2,29 @@
 
 /**
  * The kubernetes-agent chart's README gives each value the default values.yaml
- * has (#12558).
+ * has (#12558, #12576).
  *
- * #11688 made the chart's optional, heavier modules opt-in: ebpf.enabled and
- * cost.enabled are false in values.yaml (as are profiling.enabled and, since
- * #12452, hostMetrics.enabled), and profile=full turns eBPF and cost on. The
- * README went on saying otherwise: its opening line listed eBPF traces and
- * node metrics among what the agent collects, its values tables gave
- * ebpf.enabled `true` and cost.enabled `auto`, and its resources table had
- * both pods "on by default". Someone sizing an install from it planned for a
- * privileged eBPF DaemonSet and the cost pods, which a stock install does not
- * run, and someone who wanted traces was not told to turn them on. Nothing
- * compared the README with values.yaml. The docs pages' values tables are
- * held to values.yaml by KubernetesAgentDocsFacts; this holds the chart's
- * README, and the schema's descriptions of the same switches. What a stock
- * install renders is held by the chart's helm-unittest suite
- * (tests/lightweight-defaults_test.yaml).
+ * #11688 made the chart's optional, heavier modules opt-in: aiAgent.enabled,
+ * ebpf.enabled and cost.enabled are false in values.yaml (as are
+ * profiling.enabled and, since #12452, hostMetrics.enabled), and profile=full
+ * turns the AI agent, eBPF and cost on. The README went on saying otherwise:
+ * its opening line listed eBPF traces and node metrics among what the agent
+ * collects, its values tables gave aiAgent.enabled and ebpf.enabled `true` and
+ * cost.enabled `auto`, and its resources table had all three pods "on by
+ * default". Someone sizing an install from it planned for a privileged eBPF
+ * DaemonSet and the cost pods, which a stock install does not run, someone who
+ * wanted traces was not told to turn them on, and a GitOps install written
+ * from the values tables got no AI agent while the README called AI
+ * investigations the chart's default. Nothing compared the README with
+ * values.yaml. The docs pages' values tables are held to values.yaml by
+ * KubernetesAgentDocsFacts; this holds the chart's README, and the schema's
+ * descriptions of the same switches. What a stock install renders is held by
+ * the chart's helm-unittest suite (tests/lightweight-defaults_test.yaml).
  *
- * One value is left out on purpose, aiAgent.enabled: the README calls AI
- * investigations the chart's default (AiInvestigationsOnByDefaultDocs holds
- * that wording) while values.yaml has had it false since #11688. Which of the
- * two is right is #12576; take it out of KNOWN_DIFFERENCES once that is
- * settled.
+ * Every install command in the README still passes --set aiAgent.enabled=true
+ * (AiInvestigationsOnByDefaultDocs holds that), so the README says the quick
+ * start turns AI investigations on, not that the chart does, and its upgrade
+ * notes say what a release that relied on the old defaults must set.
  */
 
 const fs = require("fs");
@@ -43,16 +44,12 @@ const SCHEMA = JSON.parse(
 
 // The modules a stock install leaves out, each turned on by its own switch.
 const OPT_IN_SWITCHES = [
+  "aiAgent.enabled",
   "ebpf.enabled",
   "cost.enabled",
   "profiling.enabled",
   "hostMetrics.enabled",
 ];
-
-// Values whose README default is not values.yaml's, each with the issue that settles it.
-const KNOWN_DIFFERENCES = {
-  "aiAgent.enabled": "#12576",
-};
 
 /*
  * The README's aiAgent.* table names its keys without the prefix. values.yaml
@@ -149,37 +146,32 @@ function compare(rows, values) {
   return { compared, wrong };
 }
 
+// The README from a heading to the next heading of the same or a higher level.
+function section(heading) {
+  const start = README.indexOf(`\n${heading}\n`);
+  expect(start).toBeGreaterThan(-1);
+  const level = heading.split(" ")[0];
+  const ends = [];
+  for (let depth = 2; depth <= level.length; depth++) {
+    const end = README.indexOf(`\n${"#".repeat(depth)} `, start + 1);
+    if (end > -1) {
+      ends.push(end);
+    }
+  }
+  return README.slice(start, ends.length ? Math.min(...ends) : README.length);
+}
+
 describe("the chart README's values tables", () => {
   const rows = readmeDefaults(README);
 
   test("give every value the default values.yaml has", () => {
-    const { compared, wrong } = compare(
-      rows.filter((row) => {
-        return !KNOWN_DIFFERENCES[row.key];
-      }),
-      VALUES,
-    );
+    const { compared, wrong } = compare(rows, VALUES);
 
     expect(wrong).toEqual([]);
     // Harness guard: the tables were read, the opt-in switches among them.
     expect(compared.length).toBeGreaterThan(60);
     expect(compared).toEqual(expect.arrayContaining(OPT_IN_SWITCHES));
     expect(compared).toContain("profile");
-  });
-
-  test("leave out only values that still differ, each until its issue settles it", () => {
-    for (const key of Object.keys(KNOWN_DIFFERENCES)) {
-      const { compared, wrong } = compare(
-        rows.filter((row) => {
-          return row.key === key;
-        }),
-        VALUES,
-      );
-
-      expect(compared.length).toBeGreaterThan(0);
-      // Once the README and values.yaml agree, take the key out of KNOWN_DIFFERENCES.
-      expect(wrong.length).toBeGreaterThan(0);
-    }
   });
 
   test("name no value values.yaml lacks, but the AI agent's ones it leaves unset on purpose", () => {
@@ -209,6 +201,15 @@ describe("the chart README's values tables", () => {
       }
     }
     expect(valueAt(VALUES, "profile")).toBe("");
+  });
+
+  test("give the AI agent's switch in both its tables", () => {
+    // The aiAgent.* table and the full values reference.
+    expect(
+      rows.filter((row) => {
+        return row.key === "aiAgent.enabled";
+      }).length,
+    ).toBe(2);
   });
 
   test("the comparison catches a default written wrong, in either kind of table", () => {
@@ -273,9 +274,9 @@ describe("the chart README's prose", () => {
   });
 
   test("has no opt-in module's pod on by default in the resources table", () => {
-    const start = README.indexOf("### Defaults");
-    const table = README.slice(start, README.indexOf("\n### ", start + 1));
+    const table = section("### Defaults");
     for (const component of [
+      "| Kubernetes AI agent (Deployment) |",
       "| eBPF auto-instrumentation (DaemonSet) |",
       "| Cost allocation poller (Deployment) |",
       "| Continuous profiler (DaemonSet) |",
@@ -294,15 +295,56 @@ describe("the chart README's prose", () => {
       "### eBPF auto-instrumentation (`ebpf.*`) — off by default\n",
     );
     expect(README).not.toContain("`ebpf.enabled` is also true (the default)");
-    const start = README.indexOf("### eBPF auto-instrumentation");
-    const section = README.slice(start, README.indexOf("\n### ", start + 1));
-    expect(section).toContain("--set ebpf.enabled=true\n```");
-    expect(section).not.toContain("--set ebpf.enabled=false\n```");
+    const ebpf = section(
+      "### eBPF auto-instrumentation (`ebpf.*`) — off by default",
+    );
+    expect(ebpf).toContain("--set ebpf.enabled=true\n```");
+    expect(ebpf).not.toContain("--set ebpf.enabled=false\n```");
+  });
+
+  test("says the quick start turns AI investigations on, not the chart", () => {
+    for (const claim of [
+      "AI investigations are on by default",
+      "the chart's default, spelled out above",
+      "**It is on by default, and read-only.**",
+      "`aiAgent.enabled` (default on)",
+      "runs the [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) by default",
+    ]) {
+      expect(README).not.toContain(claim);
+    }
+    expect(README).toContain("**The quick start turns on AI investigations.**");
+    expect(README).toContain(
+      "The chart leaves the AI agent off unless `aiAgent.enabled` is set",
+    );
+    expect(README).toContain(
+      "**It is off unless `aiAgent.enabled` is set, and read-only.**",
+    );
+  });
+
+  test("tells an upgrade that takes the chart's defaults what to set to keep the AI agent, eBPF and cost", () => {
+    const upgrading = section("## Upgrading");
+    const note = upgrading.split("\n").find((line) => {
+      return line.startsWith(
+        "> **The Kubernetes AI agent, eBPF auto-instrumentation and cost monitoring now run only when you turn them on.**",
+      );
+    });
+
+    expect(note).toBeDefined();
+    for (const setting of [
+      "must set `aiAgent.enabled: true`",
+      "`ebpf.enabled: true`",
+      "`cost.enabled: auto`",
+      "`--reset-then-reuse-values`",
+      "`--set aiAgent.enabled=true`",
+      "`profile=full`",
+    ]) {
+      expect(note).toContain(setting);
+    }
   });
 });
 
 describe("the schema's descriptions of the opt-in switches", () => {
-  test.each([["ebpf"], ["cost"]])(
+  test.each([["aiAgent"], ["ebpf"], ["cost"]])(
     "%s.enabled gives false as its default",
     (module) => {
       const description =
@@ -315,7 +357,18 @@ describe("the schema's descriptions of the opt-in switches", () => {
     },
   );
 
-  test("cost, the module, is not on by default", () => {
-    expect(SCHEMA.properties.cost.description).not.toMatch(/on by default/i);
+  test.each([["aiAgent"], ["cost"]])(
+    "%s, the module, is not on by default",
+    (module) => {
+      expect(SCHEMA.properties[module].description).not.toMatch(
+        /on by default/i,
+      );
+    },
+  );
+
+  test("the deprecated aiAccess.enabled does not call the AI agent on by default", () => {
+    expect(
+      SCHEMA.properties.aiAccess.properties.enabled.description,
+    ).not.toMatch(/on by default/i);
   });
 });

@@ -17,15 +17,15 @@ const TRANSLATION: SetupGuideTranslation = {
     "ग़लत क्लस्टर? `kubectl config use-context <context-name>` से बदलें।",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "`my-cluster` को इस क्लस्टर के किसी नाम से बदलें, जैसे `prod-us-east-1`। OneUptime में क्लस्टर इसी नाम से दिखता है, इसलिए इसे स्थिर रखें: नया नाम एक नया क्लस्टर रजिस्टर करता है।",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` **एआई जाँच** चालू करता है, जैसा chart डिफ़ॉल्ट रूप से करता है: OneUptime AI, Kubernetes AI एजेंट के ज़रिए केवल-पढ़ने वाले kubectl से इस क्लस्टर की घटनाओं और अलर्ट की जाँच करता है।",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` **एआई जाँच** चालू करता है: OneUptime AI, Kubernetes AI एजेंट के ज़रिए केवल-पढ़ने वाले kubectl से इस क्लस्टर की घटनाओं और अलर्ट की जाँच करता है। इस सेटिंग के बिना chart इस एजेंट को बंद रखता है।",
   "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
     "`<YOUR_INGESTION_KEY>` भरने के लिए चरण 1 में एक इंजेशन कुंजी चुनें।",
   "You should see:": "आपको यह दिखना चाहिए:",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "कलेक्टर और Kubernetes AI एजेंट, साथ ही हर नोड पर एक `-logs` और एक `-ebpf` पॉड। उनके `Running` होते ही क्लस्टर अपने-आप **Kubernetes** सेक्शन में दिखता है, आमतौर पर एक-दो मिनट के भीतर।",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI एजेंट (डिफ़ॉल्ट रूप से चालू, केवल-पढ़ने वाला)।** `kubernetes-agent-ai-agent` पॉड उसी इंजेशन कुंजी से OneUptime AI को केवल-पढ़ने वाले kubectl (`get`, `describe`, `logs`, `events`, `top`) से इस क्लस्टर की घटनाओं और अलर्ट की जाँच करने देता है, और जब तक आप बाद में उसे लिखने की अनुमति न दें, वह कुछ नहीं बदल सकता। उसे देखने के लिए क्लस्टर खोलें और **एआई → एजेंट** पर जाएँ। इसकी ज़रूरत नहीं? `--set aiAgent.enabled=true` के बजाय `--set aiAgent.enabled=false` के साथ इंस्टॉल करें।",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "कलेक्टर और Kubernetes AI एजेंट, साथ ही हर नोड पर एक `-logs` पॉड। उनके `Running` होते ही क्लस्टर अपने-आप **Kubernetes** सेक्शन में दिखता है, आमतौर पर एक-दो मिनट के भीतर।",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI एजेंट (केवल-पढ़ने वाला)।** `kubernetes-agent-ai-agent` पॉड उसी इंजेशन कुंजी से OneUptime AI को केवल-पढ़ने वाले kubectl (`get`, `describe`, `logs`, `events`, `top`) से इस क्लस्टर की घटनाओं और अलर्ट की जाँच करने देता है, और जब तक आप बाद में उसे लिखने की अनुमति न दें, वह कुछ नहीं बदल सकता। उसे देखने के लिए क्लस्टर खोलें और **एआई → एजेंट** पर जाएँ। इसकी ज़रूरत नहीं? `--set aiAgent.enabled=true` के बजाय `--set aiAgent.enabled=false` के साथ इंस्टॉल करें।",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "नेमस्पेस नियम तय करते हैं कि एजेंट हर नेमस्पेस से क्या इकट्ठा करे। सिर्फ़ `default`, `production` और `staging` से पॉड लॉग और eBPF डेटा इकट्ठा करने के लिए:",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -62,12 +62,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** ऊपर बताए अनुसार kubeadm के `--listen-metrics-urls` (पोर्ट 2381, नोड का पता जोड़ने तक `127.0.0.1` से बँधा) पर सादे HTTP में अपने मेट्रिक्स देता है। या उसके HTTPS क्लाइंट पोर्ट 2379 को उस क्लाइंट सर्टिफ़िकेट से स्क्रैप करें जो वह माँगता है: `ca.crt`, `tls.crt` और `tls.key` को `oneuptime-agent` के एक Secret में रखें और `controlPlane.etcd.clientCertSecret` में उसका नाम दें।",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "सिर्फ़ सेल्फ़-मैनेज्ड क्लस्टर के लिए: मैनेज्ड सर्विस (EKS, GKE, AKS) अपने कंट्रोल प्लेन के मेट्रिक्स नहीं दिखातीं।",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "लागत निगरानी डिफ़ॉल्ट रूप से चालू है: एजेंट में ओपन-सोर्स OpenCost इंजन (और उसे चाहिए छोटा Prometheus) शामिल है, यह आपके क्लाउड प्रोवाइडर की सार्वजनिक सूची-कीमतों से आपके नोड और वॉल्यूम की क़ीमत तय करता है, किसी क्रेडेंशियल के बिना, और भेजता है कि हर नेमस्पेस और वर्कलोड की लागत कितनी है। पहला पूरा घंटा बीतने के बाद पहला डेटा क्लस्टर के अवलोकन और लागत पेज पर दिखता है।",
-  "On an agent installed before it was on by default, upgrade it:":
-    "जो एजेंट इसके डिफ़ॉल्ट रूप से चालू होने से पहले इंस्टॉल हुआ था, उसे अपग्रेड करें:",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **इसे बंद करें:** उसी अपग्रेड में `--set cost.enabled=false` जोड़ें।",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "लागत निगरानी डिफ़ॉल्ट रूप से बंद है। इसे एक अपग्रेड से चालू करें:",
   "Cost monitoring is off by default on this platform: it bills every pod by what it requests, so the three cost pods would add to your bill, and OpenCost prices nodes rather than pods. To turn it on anyway:":
     "इस प्लेटफ़ॉर्म पर लागत निगरानी डिफ़ॉल्ट रूप से बंद है: यह हर पॉड का बिल उसके request के हिसाब से बनाता है, इसलिए तीन लागत पॉड आपका बिल बढ़ा देते, और OpenCost पॉड की नहीं, नोड की क़ीमत तय करता है। फिर भी इसे चालू करने के लिए:",
   "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
@@ -78,12 +74,12 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **ऑन-प्रेम या बेयर मेटल?** `--set cost.opencost.customPricing.enabled=true` से एक रेट कार्ड सेट करें (प्रति रिसोर्स-घंटा USD; chart का `values.yaml` देखें)।",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "पूरी गाइड: [Kubernetes लागत ऑब्ज़र्वेबिलिटी](/docs/telemetry/kubernetes-cost)।",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "एजेंट हर नोड पर [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) चलाता है। यह Go, .NET, Java, Node.js, Python, Ruby और Rust सर्विस का HTTP/HTTPS, gRPC और SQL/Redis ट्रैफ़िक बिना SDK और बिना sidecar के पकड़ता है, और कलेक्टर के ज़रिए ट्रेस, रिक्वेस्ट (RED) मेट्रिक्स और सर्विस-ग्राफ़ डेटा भेजता है।",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "eBPF चालू होने पर एजेंट हर नोड पर [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) चलाता है। यह Go, .NET, Java, Node.js, Python, Ruby और Rust सर्विस का HTTP/HTTPS, gRPC और SQL/Redis ट्रैफ़िक बिना SDK और बिना sidecar के पकड़ता है, और कलेक्टर के ज़रिए ट्रेस, रिक्वेस्ट (RED) मेट्रिक्स और सर्विस-ग्राफ़ डेटा भेजता है।",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**आवश्यकताएं:** BTF के साथ Linux कर्नेल **5.8+** (Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+ पर डिफ़ॉल्ट)। eBPF पॉड **विशेषाधिकार** के साथ चलते हैं, जो उन्हें eBPF प्रोग्राम लोड करने के लिए चाहिए।",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "अगर आपके नोड पुराना कर्नेल चलाते हैं, विशेषाधिकार वाले पॉड की अनुमति नहीं है, या आपकी सर्विस पहले से OpenTelemetry SDK से ट्रेस भेजती हैं और आप डुप्लिकेट नहीं चाहते, तो **इसे बंद करें**:",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "**इसे चालू करें**, सिवाय तब जब आपके नोड पुराना कर्नेल चलाते हैं, विशेषाधिकार वाले पॉड की अनुमति नहीं है, या आपकी सर्विस पहले से OpenTelemetry SDK से ट्रेस भेजती हैं और आप डुप्लिकेट नहीं चाहते:",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**सिग्नल चुनें।** हर परिवार `--set ebpf.features.<name>=false` (या `=true`) से चालू या बंद होता है:",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -123,16 +119,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **Kubernetes इवेंट** | चेतावनियाँ, त्रुटियाँ और शेड्यूलिंग इवेंट |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **पॉड लॉग** | हर कंटेनर का stdout/stderr, हर नोड से पढ़ा गया |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **ऐप्लिकेशन ट्रेस** *(eBPF)* | हर पॉड से HTTP, gRPC और SQL/Redis span, बिना SDK या कोड बदलाव के |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **रिक्वेस्ट मेट्रिक्स और सर्विस ग्राफ़** *(eBPF)* | हर सर्विस के लिए रिक्वेस्ट दर, त्रुटियाँ और लेटेंसी, और सर्विस मैप के लिए कॉलर → कॉली के किनारे |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **नेटवर्क फ़्लो** *(eBPF)* | पॉड-से-पॉड TCP/UDP बाइट और पैकेट काउंटर |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **ऐप्लिकेशन ट्रेस** *(वैकल्पिक, `ebpf.enabled=true`)* | हर पॉड से HTTP, gRPC और SQL/Redis span, बिना SDK या कोड बदलाव के |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **रिक्वेस्ट मेट्रिक्स और सर्विस ग्राफ़** *(वैकल्पिक, `ebpf.enabled=true`)* | हर सर्विस के लिए रिक्वेस्ट दर, त्रुटियाँ और लेटेंसी, और सर्विस मैप के लिए कॉलर → कॉली के किनारे |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **नेटवर्क फ़्लो** *(वैकल्पिक, `ebpf.enabled=true`)* | पॉड-से-पॉड TCP/UDP बाइट और पैकेट काउंटर |",
   "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency |":
     "| **वर्कलोड लागत** *(वैकल्पिक, `cost.enabled=true`)* | हर नेमस्पेस, वर्कलोड और पॉड का ख़र्च, खाली क्षमता और दक्षता के साथ |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **वर्कलोड लागत** *(डिफ़ॉल्ट रूप से चालू)* | हर नेमस्पेस, वर्कलोड और पॉड का ख़र्च, खाली क्षमता और दक्षता के साथ, अलर्ट के लिए मेट्रिक्स के रूप में भी |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **वर्कलोड लागत** *(वैकल्पिक, `cost.enabled=true`)* | हर नेमस्पेस, वर्कलोड और पॉड का ख़र्च, खाली क्षमता और दक्षता के साथ, अलर्ट के लिए मेट्रिक्स के रूप में भी |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "आपका क्लस्टर `hostPath` वॉल्यूम या विशेषाधिकार वाले पॉड रोकता है। **GKE Autopilot** और **EKS Fargate** पर यह सामान्य है: इस गाइड में सबसे ऊपर वह प्लेटफ़ॉर्म चुनें और उसके चरणों का पालन करें। इसके उलट **OpenShift** पर इंस्टॉल सफल होता है, लेकिन एजेंट के नोड पॉड कभी शुरू नहीं होते: **Red Hat OpenShift** चुनें।",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":
@@ -183,16 +179,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "OpenShift 4.11 या नया, और cluster-admin अधिकारों के साथ लॉग इन किया हुआ OpenShift CLI (`oc`): इंस्टॉल सुरक्षा संदर्भ बाधाएँ बनाता है",
   "The web console gives the exact command, token included: **Copy login command**, under your user name. Log in as a cluster admin: the install creates security context constraints.":
     "वेब कंसोल टोकन समेत सटीक कमांड देता है: आपके यूज़र नेम के नीचे **Copy login command**। क्लस्टर एडमिन के रूप में लॉग इन करें: इंस्टॉल सुरक्षा संदर्भ बाधाएँ बनाता है।",
-  "`preset=openshift` creates two security context constraints (SCCs), one for the node collector and one for the eBPF pods, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
-    "`preset=openshift` दो सुरक्षा संदर्भ बाधाएँ (SCC) बनाता है, एक नोड कलेक्टर के लिए और एक eBPF पॉड के लिए, और हर एक को सिर्फ़ उसका अपना सर्विस अकाउंट इस्तेमाल करता है। बाकी हर पॉड OpenShift के डिफ़ॉल्ट `restricted-v2` के तहत, OpenShift के दिए यूज़र ID के साथ चलता है।",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. The `-logs` and `-ebpf` pods run under the SCCs the chart created for them: `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` lists both. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "कलेक्टर और Kubernetes AI एजेंट, साथ ही हर नोड पर एक `-logs` और एक `-ebpf` पॉड। `-logs` और `-ebpf` पॉड उन SCC के तहत चलते हैं जो chart ने उनके लिए बनाए: `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` दोनों दिखाता है। उनके `Running` होते ही क्लस्टर अपने-आप **Kubernetes** सेक्शन में दिखता है, आमतौर पर एक-दो मिनट के भीतर।",
+  "`preset=openshift` creates a security context constraint (SCC) for the node collector, and one for the eBPF pods once eBPF is on, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
+    "`preset=openshift` नोड कलेक्टर के लिए एक सुरक्षा संदर्भ बाधा (SCC) बनाता है, और eBPF चालू होने पर एक eBPF पॉड के लिए, और हर एक को सिर्फ़ उसका अपना सर्विस अकाउंट इस्तेमाल करता है। बाकी हर पॉड OpenShift के डिफ़ॉल्ट `restricted-v2` के तहत, OpenShift के दिए यूज़र ID के साथ चलता है।",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. The `-logs` pods run under the SCC the chart created for them: `kubectl get scc kubernetes-agent-node-collector` lists it. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "कलेक्टर और Kubernetes AI एजेंट, साथ ही हर नोड पर एक `-logs` पॉड। `-logs` पॉड उस SCC के तहत चलते हैं जो chart ने उनके लिए बनाया: `kubectl get scc kubernetes-agent-node-collector` उसे दिखाता है। उनके `Running` होते ही क्लस्टर अपने-आप **Kubernetes** सेक्शन में दिखता है, आमतौर पर एक-दो मिनट के भीतर।",
   "OpenShift admits a pod only under a security context constraint (SCC) its service account may use, and the release installs either way, so a refused pod simply never appears. Look for the refusal:":
     "OpenShift किसी पॉड को सिर्फ़ उसी सुरक्षा संदर्भ बाधा (SCC) के तहत स्वीकार करता है जिसे उसका सर्विस अकाउंट इस्तेमाल कर सकता है, और रिलीज़ हर हाल में इंस्टॉल होता है, इसलिए अस्वीकार किया गया पॉड बस कभी नहीं दिखता। अस्वीकृति खोजें:",
   "- **`unable to validate against any security context constraint`:** the release was installed without the openshift preset, so the chart created no SCCs. `helm get values kubernetes-agent --namespace oneuptime-agent` shows the values it was given. Add the preset:":
     "- **`unable to validate against any security context constraint`:** रिलीज़ openshift प्रीसेट के बिना इंस्टॉल हुआ था, इसलिए chart ने कोई SCC नहीं बनाया। `helm get values kubernetes-agent --namespace oneuptime-agent` वे मान दिखाता है जो उसे दिए गए थे। प्रीसेट जोड़ें:",
-  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf`. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
-    "- **SCC मौजूद नहीं हैं:** `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` से जाँचें। उन्हें बनाने के लिए cluster-admin अधिकार चाहिए, इसलिए किसी और का किया इंस्टॉल वहाँ पहुँचकर विफल हो जाता है।",
+  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector`, and `kubectl get scc kubernetes-agent-ebpf` once eBPF is on. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
+    "- **SCC मौजूद नहीं हैं:** `kubectl get scc kubernetes-agent-node-collector` से जाँचें, और eBPF चालू होने पर `kubectl get scc kubernetes-agent-ebpf` से भी। उन्हें बनाने के लिए cluster-admin अधिकार चाहिए, इसलिए किसी और का किया इंस्टॉल वहाँ पहुँचकर विफल हो जाता है।",
   "- **`violates PodSecurity`:** the namespace's Pod Security level is stricter than the eBPF pods, which run privileged, need. Label it `pod-security.kubernetes.io/enforce=privileged`, or turn eBPF off with `--set ebpf.enabled=false`.":
     "- **`violates PodSecurity`:** नेमस्पेस का Pod Security स्तर विशेषाधिकार के साथ चलने वाले eBPF पॉड की ज़रूरत से ज़्यादा सख़्त है। उस पर `pod-security.kubernetes.io/enforce=privileged` लेबल लगाएँ, या `--set ebpf.enabled=false` से eBPF बंद करें।",
   "- **Your cluster admin will not add SCCs:** use the `openshift-restricted` preset. The chart then creates no SCC and every pod runs under `restricted-v2`, so pod logs come through the Kubernetes API, and there are no host metrics, eBPF traces or profiles:":
@@ -201,8 +197,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`preset=gke-autopilot` हर नोड से पढ़ने के बजाय Kubernetes API से पॉड लॉग इकट्ठा करता है, और eBPF ट्रेसिंग व प्रोफ़ाइलिंग छोड़ देता है, जिन्हें ऐसे विशेषाधिकार वाले पॉड चाहिए जिनकी GKE Autopilot अनुमति नहीं देता।",
   "The collector, the Kubernetes AI agent and the pod log reader, plus one node collector per node for kubelet metrics. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "कलेक्टर, Kubernetes AI एजेंट और पॉड लॉग रीडर, साथ ही kubelet मेट्रिक्स के लिए हर नोड पर एक नोड कलेक्टर। उनके `Running` होते ही क्लस्टर अपने-आप **Kubernetes** सेक्शन में दिखता है, आमतौर पर एक-दो मिनट के भीतर।",
-  "On other clusters the agent runs [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
-    "दूसरे क्लस्टर पर एजेंट हर नोड पर [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) चलाता है, ताकि बिना कोड बदलाव के HTTP, gRPC और SQL ट्रेस पकड़े जा सकें। eBPF प्रोग्राम लोड करने के लिए विशेषाधिकार वाले पॉड चाहिए, जिनकी यह प्लेटफ़ॉर्म अनुमति नहीं देता, इसलिए प्लेटफ़ॉर्म का प्रीसेट इसे छोड़ देता है, और इसके साथ लगातार चलने वाला प्रोफ़ाइलर भी।",
+  "On other clusters the agent can run [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
+    "दूसरे क्लस्टर पर एजेंट हर नोड पर [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) चला सकता है, ताकि बिना कोड बदलाव के HTTP, gRPC और SQL ट्रेस पकड़े जा सकें। eBPF प्रोग्राम लोड करने के लिए विशेषाधिकार वाले पॉड चाहिए, जिनकी यह प्लेटफ़ॉर्म अनुमति नहीं देता, इसलिए प्लेटफ़ॉर्म का प्रीसेट इसे छोड़ देता है, और इसके साथ लगातार चलने वाला प्रोफ़ाइलर भी।",
   "To get traces here, instrument your services with an [OpenTelemetry SDK](/docs/telemetry/open-telemetry) and send them to OneUptime directly.":
     "यहाँ ट्रेस पाने के लिए, अपनी सर्विस को [OpenTelemetry SDK](/docs/telemetry/open-telemetry) से इंस्ट्रुमेंट करें और ट्रेस सीधे OneUptime को भेजें।",
   "| **Pod logs** | stdout/stderr of every container, read through the Kubernetes API |":

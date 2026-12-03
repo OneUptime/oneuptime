@@ -1,9 +1,9 @@
 # Kubernetes 成本可观测性
 
-查看每个 Kubernetes 工作负载的成本——按命名空间、工作负载和 Pod 统计的支出、空闲容量，以及每个 request 被实际使用了多少——就在 [Kubernetes 代理](/docs/telemetry/kubernetes-agent) 已经采集的指标、日志和追踪旁边。它默认开启，无需任何云凭据：集群的概览会显示集群的成本，它的 **成本** 页面会告诉你应缩减哪些 request，而成本指标也可以像其他任何指标一样绘制成图表并设置警报。
+查看每个 Kubernetes 工作负载的成本——按命名空间、工作负载和 Pod 统计的支出、空闲容量，以及每个 request 被实际使用了多少——就在 [Kubernetes 代理](/docs/telemetry/kubernetes-agent) 已经采集的指标、日志和追踪旁边。一条 `helm upgrade` 即可开启它，无需任何云凭据：集群的概览会显示集群的成本，它的 **成本** 页面会告诉你应缩减哪些 request，而成本指标也可以像其他任何指标一样绘制成图表并设置警报。
 
 :::cards
-- [开启它](#开启成本可观测性): 默认开启；未开启的地方只需一条 `helm upgrade`。
+- [开启它](#开启成本可观测性): 默认关闭；一条 `helm upgrade` 即可开启。
 - [针对成本发出警报](#针对成本发出警报): 按集群、命名空间和工作负载统计的成本，以指标形式提供。
 - [你自己的引擎](#已经在运行-kubecost-或-opencost): 找到并读取你已经在运行的 Kubecost 或 OpenCost。
 - [资源规格调整](#资源规格调整): request 建议，以及它们是如何得出的。
@@ -12,7 +12,7 @@
 
 ## 工作原理
 
-成本监控开启时（默认即开启，`cost.enabled: auto`），chart 会在代理旁边运行四样东西：
+成本监控开启时（`cost.enabled: true` 或 `auto`），chart 会在代理旁边运行四样东西：
 
 ```mermaid title="成本数字从何而来"
 flowchart TB
@@ -32,11 +32,11 @@ flowchart TB
 
 OpenCost 根据云厂商的公开价格（AWS、Google Cloud、Azure）为节点定价，无需任何凭据。在其他环境中，它使用自己的默认费率，你自己的 [费率卡](#本地部署和裸金属定价) 会取代这些费率。
 
-这三个 Pod 总共请求约 150m CPU 和 450Mi 内存。在 `gke-autopilot` 和 `eks-fargate` 预设下，成本监控默认关闭：这两个平台按每个 Pod 的 request 计费，因此成本 Pod 会增加它们所衡量的账单；而且 OpenCost 按节点定价，而这两个平台都不是这样计费的。
+这三个 Pod 总共请求约 150m CPU 和 450Mi 内存。在 `gke-autopilot` 和 `eks-fargate` 预设下，`cost.enabled: auto` 和 `profile=full` 会让成本监控保持关闭：这两个平台按每个 Pod 的 request 计费，因此成本 Pod 会增加它们所衡量的账单；而且 OpenCost 按节点定价，而这两个平台都不是这样计费的。
 
 ## 开启成本可观测性
 
-新安装无需任何操作：成本监控默认开启。对于在默认开启之前安装的代理，请升级它；在使用 `gke-autopilot` 或 `eks-fargate` 预设时，也可以这样开启它：
+成本监控默认关闭。无论使用哪个预设，都用一次升级开启它：
 
 :::steps
 ### 升级代理
@@ -112,7 +112,7 @@ cost:
 
 ```yaml title="values.yaml"
 cost:
-  enabled: auto           # on, except with the gke-autopilot and eks-fargate presets
+  enabled: true           # default false; auto: on, except with the gke-autopilot and eks-fargate presets
   agent:
     windowSeconds: 3600   # allocation window length (hourly = native)
     includeIdle: true     # ship the engine's __idle__ allocation
@@ -183,7 +183,7 @@ Kubernetes 监视器为它们提供了三个模板：Cluster Daily Cost Over Bud
 ## 故障排查
 
 :::details Costs 页面为空
-在 `gke-autopilot` 和 `eks-fargate` 预设下，成本监控默认关闭：请用 `--set cost.enabled=true` 开启它。否则，请查看成本轮询器的日志：`kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`。（当发布名称不包含 `kubernetes-agent` 时，Deployment 名称为 `<release>-kubernetes-agent-cost`；`kubectl get deploy -n oneuptime-agent` 会列出它们。）`HTTP 401` 表示 OneUptime 拒绝了摄取密钥。`did not answer any known allocation path` 表示引擎尚未就绪（内置的 OpenCost 需要几分钟为其最初几个小时定价），或者 `cost.engine.url` 有误。
+成本监控默认关闭：请用 `--set cost.enabled=true` 开启它（在 `gke-autopilot` 和 `eks-fargate` 预设下，`auto` 和 `profile=full` 会让它保持关闭）。否则，请查看成本轮询器的日志：`kubectl logs -n oneuptime-agent deploy/kubernetes-agent-cost`。（当发布名称不包含 `kubernetes-agent` 时，Deployment 名称为 `<release>-kubernetes-agent-cost`；`kubectl get deploy -n oneuptime-agent` 会列出它们。）`HTTP 401` 表示 OneUptime 拒绝了摄取密钥。`did not answer any known allocation path` 表示引擎尚未就绪（内置的 OpenCost 需要几分钟为其最初几个小时定价），或者 `cost.engine.url` 有误。
 :::
 
 :::details 内置的 OpenCost 未就绪

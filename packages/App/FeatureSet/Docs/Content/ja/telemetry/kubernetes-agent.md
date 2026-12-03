@@ -107,7 +107,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 ```
 :::
 
-**AI 調査はデフォルトで有効です。** `aiAgent.enabled=true` は Collector の横で [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。このクラスターでインシデントやアラートが発生すると、OneUptime AI は読み取り専用の `kubectl` (`get`、`describe`、`logs`、`events`、`top`) で調査し、何も変更しません。修正は許可するまでオフのままです。これなしでインストールするには、代わりに `--set aiAgent.enabled=false` を使います。
+**どのコマンドも AI 調査を有効にします。** `aiAgent.enabled=true` は Collector の横で [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。このクラスターでインシデントやアラートが発生すると、OneUptime AI は読み取り専用の `kubectl` (`get`、`describe`、`logs`、`events`、`top`) で調査し、何も変更しません。修正は許可するまでオフのままです。チャートは `aiAgent.enabled` が設定されていない限り AI エージェントを無効のままにします。これなしでインストールするには、代わりに `--set aiAgent.enabled=false` を使います。
 
 ### Pod が実行中であることを確認する
 
@@ -270,12 +270,12 @@ SCC の作成には cluster-admin 権限が必要です。プリセットなし�
 | Pod のログ | すべてのコンテナの stdout と stderr (標準のクラスターでは `hostPath` 経由、Autopilot と Fargate では Kubernetes API 経由) |
 | OpenShift のオブジェクト (OpenShift プリセット) | ClusterOperator、ClusterVersion、Route、DeploymentConfig、Service: [OpenShift](#openshift) を参照 |
 | RBAC、サービスアカウント、NetworkPolicy | Role、ClusterRole とそのバインディング、ServiceAccount、NetworkPolicy (読み取り専用、`resourceSpecs.interval` ごと)。クラスターのセキュリティ強化のスコア算出に使います: [クラスターのセキュリティ強化](#クラスターのセキュリティ強化) を参照。Secret は一切読み取りません |
-| アプリケーションのトレース (eBPF、デフォルトで有効) | すべての Pod からの HTTP、gRPC、SQL、Redis のスパン (SDK もコードの変更も不要) |
+| アプリケーションのトレース (eBPF、デフォルトで無効) | すべての Pod からの HTTP、gRPC、SQL、Redis のスパン (SDK もコードの変更も不要) |
 | HTTP の RED メトリクス (eBPF) | サービスごとの `http.server.request.duration`、およびリクエストとレスポンスのボディサイズ |
 | サービスグラフ (eBPF) | 呼び出し元から呼び出し先へのリクエストレート、レイテンシ、エラーのエッジ。これがサービスマップを描きます |
 | ネットワークフローのメトリクス (eBPF) | Pod 間の TCP と UDP のバイト数とパケット数のカウンター (Kubernetes のメタデータ付き) |
 | TCP の統計 (eBPF) | ノード単位のラウンドトリップタイム、接続失敗、再送のカウンター |
-| ワークロードのコスト (デフォルトで有効、GKE Autopilot と EKS Fargate を除く) | namespace、ワークロード、Pod ごとの支出 (アイドルと効率を含み、アラートに使えるメトリクスとしても提供)、およびノードとボリュームの時間あたりのコスト: [Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照 |
+| ワークロードのコスト (デフォルトで無効) | namespace、ワークロード、Pod ごとの支出 (アイドルと効率を含み、アラートに使えるメトリクスとしても提供)、およびノードとボリュームの時間あたりのコスト: [Kubernetes コストオブザーバビリティ](/docs/telemetry/kubernetes-cost) を参照 |
 
 ## Kubernetes イベント
 
@@ -740,7 +740,7 @@ Istio では各 `istio-proxy` サイドカー (ポート `15090`) の Envoy の�
 
 ### コストオブザーバビリティを有効にする
 
-コストオブザーバビリティはデフォルトで有効です。クラスターの概要と **コスト** ページに、namespace、ワークロード、Pod ごとのコストが、アイドル容量や各 request の使用率とともに表示され、コストメトリクスはグラフにしたりアラートを設定したりできます。すべての Pod をその request に応じて課金する `gke-autopilot` と `eks-fargate` のプリセットと、デフォルトで有効になる前にインストールしたエージェントでは無効です。その場合は次のように有効にします:
+コストオブザーバビリティはデフォルトで無効です。有効にすると、クラスターの概要と **コスト** ページに、namespace、ワークロード、Pod ごとのコストが、アイドル容量や各 request の使用率とともに表示され、コストメトリクスはグラフにしたりアラートを設定したりできます。`cost.enabled=auto` と `profile=full` でも有効になりますが、すべての Pod をその request に応じて課金する `gke-autopilot` と `eks-fargate` のプリセットは除きます。1 回のアップグレードで有効にします:
 
 ```bash
 helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
@@ -782,9 +782,9 @@ clusterName: prod
 
 ラベルは大文字と小文字を区別せずに照合されるため、手動で作成した既存の `Production` ラベルは重複して作られずに再利用されます。また、OneUptime で追加したラベルをエージェントが削除することはありません。
 
-## eBPF によるアプリケーションのトレースと HTTP メトリクス (デフォルトで有効)
+## eBPF によるアプリケーションのトレースと HTTP メトリクス (デフォルトで無効)
 
-チャートは、すべてのノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) の DaemonSet を実行します。これはカーネルに eBPF プログラムを読み込み、サポートされるすべてのランタイム (Go、.NET、Java、Node.js、Python、Ruby、Rust) の HTTP と HTTPS、gRPC、SQL、Redis のトラフィックを、SDK もサイドカーもなしで捕捉します。トレースとリクエストメトリクスは、その後クラスター内の Collector を通って OneUptime に送られます。
+`ebpf.enabled=true` (または `profile=full`) にすると、チャートはすべてのノードで [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) の DaemonSet を実行します。これはカーネルに eBPF プログラムを読み込み、サポートされるすべてのランタイム (Go、.NET、Java、Node.js、Python、Ruby、Rust) の HTTP と HTTPS、gRPC、SQL、Redis のトラフィックを、SDK もサイドカーもなしで捕捉します。トレースとリクエストメトリクスは、その後クラスター内の Collector を通って OneUptime に送られます。
 
 BTF 付きの Linux カーネル 5.8 以降が必要で (Debian 11 以降、Ubuntu 20.10 以降、Fedora 34 以降、RHEL と Stream 9 以降では既定)、eBPF プログラムの読み込みに必要なため、その DaemonSet は特権で実行されます。
 
@@ -813,22 +813,19 @@ eBPF が見るのはネットワークの呼び出しであり、コードでは
 
 アプリがすでに OpenTelemetry SDK でトレースをエクスポートしている場合、OBI はそれに気づいてそのアプリの eBPF トレースの送信をやめるため、二重にトレースされることはありません (`ebpf.excludeOtelInstrumentedServices=true`、OBI の既定)。その SDK が別のプロジェクトに報告していて、このプロジェクトでもアプリの eBPF トレースが欲しい場合は、`false` に設定してください。
 
-### eBPF の自動インストルメンテーションを無効にする
+### eBPF の自動インストルメンテーションを有効にする
 
-次の場合は eBPF を無効にしてください:
+eBPF はデフォルトで無効です。次の場合を除き、下のアップグレードで有効にしてください:
 
 - **GKE Autopilot** または **EKS Fargate** にインストールする場合: これらのプラットフォームは特権 Pod を拒否するため、`preset=gke-autopilot` と `preset=eks-fargate` ではすでに eBPF が除外され、プロファイラーも一緒に除外されます。`preset=openshift-restricted` も OpenShift で同じです。
 - ノードが BTF のバックポートのない 5.8 より古いカーネルを実行している場合。
 - すでにすべてのアプリで OpenTelemetry SDK からトレースを送信していて、eBPF のメトリクスも不要な場合 (トレースだけの問題なら無効にする必要はありません。上のとおり、OBI は自身でトレースをエクスポートしているとわかったアプリについては eBPF トレースの送信をやめます)。
 
 ```bash
-helm install kubernetes-agent oneuptime/kubernetes-agent \
+helm upgrade kubernetes-agent oneuptime/kubernetes-agent \
   --namespace oneuptime-agent \
-  --create-namespace \
-  --set oneuptime.url="YOUR_ONEUPTIME_URL" \
-  --set oneuptime.ingestionKey="<YOUR_INGESTION_KEY>" \
-  --set clusterName="my-cluster" \
-  --set ebpf.enabled=false
+  --reset-then-reuse-values \
+  --set ebpf.enabled=true
 ```
 
 ### シグナルファミリーを個別にオンオフする
@@ -852,7 +849,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 このクラスターでインシデントやアラートが発生すると、OneUptime AI がそれを調査します。チャートの **Kubernetes AI エージェント** は AI に端末を与えます。オンコールのエンジニアと同じように読み取り専用の `kubectl` を実行し (失敗している Pod を describe し、そのイベントを読み、クラッシュしているコンテナのログを追い、ノードの容量を確認します)、実行したすべてのコマンドをインシデントのページに示します。
 
-エージェントは **デフォルトで有効** で、**読み取り専用** です。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/kubernetes-ai-agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.7) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
+エージェントは **デフォルトで無効** で、**読み取り専用** です。上のどのインストールコマンドも有効にし (`--set aiAgent.enabled=true`)、`profile=full` でも有効になります。小さな Deployment が 1 つ (`kubernetes-agent-ai-agent`、Pod のラベルは `component=ai-agent`、イメージは `oneuptime/kubernetes-ai-agent`) で、その ServiceAccount は読み取りしかできません。Collector と同じ `oneuptime.ingestionKey` (または旧 `oneuptime.apiKey`) と `clusterName` で自身を登録するため、ダッシュボードで設定することはありません。クラスターの **AI エージェント** ページ (Kubernetes → クラスター → AI → エージェント) に 1 分以内に接続済みと表示され、その状態の横にある **⋯** メニューの **接続をテスト** で、エージェント経由で `kubectl version` と `kubectl auth can-i --list` を実行できます。AI がエージェントで行ったことはすべてクラスターの **AI ログ** ページ (AI → ログ) にあり、クラスターについて知っておくべきこと (繰り返し発生する問題とその理由、その大半の背後にあるノードやワークロード、AI が修正したもの) は **AI インサイト** ページ (AI → インサイト) にあります。エージェントには固定版の kubectl (v1.36.7) が同梱されています。これは Runner ではなく、Runbooks → Runners の下に表示されることもありません。OneUptime がエージェントに認証情報を渡すことも、Runbook を実行させることもなく、AI ルールのコマンド用 Runner として受け付けられることもありません。
 
 AI エージェントが登場する前にインストールしたエージェントでは、まずチャートのインデックスを更新してからアップグレードしてください (セルフホストの OneUptime では、先に OneUptime をアップグレードします。[エージェントのアップグレード](#エージェントのアップグレード) を参照):
 
@@ -970,13 +967,15 @@ helm get values kubernetes-agent --namespace oneuptime-agent -o yaml > values.ya
 
 アップグレードが `namespaces "<name>" not found` で失敗する場合は、`aiAgent.remediation.namespaces` (または古い `aiAccess.remediation.namespaces`) に存在しない (またはもう存在しない) namespace が含まれています。チャートは列挙された各 namespace に RoleBinding を置きますが、namespace 自体は作成しません。その namespace を作成するか、その namespace を除いたリストでアップグレードするか (`--set "aiAgent.remediation.namespaces={web}"`)、`--set-json 'aiAgent.remediation.namespaces=[]'` でクラスター全体へのバインドに戻してください。`--reuse-values` では `--set aiAgent.remediation.namespaces=null` で保存済みのリストはリセットされないため、同じエラーで失敗します。
 
+> **Kubernetes AI エージェント、eBPF の自動インストルメンテーション、コストの監視は、有効にしたときだけ動作するようになりました。** 以前のチャートは 3 つともデフォルトで実行していました (`aiAgent.enabled` と `ebpf.enabled` は `true`、`cost.enabled` は `auto`)。上のアップグレードは、設定していないすべての値に新しいチャートのデフォルトを使うため、エージェントが古いデフォルトのままにしていたものはそれぞれ無効になります。AI エージェントについて古いデフォルトに頼っていたクラスターは `aiAgent.enabled: true` を設定する必要があります。設定しないと、OneUptime AI はクラスター上の `kubectl` を失います。eBPF のトレースには `ebpf.enabled: true`、コストの監視には `cost.enabled: auto` を同様に設定してください。これらをアップグレードに追加する (`--set aiAgent.enabled=true`) か、3 つすべてを有効にする `profile=full` を設定します。
+
 > **CIS Benchmark の RBAC のコントロールには、アップグレードしたエージェントが必要です**。`resourceSpecs.compliance` 導入前のエージェントは RBAC、サービスアカウント、NetworkPolicy を送信しないため、クラスターの **コンプライアンス** ページには、ベンチマークの RBAC、サービスアカウント、NetworkPolicy のコントロールが *未評価* であることと、その解決方法が表示されます。`resourceSpecs.compliance` を有効にして (デフォルトで有効です) エージェントをアップグレードしてください。これには Collector 0.125.0 以降が必要です。また、このアップグレードにより、`nodes/proxy` を必要とするノードがない環境では、その付与も停止します:[エージェント自身の権限](#エージェント自身の権限) を参照してください。
 
 > **eBPF のスパンメトリクスの名前が変わりました**。`ebpf.features.spanMetrics` は、`traces_spanmetrics_calls_total` と `traces_spanmetrics_latency` の代わりに `traces.span.metrics.calls` と `traces.span.metrics.duration` (秒) を送信するようになりました。同じ系列で、OBI が維持する名前になっています (古い名前は OBI で非推奨になりました)。古い名前を使うダッシュボード、グラフ、メトリクスモニターは、アップグレード後にエラーなしで新しいデータを受け取らなくなります。新しい名前に移し、古い名前を指定している `filters.metrics` のエントリも更新してください。
 
 ### Kubernetes AI エージェントへのアップグレード
 
-チャートは現在、既定で [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。これは、以前のバージョンで `aiAccess.enabled=true` がインストールしていたクラスター内 Runner (`component=ai-runner`) を置き換えるものです。アップグレードの前に:
+チャートは、`aiAgent.enabled` が true のとき、または `profile=full` のときに [Kubernetes AI エージェント](#kubernetes-ai-エージェント) を実行します。アップグレードに `--set aiAgent.enabled=true` を追加してください。これは、以前のバージョンで `aiAccess.enabled=true` がインストールしていたクラスター内 Runner (`component=ai-runner`) を置き換えるものです。アップグレードの前に:
 
 - **セルフホストの OneUptime: 先に OneUptime サーバーをアップグレードしてください**。AI エージェントには、古いサーバーにはない API が必要です。そのようなサーバーに対しては "This OneUptime server does not have the Kubernetes AI agent API" とログに出して 5 分ごとに再試行しますが、アップグレードによってすでに古いクラスター内 Runner は削除されているため、サーバーをアップグレードするまで OneUptime AI は kubectl にアクセスできません。まだサーバーをアップグレードできない場合は、サーバーに合ったチャートのバージョン (`--version <your OneUptime version>`) をインストールしてください。
 - **アップグレードで `docker.io/oneuptime/kubernetes-ai-agent` をプルする Pod が追加されます**。ノードがミラーやイメージの許可リストを通してプルしていて、`--wait` や `--atomic`、Terraform、Flux (どちらも既定で待機します) でアップグレードする場合は、先にイメージをミラーして `aiAgent.image.repository` (プライベートレジストリでは `aiAgent.imagePullSecrets` も) を設定するか、`--set aiAgent.enabled=false` を渡してください。そうしないと Pod が準備完了にならず、アップグレードがタイムアウトし、`--atomic` が Collector を含むリリース全体をロールバックします。

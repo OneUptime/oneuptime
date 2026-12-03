@@ -24,7 +24,7 @@ helm install kubernetes-agent oneuptime/kubernetes-agent \
 
 Your cluster appears in OneUptime within a few minutes.
 
-**AI investigations are on by default.** `aiAgent.enabled=true` — the chart's default, spelled out above — runs the [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes), so OneUptime AI investigates incidents and alerts on this cluster with read-only `kubectl` and changes nothing. Fixes stay off until you allow them. To install without it, use `--set aiAgent.enabled=false` instead.
+**The quick start turns on AI investigations.** `aiAgent.enabled=true` runs the [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes), so OneUptime AI investigates incidents and alerts on this cluster with read-only `kubectl` and changes nothing. Fixes stay off until you allow them. The chart leaves the AI agent off unless `aiAgent.enabled` is set: to install without it, use `--set aiAgent.enabled=false` instead.
 
 ## Pick a preset
 
@@ -133,7 +133,7 @@ If you try the default `standard` preset on a cluster that blocks hostPath, the 
 
 When an incident or alert is raised on this cluster, OneUptime AI investigates it. The **Kubernetes AI agent** gives it a terminal: it runs read-only `kubectl` the way an on-call engineer would (describe the failing pod, read its events, tail the crashing container's logs, check node capacity) and shows every command it ran on the incident page.
 
-**It is on by default, and read-only.** It is one small pod (image `oneuptime/kubernetes-ai-agent`) that connects with the same `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
+**It is off unless `aiAgent.enabled` is set, and read-only.** Every install command in this README sets it, and `profile=full` turns it on too. It is one small pod (image `oneuptime/kubernetes-ai-agent`) that connects with the same `oneuptime.ingestionKey` (or legacy `oneuptime.apiKey`) and `clusterName` as the rest of the chart, so there is nothing to set up in the dashboard: the cluster's **AI → Agent** page shows it as Connected within a minute. To turn it off, pass `--set aiAgent.enabled=false`.
 
 To add it to an existing install, refresh the chart index first and then upgrade:
 
@@ -222,7 +222,7 @@ With `aiAgent.remediation.namespaces` empty, the remediation role is bound with 
 
 | `aiAgent.*` | Default | What it does |
 | --- | --- | --- |
-| `enabled` | `true` | Run the Kubernetes AI agent with read-only RBAC and connect it to this cluster. `false` removes it. |
+| `enabled` | `false` | Run the Kubernetes AI agent with read-only RBAC and connect it to this cluster. Every install command in this README sets `true`, and `profile=full` turns it on too. `false` removes it. |
 | `investigation` | unset (`true`) | Whether OneUptime AI runs read-only `kubectl` while it investigates. Shown read-only on the cluster's AI → Agent page. |
 | `fixes` | unset (`off`) | `off`, `ask-for-approval`, `automatic` or `bypass-approval`. Every level but `off` grants the write verbs OneUptime AI's fixes use. Shown read-only on the cluster's AI → Agent page. |
 | `remediation.enabled` | `false` | Deprecated by `fixes`, and read only while `fixes` is unset: grants the write verbs, and the agent's default fixes are then `ask-for-approval`. The agent refuses writes locally without write access. |
@@ -270,7 +270,7 @@ Every component the agent ships has its own `resources` block in [`values.yaml`]
 | Cost allocation poller (Deployment) | `cost.agent.resources` | `50m` / `64Mi` | `200m` / `256Mi` | opt-in: `cost.enabled=true` on any preset; `cost.enabled=auto` or `profile=full` except on the `gke-autopilot` and `eks-fargate` presets |
 | Bundled OpenCost engine (Deployment) | `cost.opencost.resources` | `50m` / `128Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
 | Bundled cost Prometheus (Deployment) | `cost.prometheus.resources` | `50m` / `256Mi` | `500m` / `1Gi` | while cost runs, unless `cost.engine.url` is set (to `auto` or a URL) |
-| Kubernetes AI agent (Deployment) | `aiAgent.resources` | `50m` / `64Mi` | `500m` / `256Mi` | on by default (`aiAgent.enabled=false` turns it off) |
+| Kubernetes AI agent (Deployment) | `aiAgent.resources` | `50m` / `64Mi` | `500m` / `256Mi` | opt-in (`aiAgent.enabled=true`, which every install command in this README sets, or `profile=full`) |
 
 CPU is in cores (`500m` = half a core). Memory is in bytes (`Mi` = mebibytes, `Gi` = gibibytes). These map straight to the standard Kubernetes [resource requests and limits](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) on the underlying pods.
 
@@ -567,7 +567,7 @@ After installing or upgrading, run `kubectl top pod -n oneuptime-agent` to see a
 | `cost.prometheus.cadvisorMetricsAllowlist` | the eight cAdvisor families OpenCost queries | The cAdvisor series the bundled Prometheus keeps, as regular expressions the whole name must match. cAdvisor exports some sixty families per container and nothing else reads this Prometheus, so the rest are dropped at scrape, which keeps its memory down. Empty keeps every series. |
 | `cost.prometheus.nodesProxy` | `auto` | How the bundled Prometheus reads each node's cAdvisor. From the node's own kubelet (`https://<node>:10250/metrics/cadvisor`), which authorizes it as `nodes/metrics`; or through the API server's node proxy, which needs `nodes/proxy` and so fails CIS Kubernetes Benchmark 5.1.10. `auto` reads through the API server on the `eks-fargate` preset only, where no pod reaches a node's kubelet, and from the kubelet everywhere else. `true` reads through the API server: where the network keeps pods from the nodes' port 10250, or on an EKS cluster that runs some of its pods on Fargate, whose usage is read no other way (the kubelet path leaves Fargate nodes out). `false` reads from the kubelet. |
 | `cost.prometheus.retention` | `7d` | History the bundled cost TSDB keeps. Spend alone needs only a couple of days, but right-sizing reads memory peaks back over a multi-day lookback and a window older than retention yields no peak at all. Note `cost.prometheus.persistence.enabled` is `false` by default, so a pod restart still discards this history. |
-| `aiAgent.enabled` | `true` | The Kubernetes AI agent: lets OneUptime AI run read-only `kubectl` on this cluster while it investigates incidents and alerts. See [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) for write access and every `aiAgent.*` value. |
+| `aiAgent.enabled` | `false` | The Kubernetes AI agent: lets OneUptime AI run read-only `kubectl` on this cluster while it investigates incidents and alerts. Off unless set: every install command in this README sets `true`, and `profile=full` turns it on too. See [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) for write access and every `aiAgent.*` value. |
 
 To stop duplicate pod logs from application teams that ship logs directly,
 while retaining their traces, service map, and metrics:
@@ -873,6 +873,8 @@ Add any `--set` you need to either command: it overrides what the release had.
 >
 > What it cannot see: a template gets the merged values, never which of them you set. A release on this chart's defaults never warns, so a value you pin on purpose is never reported; a release on an older chart's defaults has its OBI tag named even when you pinned it, and the fix keeps a pinned value as it is. A values file that copies a whole older `values.yaml` (or `helm get values --all`) pins that chart's defaults, `chartDefaultsVersion` among them, and warns on every upgrade: keep only the values you changed in it, and upgrade with `-f` and that file but without `--reuse-values` or `--reset-then-reuse-values`, which would keep the copy the release stored.
 
+> **The Kubernetes AI agent, eBPF auto-instrumentation and cost monitoring now run only when you turn them on.** Earlier charts ran all three by default: `aiAgent.enabled` and `ebpf.enabled` were `true`, and `cost.enabled` was `auto`. An upgrade that takes this chart's defaults (`--reset-then-reuse-values`, or `-f` with the values you set) turns off each one your release left at its old default. A cluster that relied on the old default for the AI agent must set `aiAgent.enabled: true`, or OneUptime AI loses its `kubectl` on the cluster; do the same with `ebpf.enabled: true` for eBPF traces and `cost.enabled: auto` for cost monitoring. Add them to the upgrade (`--set aiAgent.enabled=true`), or set `profile=full`, which turns all three on. Left off, there is no AI agent pod, no privileged eBPF DaemonSet and no cost pods.
+
 > **cAdvisor's throttling and OOM counters and each node's OS metrics are now off by default.** No OneUptime page or monitor template reads them: `container_cpu_cfs_throttled_seconds_total`, `container_cpu_cfs_periods_total`, `container_oom_events_total`, and the `system.*` metrics the node collector sent with `k8s.node.name`. Yet they cost every node on every scrape. The kubelet renders its whole cAdvisor exposition for the collector to keep three metrics. The OS metrics are about 380 data points a scrape on a 32-vCPU node, read through the node's root filesystem, `/proc` and `/sys`, which the node collector no longer mounts. An upgrade that takes this chart's defaults (`--reset-then-reuse-values`, or `-f` with the values you set) stops both, and its notes say so. A chart or monitor of your own on them then gets no new data, without an error. To keep them, add `--set cadvisor.enabled=true --set hostMetrics.enabled=true`: they come back as before, `system.cpu.time` per CPU included. A `--reuse-values` upgrade keeps them, and its notes name them among what is stale.
 
 > **With the bundled cost engine, the Kubernetes Cost dashboard's prices follow the engine the cost agent reads.** When the agent reads the cluster's own Kubecost or OpenCost instead of the bundled OpenCost (`cost.engine.preferExisting`), the collector now scrapes that engine's price metrics, so the dashboard shows the prices the cluster's Costs pages show. The collector's `cost-engine` job asks the agent where to scrape (Prometheus `http_sd`, through the agent's Service on port 13134), as it already did with `cost.engine.url` set; it logs `Unable to refresh target groups` once if it starts before the agent. Nothing to do, unless you pinned `cost.agent.image.tag` to a release older than this chart: that agent answers no `/scrape-targets`, so the dashboard would get no prices. Leave the tag empty, or pin this chart's version. Memory right-sizing now reads the Prometheus the cluster's own engine reads, found by the agent, so with `cost.engine.url` set it needs `cost.engine.prometheusUrl` only for Kubecost 3, which reads none.
@@ -902,7 +904,7 @@ Add any `--set` you need to either command: it overrides what the release had.
 
 ### Upgrading to the Kubernetes AI agent
 
-This chart runs the [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) by default — one new, read-only pod — and it is on after the upgrade even with `--reuse-values`. Before you upgrade:
+This chart runs the [Kubernetes AI agent](#kubernetes-ai-agent-ai-investigations-and-fixes) — one new, read-only pod — when `aiAgent.enabled` is true, as every install command in this README sets it, or with `profile=full`. An upgrade with `--reuse-values` from an older chart turns it on too: those charts either had no `aiAgent.enabled`, which this chart reads as on, or had it on by default. Before you upgrade:
 
 - **Self-hosted OneUptime: upgrade the OneUptime server first.** The agent needs a server of this chart's version or newer. Against an older server it only logs that the server has no Kubernetes AI agent API and keeps retrying; the AI agent itself does not affect telemetry (but see [Upgrading](#upgrading) for the eBPF tracer).
 - **The new pod pulls `docker.io/oneuptime/kubernetes-ai-agent:release`.** If the cluster cannot pull from Docker Hub, or you upgrade with `--wait` / `--atomic`, Terraform or Flux behind an image allowlist, mirror the image (`--set aiAgent.image.repository=<your-registry>/oneuptime/kubernetes-ai-agent`, plus `aiAgent.imagePullSecrets` if the mirror needs a login) or pass `--set aiAgent.enabled=false`. Otherwise the upgrade can wait on a pod that never starts.
@@ -913,7 +915,7 @@ If you used `aiAccess` (charts 14.0.2 to 14.0.8), the in-cluster Runner it deplo
 
 | Setting | Comes from |
 | --- | --- |
-| On / off | `aiAgent.enabled` (default on). A stored `aiAccess.enabled=false` does not turn the agent off — it was every 14.0.x release's default, chosen or not — so use `--set aiAgent.enabled=false`. |
+| On / off | `aiAgent.enabled` (off by default; on when the release stores none, as a 14.0.x release upgraded with `--reuse-values` does). A stored `aiAccess.enabled=false` does not turn the agent off — it was every 14.0.x release's default, chosen or not — so use `--set aiAgent.enabled=false`. |
 | Write access | `aiAgent.fixes` (any level but `off`), else `aiAgent.remediation.enabled`, else `aiAccess.enabled` **and** `aiAccess.remediation.enabled`, else off. `--set aiAgent.fixes=off` revokes write access carried over from `aiAccess`. |
 | What AI may do | `aiAgent.investigation` and `aiAgent.fixes`. A release upgraded with `--reuse-values` from an older chart sets neither, so a cluster whose settings were chosen on its AI → Agent page keeps them; set either one to move them to the chart. |
 | Write namespaces | `aiAgent.remediation.namespaces` (an empty list means cluster-wide), else `aiAccess.remediation.namespaces` when write access was on. |

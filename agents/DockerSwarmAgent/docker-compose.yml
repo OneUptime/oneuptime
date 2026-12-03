@@ -51,11 +51,14 @@ services:
       # read in the formats programs write it in (#10972), each log line's
       # level stored as OneUptime's ingest stores its word, the levels of
       # more programs read, and log operators of your own, checked before
-      # the agent starts, #11228, #11226 and #11225). OneUptime shows a sign
-      # beside an agent that reports less. Raise it with any change to this
-      # file, the collector config or inventory-snapshot.sh, and set it back
-      # to the collector's version when `image:` moves on.
-      - APP_VERSION=${APP_VERSION:-0.165.2}
+      # the agent starts, #11228, #11226 and #11225; 0.165.2: the memory
+      # limiter's, batches' and exporter's limits; 0.165.3: each container
+      # log looked at for new lines once a second, not five times, #12455).
+      # OneUptime shows a sign beside an agent that reports less. Raise it
+      # with any change to this file, the collector config or
+      # inventory-snapshot.sh, and set it back to the collector's version
+      # when `image:` moves on.
+      - APP_VERSION=${APP_VERSION:-0.165.3}
       # Log operators of your own, for a format the agent does not read: one
       # collector (stanza) operator each, as JSON, which install.sh writes
       # into .env. Named without a value, each is passed only when set, as an

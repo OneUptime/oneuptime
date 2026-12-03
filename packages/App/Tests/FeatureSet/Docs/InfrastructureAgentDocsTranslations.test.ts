@@ -451,7 +451,7 @@ const NAMES: Record<string, Array<string>> = {
  * these pages use them, which a translation words as its language needs.
  */
 const PROSE: Record<string, Array<string>> = {
-  // "The agent is **on by default** and **read-only**": the stress.
+  // "The agent is **off by default** and **read-only**": the stress.
   [KUBERNETES]: ["read-only"],
   // "It is **read-only** unless you set ...": the stress.
   [CEPH]: ["read-only"],
@@ -495,7 +495,7 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "A container may not reach it.",
   ],
   [KUBERNETES]: [
-    "AI investigations are on by default.",
+    "Each command turns on AI investigations.",
     "If an admin will not add an SCC,",
     "On OpenShift,",
     "What you see in OneUptime.",
@@ -511,11 +511,13 @@ const PROSE_LEADS: Record<string, Array<string>> = {
     "A call to a service on another node joins the caller's trace",
     "Work that no request started stands alone.",
     "Database servers usually stand alone.",
-    "on by default",
+    "off by default",
     "What the write access amounts to.",
     "A refusal that clears on its own",
     "A refusal that needs you",
     "eBPF span metrics have new names.",
+    // The upgrade note on what the chart now leaves off (#12576, #12577).
+    "The Kubernetes AI agent, eBPF auto-instrumentation and cost monitoring now run only when you turn them on.",
     // The upgrade note on the Compliance page's RBAC controls (#9879).
     "The CIS Benchmark's RBAC controls need an upgraded agent.",
     "Self-hosted OneUptime: upgrade the OneUptime server first.",

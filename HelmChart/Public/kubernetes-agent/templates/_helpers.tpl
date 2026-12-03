@@ -2244,7 +2244,7 @@ true
 false
 {{- end -}}
 {{- else -}}
-{{- fail (printf "cost.enabled is %q. Set it to true, false or auto (the default: on, except on the gke-autopilot and eks-fargate presets)." (toString $enabled)) -}}
+{{- fail (printf "cost.enabled is %q. Set it to true, false (the default) or auto (on, except on the gke-autopilot and eks-fargate presets)." (toString $enabled)) -}}
 {{- end -}}
 {{- end -}}
 

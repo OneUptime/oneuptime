@@ -17,15 +17,15 @@ const TRANSLATION: SetupGuideTranslation = {
     "集群不对？用 `kubectl config use-context <context-name>` 切换。",
   "Replace `my-cluster` with a name for this cluster, such as `prod-us-east-1`. It is how the cluster appears in OneUptime, so keep it stable: a new name registers a new cluster.":
     "将 `my-cluster` 替换为此集群的名称，例如 `prod-us-east-1`。集群在 OneUptime 中就以此名称显示，所以请保持不变：新名称会注册一个新集群。",
-  "`--set aiAgent.enabled=true` turns **AI investigations** on, as the chart does by default: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent.":
-    "`--set aiAgent.enabled=true` 会开启 **AI 调查**，与 chart 的默认设置一致：OneUptime AI 通过 Kubernetes AI 代理，使用只读 kubectl 调查此集群上的事件和警报。",
+  "`--set aiAgent.enabled=true` turns **AI investigations** on: OneUptime AI investigates incidents and alerts on this cluster with read-only kubectl, through the Kubernetes AI agent, which the chart leaves off without it.":
+    "`--set aiAgent.enabled=true` 会开启 **AI 调查**：OneUptime AI 通过 Kubernetes AI 代理，使用只读 kubectl 调查此集群上的事件和警报；没有这项设置时，chart 会让该代理保持关闭。",
   "Pick an ingestion key in step 1 to fill in `<YOUR_INGESTION_KEY>`.":
     "在第 1 步中选择一个摄取密钥，以填入 `<YOUR_INGESTION_KEY>`。",
   "You should see:": "你应该会看到：",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "收集器和 Kubernetes AI 代理，外加每个节点上各一个 `-logs` 和 `-ebpf` Pod。它们变为 `Running` 后，集群会自动出现在 **Kubernetes** 部分，通常在一两分钟内。",
-  "**Kubernetes AI agent (on by default, read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
-    "**Kubernetes AI 代理（默认开启，只读）。** `kubernetes-agent-ai-agent` Pod 让 OneUptime AI 使用相同的摄取密钥，以只读 kubectl（`get`、`describe`、`logs`、`events`、`top`）调查此集群上的事件和警报；除非你之后授予它写入权限，否则它无法更改任何内容。打开集群并前往 **人工智能 → 智能体** 即可看到它。不需要它？安装时用 `--set aiAgent.enabled=false` 代替 `--set aiAgent.enabled=true`。",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "收集器和 Kubernetes AI 代理，外加每个节点上一个 `-logs` Pod。它们变为 `Running` 后，集群会自动出现在 **Kubernetes** 部分，通常在一两分钟内。",
+  "**Kubernetes AI agent (read-only).** The `kubernetes-agent-ai-agent` pod lets OneUptime AI investigate incidents and alerts on this cluster with read-only kubectl — `get`, `describe`, `logs`, `events`, `top` — using the same ingestion key, and it can change nothing unless you give it write access later. Open the cluster and go to **AI → Agent** to see it. Don't want it? Install with `--set aiAgent.enabled=false` instead of `--set aiAgent.enabled=true`.":
+    "**Kubernetes AI 代理（只读）。** `kubernetes-agent-ai-agent` Pod 让 OneUptime AI 使用相同的摄取密钥，以只读 kubectl（`get`、`describe`、`logs`、`events`、`top`）调查此集群上的事件和警报；除非你之后授予它写入权限，否则它无法更改任何内容。打开集群并前往 **人工智能 → 智能体** 即可看到它。不需要它？安装时用 `--set aiAgent.enabled=false` 代替 `--set aiAgent.enabled=true`。",
   "Namespace rules decide what the agent collects from each namespace. To collect pod logs and eBPF data only from `default`, `production` and `staging`:":
     "命名空间规则决定代理从每个命名空间收集什么。若只从 `default`、`production` 和 `staging` 收集 Pod 日志和 eBPF 数据：",
   "To keep everything but stop the logs of noisy namespaces, exclude them from `podLogs` only:":
@@ -62,12 +62,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **etcd** 如上所述，在 kubeadm 的 `--listen-metrics-urls`（端口 2381，在你添加节点地址之前绑定到 `127.0.0.1`）上以明文 HTTP 提供指标。也可以用它要求的客户端证书抓取它的 HTTPS 客户端端口 2379：把 `ca.crt`、`tls.crt` 和 `tls.key` 放进 `oneuptime-agent` 中的一个 Secret，并在 `controlPlane.etcd.clientCertSecret` 中指定它。",
   "Only for self-managed clusters: managed services (EKS, GKE, AKS) do not expose their control plane metrics.":
     "仅适用于自管理集群：托管服务（EKS、GKE、AKS）不会公开其控制平面指标。",
-  "Cost monitoring is on by default: the agent bundles the open-source OpenCost engine (plus the small Prometheus it needs), prices your nodes and volumes from your cloud provider's public list prices — no credentials required — and sends what each namespace and workload costs. The first data appears on the cluster's overview and Costs page after the first full hour.":
-    "成本监控默认开启：代理内置开源的 OpenCost 引擎（以及它所需的小型 Prometheus），按云服务商公开的目录价格为你的节点和卷定价，无需凭据，并发送每个命名空间和工作负载的成本。第一个完整小时之后，集群的概览和“成本”页面上会出现首批数据。",
-  "On an agent installed before it was on by default, upgrade it:":
-    "对于在默认开启之前安装的代理，请升级它：",
-  "- **Turn it off:** add `--set cost.enabled=false` to the same upgrade.":
-    "- **关闭它：** 在同一次升级中添加 `--set cost.enabled=false`。",
+  "Cost monitoring is off by default. Turn it on with one upgrade:":
+    "成本监控默认关闭。用一次升级开启它：",
   "Cost monitoring is off by default on this platform: it bills every pod by what it requests, so the three cost pods would add to your bill, and OpenCost prices nodes rather than pods. To turn it on anyway:":
     "此平台上的成本监控默认关闭：该平台按每个 Pod 请求的资源计费，因此开启后这三个成本 Pod 会增加你的账单，而且 OpenCost 按节点而不是按 Pod 定价。如仍要开启：",
   "That alone is a complete install: the chart bundles the open-source OpenCost engine (plus the small Prometheus it needs) and prices your nodes and volumes from your cloud provider's public list prices — no credentials required. It adds three small pods; the first data appears after the first full hour.":
@@ -78,12 +74,12 @@ const TRANSLATION: SetupGuideTranslation = {
     "- **本地部署或裸机？** 用 `--set cost.opencost.customPricing.enabled=true` 设置价目表（每资源小时的美元价格；参见 chart 的 `values.yaml`）。",
   "Full guide: [Kubernetes Cost Observability](/docs/telemetry/kubernetes-cost).":
     "完整指南：[Kubernetes 成本可观测性](/docs/telemetry/kubernetes-cost)。",
-  "The agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
-    "代理在每个节点上运行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。它无需 SDK 和 sidecar，即可捕获 Go、.NET、Java、Node.js、Python、Ruby 和 Rust 服务的 HTTP/HTTPS、gRPC 和 SQL/Redis 流量，并通过收集器发送追踪、请求（RED）指标和服务图数据。",
+  "With eBPF on, the agent runs [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/) on every node. It captures HTTP/HTTPS, gRPC and SQL/Redis traffic from Go, .NET, Java, Node.js, Python, Ruby and Rust services — no SDK and no sidecar — and ships traces, request (RED) metrics and service-graph data through the collector.":
+    "开启 eBPF 后，代理在每个节点上运行 [OpenTelemetry eBPF Instrumentation (OBI)](https://opentelemetry.io/docs/zero-code/obi/)。它无需 SDK 和 sidecar，即可捕获 Go、.NET、Java、Node.js、Python、Ruby 和 Rust 服务的 HTTP/HTTPS、gRPC 和 SQL/Redis 流量，并通过收集器发送追踪、请求（RED）指标和服务图数据。",
   "**Requirements:** Linux kernel **5.8+** with BTF (the default on Debian 11+, Ubuntu 20.10+, Fedora 34+, RHEL 9+). The eBPF pods run **privileged**, which they need to load eBPF programs.":
     "**要求：** 带 BTF 的 Linux 内核 **5.8+**（Debian 11+、Ubuntu 20.10+、Fedora 34+、RHEL 9+ 上的默认配置）。eBPF Pod 以 **特权** 方式运行，这是加载 eBPF 程序所必需的。",
-  "**Turn it off** if your nodes run an older kernel, if privileged pods are not allowed, or if your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
-    "如果你的节点运行较旧的内核、不允许特权 Pod，或者你的服务已经用 OpenTelemetry SDK 发送追踪而你不想要重复数据，请 **关闭它**：",
+  "**Turn it on** unless your nodes run an older kernel, privileged pods are not allowed, or your services already send traces with OpenTelemetry SDKs and you don't want duplicates:":
+    "除非你的节点运行较旧的内核、不允许特权 Pod，或者你的服务已经用 OpenTelemetry SDK 发送追踪而你不想要重复数据，否则请 **开启它**：",
   "**Choose the signals.** Each family is switched with `--set ebpf.features.<name>=false` (or `=true`):":
     "**选择信号。** 每个系列都用 `--set ebpf.features.<name>=false`（或 `=true`）开关：",
   "| `ebpf.features.*` | Default | What it adds |":
@@ -122,16 +118,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "| **Kubernetes 事件** | 警告、错误和调度事件 |",
   "| **Pod logs** | stdout/stderr of every container, read from each node |":
     "| **Pod 日志** | 每个容器的 stdout/stderr，在各个节点上读取 |",
-  "| **Application traces** *(eBPF)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
-    "| **应用追踪** *(eBPF)* | 来自每个 Pod 的 HTTP、gRPC 和 SQL/Redis span，无需 SDK 或代码更改 |",
-  "| **Request metrics and service graph** *(eBPF)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
-    "| **请求指标和服务图** *(eBPF)* | 每个服务的请求速率、错误和延迟，以及服务地图所用的调用方 → 被调用方的边 |",
-  "| **Network flows** *(eBPF)* | Pod-to-pod TCP/UDP byte and packet counters |":
-    "| **网络流** *(eBPF)* | Pod 之间的 TCP/UDP 字节和数据包计数器 |",
+  "| **Application traces** *(opt-in, `ebpf.enabled=true`)* | HTTP, gRPC and SQL/Redis spans from every pod — no SDK or code changes |":
+    "| **应用追踪** *(可选，`ebpf.enabled=true`)* | 来自每个 Pod 的 HTTP、gRPC 和 SQL/Redis span，无需 SDK 或代码更改 |",
+  "| **Request metrics and service graph** *(opt-in, `ebpf.enabled=true`)* | Request rate, errors and latency per service, and caller → callee edges for the service map |":
+    "| **请求指标和服务图** *(可选，`ebpf.enabled=true`)* | 每个服务的请求速率、错误和延迟，以及服务地图所用的调用方 → 被调用方的边 |",
+  "| **Network flows** *(opt-in, `ebpf.enabled=true`)* | Pod-to-pod TCP/UDP byte and packet counters |":
+    "| **网络流** *(可选，`ebpf.enabled=true`)* | Pod 之间的 TCP/UDP 字节和数据包计数器 |",
   "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency |":
     "| **工作负载成本** *(可选，`cost.enabled=true`)* | 每个命名空间、工作负载和 Pod 的支出，以及闲置容量和效率 |",
-  "| **Workload costs** *(on by default)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
-    "| **工作负载成本** *(默认开启)* | 每个命名空间、工作负载和 Pod 的支出，以及闲置容量和效率，也以可设置警报的指标形式提供 |",
+  "| **Workload costs** *(opt-in, `cost.enabled=true`)* | Spend per namespace, workload and pod, with idle capacity and efficiency, also as metrics to alert on |":
+    "| **工作负载成本** *(可选，`cost.enabled=true`)* | 每个命名空间、工作负载和 Pod 的支出，以及闲置容量和效率，也以可设置警报的指标形式提供 |",
   "Your cluster blocks `hostPath` volumes or privileged pods. That is normal on **GKE Autopilot** and **EKS Fargate** — pick that platform at the top of this guide and follow its steps. On **OpenShift** the install succeeds instead, but the agent's node pods never start: pick **Red Hat OpenShift**.":
     "你的集群阻止了 `hostPath` 卷或特权 Pod。这在 **GKE Autopilot** 和 **EKS Fargate** 上很正常：请在本指南顶部选择该平台并按其步骤操作。而在 **OpenShift** 上，安装会成功，但代理的节点 Pod 永远不会启动：请选择 **Red Hat OpenShift**。",
   "On any other cluster with a restrictive Pod Security policy, remove the failed release:":
@@ -182,16 +178,16 @@ const TRANSLATION: SetupGuideTranslation = {
     "OpenShift 4.11 或更高版本，以及以 cluster-admin 权限登录的 OpenShift CLI（`oc`）：安装会创建安全上下文约束",
   "The web console gives the exact command, token included: **Copy login command**, under your user name. Log in as a cluster admin: the install creates security context constraints.":
     "Web 控制台会给出包含令牌的确切命令：你的用户名下方的 **Copy login command**。请以集群管理员身份登录：安装会创建安全上下文约束。",
-  "`preset=openshift` creates two security context constraints (SCCs), one for the node collector and one for the eBPF pods, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
-    "`preset=openshift` 会创建两个安全上下文约束（SCC），一个用于节点收集器，一个用于 eBPF Pod，各自只由自己的服务账户使用。其他所有 Pod 都在 OpenShift 默认的 `restricted-v2` 下运行，使用 OpenShift 分配的用户 ID。",
-  "The collector and the Kubernetes AI agent, plus one `-logs` and one `-ebpf` pod on every node. The `-logs` and `-ebpf` pods run under the SCCs the chart created for them: `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` lists both. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
-    "收集器和 Kubernetes AI 代理，外加每个节点上各一个 `-logs` 和 `-ebpf` Pod。`-logs` 和 `-ebpf` Pod 在 chart 为它们创建的 SCC 下运行：`kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` 会列出这两个。它们变为 `Running` 后，集群会自动出现在 **Kubernetes** 部分，通常在一两分钟内。",
+  "`preset=openshift` creates a security context constraint (SCC) for the node collector, and one for the eBPF pods once eBPF is on, each used only by its own service account. Every other pod runs under OpenShift's default `restricted-v2`, with the user ID OpenShift assigns.":
+    "`preset=openshift` 会为节点收集器创建一个安全上下文约束（SCC），开启 eBPF 后再为 eBPF Pod 创建一个，各自只由自己的服务账户使用。其他所有 Pod 都在 OpenShift 默认的 `restricted-v2` 下运行，使用 OpenShift 分配的用户 ID。",
+  "The collector and the Kubernetes AI agent, plus one `-logs` pod on every node. The `-logs` pods run under the SCC the chart created for them: `kubectl get scc kubernetes-agent-node-collector` lists it. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
+    "收集器和 Kubernetes AI 代理，外加每个节点上一个 `-logs` Pod。`-logs` Pod 在 chart 为它们创建的 SCC 下运行：`kubectl get scc kubernetes-agent-node-collector` 会列出它。它们变为 `Running` 后，集群会自动出现在 **Kubernetes** 部分，通常在一两分钟内。",
   "OpenShift admits a pod only under a security context constraint (SCC) its service account may use, and the release installs either way, so a refused pod simply never appears. Look for the refusal:":
     "OpenShift 只在 Pod 的服务账户可使用的安全上下文约束（SCC）下接纳 Pod，而 release 无论如何都会安装，因此被拒绝的 Pod 只是永远不会出现。请查找拒绝记录：",
   "- **`unable to validate against any security context constraint`:** the release was installed without the openshift preset, so the chart created no SCCs. `helm get values kubernetes-agent --namespace oneuptime-agent` shows the values it was given. Add the preset:":
     "- **`unable to validate against any security context constraint`：** release 安装时没有使用 openshift 预设，因此 chart 没有创建任何 SCC。`helm get values kubernetes-agent --namespace oneuptime-agent` 会显示它收到的值。请添加该预设：",
-  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf`. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
-    "- **缺少 SCC：** 用 `kubectl get scc kubernetes-agent-node-collector kubernetes-agent-ebpf` 检查。创建它们需要 cluster-admin 权限，因此由其他人执行的安装会在这一步失败。",
+  "- **The SCCs are missing:** check with `kubectl get scc kubernetes-agent-node-collector`, and `kubectl get scc kubernetes-agent-ebpf` once eBPF is on. Creating them takes cluster-admin rights, so an install by anyone else fails when it gets to them.":
+    "- **缺少 SCC：** 用 `kubectl get scc kubernetes-agent-node-collector` 检查；开启 eBPF 后，也用 `kubectl get scc kubernetes-agent-ebpf` 检查。创建它们需要 cluster-admin 权限，因此由其他人执行的安装会在这一步失败。",
   "- **`violates PodSecurity`:** the namespace's Pod Security level is stricter than the eBPF pods, which run privileged, need. Label it `pod-security.kubernetes.io/enforce=privileged`, or turn eBPF off with `--set ebpf.enabled=false`.":
     "- **`violates PodSecurity`：** 命名空间的 Pod Security 级别比以特权方式运行的 eBPF Pod 所需的更严格。请给它加上标签 `pod-security.kubernetes.io/enforce=privileged`，或用 `--set ebpf.enabled=false` 关闭 eBPF。",
   "- **Your cluster admin will not add SCCs:** use the `openshift-restricted` preset. The chart then creates no SCC and every pod runs under `restricted-v2`, so pod logs come through the Kubernetes API, and there are no host metrics, eBPF traces or profiles:":
@@ -200,8 +196,8 @@ const TRANSLATION: SetupGuideTranslation = {
     "`preset=gke-autopilot` 通过 Kubernetes API 收集 Pod 日志，而不是在每个节点上读取，并去掉 eBPF 追踪和性能分析，因为它们需要 GKE Autopilot 不允许的特权 Pod。",
   "The collector, the Kubernetes AI agent and the pod log reader, plus one node collector per node for kubelet metrics. Once they are `Running`, the cluster appears automatically in the **Kubernetes** section — usually within a minute or two.":
     "收集器、Kubernetes AI 代理和 Pod 日志读取器，外加每个节点一个用于 kubelet 指标的节点收集器。它们变为 `Running` 后，集群会自动出现在 **Kubernetes** 部分，通常在一两分钟内。",
-  "On other clusters the agent runs [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
-    "在其他集群上，代理会在每个节点上运行 [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/)，无需更改代码即可捕获 HTTP、gRPC 和 SQL 追踪。加载 eBPF 程序需要特权 Pod，而此平台不允许，因此该平台的预设会去掉它，连同持续性能分析器一起。",
+  "On other clusters the agent can run [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/) on every node to capture HTTP, gRPC and SQL traces with no code changes. Loading eBPF programs needs privileged pods, which this platform does not allow, so the platform's preset leaves it out, and the continuous profiler with it.":
+    "在其他集群上，代理可以在每个节点上运行 [OpenTelemetry eBPF Instrumentation](https://opentelemetry.io/docs/zero-code/obi/)，无需更改代码即可捕获 HTTP、gRPC 和 SQL 追踪。加载 eBPF 程序需要特权 Pod，而此平台不允许，因此该平台的预设会去掉它，连同持续性能分析器一起。",
   "To get traces here, instrument your services with an [OpenTelemetry SDK](/docs/telemetry/open-telemetry) and send them to OneUptime directly.":
     "若要在这里获得追踪，请用 [OpenTelemetry SDK](/docs/telemetry/open-telemetry) 对你的服务进行插桩，并将追踪直接发送到 OneUptime。",
   "| **Pod logs** | stdout/stderr of every container, read through the Kubernetes API |":
