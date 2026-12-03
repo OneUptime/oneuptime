@@ -1,31 +1,19 @@
-import Project from "Common/Models/DatabaseModels/Project";
 import * as EnvironmentConfig from "Common/Server/EnvironmentConfig";
 import Queue from "Common/Server/Infrastructure/Queue";
-import ProjectService from "Common/Server/Services/ProjectService";
-import TeamMemberService from "Common/Server/Services/TeamMemberService";
-import logger from "Common/Server/Utils/Logger";
-import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
-import ObjectID from "Common/Types/ObjectID";
+import JobDeadline from "Common/Server/Utils/JobDeadline";
 import { EVERY_FIFTEEN_MINUTE } from "Common/Utils/CronTime";
 import { beforeEach, describe, expect, test } from "@jest/globals";
-import JobDictionary from "App/FeatureSet/Workers/Utils/JobDictionary";
+import JobDictionary, {
+  WorkerJobFunction,
+} from "App/FeatureSet/Workers/Utils/JobDictionary";
+import SeatReconciliation from "../../../../Server/Billing/SeatReconciliation";
 import "../../../../Server/Billing/Jobs/UpdateTeamMembersIfNull";
 
 /*
- * QueryHelper.notNull() hands back a typeorm FindOperator, but typeorm is
- * Common's dependency and not App's - this import was the only reference to
- * the ORM anywhere in App, and it failed to resolve when App was compiled on
- * its own. The assertions below only ever ask the operator to render its
- * SQL, so describe that much and leave the ORM out of this project.
- */
-interface RenderableQueryOperator {
-  getSql?: (alias: string) => string;
-}
-
-/*
- * Run the real cron registration and its registered handler. Only the queue,
- * database service and seat synchronizer are replaced, so this covers the
- * repair path used after an invitation survives a payment-provider outage.
+ * Run the real cron registration and its registered handler. The queue and
+ * the reconciliation itself are replaced: which projects a run syncs is
+ * SeatReconciliation's, tested in SeatReconciliation.test.ts and, against
+ * Postgres, SeatReconciliationPostgres.test.ts (#12371).
  */
 jest.mock("Common/Server/EnvironmentConfig", () => {
   return { __esModule: true, IsBillingEnabled: true, IsDevelopment: false };
@@ -39,26 +27,17 @@ jest.mock("Common/Server/Infrastructure/Queue", () => {
   };
 });
 
-jest.mock("Common/Server/Services/ProjectService", () => {
+jest.mock("../../../../Server/Billing/SeatReconciliation", () => {
   return {
     __esModule: true,
-    default: { findAllBy: jest.fn() },
-  };
-});
-
-jest.mock("Common/Server/Services/TeamMemberService", () => {
-  return {
-    __esModule: true,
-    default: {
-      updateSubscriptionSeatsByUniqueTeamMembersInProject: jest.fn(),
-    },
+    default: { reconcile: jest.fn() },
   };
 });
 
 jest.mock("Common/Server/Utils/Logger", () => {
   return {
     __esModule: true,
-    default: { debug: jest.fn(), error: jest.fn() },
+    default: { debug: jest.fn(), info: jest.fn(), error: jest.fn() },
   };
 });
 
@@ -105,38 +84,25 @@ jest.mock("Common/Utils/UUID", () => {
 });
 
 const JOB_NAME: string = "PaymentProvider:UpdateTeamMembersIfNull";
-const FIRST_PROJECT_ID: ObjectID = new ObjectID(
-  "11111111-1111-4111-8111-111111111111",
-);
-const SECOND_PROJECT_ID: ObjectID = new ObjectID(
-  "22222222-2222-4222-8222-222222222222",
-);
 
-const findProjects: jest.Mock = ProjectService.findAllBy as jest.Mock;
-const syncSeats: jest.Mock =
-  TeamMemberService.updateSubscriptionSeatsByUniqueTeamMembersInProject as jest.Mock;
+const reconcile: jest.Mock = SeatReconciliation.reconcile as jest.Mock;
 const billingEnvironment: { IsBillingEnabled: boolean } = EnvironmentConfig;
-const runJob: PromiseVoidFunction = JobDictionary.getJobFunction(JOB_NAME);
+const runJob: WorkerJobFunction = JobDictionary.getJobFunction(JOB_NAME);
 const registrationCalls: Array<Array<unknown>> = (
   Queue.addJob as jest.Mock
 ).mock.calls.map((call: Array<unknown>): Array<unknown> => {
   return [...call];
 });
 
-function project(id: ObjectID, seats?: number): Project {
-  return {
-    id: id,
-    paymentProviderSubscriptionId: `sub_${id.toString()}`,
-    paymentProviderPlanId: "price_growth",
-    paymentProviderSubscriptionSeats: seats,
-  } as Project;
-}
-
 beforeEach(() => {
   billingEnvironment.IsBillingEnabled = true;
-  findProjects.mockReset().mockResolvedValue([]);
-  syncSeats.mockReset().mockResolvedValue(undefined);
-  (logger.error as jest.Mock).mockClear();
+  reconcile.mockReset().mockResolvedValue({
+    pagesRead: 1,
+    drifted: 0,
+    synced: 0,
+    failed: 0,
+    stoppedAtDeadline: false,
+  });
 });
 
 describe("subscription seat reconciliation registration", () => {
@@ -149,41 +115,30 @@ describe("subscription seat reconciliation registration", () => {
 });
 
 describe("subscription seat reconciliation sweep", () => {
-  test("includes stale non-null seat counts and initially missing counts", async () => {
-    findProjects.mockResolvedValue([
-      project(FIRST_PROJECT_ID, 1),
-      project(SECOND_PROJECT_ID),
-    ]);
-
+  test("reconciles the drifted projects (SeatReconciliation), once a run", async () => {
     await runJob();
 
-    const lookup: {
-      query: Record<string, RenderableQueryOperator>;
-      select: Record<string, boolean>;
-      props: { isRoot: boolean };
-    } = findProjects.mock.calls[0]![0] as {
-      query: Record<string, RenderableQueryOperator>;
-      select: Record<string, boolean>;
-      props: { isRoot: boolean };
-    };
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(
+      Object.keys(reconcile.mock.calls[0]![0] as Record<string, unknown>),
+    ).toEqual(["deadline"]);
+  });
 
-    /*
-     * The old IS NULL seat filter permanently missed failed updates to an
-     * existing subscription. Only subscription and plan eligibility belong here.
-     */
-    expect(Object.keys(lookup.query).sort()).toEqual([
-      "paymentProviderPlanId",
-      "paymentProviderSubscriptionId",
-    ]);
-    for (const column of Object.keys(lookup.query)) {
-      expect(lookup.query[column]!.getSql?.(column)).toContain("IS NOT NULL");
-    }
-    expect(lookup.select).toEqual({ _id: true });
-    expect(lookup.props).toEqual({ isRoot: true });
-    expect(syncSeats.mock.calls).toEqual([
-      [FIRST_PROJECT_ID],
-      [SECOND_PROJECT_ID],
-    ]);
+  test("hands the reconciliation the run's deadline: the queue's time limit passing while it runs stops it", async () => {
+    const queueDeadline: JobDeadline = new JobDeadline();
+    const seen: Array<boolean> = [];
+
+    reconcile.mockImplementationOnce(
+      async (data: { deadline: JobDeadline }): Promise<void> => {
+        seen.push(data.deadline.hasPassed());
+        queueDeadline.end();
+        seen.push(data.deadline.hasPassed());
+      },
+    );
+
+    await runJob(undefined, queueDeadline);
+
+    expect(seen).toEqual([false, true]);
   });
 
   test("does no work when billing is disabled", async () => {
@@ -191,89 +146,28 @@ describe("subscription seat reconciliation sweep", () => {
 
     await runJob();
 
-    expect(findProjects).not.toHaveBeenCalled();
-    expect(syncSeats).not.toHaveBeenCalled();
+    expect(reconcile).not.toHaveBeenCalled();
   });
 
-  test("does not contact the synchronizer when no projects qualify", async () => {
-    await runJob();
-
-    expect(findProjects).toHaveBeenCalledTimes(1);
-    expect(syncSeats).not.toHaveBeenCalled();
-  });
-
-  test("a failed project does not prevent another project from synchronizing", async () => {
-    const failure: Error = new Error("Payment provider rate limit");
-    findProjects.mockResolvedValue([
-      project(FIRST_PROJECT_ID, 1),
-      project(SECOND_PROJECT_ID, 3),
-    ]);
-    syncSeats.mockRejectedValueOnce(failure);
+  test("a subsequent sweep reconciles again: a project whose sync failed is found again", async () => {
+    reconcile.mockResolvedValueOnce({
+      pagesRead: 1,
+      drifted: 1,
+      synced: 0,
+      failed: 1,
+      stoppedAtDeadline: false,
+    });
 
     await expect(runJob()).resolves.toBeUndefined();
-
-    expect(syncSeats.mock.calls).toEqual([
-      [FIRST_PROJECT_ID],
-      [SECOND_PROJECT_ID],
-    ]);
-    expect(logger.error).toHaveBeenCalledWith(failure, {
-      projectId: FIRST_PROJECT_ID.toString(),
-    });
-  });
-
-  test("a subsequent sweep retries a project whose earlier synchronization failed", async () => {
-    findProjects.mockResolvedValue([project(FIRST_PROJECT_ID, 1)]);
-    syncSeats.mockRejectedValueOnce(new Error("Provider unavailable"));
-
-    await runJob();
     await runJob();
 
-    expect(findProjects).toHaveBeenCalledTimes(2);
-    expect(syncSeats.mock.calls).toEqual([
-      [FIRST_PROJECT_ID],
-      [FIRST_PROJECT_ID],
-    ]);
+    expect(reconcile).toHaveBeenCalledTimes(2);
   });
 
-  test("processes projects sequentially rather than issuing a provider burst", async () => {
-    let finishFirst: (() => void) | undefined;
-    let startFirst: (() => void) | undefined;
-    const firstSync: Promise<void> = new Promise<void>(
-      (resolve: () => void) => {
-        finishFirst = resolve;
-      },
-    );
-    const firstStarted: Promise<void> = new Promise<void>(
-      (resolve: () => void) => {
-        startFirst = resolve;
-      },
-    );
-    findProjects.mockResolvedValue([
-      project(FIRST_PROJECT_ID, 1),
-      project(SECOND_PROJECT_ID, 3),
-    ]);
-    syncSeats.mockImplementationOnce((): Promise<void> => {
-      startFirst!();
-      return firstSync;
-    });
-
-    const sweep: Promise<void> = runJob();
-    await firstStarted;
-
-    expect(syncSeats.mock.calls).toEqual([[FIRST_PROJECT_ID]]);
-    finishFirst!();
-    await sweep;
-    expect(syncSeats.mock.calls).toEqual([
-      [FIRST_PROJECT_ID],
-      [SECOND_PROJECT_ID],
-    ]);
-  });
-
-  test("reports a failed project lookup as a failed job", async () => {
+  test("reports a reconciliation that could not read its projects as a failed job", async () => {
     const failure: Error = new Error("Database unavailable");
-    findProjects.mockRejectedValue(failure);
+    reconcile.mockRejectedValue(failure);
 
     await expect(runJob()).rejects.toThrow(failure);
-    expect(syncSeats).not.toHaveBeenCalled();
   });
 });

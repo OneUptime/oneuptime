@@ -10,7 +10,10 @@ import ClusterKeyAuthorization from "Common/Server/Middleware/ClusterKeyAuthoriz
 import RequestBodyAfterAuthentication from "Common/Server/Middleware/RequestBodyAfterAuthentication";
 import { REPORT_REQUEST_BODY_LIMIT } from "Common/Server/Utils/RequestBodyLimit";
 import { isNdjsonContentType } from "Common/Server/Utils/RequestBodyJson";
-import { JsonEachRowLines } from "Common/Server/Utils/AnalyticsDatabase/JsonEachRowBody";
+import {
+  InsertLines,
+  isJsonCompactEachRowLines,
+} from "Common/Server/Utils/AnalyticsDatabase/JsonCompactEachRowBody";
 import TelemetryFanInWriter, {
   FanInInsertTarget,
   FanInSubmitResult,
@@ -250,7 +253,13 @@ router.post(
     SpanUtil.addAttributesToCurrentSpan({
       "db.collection.name": tableName,
       "oneuptime.telemetry.writer.rows": rowCount,
-      "oneuptime.telemetry.writer.format": ndjsonRequest ? "ndjson" : "json",
+      // Rows with their columns named once (#12225) are "ndjson-compact".
+      "oneuptime.telemetry.writer.format": ndjsonRequest
+        ? !("error" in ndjsonRequest) &&
+          isJsonCompactEachRowLines(ndjsonRequest.lines)
+          ? "ndjson-compact"
+          : "ndjson"
+        : "json",
     });
 
     let outcomeLabel: string = "error";
@@ -267,7 +276,7 @@ router.post(
         },
         submitLines: (
           target: FanInInsertTarget,
-          lines: JsonEachRowLines,
+          lines: InsertLines,
           options: WriterSubmitOptions,
         ): Promise<FanInSubmitResult> => {
           return TelemetryFanInWriter.submitLines(target, lines, options);

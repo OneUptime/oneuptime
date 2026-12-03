@@ -436,3 +436,263 @@ describe("reads return what master's cache returned", () => {
     }
   });
 });
+
+/*
+ * A SWEEP READS WHAT EXPIRED, NOT EVERY ENTRY (#12179).
+ *
+ * A busy cache written with one TTL has something expire every second, so
+ * every sweep read all of its entries - 10,000 of them in the larger caches,
+ * once a second, inside whichever request came by. Entries are held in the
+ * order they were written, and with one TTL that is the order they expire
+ * in, so a sweep stops at the first entry still live.
+ */
+
+// The entries a sweep reads: what the store's own iterator hands out.
+interface SweepReads {
+  count: number;
+}
+
+function countSweepReads<T>(cache: InMemoryTTLCache<T>): SweepReads {
+  const store: Map<string, unknown> = (
+    cache as unknown as { store: Map<string, unknown> }
+  ).store;
+  const reads: SweepReads = { count: 0 };
+  const iterate: () => Iterator<[string, unknown]> =
+    store[Symbol.iterator].bind(store);
+
+  Object.defineProperty(store, Symbol.iterator, {
+    configurable: true,
+    value: (): Iterator<[string, unknown]> => {
+      const entries: Iterator<[string, unknown]> = iterate();
+
+      return {
+        next: (): IteratorResult<[string, unknown]> => {
+          const step: IteratorResult<[string, unknown]> = entries.next();
+
+          if (!step.done) {
+            reads.count++;
+          }
+
+          return step;
+        },
+      };
+    },
+  });
+
+  return reads;
+}
+
+// The keys a cache holds, in the order it holds them, with when each expires.
+function heldEntries<T>(cache: InMemoryTTLCache<T>): Array<[string, number]> {
+  const store: Map<string, { expiresAt: number }> = (
+    cache as unknown as { store: Map<string, { expiresAt: number }> }
+  ).store;
+
+  return Array.from(store.keys()).map((key: string): [string, number] => {
+    return [key, store.get(key)!.expiresAt];
+  });
+}
+
+describe("a sweep reads what expired, not every entry (#12179)", () => {
+  test("10,000 entries written with one TTL, 10 of them expired: the sweep reads those 10 and one more", () => {
+    useClock(1_000_000);
+    const cache: InMemoryTTLCache<number> = new InMemoryTTLCache<number>(
+      20_000,
+    );
+
+    // One a millisecond, each for a minute.
+    for (let i: number = 0; i < 10_000; i++) {
+      cache.set(`k${i}`, i, 60_000);
+      advance(1);
+    }
+
+    // The first ten have expired; the eleventh expires at this very moment.
+    clockNow = 1_000_000 + 60_010;
+    const reads: SweepReads = countSweepReads(cache);
+
+    expect(cache.get("k5000")).toBe(5000);
+
+    expect(reads.count).toBe(11);
+    expect(cache.size()).toBe(9_990);
+    expect(cache.get("k9")).toBeUndefined();
+    expect(cache.get("k10")).toBe(10);
+  });
+
+  test("a sweep in which nothing has expired yet reads nothing", () => {
+    useClock(2_000_000);
+    const cache: InMemoryTTLCache<number> = new InMemoryTTLCache<number>(100);
+
+    for (let i: number = 0; i < 50; i++) {
+      cache.set(`k${i}`, i, 60_000);
+    }
+
+    const reads: SweepReads = countSweepReads(cache);
+
+    advance(EXPIRED_ENTRY_SWEEP_INTERVAL_MS * 5);
+    cache.get("k1");
+
+    expect(reads.count).toBe(0);
+    expect(cache.size()).toBe(50);
+  });
+
+  test("entries that do not expire in the order written are all read, as before", () => {
+    useClock(3_000_000);
+    const cache: InMemoryTTLCache<number> = new InMemoryTTLCache<number>(
+      20_000,
+    );
+
+    // A found row for a minute, a failed read for ten seconds, by turns.
+    for (let i: number = 0; i < 10_000; i++) {
+      cache.set(`k${i}`, i, i % 2 === 0 ? 60_000 : 10_000);
+      advance(1);
+    }
+
+    advance(10_000);
+    const reads: SweepReads = countSweepReads(cache);
+
+    cache.get("k0");
+
+    expect(reads.count).toBe(10_000);
+    // Every failed read written before the clock passed its ten seconds is gone.
+    expect(cache.get("k1")).toBeUndefined();
+    expect(cache.get("k0")).toBe(0);
+  });
+
+  test("once what is left expires in the order it is held, the next sweep stops early again", () => {
+    useClock(4_000_000);
+    const cache: InMemoryTTLCache<number> = new InMemoryTTLCache<number>(100);
+
+    // Out of order: a long entry, each a second longer than the last, then a short one.
+    for (let i: number = 0; i < 20; i++) {
+      cache.set(`long-${i}`, i, 60_000 + i * 1_000);
+      cache.set(`short-${i}`, i, 2_000);
+    }
+
+    // The short ones expire: this sweep reads all 40 and keeps the 20 long.
+    advance(5_000);
+    const reads: SweepReads = countSweepReads(cache);
+    cache.get("long-0");
+
+    expect(reads.count).toBe(40);
+    expect(cache.size()).toBe(20);
+
+    // The long ones, held in the order they expire: five expire, and the next sweep reads six.
+    clockNow = 4_000_000 + 60_000 + 4_500;
+    reads.count = 0;
+    cache.set("later", 1, 120_000);
+
+    expect(reads.count).toBe(6);
+    expect(cache.size()).toBe(16);
+    expect(cache.get("long-4")).toBeUndefined();
+    expect(cache.get("long-5")).toBe(5);
+  });
+
+  test("a cache emptied starts in order again", () => {
+    useClock(5_000_000);
+    const cache: InMemoryTTLCache<number> = new InMemoryTTLCache<number>(100);
+
+    // Out of order, then emptied.
+    cache.set("a", 1, 60_000);
+    cache.set("b", 2, 1_000);
+    cache.clear();
+
+    // 100 ms apart, for 2 s each: 3 s on, the ten written in the first second have expired.
+    for (let i: number = 0; i < 30; i++) {
+      cache.set(`k${i}`, i, 2_000);
+      advance(100);
+    }
+
+    const reads: SweepReads = countSweepReads(cache);
+    cache.get("k29");
+
+    expect(reads.count).toBe(11);
+    expect(cache.size()).toBe(20);
+  });
+
+  /*
+   * What a sweep keeps is exactly what reading every entry kept: the cache
+   * holds the same keys, in the same order, expiring at the same moments, as
+   * a copy of it whose sweep reads every entry - after every operation of
+   * seeded runs with one TTL, with a few, and with the clock going back.
+   */
+  test("the sweep that stops early keeps exactly what a sweep of every entry kept", () => {
+    // The entries the sweeps read, in the runs written with one TTL.
+    let readsEarly: number = 0;
+    let readsAll: number = 0;
+
+    for (let run: number = 0; run < 90; run++) {
+      const random: SeededRandom = seededRandom(9100 + run);
+      const capacity: number = 1 + random(40);
+      const keys: number = 2 + random(60);
+      const ttls: Array<number> =
+        run % 3 === 0
+          ? [2_000]
+          : run % 3 === 1
+            ? [500, 2_000]
+            : [5, 50, 500, 1_000, 5_000, 60_000];
+
+      useClock(10_000_000 + run * 1_000);
+      const cache: InMemoryTTLCache<number> = new InMemoryTTLCache<number>(
+        capacity,
+      );
+      const everyEntry: InMemoryTTLCache<number> = new InMemoryTTLCache<number>(
+        capacity,
+      );
+      // The copy reads every entry: it never knows its entries are in order.
+      Object.defineProperty(everyEntry, "inExpiryOrder", {
+        get: (): boolean => {
+          return false;
+        },
+        set: (): void => {},
+      });
+      const early: SweepReads = countSweepReads(cache);
+      const all: SweepReads = countSweepReads(everyEntry);
+
+      for (let step: number = 0; step < 1_000; step++) {
+        const roll: number = random(100);
+        const key: string = `k${random(keys)}`;
+
+        if (roll < 40) {
+          const ttl: number = ttls[random(ttls.length)] as number;
+          const value: number = random(1_000_000);
+          cache.set(key, value, ttl);
+          everyEntry.set(key, value, ttl);
+        } else if (roll < 75) {
+          expect(cache.get(key)).toBe(everyEntry.get(key));
+        } else if (roll < 80) {
+          cache.delete(key);
+          everyEntry.delete(key);
+        } else if (roll < 81) {
+          cache.clear();
+          everyEntry.clear();
+        } else if (roll < 82) {
+          // The clock goes back a little, as an NTP step can take it.
+          advance(-random(3_000));
+        } else {
+          advance(
+            [0, 1, 10, 100, 500, 999, 1_000, 1_001, 3_000][random(9)] as number,
+          );
+        }
+
+        expect(heldEntries(cache)).toEqual(heldEntries(everyEntry));
+      }
+
+      expect(early.count).toBeLessThanOrEqual(all.count);
+
+      if (ttls.length === 1) {
+        readsEarly += early.count;
+        readsAll += all.count;
+      }
+
+      jest.restoreAllMocks();
+    }
+
+    /*
+     * With one TTL, the same entries kept for fewer reads - even here, where
+     * the clock steps back and a 3 s step expires a whole small cache at once
+     * (a cache of 10,000 entries with 10 expired: 11 reads, not 10,000).
+     */
+    expect(readsAll).toBeGreaterThan(0);
+    expect(readsEarly).toBeLessThan(readsAll);
+  });
+});

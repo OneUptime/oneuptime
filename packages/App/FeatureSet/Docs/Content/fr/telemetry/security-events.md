@@ -206,7 +206,7 @@ Chaque type parvient à OneUptime sous forme de journaux ordinaires :
 | CEF, LEEF | Le syslog du produit, relayé par [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | Le syslog propre au pare-feu, relayé par [rsyslog](/docs/telemetry/syslog) |
 | Journaux d'audit Kubernetes | Le fichier de journal d'audit du serveur d'API, lu par le récepteur `filelog` du collecteur |
-| Attaques web | Le journal d'accès d'un serveur web, lu par le récepteur `filelog` du collecteur |
+| Attaques web | Le journal d'accès d'un serveur web, ou celui de HAProxy, lu par le récepteur `filelog` du collecteur |
 
 Sur **Vos journaux**, chaque type indique quand il a été trouvé pour la dernière fois, et **Vérifier une ligne de journal** montre ce que devient une ligne que vous collez, avant qu'il en arrive une. OneUptime lit la ligne comme les analyses lisent vos journaux, avec vos [proxys de confiance](#proxys-de-confiance) et les paramètres de vos journaux d'accès, pour désigner le client que désignera l'événement enregistré, et n'enregistre rien.
 
@@ -298,7 +298,7 @@ Les événements stockés avant OneUptime 14.0.84 laissent vides les champs de p
 
 Un événement ne désigne l'adresse d'où vient une requête que lorsque l'expéditeur de la requête n'a pas pu l'écrire lui-même. Cette adresse est vérifiée et devient l'**IP source** de l'événement : les règles de détection la comptent, le renseignement sur les menaces la compare à ses listes, et le **Plan de réponse** d'un dossier propose de la bloquer. Toute autre adresse qu'une requête désigne n'est que déclarée : l'événement la garde comme **IP déclarée**, et rien ne la compte ni ne la bloque.
 
-- L'adresse propre de la connexion est vérifiée : la `network.peer.address` d'un span serveur, ou le premier champ d'une ligne du journal d'accès d'un serveur web. Personne ne peut l'écrire dans une requête.
+- L'adresse propre de la connexion est vérifiée : la `network.peer.address` d'un span serveur, le premier champ d'une ligne du journal d'accès d'un serveur web, ou le client que HAProxy écrit en premier dans ses propres lignes. Personne ne peut l'écrire dans une requête.
 - Derrière un proxy auquel vous faites confiance, l'adresse de la connexion est celle du proxy, et le client est l'adresse que le proxy a transmise dans `X-Forwarded-For`. Chaque proxy ajoute l'adresse d'où il a reçu la connexion, donc OneUptime lit l'en-tête depuis la droite et prend la première adresse qui n'est pas un proxy auquel vous faites confiance. Ce qu'un expéditeur écrit dans l'en-tête se retrouve à sa gauche et reste une déclaration.
 - Une adresse qu'une requête donne sur elle-même est déclarée : `client.address`, que l'instrumentation remplit depuis la gauche de l'en-tête, le reste de `X-Forwarded-For`, et `Forwarded`.
 
@@ -392,6 +392,13 @@ Chaque ligne dans votre format est lue champ par champ : l'adresse qui s'est con
 - Quand nginx définit lui-même `$remote_addr` à partir de `X-Forwarded-For`, avec son module realip ou `use-forwarded-headers` d'ingress-nginx, il croit quiconque `set_real_ip_from` ou `proxy-real-ip-cidr` désigne, et la valeur par défaut d'ingress-nginx désigne tout le monde. Journalisez l'adresse qui s'est réellement connectée, `$realip_remote_addr`, à côté de `$http_x_forwarded_for` : les Événements de sécurité lisent alors `$realip_remote_addr` comme la connexion, `$remote_addr` seulement comme une déclaration, et décident avec vos proxys de confiance.
 
 Un Propriétaire du projet, un Administrateur du projet ou un Administrateur de la sécurité l'indique, et chaque modification figure dans le journal d'audit du projet.
+
+#### Les journaux propres à HAProxy
+
+Les lignes `option httplog` et `option httpslog` de HAProxy sont lues telles que HAProxy les écrit, y compris derrière l'en-tête syslog que rsyslog ajoute dans `/var/log/haproxy.log`, et n'ont besoin d'aucun **Format de journal** : un format que vous avez indiqué pour vos serveurs web les laisse telles quelles. Chaque événement nomme le client, ce que HAProxy a répondu et la requête, et garde le frontend, le backend et le serveur dans `haproxy.frontend_name`, `haproxy.backend_name` et `haproxy.server_name`.
+
+- HAProxy écrit l'adresse qui s'est connectée à lui. Derrière un équilibreur de charge, faites plutôt écrire le client à HAProxy : acceptez le protocole PROXY de l'équilibreur (`accept-proxy` sur sa ligne `bind`), ou définissez le client à partir du `X-Forwarded-For` de l'équilibreur avec `http-request set-src`, pour les seules connexions de l'équilibreur. Rien de ce qu'une requête transporte, comme un en-tête que HAProxy a capturé, n'est lu comme le client.
+- La taille que HAProxy consigne compte les en-têtes : un 200 pour un fichier qui contient des secrets, comme `/.env`, ne dit donc rien de ce qui a été envoyé, et n'est pas un événement. Le journal d'accès du serveur web derrière HAProxy enregistre la taille de ce qu'il a envoyé.
 
 ### Masquée par une règle de nettoyage
 

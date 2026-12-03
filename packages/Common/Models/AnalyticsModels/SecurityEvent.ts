@@ -12,6 +12,7 @@ import {
   arrivalSecondsSkipIndex,
 } from "../../Types/AnalyticsDatabase/ArrivalIndex";
 import TableColumnType from "../../Types/AnalyticsDatabase/TableColumnType";
+import { mapKeysDefaultExpression } from "../../Types/AnalyticsDatabase/MapKeysColumn";
 import { ColumnAccessControl } from "../../Types/BaseDatabase/AccessControl";
 import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import { JSONObject } from "../../Types/JSON";
@@ -554,6 +555,7 @@ export default class SecurityEvent extends AnalyticsBaseModel {
       description: "Attribute keys extracted from attributes",
       required: true,
       defaultValue: [],
+      defaultExpression: mapKeysDefaultExpression("attributes"),
       type: TableColumnType.ArrayText,
       skipIndex: {
         name: "idx_attribute_keys",

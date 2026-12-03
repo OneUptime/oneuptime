@@ -302,7 +302,6 @@ export default class HostOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

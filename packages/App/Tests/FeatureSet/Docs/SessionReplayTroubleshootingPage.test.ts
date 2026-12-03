@@ -264,8 +264,8 @@ describe("Session Replay troubleshooting docs page", (): void => {
   });
 
   /*
-   * Every parse error the envelope parser can answer 400 (or, for the one
-   * per-chunk case, 422) with is a stable code the recorder prints and a
+   * Every parse error the envelope parser can answer 400 (or, for the two
+   * per-chunk cases, 422) with is a stable code the recorder prints and a
    * customer quotes. Read as text rather than imported: the parser lives
    * in the Telemetry feature set and pulls the ingest stack with it.
    */

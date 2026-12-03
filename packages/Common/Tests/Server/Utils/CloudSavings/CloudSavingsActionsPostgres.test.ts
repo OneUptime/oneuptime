@@ -2236,7 +2236,30 @@ describePostgres("acting on savings, against Postgres", () => {
         CloudSavingsMeasurement.Measuring,
       );
 
-      // The cost lane's read, answered as ClickHouse answers the statement.
+      /*
+       * The cost lane's read, answered as ClickHouse answers the account's
+       * two statements (#12272): the volume billed 10 a day the week before
+       * the 10th and nothing on the four settled days after it, and the
+       * account's 12 rows on the last of them.
+       */
+      const volumeDays: Array<Dictionary<unknown>> = [];
+
+      for (let date: number = 3; date <= 14; date++) {
+        if (date === 10) {
+          continue;
+        }
+
+        const day: string = `2026-11-${String(date).padStart(2, "0")}`;
+
+        volumeDays.push({
+          resourceId: VOLUME,
+          day: `${day} 00:00:00`,
+          utcDate: day,
+          dayCost: date < 10 ? 10 : 0,
+          billedRows: date < 10 ? "1" : "0",
+        });
+      }
+
       const cost: ReturnType<typeof jest.spyOn> = jest
         .spyOn(CloudCostService, "executeQuery")
         .mockImplementation(async (statement: unknown): Promise<never> => {
@@ -2244,14 +2267,9 @@ describePostgres("acting on savings, against Postgres", () => {
           return {
             json: async (): Promise<unknown> => {
               return {
-                data: [
-                  {
-                    beforeTotal: 70,
-                    beforeDays: 7,
-                    afterTotal: 0,
-                    lastDayRows: 12,
-                  },
-                ],
+                data: (statement as Statement).query.includes("billedRows")
+                  ? volumeDays
+                  : [{ day: "2026-11-14 00:00:00", rowCount: "12" }],
               };
             },
           } as never;
@@ -2268,12 +2286,15 @@ describePostgres("acting on savings, against Postgres", () => {
         cost.mockRestore();
       }
 
-      // Read for this project's account, by the volume's ids.
-      expect(statements).toHaveLength(1);
+      // Read for this project's account, by the volume's ids, and its rows on the last settled day.
+      expect(statements).toHaveLength(2);
       expect(JSON.stringify(statements[0]!.query_params)).toContain(
         world.projectId.toString(),
       );
       expect(JSON.stringify(statements[0]!.query_params)).toContain(VOLUME);
+      expect(JSON.stringify(statements[1]!.query_params)).toContain(
+        world.projectId.toString(),
+      );
 
       expect(await actionOf(made.actionId)).toMatchObject({
         measurement: CloudSavingsMeasurement.Realised,

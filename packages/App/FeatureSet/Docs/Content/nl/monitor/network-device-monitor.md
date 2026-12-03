@@ -107,7 +107,7 @@ De gegevens van een apparaat — naam, beschrijving, rol, locatie, labels en adr
 | Veld | Beschrijving | Verplicht |
 | --- | --- | --- |
 | Beschrijving | Vrije tekst. | Nee |
-| Device Role | Core-switch, access-switch, firewall enzovoort. Bepaalt de laag van het apparaat op de kaart en het bereik van waarschuwingsbeleid. | Nee |
+| Device Role | Core-switch, access-switch, firewall enzovoort. Bepaalt de laag van het apparaat op de kaart, de vorm en het pictogram waarmee de kaart het tekent, en het bereik van waarschuwingsbeleid. | Nee |
 | MAC-adres | Het eigen MAC-adres van het apparaat. De kaart gebruikt het om een apparaat dat LLDP noch CDP spreekt op de switchpoort te zetten die het heeft geleerd; zie [Apparaten met alleen ping en hun switchpoort](#apparaten-met-alleen-ping-en-hun-switchpoort). Wordt meestal voor je geleerd uit de ARP-tabel van een router. | Nee |
 | Ook een Ping-monitor voor incidenten maken | De sonde pingt het apparaat al en geeft het een status; een Ping-monitor is wat mislukte pings omzet in een incident. Vink het aan en er wordt bij het opslaan een monitor op de hostnaam gemaakt en aan het apparaat gekoppeld. Hij telt mee voor je abonnement, en zijn incidenten blijven uit tot je ze aanzet op de pagina van de monitor. | Nee |
 
@@ -303,7 +303,7 @@ Een sonde bevraagt tot `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` apparaten tegelij
 
 ### Interfaces walken
 
-Met **Walk Interfaces** aan en gevonden inloggegevens volgt elke poll per interface de operationele en administratieve status, bits in en uit, benutting en fouten. Dezelfde walk verzamelt de LLDP- en CDP-buren voor de kaart.
+Met **Walk Interfaces** aan en gevonden inloggegevens volgt elke poll per interface de operationele en administratieve status, bits in en uit, benutting en fouten. Dezelfde walk verzamelt de LLDP- en CDP-buren voor de kaart. De buren, en het model, het serienummer en de firmware die uit ENTITY-MIB worden gelezen, veranderen alleen als iemand een kabel verplaatst of hardware vervangt. Daarom leest de sonde ze bij de eerste poll van een apparaat, daarna één keer per uur, en opnieuw bij de eerste poll nadat het apparaat is herstart of antwoordt met een andere systeemnaam, beschrijving of `sysObjectID`; de polls daartussen houden vast wat ze het laatst heeft gelezen. Een apparaat met **Collect Connected Endpoints** aan leest zijn buren bij elke poll.
 
 Demp een interface op de pagina **Interfaces** van het apparaat, voor een labpoort of een bewust losgekoppelde verbinding, en hij blijft in de inventaris maar valt buiten waarschuwingen en metrieken. Een mislukte walk wist nooit half wat verzameld was: de laatste momentopname van de interfaces blijft staan, en het apparaat krijgt de markering **SNMP failing** zodat niemand haar voor een actuele aanziet.
 
@@ -1128,6 +1128,16 @@ Om de kaart te laten vollopen:
 
 Klik op een onbeheerde peer en **Toevoegen aan bewaking** registreert hem als door een sonde gepold apparaat. Hij neemt de sonde waarover zijn buren het eens zijn, dus hij wordt vanaf zijn eerste poll gepingd, en je kunt later inloggegevens toevoegen als hij SNMP blijkt te hebben.
 
+### Vormen en pictogrammen voor apparaatrollen
+
+Elke apparaatrol heeft een vorm en kan een pictogram erin hebben, allebei ingesteld onder **Netwerk → Instellingen → Apparaatrollen**. De vorm zegt waar een apparaat in het netwerk zit en het pictogram wat het is, zodat rollen met dezelfde vorm, zoals een printer, een kiosk en een kassa, in één oogopslag te onderscheiden zijn.
+
+Kies een pictogram uit de 29 die OneUptime tekent: **Op de kaart** toont de rol zoals de kaart hem zal tekenen, en **Pictogram verwijderen** laat de rol alleen zijn vorm. Een nieuwe rol begint met het pictogram dat zijn naam suggereert, dus "Lobby Kiosk" begint met de kiosk. De ingebouwde rollen hebben pictogrammen, en rollen die er al waren vóór de pictogrammen kregen het pictogram dat hun naam suggereert, als die er een suggereert.
+
+De kaart tekent het pictogram zodra je ver genoeg inzoomt om namen te lezen, in plaats van de aantallen interfaces, die in de tooltip en het zijpaneel blijven. Het pictogram staat ook in de legenda, de PDF-export, de apparaatlijst en de pagina's van elk apparaat. Pictogrammen worden door OneUptime getekend, niet geüpload, dus ze krijgen de statuskleur van het apparaat, blijven bij elke zoom scherp en worden afgedrukt zoals ze worden getoond.
+
+Via de API neemt het veld `topologyIcon` van een rol een van deze sleutels aan: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` en `door-access`. Hoofdletters maken niet uit, een lege waarde verwijdert het pictogram en elke andere waarde wordt geweigerd.
+
 ### Gedetecteerde apparaten
 
 **Netwerk → Topologie → Gedetecteerde apparaten** toont elk apparaat dat je switches, routers en netwerkcontrollers hebben gezien, bewaakt of niet. De lijst opent op **Niet bewaakt**, de apparaten waarover je nog moet beslissen; **Bewaakt**, **Verborgen op kaart** en **Alle** tonen de rest. De knop **Gedetecteerde apparaten** op de kaart opent hem en zegt hoeveel apparaten niet bewaakt worden; op de kaart van een locatie opent hij de lijst van die locatie. De **Naam** van een apparaat is de classificatie die je het met **Classificatie bewerken** gaf, anders zijn hostnaam, IP-adres of MAC-adres, nooit zijn fabrikant. Daarnaast staan **IP-adres**, **MAC-adres**, **Leverancier**, **Gezien op** (de switch, zijn poort en het VLAN), **Laatst gezien** en **Status**: **Bewaakt**, met een link naar het apparaat, **Alleen gedetecteerd**, **Verborgen op kaart** of **Niet recent gezien**. De zoekfunctie vindt een apparaat op naam, IP-adres, leverancier of MAC-adres, met of zonder scheidingstekens. **Laatst gezien** zegt wanneer een apparaat er voor het laatst was.
@@ -1165,7 +1175,7 @@ Zodra je apparaten hebt versleept, wisselt een schakelaar boven aan de kaart tus
 
 De pdf bevat:
 
-- De hele kaart, niet alleen het deel op het scherm, in vectoren getekend zodat hij bij elke zoom scherp blijft. Elk apparaat heeft zijn naam, de vorm van zijn type en de kleur van zijn status (Up, Down of Unknown). Elke verbinding is in haar toestand getekend, en apparaten zonder verbindingen zijn gegroepeerd onder **Not linked to anything**.
+- De hele kaart, niet alleen het deel op het scherm, in vectoren getekend zodat hij bij elke zoom scherp blijft. Elk apparaat heeft zijn naam, de vorm van zijn type met het pictogram van zijn rol erin, en de kleur van zijn status (Up, Down of Unknown). Elke verbinding is in haar toestand getekend, en apparaten zonder verbindingen zijn gegroepeerd onder **Not linked to anything**.
 - Jouw weergave ervan: de indeling die je koos, de apparaten die je versleepte, en je filters — verborgen knooppunttypen, de endpoint-VLAN, een gezondheidsfilter of een zoekopdracht, die de apparaten die niet passen vervaagt. De koptekst zegt welke filters aan stonden.
 - De legenda, en een koptekst met het project, de locatie en het tijdstip van de export.
 - Twee tabellen: elk apparaat (type, soort, status, leverancier en model, adres, interfaces en aantal verbindingen), en elke verbinding (de poort aan elk uiteinde, haar toestand, haar benutting en hoe ze is gevonden).

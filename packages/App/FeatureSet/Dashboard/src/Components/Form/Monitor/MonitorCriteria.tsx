@@ -34,14 +34,20 @@ import React, {
   useRef,
   useState,
 } from "react";
-import {
-  DragDropContext,
-  Draggable,
+/*
+ * Type-only: the criteria load the library themselves as they are drawn
+ * (DragAndDropLoader, #12416), so a monitor's pages do not download it
+ * before they draw.
+ */
+import type {
   DraggableProvided,
-  Droppable,
   DroppableProvided,
   DropResult,
 } from "react-beautiful-dnd";
+import {
+  DragAndDropLibrary,
+  useDragAndDrop,
+} from "Common/UI/Components/DragAndDrop/DragAndDropLoader";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { SnmpTableDefinition } from "Common/Types/Monitor/SnmpMonitor/SnmpTable";
@@ -116,6 +122,11 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * The drag-and-drop library: null while it loads, when the criteria are
+   * drawn as they will look, grips included, and drag once it is there.
+   */
+  const dragAndDrop: DragAndDropLibrary | null = useDragAndDrop(true);
   const [showCantDeleteModal, setShowCantDeleteModal] =
     React.useState<boolean>(false);
 
@@ -283,314 +294,323 @@ const MonitorCriteriaElement: FunctionComponent<ComponentProps> = (
     );
   };
 
-  return (
-    <div className="mt-4">
-      <DragDropContext onDragEnd={handleDragEnd}>
-        <Droppable droppableId="monitor-criteria-list">
-          {(droppableProvided: DroppableProvided) => {
-            return (
-              <div
-                ref={droppableProvided.innerRef}
-                {...droppableProvided.droppableProps}
-              >
-                {monitorCriteria.data?.monitorCriteriaInstanceArray.map(
-                  (i: MonitorCriteriaInstance, index: number) => {
-                    const criteriaId: string =
-                      i.data?.id || `criteria-${index}`;
-                    const isCollapsed: boolean = isCriteriaCollapsed(
-                      i,
-                      criteriaId,
-                    );
-                    const criteriaName: string =
-                      i.data?.name ||
-                      (translator.translateText("Unnamed Criteria") as string);
-                    const isCriteriaDisabled: boolean =
-                      i.data?.isEnabled === false;
+  // The list each criteria is dragged within, once the library is there.
+  const Draggable: DragAndDropLibrary["Draggable"] | undefined =
+    dragAndDrop?.Draggable;
 
-                    return (
-                      <Draggable
-                        draggableId={criteriaId}
-                        index={index}
-                        key={criteriaId}
-                      >
-                        {(draggableProvided: DraggableProvided) => {
-                          return (
-                            <div
-                              ref={draggableProvided.innerRef}
-                              {...draggableProvided.draggableProps}
-                              className={`${CRITERIA_BOX_CLASS_NAME} ${getCriteriaHeaderColor(i)}`}
-                              data-testid="monitor-criteria-box"
+  type RenderCriteriaListFunction = (
+    droppableProvided?: DroppableProvided | undefined,
+  ) => ReactElement;
+
+  const renderCriteriaList: RenderCriteriaListFunction = (
+    droppableProvided?: DroppableProvided | undefined,
+  ): ReactElement => {
+    if (dragAndDrop && !droppableProvided) {
+      const DragDropContext: DragAndDropLibrary["DragDropContext"] =
+        dragAndDrop.DragDropContext;
+      const Droppable: DragAndDropLibrary["Droppable"] = dragAndDrop.Droppable;
+
+      return (
+        <DragDropContext onDragEnd={handleDragEnd}>
+          <Droppable droppableId="monitor-criteria-list">
+            {(provided: DroppableProvided) => {
+              return renderCriteriaList(provided);
+            }}
+          </Droppable>
+        </DragDropContext>
+      );
+    }
+
+    return (
+      <div
+        ref={droppableProvided?.innerRef}
+        {...droppableProvided?.droppableProps}
+      >
+        {monitorCriteria.data?.monitorCriteriaInstanceArray.map(
+          (i: MonitorCriteriaInstance, index: number) => {
+            const criteriaId: string = i.data?.id || `criteria-${index}`;
+            const isCollapsed: boolean = isCriteriaCollapsed(i, criteriaId);
+            const criteriaName: string =
+              i.data?.name ||
+              (translator.translateText("Unnamed Criteria") as string);
+            const isCriteriaDisabled: boolean = i.data?.isEnabled === false;
+
+            // The criteria's box: wired up to drag once the library is there.
+            const renderCriteriaBox: (
+              draggableProvided?: DraggableProvided | undefined,
+            ) => ReactElement = (
+              draggableProvided?: DraggableProvided | undefined,
+            ): ReactElement => {
+              return (
+                <div
+                  ref={draggableProvided?.innerRef}
+                  {...draggableProvided?.draggableProps}
+                  className={`${CRITERIA_BOX_CLASS_NAME} ${getCriteriaHeaderColor(i)}`}
+                  data-testid="monitor-criteria-box"
+                >
+                  {/*
+                   * Collapsible Header: the drag handle, and the
+                   * button that opens and closes the criteria,
+                   * side by side. The header used to be one
+                   * role="button" holding the handle, which a
+                   * screen reader reads as one control: the
+                   * handle was lost inside it. The button still
+                   * answers a press anywhere on the header (its
+                   * ::after covers the header); the handle sits
+                   * above that.
+                   */}
+                  <div
+                    data-testid="monitor-criteria-header"
+                    className="relative flex items-center px-3 py-3 bg-gray-50 cursor-pointer hover:bg-gray-100 transition-colors sm:px-4"
+                  >
+                    <div
+                      {...draggableProvided?.dragHandleProps}
+                      className="relative z-10 mr-2 flex-shrink-0 cursor-ns-resize text-gray-400 hover:text-gray-600"
+                      aria-label={translator.translateText(
+                        "Drag to reorder criteria",
+                      )}
+                      title={translator.translateText("Drag to reorder")}
+                    >
+                      <Icon icon={IconProp.GripVertical} className="w-4 h-4" />
+                    </div>
+                    <button
+                      type="button"
+                      aria-expanded={!isCollapsed}
+                      onClick={() => {
+                        toggleCriteriaCollapsed(i, criteriaId);
+                      }}
+                      className="flex min-w-0 flex-1 items-center justify-between text-left after:absolute after:inset-0 focus:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-indigo-500"
+                    >
+                      <div className="flex items-center flex-1 min-w-0">
+                        <Icon
+                          icon={
+                            isCollapsed
+                              ? IconProp.ChevronRight
+                              : IconProp.ChevronDown
+                          }
+                          className="w-4 h-4 text-gray-500 mr-2 flex-shrink-0"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center flex-wrap gap-2">
+                            <span
+                              className={`text-sm font-semibold ${
+                                isCriteriaDisabled
+                                  ? "text-gray-500"
+                                  : "text-gray-900"
+                              }`}
                             >
-                              {/*
-                               * Collapsible Header: the drag handle, and the
-                               * button that opens and closes the criteria,
-                               * side by side. The header used to be one
-                               * role="button" holding the handle, which a
-                               * screen reader reads as one control: the
-                               * handle was lost inside it. The button still
-                               * answers a press anywhere on the header (its
-                               * ::after covers the header); the handle sits
-                               * above that.
-                               */}
-                              <div
-                                data-testid="monitor-criteria-header"
-                                className="relative flex items-center px-3 py-3 bg-gray-50 cursor-pointer hover:bg-gray-100 transition-colors sm:px-4"
-                              >
-                                <div
-                                  {...draggableProvided.dragHandleProps}
-                                  className="relative z-10 mr-2 flex-shrink-0 cursor-ns-resize text-gray-400 hover:text-gray-600"
-                                  aria-label={translator.translateText(
-                                    "Drag to reorder criteria",
-                                  )}
-                                  title={translator.translateText(
-                                    "Drag to reorder",
-                                  )}
-                                >
-                                  <Icon
-                                    icon={IconProp.GripVertical}
-                                    className="w-4 h-4"
-                                  />
-                                </div>
-                                <button
-                                  type="button"
-                                  aria-expanded={!isCollapsed}
-                                  onClick={() => {
-                                    toggleCriteriaCollapsed(i, criteriaId);
-                                  }}
-                                  className="flex min-w-0 flex-1 items-center justify-between text-left after:absolute after:inset-0 focus:outline-none focus-visible:after:ring-2 focus-visible:after:ring-inset focus-visible:after:ring-indigo-500"
-                                >
-                                  <div className="flex items-center flex-1 min-w-0">
-                                    <Icon
-                                      icon={
-                                        isCollapsed
-                                          ? IconProp.ChevronRight
-                                          : IconProp.ChevronDown
-                                      }
-                                      className="w-4 h-4 text-gray-500 mr-2 flex-shrink-0"
-                                    />
-                                    <div className="flex-1 min-w-0">
-                                      <div className="flex items-center flex-wrap gap-2">
-                                        <span
-                                          className={`text-sm font-semibold ${
-                                            isCriteriaDisabled
-                                              ? "text-gray-500"
-                                              : "text-gray-900"
-                                          }`}
-                                        >
-                                          {criteriaName}
-                                        </span>
-                                        {isCriteriaDisabled && (
-                                          <span className="text-xs px-2 py-0.5 rounded-full bg-gray-200 text-gray-600 font-medium">
-                                            {translator.translateText(
-                                              "Disabled",
-                                            )}
-                                          </span>
-                                        )}
-                                        {isCollapsed && (
-                                          <span className="text-xs text-gray-500 truncate">
-                                            {getCriteriaSummary(i)}
-                                          </span>
-                                        )}
-                                      </div>
-                                      {!isCollapsed && i.data?.description && (
-                                        <p className="text-xs text-gray-500 mt-0.5 truncate">
-                                          {i.data.description}
-                                        </p>
-                                      )}
-                                    </div>
-                                  </div>
-                                  {/*
-                                   * Where the criteria sits in the order, in
-                                   * the reader's words and digits ("1 von
-                                   * 2", "۱ از ۲"), and in the grey of the
-                                   * summary beside the name: the English
-                                   * "1 of 2" read "of 2 1" on a Persian page,
-                                   * and its lighter grey was 2.4:1 on the
-                                   * header's ground.
-                                   */}
-                                  <div className="flex items-center ml-2">
-                                    <span
-                                      className="text-xs text-gray-500 mr-2"
-                                      data-testid="monitor-criteria-position"
-                                    >
-                                      {translator.translateTemplate(
-                                        "{{position}} of {{total}}",
-                                        {
-                                          position: translator.formatNumber(
-                                            index + 1,
-                                          ),
-                                          total: translator.formatNumber(
-                                            monitorCriteria.data
-                                              ?.monitorCriteriaInstanceArray
-                                              .length || 0,
-                                          ),
-                                        },
-                                      )}
-                                    </span>
-                                  </div>
-                                </button>
-                              </div>
+                              {criteriaName}
+                            </span>
+                            {isCriteriaDisabled && (
+                              <span className="text-xs px-2 py-0.5 rounded-full bg-gray-200 text-gray-600 font-medium">
+                                {translator.translateText("Disabled")}
+                              </span>
+                            )}
+                            {isCollapsed && (
+                              <span className="text-xs text-gray-500 truncate">
+                                {getCriteriaSummary(i)}
+                              </span>
+                            )}
+                          </div>
+                          {!isCollapsed && i.data?.description && (
+                            <p className="text-xs text-gray-500 mt-0.5 truncate">
+                              {i.data.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {/*
+                       * Where the criteria sits in the order, in
+                       * the reader's words and digits ("1 von
+                       * 2", "۱ از ۲"), and in the grey of the
+                       * summary beside the name: the English
+                       * "1 of 2" read "of 2 1" on a Persian page,
+                       * and its lighter grey was 2.4:1 on the
+                       * header's ground.
+                       */}
+                      <div className="flex items-center ml-2">
+                        <span
+                          className="text-xs text-gray-500 mr-2"
+                          data-testid="monitor-criteria-position"
+                        >
+                          {translator.translateTemplate(
+                            "{{position}} of {{total}}",
+                            {
+                              position: translator.formatNumber(index + 1),
+                              total: translator.formatNumber(
+                                monitorCriteria.data
+                                  ?.monitorCriteriaInstanceArray.length || 0,
+                              ),
+                            },
+                          )}
+                        </span>
+                      </div>
+                    </button>
+                  </div>
 
-                              {/*
-                               * Collapsible Content. Folded, it is hidden
-                               * from the keyboard and from screen readers
-                               * too (invisible), not only clipped to no
-                               * height: Tab used to walk through every field
-                               * of a folded criteria without showing one.
-                               * And it holds its absolutely placed pieces
-                               * (screen reader text, a picker's live region)
-                               * inside the clip (relative): left to the page
-                               * they stretched it by the folded criteria's
-                               * whole height, a screen of blank space under
-                               * the form.
-                               */}
-                              {/*
-                               * Open, nothing caps its height: a criteria
-                               * with many filters on a phone is taller than
-                               * the 5,000 pixels it was capped at, and its
-                               * end was cut off with nothing to scroll to.
-                               */}
-                              <div
-                                data-testid="monitor-criteria-body"
-                                aria-hidden={isCollapsed}
-                                className={`transition-all duration-200 ease-in-out overflow-hidden${
-                                  isCollapsed
-                                    ? " relative max-h-0 invisible"
-                                    : ""
-                                }`}
-                              >
-                                {/*
-                                 * 12px sides on a phone, 16 from sm up. On a
-                                 * phone the sections inside reach out over
-                                 * the 12px to the box's sides, so this box
-                                 * is the one frame round the criteria's
-                                 * fields (CriteriaEditorLayout).
-                                 */}
-                                <div className={CRITERIA_BODY_CLASS_NAME}>
-                                  <MonitorCriteriaInstanceElement
-                                    monitorType={props.monitorType}
-                                    monitorStep={props.monitorStep}
-                                    networkDeviceOidCatalogue={
-                                      props.networkDeviceOidCatalogue
-                                    }
-                                    networkDeviceInterfaceNames={
-                                      props.networkDeviceInterfaceNames
-                                    }
-                                    networkDeviceTableCatalogue={
-                                      props.networkDeviceTableCatalogue
-                                    }
-                                    isNetworkDeviceCatalogueLoaded={
-                                      props.isNetworkDeviceCatalogueLoaded
-                                    }
-                                    monitorStatusDropdownOptions={
-                                      props.monitorStatusDropdownOptions
-                                    }
-                                    incidentSeverityDropdownOptions={
-                                      props.incidentSeverityDropdownOptions
-                                    }
-                                    alertSeverityDropdownOptions={
-                                      props.alertSeverityDropdownOptions
-                                    }
-                                    userDropdownOptions={
-                                      props.userDropdownOptions
-                                    }
-                                    incidentRoleOptions={
-                                      props.incidentRoleOptions
-                                    }
-                                    value={i}
-                                    isFirstCriteria={index === 0}
-                                    onDelete={() => {
-                                      if (
-                                        monitorCriteria.data
-                                          ?.monitorCriteriaInstanceArray
-                                          .length === 1
-                                      ) {
-                                        setShowCantDeleteModal(true);
-                                        return;
-                                      }
+                  {/*
+                   * Collapsible Content. Folded, it is hidden
+                   * from the keyboard and from screen readers
+                   * too (invisible), not only clipped to no
+                   * height: Tab used to walk through every field
+                   * of a folded criteria without showing one.
+                   * And it holds its absolutely placed pieces
+                   * (screen reader text, a picker's live region)
+                   * inside the clip (relative): left to the page
+                   * they stretched it by the folded criteria's
+                   * whole height, a screen of blank space under
+                   * the form.
+                   */}
+                  {/*
+                   * Open, nothing caps its height: a criteria
+                   * with many filters on a phone is taller than
+                   * the 5,000 pixels it was capped at, and its
+                   * end was cut off with nothing to scroll to.
+                   */}
+                  <div
+                    data-testid="monitor-criteria-body"
+                    aria-hidden={isCollapsed}
+                    className={`transition-all duration-200 ease-in-out overflow-hidden${
+                      isCollapsed ? " relative max-h-0 invisible" : ""
+                    }`}
+                  >
+                    {/*
+                     * 12px sides on a phone, 16 from sm up. On a
+                     * phone the sections inside reach out over
+                     * the 12px to the box's sides, so this box
+                     * is the one frame round the criteria's
+                     * fields (CriteriaEditorLayout).
+                     */}
+                    <div className={CRITERIA_BODY_CLASS_NAME}>
+                      <MonitorCriteriaInstanceElement
+                        monitorType={props.monitorType}
+                        monitorStep={props.monitorStep}
+                        networkDeviceOidCatalogue={
+                          props.networkDeviceOidCatalogue
+                        }
+                        networkDeviceInterfaceNames={
+                          props.networkDeviceInterfaceNames
+                        }
+                        networkDeviceTableCatalogue={
+                          props.networkDeviceTableCatalogue
+                        }
+                        isNetworkDeviceCatalogueLoaded={
+                          props.isNetworkDeviceCatalogueLoaded
+                        }
+                        monitorStatusDropdownOptions={
+                          props.monitorStatusDropdownOptions
+                        }
+                        incidentSeverityDropdownOptions={
+                          props.incidentSeverityDropdownOptions
+                        }
+                        alertSeverityDropdownOptions={
+                          props.alertSeverityDropdownOptions
+                        }
+                        userDropdownOptions={props.userDropdownOptions}
+                        incidentRoleOptions={props.incidentRoleOptions}
+                        value={i}
+                        isFirstCriteria={index === 0}
+                        onDelete={() => {
+                          if (
+                            monitorCriteria.data?.monitorCriteriaInstanceArray
+                              .length === 1
+                          ) {
+                            setShowCantDeleteModal(true);
+                            return;
+                          }
 
-                                      // remove the criteria filter
-                                      const criteriaIndex: number | undefined =
-                                        monitorCriteria.data?.monitorCriteriaInstanceArray.findIndex(
-                                          (item: MonitorCriteriaInstance) => {
-                                            return item.data?.id === i.data?.id;
-                                          },
-                                        );
+                          // remove the criteria filter
+                          const criteriaIndex: number | undefined =
+                            monitorCriteria.data?.monitorCriteriaInstanceArray.findIndex(
+                              (item: MonitorCriteriaInstance) => {
+                                return item.data?.id === i.data?.id;
+                              },
+                            );
 
-                                      if (criteriaIndex === undefined) {
-                                        return;
-                                      }
+                          if (criteriaIndex === undefined) {
+                            return;
+                          }
 
-                                      const newMonitorCriterias: Array<MonitorCriteriaInstance> =
-                                        [
-                                          ...(monitorCriteria.data
-                                            ?.monitorCriteriaInstanceArray ||
-                                            []),
-                                        ];
-                                      newMonitorCriterias.splice(
-                                        criteriaIndex,
-                                        1,
-                                      );
-                                      props.onChange?.(
-                                        MonitorCriteria.fromJSON({
-                                          _type: "MonitorCriteria",
-                                          value: {
-                                            monitorCriteriaInstanceArray: [
-                                              ...newMonitorCriterias,
-                                            ],
-                                          },
-                                        }),
-                                      );
-                                    }}
-                                    onChange={(
-                                      value: MonitorCriteriaInstance,
-                                    ) => {
-                                      const criteriaIndex: number | undefined =
-                                        monitorCriteria.data?.monitorCriteriaInstanceArray.findIndex(
-                                          (item: MonitorCriteriaInstance) => {
-                                            return (
-                                              item.data?.id === value.data?.id
-                                            );
-                                          },
-                                        );
-
-                                      if (criteriaIndex === undefined) {
-                                        return;
-                                      }
-                                      const newMonitorCriterias: Array<MonitorCriteriaInstance> =
-                                        [
-                                          ...(monitorCriteria.data
-                                            ?.monitorCriteriaInstanceArray ||
-                                            []),
-                                        ];
-                                      newMonitorCriterias[criteriaIndex] =
-                                        value;
-                                      props.onChange?.(
-                                        MonitorCriteria.fromJSON({
-                                          _type: "MonitorCriteria",
-                                          value: {
-                                            monitorCriteriaInstanceArray:
-                                              newMonitorCriterias,
-                                          },
-                                        }),
-                                      );
-                                    }}
-                                  />
-                                </div>
-                              </div>
-                            </div>
+                          const newMonitorCriterias: Array<MonitorCriteriaInstance> =
+                            [
+                              ...(monitorCriteria.data
+                                ?.monitorCriteriaInstanceArray || []),
+                            ];
+                          newMonitorCriterias.splice(criteriaIndex, 1);
+                          props.onChange?.(
+                            MonitorCriteria.fromJSON({
+                              _type: "MonitorCriteria",
+                              value: {
+                                monitorCriteriaInstanceArray: [
+                                  ...newMonitorCriterias,
+                                ],
+                              },
+                            }),
                           );
                         }}
-                      </Draggable>
-                    );
-                  },
-                )}
-                {droppableProvided.placeholder}
-              </div>
+                        onChange={(value: MonitorCriteriaInstance) => {
+                          const criteriaIndex: number | undefined =
+                            monitorCriteria.data?.monitorCriteriaInstanceArray.findIndex(
+                              (item: MonitorCriteriaInstance) => {
+                                return item.data?.id === value.data?.id;
+                              },
+                            );
+
+                          if (criteriaIndex === undefined) {
+                            return;
+                          }
+                          const newMonitorCriterias: Array<MonitorCriteriaInstance> =
+                            [
+                              ...(monitorCriteria.data
+                                ?.monitorCriteriaInstanceArray || []),
+                            ];
+                          newMonitorCriterias[criteriaIndex] = value;
+                          props.onChange?.(
+                            MonitorCriteria.fromJSON({
+                              _type: "MonitorCriteria",
+                              value: {
+                                monitorCriteriaInstanceArray:
+                                  newMonitorCriterias,
+                              },
+                            }),
+                          );
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            };
+
+            if (!Draggable) {
+              return (
+                <React.Fragment key={criteriaId}>
+                  {renderCriteriaBox()}
+                </React.Fragment>
+              );
+            }
+
+            return (
+              <Draggable
+                draggableId={criteriaId}
+                index={index}
+                key={criteriaId}
+              >
+                {(draggableProvided: DraggableProvided) => {
+                  return renderCriteriaBox(draggableProvided);
+                }}
+              </Draggable>
             );
-          }}
-        </Droppable>
-      </DragDropContext>
+          },
+        )}
+        {droppableProvided?.placeholder}
+      </div>
+    );
+  };
+
+  return (
+    <div className="mt-4">
+      {renderCriteriaList()}
       <div className="mt-4 flex">
         <Button
           title="Add Criteria"

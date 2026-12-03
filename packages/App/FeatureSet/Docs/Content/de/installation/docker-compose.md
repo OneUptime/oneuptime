@@ -564,6 +564,8 @@ sh ./Scripts/Install/WithConfig.sh docker compose \
 | `telemetry-writer` | ClickHouse-Fan-in-Schreibschicht fester Größe (`TELEMETRY_WRITER_REPLICAS`, Standard `2`). | Setzen Sie `TELEMETRY_WRITER_URL=http://telemetry-writer:3002`. |
 | `pgbouncer` | PgBouncer-Transaktions-Verbindungspooler auf dem internen Port `6432`. | Setzen Sie `DATABASE_HOST=pgbouncer` und `DATABASE_PORT=6432`. |
 
+Die `worker`-Container starten nur die Queue-Worker (`APP_ROLE=worker`) und die `telemetry-writer`-Container nur die Telemetrie-Endpunkte (`APP_ROLE=telemetry-writer`): Keiner von beiden bedient die API, die UI oder die Dokumentation oder lauscht auf OTLP über gRPC oder auf MQTT. Damit einer davon auch API, UI und Dokumentation startet, setzen Sie `WORKER_APP_ROLE=all` oder `TELEMETRY_WRITER_APP_ROLE=all` in `config.env`.
+
 Sie können die Datenspeicher-Limits auch direkt in `config.env` über `POSTGRES_SHARED_BUFFERS`, `POSTGRES_EFFECTIVE_CACHE_SIZE`, `POSTGRES_MAX_CONNECTIONS`, `POSTGRES_WORK_MEM`, `POSTGRES_MAINTENANCE_WORK_MEM`, `POSTGRES_AUTOVACUUM_WORK_MEM`, `POSTGRES_AUTOVACUUM_MAX_WORKERS`, `CLICKHOUSE_MAX_CONCURRENT_QUERIES`, `CLICKHOUSE_MAX_SERVER_MEMORY_USAGE_RATIO`, `CLICKHOUSE_MARK_CACHE_SIZE`, `CLICKHOUSE_INDEX_MARK_CACHE_SIZE` und `VALKEY_MAX_MEMORY` feinabstimmen.
 
 ## OneUptime aktualisieren

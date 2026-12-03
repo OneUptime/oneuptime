@@ -12,9 +12,10 @@ import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import type { SpyInstance } from "jest-mock";
 
 /*
- * HOW LONG THIS SERVER KEEPS ITS NOTIFICATION AND RUN LOGS, AS A RUN OF THE
- * PURGE READS IT (issue #12202): the two lengths a master admin set, read
- * from the server's one GlobalConfig row as OneUptime, and nothing else. A
+ * HOW LONG THIS SERVER KEEPS ITS NOTIFICATION AND RUN LOGS (issue #12202)
+ * AND ITS AI HISTORY (#12205), AS A RUN OF THE PURGE READS IT: the lengths
+ * a master admin set, read from the server's one GlobalConfig row as
+ * OneUptime, and nothing else. A
  * server with no row yet, an empty length, or one that is no number of days
  * keeps every log of its kind; a length under the kind's shortest choice -
  * written straight to the database - deletes no more than that choice.
@@ -43,17 +44,19 @@ afterEach(() => {
 });
 
 describe("ServerLogRetention.read", () => {
-  test("reads the two lengths from the server's settings, as OneUptime, and nothing else", async () => {
+  test("reads the three lengths from the server's settings, as OneUptime, and nothing else", async () => {
     const find: SpyInstance<typeof GlobalConfigService.findOneById> = readFrom(
       storedConfig({
         notificationLogRetentionInDays: 30,
         runLogRetentionInDays: 90,
+        aiHistoryRetentionInDays: 180,
       }),
     );
 
     expect(await ServerLogRetention.read()).toEqual({
       [LogRetentionKind.NotificationLogs]: 30,
       [LogRetentionKind.RunLogs]: 90,
+      [LogRetentionKind.AIHistory]: 180,
     });
 
     expect(find).toHaveBeenCalledTimes(1);
@@ -64,6 +67,7 @@ describe("ServerLogRetention.read", () => {
     expect(request.select).toEqual({
       notificationLogRetentionInDays: true,
       runLogRetentionInDays: true,
+      aiHistoryRetentionInDays: true,
     });
     expect(request.props).toEqual({ isRoot: true });
   });
@@ -73,12 +77,14 @@ describe("ServerLogRetention.read", () => {
       storedConfig({
         notificationLogRetentionInDays: 365,
         runLogRetentionInDays: 1095,
+        aiHistoryRetentionInDays: 30,
       }),
     );
 
     expect(await ServerLogRetention.read()).toEqual({
       [LogRetentionKind.NotificationLogs]: 365,
       [LogRetentionKind.RunLogs]: 1095,
+      [LogRetentionKind.AIHistory]: 30,
     });
   });
 
@@ -90,6 +96,7 @@ describe("ServerLogRetention.read", () => {
     expect(lengths).toEqual({
       [LogRetentionKind.NotificationLogs]: 0,
       [LogRetentionKind.RunLogs]: 0,
+      [LogRetentionKind.AIHistory]: 0,
     });
   });
 
@@ -98,12 +105,14 @@ describe("ServerLogRetention.read", () => {
       storedConfig({
         notificationLogRetentionInDays: null,
         runLogRetentionInDays: 180,
+        aiHistoryRetentionInDays: 90,
       }),
     );
 
     expect(await ServerLogRetention.read()).toEqual({
       [LogRetentionKind.NotificationLogs]: 0,
       [LogRetentionKind.RunLogs]: 180,
+      [LogRetentionKind.AIHistory]: 90,
     });
   });
 
@@ -112,12 +121,14 @@ describe("ServerLogRetention.read", () => {
       storedConfig({
         notificationLogRetentionInDays: -5,
         runLogRetentionInDays: "forever",
+        aiHistoryRetentionInDays: 0,
       }),
     );
 
     expect(await ServerLogRetention.read()).toEqual({
       [LogRetentionKind.NotificationLogs]: 0,
       [LogRetentionKind.RunLogs]: 0,
+      [LogRetentionKind.AIHistory]: 0,
     });
   });
 
@@ -126,12 +137,14 @@ describe("ServerLogRetention.read", () => {
       storedConfig({
         notificationLogRetentionInDays: 1,
         runLogRetentionInDays: 7,
+        aiHistoryRetentionInDays: 1,
       }),
     );
 
     expect(await ServerLogRetention.read()).toEqual({
       [LogRetentionKind.NotificationLogs]: 7,
       [LogRetentionKind.RunLogs]: 90,
+      [LogRetentionKind.AIHistory]: 30,
     });
   });
 

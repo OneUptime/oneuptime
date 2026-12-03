@@ -107,7 +107,7 @@ Los detalles de un dispositivo — su nombre, descripción, rol, sitio, etiqueta
 | Campo | Descripción | Obligatorio |
 | --- | --- | --- |
 | Descripción | Texto libre. | No |
-| Rol del dispositivo | Switch de núcleo, switch de acceso, firewall, etc. Fija el nivel del dispositivo en el mapa y acota las políticas de alertas. | No |
+| Rol del dispositivo | Switch de núcleo, switch de acceso, firewall, etc. Fija el nivel del dispositivo en el mapa, la forma y el icono con que el mapa lo dibuja, y acota las políticas de alertas. | No |
 | Dirección MAC | La MAC propia del dispositivo. El mapa la usa para colocar un dispositivo que no habla LLDP ni CDP en el puerto del switch que lo aprendió; consulta [Dispositivos solo con ping y su puerto de switch](#dispositivos-solo-con-ping-y-su-puerto-de-switch). Normalmente se aprende por ti de la tabla ARP de un router. | No |
 | Crear también un monitor Ping para incidentes | La sonda ya hace ping al dispositivo y le da un estado; un monitor Ping es lo que convierte los pings fallidos en un incidente. Márcalo y se crea uno sobre el nombre de host, vinculado al dispositivo, al guardar. Cuenta para tu plan, y sus incidentes quedan desactivados hasta que los actives desde la página del monitor. | No |
 
@@ -303,7 +303,7 @@ Una sonda sondea hasta `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` dispositivos a la
 
 ### Recorrido de interfaces
 
-Con **Recorrer interfaces** activado y credenciales encontradas, cada sondeo sigue en cada interfaz su estado operativo y administrativo, los bits de entrada y salida, el uso y los errores. El mismo recorrido recopila los vecinos LLDP y CDP para el mapa.
+Con **Recorrer interfaces** activado y credenciales encontradas, cada sondeo sigue en cada interfaz su estado operativo y administrativo, los bits de entrada y salida, el uso y los errores. El mismo recorrido recopila los vecinos LLDP y CDP para el mapa. Los vecinos, y el modelo, el número de serie y el firmware que se leen de ENTITY-MIB, solo cambian cuando alguien mueve un cable o cambia hardware, así que la sonda los lee en el primer sondeo de un dispositivo, después una vez por hora, y de nuevo en el primer sondeo después de que el dispositivo se reinicie o responda con otro nombre de sistema, otra descripción u otro `sysObjectID`; los sondeos intermedios conservan lo último que leyó. Un dispositivo con **Recopilar endpoints conectados** activado lee sus vecinos en cada sondeo.
 
 Silencia una interfaz en la página **Interfaces** del dispositivo, para un puerto de laboratorio o un enlace desconectado a propósito, y sigue en el inventario pero sale de las alertas y las métricas. Un recorrido fallido nunca borra a medias lo recopilado: la última instantánea de interfaces se mantiene, y el dispositivo se marca con **SNMP fallando** para que nadie la tome por actual.
 
@@ -1128,6 +1128,16 @@ Para que el mapa se rellene:
 
 Haz clic en un par no gestionado y **Añadir al monitoreo** lo registra como dispositivo sondeado por sonda. Toma la sonda en la que coinciden sus vecinos, así que recibe ping desde su primer sondeo, y puedes añadir credenciales más tarde si resulta que tiene SNMP.
 
+### Formas e iconos de los roles de dispositivo
+
+Cada rol de dispositivo tiene una forma y puede tener un icono dibujado dentro, ambos definidos en **Red → Ajustes → Roles de dispositivo**. La forma dice dónde está un dispositivo en la red y el icono dice qué es, así que los roles que comparten forma, como una impresora, un quiosco y una caja, se distinguen de un vistazo.
+
+Elige un icono entre los 29 que dibuja OneUptime: **En el mapa** muestra el rol como lo dibujará el mapa, y **Quitar icono** deja al rol solo con su forma. Un rol nuevo empieza con el icono que sugiere su nombre, así que «Lobby Kiosk» empieza con el quiosco. Los roles integrados traen sus iconos, y los roles creados antes de los iconos recibieron el que sugiere su nombre, cuando sugiere uno.
+
+El mapa dibuja el icono en cuanto acercas lo bastante para leer los nombres, en lugar del recuento de interfaces, que sigue en la información emergente y en el panel. El icono también aparece en la leyenda, la exportación a PDF, la lista de dispositivos y las páginas de cada dispositivo. Los iconos los dibuja OneUptime, no se suben, así que toman el color del estado del dispositivo, se ven nítidos con cualquier zoom y se imprimen tal como se muestran.
+
+Desde la API, el campo `topologyIcon` de un rol acepta una de estas claves: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` y `door-access`. Las mayúsculas no importan, un valor vacío quita el icono y cualquier otro valor se rechaza.
+
 ### Dispositivos descubiertos
 
 **Red → Topología → Dispositivos descubiertos** lista todos los dispositivos que tus switches, routers y controladores de red han visto, monitoreados o no. Se abre en **No monitoreado**, los dispositivos sobre los que aún falta decidir; **Monitoreado**, **Oculto en el mapa** y **Todos** muestran los demás. El botón **Dispositivos descubiertos** del mapa la abre y dice cuántos dispositivos no están monitoreados; en el mapa de un sitio, abre la lista de ese sitio. El **Nombre** de un dispositivo es la clasificación que le diste con **Editar clasificación**, si no su nombre de host, su dirección IP o su dirección MAC, nunca su fabricante. Junto a él están su **Dirección IP**, **Dirección MAC**, **Proveedor**, **Visto en** (el switch, su puerto y la VLAN), **Visto por última vez** y **Estado**: **Monitoreado**, con un enlace al dispositivo, **Solo descubierto**, **Oculto en el mapa** o **No visto recientemente**. La búsqueda encuentra un dispositivo por su nombre, dirección IP, proveedor o dirección MAC, con o sin separadores. **Visto por última vez** dice cuándo estuvo un dispositivo por última vez.
@@ -1165,7 +1175,7 @@ Cuando ha arrastrado dispositivos, un selector en la parte superior del mapa cam
 
 El PDF contiene:
 
-- El mapa entero, no solo la parte que se ve en pantalla, dibujado en vectores para que se vea nítido con cualquier zoom. Cada dispositivo tiene su nombre, la forma de su tipo y el color de su estado (Up, Down o Unknown). Cada enlace se dibuja en su estado, y los dispositivos sin enlaces se agrupan bajo **No vinculado a nada**.
+- El mapa entero, no solo la parte que se ve en pantalla, dibujado en vectores para que se vea nítido con cualquier zoom. Cada dispositivo tiene su nombre, la forma de su tipo con el icono de su rol dentro, y el color de su estado (Up, Down o Unknown). Cada enlace se dibuja en su estado, y los dispositivos sin enlaces se agrupan bajo **No vinculado a nada**.
 - Tu vista del mapa: la disposición que elegiste, los dispositivos que arrastraste y tus filtros — tipos de nodo ocultos, la VLAN de los endpoints, un filtro de salud o una búsqueda, que atenúa los dispositivos que no coinciden. La cabecera dice qué filtros estaban activos.
 - La leyenda, y una cabecera con el proyecto, el sitio y la hora de la exportación.
 - Dos tablas: cada dispositivo (tipo, clase, estado, fabricante y modelo, dirección, interfaces y número de enlaces), y cada conexión (el puerto de cada extremo, su estado, su uso y cómo se encontró).

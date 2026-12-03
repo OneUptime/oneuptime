@@ -19,12 +19,13 @@ import {
  * spiked well above its own average hourly rate over the prior 24 hours.
  *
  * Two-stage on purpose (cost): stage 1 is ONE project-wide severity
- * histogram, which ClickHouse serves from the proj_severity_histogram
- * projection because severityText and the minute bucket are the
- * projection's own keys. Only when stage 1 finds a spike does stage 2 run
+ * histogram, which ClickHouse serves from the proj_severity_histogram_v2
+ * projection because severityText and the minute bucket are among the
+ * projection's keys. Only when stage 1 finds a spike does stage 2 run
  * the service-attribution query — a top-list grouped by primaryEntityId,
- * which falls back to a base-table scan but is bounded to the single spike
- * hour. Deterministic — no LLM anywhere in this detector.
+ * which filters on the raw `time` window, a column the projection does not
+ * store, so it scans the base table, bounded to the single spike hour.
+ * Deterministic — no LLM anywhere in this detector.
  */
 
 // The spike window, compared against the prior baseline window.
@@ -207,8 +208,10 @@ export default class ErrorLogSpikeDetector implements InsightDetector {
     /*
      * Stage 1 — projection-fast project-wide severity histogram over the
      * whole 25h (baseline + spike) range. severityTexts stays on the
-     * projection; adding any service/entity filter here would silently
-     * force a base-table scan (LogAggregationService.appendCommonFilters).
+     * projection, and so would a service filter (primaryEntityId is one of
+     * its keys); an entity filter (hasAny(entityKeys, ...)) or any other
+     * column would silently force a base-table scan
+     * (LogAggregationService.appendCommonFilters).
      */
     const buckets: Array<HistogramBucket> =
       await LogAggregationService.getHistogram({
@@ -235,9 +238,9 @@ export default class ErrorLogSpikeDetector implements InsightDetector {
 
     /*
      * Stage 2 — service attribution, only now that a spike exists. This
-     * top-list groups by primaryEntityId, which rejects the projection and
-     * scans the base table — acceptable because the scan is bounded to the
-     * single spike hour.
+     * top-list filters on the raw `time` window, which the projection does
+     * not store, so it scans the base table — acceptable because the scan
+     * is bounded to the single spike hour.
      */
     const topItems: Array<AnalyticsTopItem> =
       await LogAggregationService.getAnalyticsTopList({

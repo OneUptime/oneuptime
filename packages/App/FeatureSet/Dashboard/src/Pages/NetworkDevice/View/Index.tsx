@@ -22,6 +22,8 @@ import {
   getDeviceNameSourceLabel,
 } from "../../../Components/NetworkDevice/DeviceNameSourceDisplay";
 import EditInSettingsLink from "../../../Components/TelemetryResource/EditInSettingsLink";
+import { RoleNameWithIcon } from "../../../Components/NetworkDevice/RoleIcon";
+import { DEVICE_ROLE_FIELD_TITLE } from "../../../Components/NetworkDevice/DeviceRoleFormFields";
 import { isDifferentText } from "../../../Components/NetworkDevice/DeviceDetailText";
 import AssetFactValue from "../../../Components/Inventory/AssetFactValue";
 import {
@@ -367,6 +369,33 @@ const NetworkDeviceView: FunctionComponent<
               fieldType: FieldType.Text,
               showIf: (item: NetworkDevice): boolean => {
                 return Boolean(item.description);
+              },
+            },
+            /*
+             * What the device is, with the icon the map draws it with
+             * (#12555), when a role is given to it. A device whose role SNMP
+             * works out has no row: its Settings say so, and the map shows
+             * what was worked out.
+             */
+            {
+              field: {
+                networkDeviceRole: {
+                  name: true,
+                  topologyIcon: true,
+                },
+              },
+              title: DEVICE_ROLE_FIELD_TITLE,
+              fieldType: FieldType.Element,
+              showIf: (item: NetworkDevice): boolean => {
+                return Boolean(item.networkDeviceRole?.name);
+              },
+              getElement: (item: NetworkDevice): ReactElement => {
+                return (
+                  <RoleNameWithIcon
+                    name={item.networkDeviceRole?.name || ""}
+                    icon={item.networkDeviceRole?.topologyIcon}
+                  />
+                );
               },
             },
             {

@@ -669,11 +669,14 @@ router.post(
 
       if (!parsed.isValid) {
         /*
-         * 422 is the one PER-CHUNK parse answer: a frame declaring an
-         * over-cap payload is one indivisible snapshot that will not fit,
-         * and the next frame is fine. Every other parse error describes the
-         * recorder build (its framing, its wire version, its identifier),
-         * so it is answered as deterministic and carries a stop.
+         * 422 is the PER-CHUNK parse answer: a frame declaring an over-cap
+         * payload is one indivisible snapshot that will not fit, and a
+         * chunk placed past where any session reaches (every frame of the
+         * body was one; with others beside it, it is left out below) is one
+         * clock's mistake, and the next frame is fine. Every other parse
+         * error describes the recorder build (its framing, its wire
+         * version, its identifier), so it is answered as deterministic and
+         * carries a stop.
          */
         if (
           SessionReplayIngestService.isUnprocessableParseError(parsed.error)
@@ -779,11 +782,13 @@ router.post(
 
       /*
        * The bytes that will actually be staged. Usually the whole body; a
-       * request that straddled the cap re-assembles the frames under it from
-       * their original bytes, so nothing is re-serialised.
+       * request that straddled the cap, or had a frame the parser refused
+       * (parsed.refusedFrames), re-assembles the frames kept from their
+       * original bytes, so nothing is re-serialised.
        */
       const stagedBody: Buffer =
-        stagedFrames.length === parsed.frames.length
+        stagedFrames.length === parsed.frames.length &&
+        parsed.refusedFrames.length === 0
           ? body
           : Buffer.concat(
               stagedFrames.map(
@@ -906,6 +911,17 @@ router.post(
       if (decision.policy?.rumApplicationId) {
         markApplicationAlive(decision.policy.rumApplicationId);
       }
+
+      /*
+       * Frames the parser left out of a request now answered 202: the
+       * recorder will never hear of them, so they are counted as drops.
+       * Only here, once the gate took the request: an application the gate
+       * refuses is not one whose health a request may write to.
+       */
+      SessionReplayIngestService.recordRefusedFrames(parsed.refusedFrames, {
+        projectId: projectId,
+        appIdentifier: appIdentifier,
+      });
 
       sendChunkDirective(req, res, 202, decision);
       return;

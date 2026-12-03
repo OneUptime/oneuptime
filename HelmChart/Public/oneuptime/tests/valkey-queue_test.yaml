@@ -1,0 +1,296 @@
+# The queues (BullMQ) and the payloads queued jobs read lived in the cache
+# Valkey, which runs without persistence by default: a restart of it dropped
+# every job waiting to run and every telemetry batch already acknowledged to
+# its sender. valkey.queue runs a second Valkey for them, on a volume with an
+# append-only file, from the same templates as the cache Valkey; and
+# externalValkey.queue points them at a Valkey of your own. Either way the app
+# gets VALKEY_QUEUE_* (and the REDIS_QUEUE_* copies).
+suite: a dedicated, persistent queue Valkey
+templates:
+  - templates/valkey-statefulset.yaml
+  - templates/valkey-configmap.yaml
+  - templates/valkey-service.yaml
+  - templates/secrets.yaml
+  - templates/app.yaml
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: renders nothing for the queue by default, and gives the app no queue address
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_HOST
+          any: true
+
+  - it: runs the queue Valkey beside the cache Valkey, on a volume
+    set:
+      valkey.queue.enabled: true
+    template: templates/valkey-statefulset.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-valkey-queue
+    asserts:
+      - equal:
+          path: spec.serviceName
+          value: ou-valkey-queue-headless
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app: ou-valkey-queue
+            app.kubernetes.io/component: valkey-queue
+      - equal:
+          path: spec.volumeClaimTemplates[0].spec.resources.requests.storage
+          value: 8Gi
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: data
+            mountPath: /data
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-valkey-queue
+                key: valkey-password
+
+  - it: leaves the cache Valkey as it was
+    set:
+      valkey.queue.enabled: true
+    template: templates/valkey-statefulset.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-valkey
+    asserts:
+      - notExists:
+          path: spec.volumeClaimTemplates
+
+  - it: writes an append-only file, never evicts, and caps memory below its limit
+    set:
+      valkey.queue.enabled: true
+    template: templates/valkey-configmap.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-valkey-queue-config
+    asserts:
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: "appendonly yes\\nappendfsync everysec"
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: "maxmemory-policy noeviction"
+      # 60% of the 4Gi limit it shares with the cache Valkey by default.
+      - matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: "maxmemory 2576980377\\n"
+
+  - it: takes its own resources, and derives its cap from them
+    set:
+      valkey.queue.enabled: true
+      valkey.queue.master.resources.limits.memory: 8Gi
+      valkey.queue.master.resources.requests.memory: 2Gi
+    asserts:
+      - template: templates/valkey-configmap.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-valkey-queue-config
+        matchRegex:
+          path: data["valkey.conf.template"]
+          pattern: "maxmemory 5153960755\\n"
+      - template: templates/valkey-statefulset.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-valkey-queue
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 8Gi
+
+  - it: does not take the cache Valkey's own memory cap
+    set:
+      valkey.queue.enabled: true
+      valkey.maxmemory: 1gb
+    template: templates/valkey-configmap.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-valkey-queue-config
+    asserts:
+      - notMatchRegex:
+          path: data["valkey.conf.template"]
+          pattern: "maxmemory 1gb"
+
+  - it: serves it under its own name
+    set:
+      valkey.queue.enabled: true
+    template: templates/valkey-service.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-valkey-queue-master
+    asserts:
+      - equal:
+          path: spec.selector
+          value:
+            app: ou-valkey-queue
+            app.kubernetes.io/component: valkey-queue
+
+  - it: makes the queue Valkey a password of its own
+    set:
+      valkey.queue.enabled: true
+    template: templates/secrets.yaml
+    documentSelector:
+      path: metadata.name
+      value: ou-valkey-queue
+    asserts:
+      - exists:
+          path: stringData["valkey-password"]
+      - equal:
+          path: metadata.annotations["helm.sh/resource-policy"]
+          value: keep
+
+  - it: points the app's queues at it
+    set:
+      valkey.queue.enabled: true
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_HOST
+            value: ou-valkey-queue-master.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: REDIS_QUEUE_HOST
+            value: ou-valkey-queue-master.oneuptime.svc.cluster.local
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-valkey-queue
+                key: valkey-password
+
+  - it: points the app's queues at a Valkey of your own
+    set:
+      externalValkey.queue.host: queue.example.com
+      externalValkey.queue.port: 6380
+      externalValkey.queue.password: s3cret
+      externalValkey.queue.database: 2
+    asserts:
+      - template: templates/valkey-statefulset.yaml
+        hasDocuments:
+          count: 1
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_HOST
+            value: queue.example.com
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_PORT
+            value: "6380"
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_DB
+            value: "2"
+      - template: templates/app.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_PASSWORD
+            valueFrom:
+              secretKeyRef:
+                name: ou-external-valkey-queue
+                key: password
+      - template: templates/secrets.yaml
+        documentSelector:
+          path: metadata.name
+          value: ou-external-valkey-queue
+        equal:
+          path: stringData.password
+          value: s3cret
+
+  - it: reaches a queue Valkey of your own through Sentinel
+    set:
+      externalValkey.queue.sentinel.enabled: true
+      externalValkey.queue.sentinel.nodes: ["s-0:26379", "s-1:26379"]
+      externalValkey.queue.sentinel.masterName: queues
+    template: templates/app.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_SENTINELS
+            value: s-0:26379,s-1:26379
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: VALKEY_QUEUE_SENTINEL_NAME
+            value: queues
+
+  - it: refuses both queue Valkeys at once
+    set:
+      valkey.queue.enabled: true
+      externalValkey.queue.host: queue.example.com
+    template: templates/app.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "valkey.queue.enabled and externalValkey.queue are both set. Choose one queue Valkey: the chart's own (valkey.queue.enabled) or yours (externalValkey.queue)."
+
+  - it: refuses its own queue Valkey beside an external cache that needs TLS
+    set:
+      valkey.enabled: false
+      externalValkey.host: cache.example.com
+      externalValkey.tls.enabled: true
+      externalValkey.tls.ca: CA
+      valkey.queue.enabled: true
+    template: templates/app.yaml
+    asserts:
+      - failedTemplate:
+          errorMessage: "valkey.queue.enabled runs a queue Valkey without TLS, but externalValkey.tls is on, and the app uses the cache's TLS settings for the queue connection too, so it could not connect. Use a queue Valkey of your own with TLS instead (externalValkey.queue)."
+
+  - it: runs its own queue Valkey beside an external cache without TLS
+    set:
+      valkey.enabled: false
+      externalValkey.host: cache.example.com
+      valkey.queue.enabled: true
+    template: templates/valkey-statefulset.yaml
+    asserts:
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: metadata.name
+          value: ou-valkey-queue

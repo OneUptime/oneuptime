@@ -15,6 +15,7 @@ const {
   describeLocaleAreaPlan,
 } = require("./esbuild-locale-areas");
 const { createSingleCopyPlugin } = require("./esbuild-single-copy");
+const { createTimezoneDataPlugin } = require("./esbuild-timezone-data");
 const {
   buildTailwindStylesheet,
   createTailwindWatchPlugin,
@@ -673,6 +674,14 @@ function createConfig(options) {
        */
       createMermaidSourcePlugin(),
       createRefractorCompatibilityPlugin(),
+      /*
+       * moment-timezone's time zone database from 1970 on, not its whole
+       * history (see esbuild-timezone-data.js, #12417). Before the
+       * single-copy plugin, which would otherwise answer a frontend's own
+       * import of the package first; the install it picks is the one this
+       * plugin loads the core and the data from.
+       */
+      createTimezoneDataPlugin(),
       /*
        * One copy of each package Common installs: a frontend's own import of
        * one (recharts, reactflow, ...) takes Common's copy when it can stand

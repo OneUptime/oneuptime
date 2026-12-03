@@ -279,7 +279,6 @@ export default class DataPipelineOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

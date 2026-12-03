@@ -267,7 +267,7 @@ ${codeBlock(isWindows ? "powershell" : "bash", getLabelFlag(option))}
       summary: "The OpenTelemetry Collector and the OpAMP supervisor.",
       markdown: `${whatItInstalls}
 
-The supervisor asks OneUptime for the host's config every 30 seconds, with the ingestion key, and runs the collector with it. Nothing else on the host changes. Run the command again to change labels or move to a newer release.`,
+The supervisor asks OneUptime for the host's config every 2 minutes, with the ingestion key, and runs the collector with it. Nothing else on the host changes. Run the command again to change labels or move to a newer release.`,
     },
     {
       title: "No direct internet access",

@@ -174,7 +174,6 @@ export default class ProxmoxCluster extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

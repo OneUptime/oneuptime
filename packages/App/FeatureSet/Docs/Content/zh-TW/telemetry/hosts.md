@@ -1,6 +1,6 @@
 # 主機
 
-用一個命令把 Linux、Windows 或 macOS 機器新增到 OneUptime。這個命令會在主機上安裝 OpenTelemetry Collector，OneUptime 會把設定傳給收集器並保持最新：不需要撰寫 `config.yaml`，也不需要把它複製到每台主機或保持一致。要變更主機收集的內容，只需編輯一次收集器設定，它適用的每台主機都會在一分鐘內收到變更。
+用一個命令把 Linux、Windows 或 macOS 機器新增到 OneUptime。這個命令會在主機上安裝 OpenTelemetry Collector，OneUptime 會把設定傳給收集器並保持最新：不需要撰寫 `config.yaml`，也不需要把它複製到每台主機或保持一致。要變更主機收集的內容，只需編輯一次收集器設定，它適用的每台主機都會在兩分鐘內收到變更。
 
 :::cards
 - [新增主機](#新增主機): 在 Linux、Windows 或 macOS 上執行一個命令。
@@ -17,13 +17,13 @@
 ```mermaid title="一個命令之後，由 OneUptime 維持主機的設定"
 flowchart TB
     command["主機上的<br/>安裝命令"] --> supervisor["opampsupervisor"]
-    supervisor -->|"每 30 秒<br/>要求一次設定"| oneuptime["OneUptime"]
+    supervisor -->|"每 2 分鐘<br/>要求一次設定"| oneuptime["OneUptime"]
     oneuptime -->|"主機執行的<br/>設定"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"透過 HTTPS 的 OTLP"| oneuptime
 ```
 
-監督程式大約每 30 秒以你的擷取金鑰向 OneUptime 要求一次主機的設定，並回報主機執行的是哪個設定以及它是否已啟動。監督程式第一次連線時，主機就會以機器名稱註冊到 **主機** 中，隨著指標與記錄送達，它的頁面會逐步填滿。
+監督程式大約每 2 分鐘以你的擷取金鑰向 OneUptime 要求一次主機的設定，並回報主機執行的是哪個設定以及它是否已啟動。監督程式第一次連線時，主機就會以機器名稱註冊到 **主機** 中，隨著指標與記錄送達，它的頁面會逐步填滿。
 
 每台主機會執行一個設定，依以下順序選出：
 
@@ -144,7 +144,7 @@ curl -fsSL https://oneuptime.com/docs/static/scripts/host-collector/install.sh |
 
 ### 查看它送達主機
 
-每次儲存的變更都是一個新版本，它適用的主機會在一分鐘內收到。設定的 **主機** 分頁會顯示每台主機、其收集器的狀態以及它執行的版本。
+每次儲存的變更都是一個新版本，它適用的主機會在兩分鐘內收到。設定的 **主機** 分頁會顯示每台主機、其收集器的狀態以及它執行的版本。
 :::
 
 主機會執行清單中第一個適用於它的設定：在 **收集器設定** 中拖曳列即可變更順序。把範圍最窄的設定放在前面，例如針對 `env:production` Web 伺服器的設定，把範圍寬的設定放在後面，例如針對所有 Linux 主機的設定。每一列都會顯示有多少台主機執行該設定，以及它在其中多少台主機上失敗。清單下方的 **OneUptime 預設設定** 卡片會顯示沒有適用設定時主機執行的內容，以及有多少台主機正在執行它。若要為某個系統變更它，請在其預設設定上選擇 **檢視設定**，然後選擇 **以此為基礎建立設定**。

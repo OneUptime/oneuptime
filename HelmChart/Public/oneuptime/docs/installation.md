@@ -158,5 +158,7 @@ helm uninstall my-oneuptime
 ```
 
 > **Heads up:** if you enabled a bundled operator (CloudNativePG or Altinity),
-> `helm uninstall` can remove its cluster-scoped CRDs and cascade-delete your
-> databases. Back up first. See [Databases](databases.md) for details.
+> `helm uninstall` keeps the database itself (the chart marks it
+> `helm.sh/resource-policy: keep`), but it can remove the operator's
+> cluster-scoped CRDs, and deleting a CRD deletes every database of it. Back up
+> first. See [Databases](databases.md) for details.

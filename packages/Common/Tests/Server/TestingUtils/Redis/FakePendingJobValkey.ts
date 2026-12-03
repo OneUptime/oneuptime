@@ -97,8 +97,12 @@ export default class FakePendingJobValkey extends EventEmitter {
     return subscriber;
   }
 
-  public async subscribe(channel: string): Promise<number> {
-    this.channels.add(channel);
+  // One command for every channel named, as ioredis's subscribe takes them.
+  public async subscribe(...channels: Array<string>): Promise<number> {
+    for (const channel of channels) {
+      this.channels.add(channel);
+    }
+
     return this.channels.size;
   }
 

@@ -128,7 +128,7 @@ describe("a direct page pages its targets", () => {
   let awayByUser: Map<string, AwayOverride>;
   let runUpdates: Array<Record<string, unknown>>;
   let awayOverride: SpyInstance<
-    typeof OnCallDutyPolicyEscalationRuleService.getAwayOverride
+    typeof OnCallDutyPolicyEscalationRuleService.getAwayOverrides
   >;
   let onCallInSchedule: SpyInstance<
     typeof OnCallDutyPolicyScheduleService.getCurrentOnCallInSchedule
@@ -231,10 +231,23 @@ describe("a direct page pages its targets", () => {
         return onCallBySchedule.get(scheduleId.toString()) || null;
       });
 
+    // Everybody's overrides, read at once (#12333).
     awayOverride = jest
-      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
-      .mockImplementation(async (data: { userId: ObjectID }) => {
-        return awayByUser.get(data.userId.toString()) || null;
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
+      .mockImplementation(async (data: { userIds: Array<ObjectID> }) => {
+        const away: Map<string, AwayOverride> = new Map<string, AwayOverride>();
+
+        for (const userId of data.userIds) {
+          const theirs: AwayOverride | undefined = awayByUser.get(
+            userId.toString(),
+          );
+
+          if (theirs) {
+            away.set(userId.toString().toLowerCase(), theirs);
+          }
+        }
+
+        return away;
       });
 
     membershipRead = jest
@@ -534,15 +547,14 @@ describe("a direct page pages its targets", () => {
     test("only the global overrides decide: no policy is asked about", async () => {
       await page({ userIds: [JANE], teamIds: [TEAM_PLATFORM] });
 
-      expect(awayOverride).toHaveBeenCalledTimes(3);
-
-      for (const call of awayOverride.mock.calls) {
-        expect(call[0]).toEqual({
-          userId: expect.any(ObjectID),
-          onCallDutyPolicyId: undefined,
-          projectId: PROJECT_ID,
-        });
-      }
+      // The three people's overrides, in one read (#12333).
+      expect(awayOverride).toHaveBeenCalledTimes(1);
+      expect(awayOverride.mock.calls[0]![0]).toEqual({
+        userIds: expect.any(Array),
+        onCallDutyPolicyId: undefined,
+        projectId: PROJECT_ID,
+      });
+      expect(awayOverride.mock.calls[0]![0].userIds).toHaveLength(3);
     });
 
     test("a schedule is read with global overrides only, too", async () => {
@@ -1149,6 +1161,9 @@ describe("an escalation rule still pages exactly as it did", () => {
       .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverride")
       .mockResolvedValue(null);
     jest
+      .spyOn(OnCallDutyPolicyEscalationRuleService, "getAwayOverrides")
+      .mockResolvedValue(new Map());
+    jest
       .spyOn(ProjectMembership, "getMemberUserIds")
       .mockImplementation(
         async (data: {
@@ -1225,13 +1240,20 @@ describe("an escalation rule still pages exactly as it did", () => {
   test("the policy's own overrides are asked about, and its schedules read for the policy", async () => {
     await runRule();
 
+    // Everybody the rule names, at once: its team's people, then its own (#12333).
     expect(
-      OnCallDutyPolicyEscalationRuleService.getAwayOverride,
+      OnCallDutyPolicyEscalationRuleService.getAwayOverrides,
+    ).toHaveBeenCalledTimes(1);
+    expect(
+      OnCallDutyPolicyEscalationRuleService.getAwayOverrides,
     ).toHaveBeenCalledWith({
-      userId: JANE,
+      userIds: [JANE, KIM],
       onCallDutyPolicyId: POLICY_ID,
       projectId: PROJECT_ID,
     });
+    expect(
+      OnCallDutyPolicyEscalationRuleService.getAwayOverride,
+    ).not.toHaveBeenCalled();
     expect(
       OnCallDutyPolicyScheduleService.getCurrentOnCallInSchedule,
     ).toHaveBeenCalledWith(

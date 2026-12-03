@@ -49,8 +49,6 @@ const DUE_SUBSCRIBER_NOTIFICATIONS: string =
 const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
   "packages/App/FeatureSet/Workers/Jobs/AIAgent/UpdateConnectionStatus.ts":
     "Reads the install's AI agents - a few, not a table that grows with tenants - keyset-paged, to mark the ones that stopped calling in.",
-  "packages/App/FeatureSet/Workers/Jobs/DataObservability/DataObservabilityJobs.ts":
-    "Its one whole-table read is DataObservability:CountWatchedTables: every project with a data store, daily and on hosted billing only, with a 30-minute limit of its 24-hour period, so a run cannot meet its next.",
   "packages/App/FeatureSet/Workers/Jobs/Incident/SendNotificationToSubscribers.ts":
     DUE_SUBSCRIBER_NOTIFICATIONS,
   "packages/App/FeatureSet/Workers/Jobs/Incident/SendPostmortemNotificationToSubscribers.ts":
@@ -87,8 +85,6 @@ const WHOLE_TABLE_JOBS_WITHOUT_A_DEADLINE: Record<string, string> = {
     "Weekly, on hosted billing only: the projects with no plan name yet, a backfill that shrinks to nothing. A run cannot meet its next a week later.",
   "ee/Server/Billing/Jobs/SendDailyEmailsToOwnersIfSubscriptionIsOverdue.ts":
     "Daily, on hosted billing only: the projects whose subscription is past due, a few. A run cannot meet its next a day later.",
-  "ee/Server/Billing/Jobs/UpdateTeamMembersIfNull.ts":
-    "Its per-project seat recount is replaced by one SQL diff in #12371, which owns this job's cost.",
   "ee/Server/License/Jobs/ReportUserCount.ts":
     "Daily, on a self-hosted install: reads its own users, keyset-paged, to report its seat count to its license. One install's users, not every tenant's.",
   "ee/Server/LicenseServer/Jobs/ReconcileInstanceUsage.ts":

@@ -171,14 +171,22 @@ table partitioning for very large tables.
 
 > **Bundled-operator notes.** The CloudNativePG operator is cluster-scoped and
 > owns the CloudNativePG CRDs. Do not enable it in more than one OneUptime
-> release per cluster, and note that `helm uninstall` can remove the CRDs (and
-> cascade-delete clusters) — back up first. Tune the operator itself under the
-> top-level `cloudnative-pg:` values.
+> release per cluster. The chart marks its `Cluster`
+> `helm.sh/resource-policy: keep`, so `helm uninstall`, or an upgrade that
+> turns the operator off, leaves the database in place: delete it yourself
+> (`kubectl delete cluster <release>-postgresql-cnpg`) once nothing needs it.
+> Deleting a CRD still deletes every object of it, so back up before you
+> remove the operator itself. Tune the operator under the top-level
+> `cloudnative-pg:` values.
 
 Enabling the operator bootstraps a **fresh, empty** cluster — it does not migrate
-data from an existing StatefulSet. Follow the
+data from an existing StatefulSet. So on an install whose data is in the
+built-in Postgres, the chart refuses to turn the operator on (and, the other
+way round, to turn it off while the data is in its cluster) rather than point
+OneUptime at an empty database. Follow the
 [migration runbook](../../../Docs/MigratePostgresStandaloneToOperator.md) to move
-your data, and see [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
+your data; its last step passes that check by itself. `allowDatabaseLayoutChange: true`
+lets one upgrade through on purpose. See [Docs/Postgres.md](../../../Docs/Postgres.md) for day-2
 operations (including [PgBouncer connection pooling](../../../Docs/Postgres.md)).
 
 ---
@@ -265,7 +273,9 @@ PersistentVolumeClaim at `/data`, and its cap is derived at 60% of the limit to
 leave room for the fork that rewrites that file. Switching persistence on or off
 on an installed release changes the StatefulSet's volume claims, which
 Kubernetes does not allow: run
-`kubectl delete statefulset <release>-valkey --cascade=orphan` first.
+`kubectl delete statefulset <release>-valkey --cascade=orphan` first. Growing
+an existing volume needs no such step: see
+[Growing a data volume](#growing-a-data-volume).
 
 **Health checks.** The liveness probe is a TCP connect to the Valkey port, so a
 server that is busy (draining a deep queue, loading its append-only file) is
@@ -306,6 +316,37 @@ externalValkey:
     cert:     # optional
     key:      # optional
 ```
+
+
+### A separate queue Valkey
+
+The queues (BullMQ) and the payloads queued jobs read - telemetry batches
+already acknowledged to their sender, session replay chunks, incoming requests
+waiting to be evaluated - live in the cache Valkey by default. That Valkey
+holds caches, sessions and rate limits that can be rebuilt, and runs without
+persistence unless you turn it on, so a restart of it also drops every queued
+job. Give the queues a Valkey of their own:
+
+```yaml
+valkey:
+  queue:
+    enabled: true   # <release>-valkey-queue, on an 8Gi volume
+```
+
+It is rendered by the same templates as the cache Valkey, takes its settings
+(image, probes, security contexts, resources) unless `valkey.queue` sets them,
+writes an append-only file (`appendfsync everysec`, at most a second of writes
+lost), never evicts, and caps its memory at 60% of its limit to leave room for
+the fork that rewrites the file. Its password is kept in the Secret
+`<release>-valkey-queue`. To use a Valkey or Redis of your own instead, with
+persistence and `maxmemory-policy noeviction`, set `externalValkey.queue`
+(`host`, `port`, `password` or `existingSecret`, `database`, or `sentinel`).
+
+Turning either on for a running install is safe: the worker pods move the jobs
+still waiting in the cache Valkey, and their payloads, over to the queue
+Valkey, and keep doing so until every pod runs with the new settings. Turning
+it off again strands what is queued in it, so let the queues drain first
+(Admin Dashboard > Health > Queues).
 
 ---
 
@@ -450,6 +491,40 @@ externalClickhouse:
 ```
 
 ---
+
+## Growing a data volume
+
+Raise the size and run `helm upgrade`:
+
+| Volume | Setting |
+| --- | --- |
+| Built-in Postgres | `postgresql.primary.persistence.size` |
+| Built-in ClickHouse | `clickhouse.persistence.size` |
+| Built-in Valkey (with persistence on) | `valkey.master.persistence.size` |
+| CloudNativePG | `postgresOperator.cnpg.persistence.size` (the operator resizes its own volumes) |
+| Altinity ClickHouse | `clickhouseOperator.altinity.persistence.size` (likewise) |
+
+Kubernetes does not let a StatefulSet's volume template change once it exists,
+so for the built-in databases the chart keeps the template as it was and grows
+the existing claims in place, from a hook that runs before the upgrade applies
+anything (`templates/storage-grow.yaml`). The storage driver then grows the
+disk, online with most drivers. `kubectl get pvc` shows the new capacity once
+it is done.
+
+- A claim grows only when its storage class allows it
+  (`kubectl get storageclass -o custom-columns=NAME:.metadata.name,EXPANSION:.allowVolumeExpansion`).
+  When it does not, the hook fails, the upgrade stops before changing anything,
+  and its log says what to do instead.
+- A volume cannot shrink. A size below the current one is ignored, and the
+  install notes say so.
+- A `scale:` profile's sizes apply to new volumes only. A bigger disk costs
+  more and cannot be shrunk again, so turning on a profile does not grow an
+  existing one: the install notes name the setting that does.
+
+The CloudNativePG `Cluster` and the Altinity `ClickHouseInstallation` are kept
+when you `helm uninstall` or turn their operator off
+(`helm.sh/resource-policy: keep`), and the ClickHouse volumes are
+`reclaimPolicy: Retain`: delete them yourself once nothing needs them.
 
 ## More database docs
 

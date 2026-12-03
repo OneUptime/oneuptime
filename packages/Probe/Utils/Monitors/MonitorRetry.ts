@@ -1,4 +1,10 @@
 import MonitorCheckBudget from "./MonitorCheckBudget";
+import StatusCodeRanges, {
+  StatusCodeRange,
+} from "Common/Types/Monitor/StatusCodeRanges";
+
+// A Website or API answer slower than this is tried again, to confirm it.
+export const SLOW_RESPONSE_RETRY_AFTER_MS: number = 10000;
 
 /*
  * One rule for "should this failed attempt be retried?", shared by every
@@ -22,8 +28,60 @@ import MonitorCheckBudget from "./MonitorCheckBudget";
  * A yes starts the retry's clock - the next answer weighs that retry alone -
  * so a caller asks last, once nothing else in its condition can still say
  * no, and retries when told yes.
+ *
+ * What a Website or API check tries again at all - an error status, an
+ * answer slower than ten seconds - its step's criteria decide, through the
+ * hints the server works out from them (MonitorStepRetryHints, #12305):
+ * isRetriedStatusCode and isRetriedSlowResponse. A step without them - from
+ * an older server - tries every one again, as before.
  */
 export default class MonitorRetry {
+  /*
+   * Whether an answer with this status is tried again: an error status
+   * (400-599), unless the step's criteria take it as healthy - the 401 of a
+   * page behind a login, the 404 of an address that must stay gone. That
+   * answer is what the check is for, and asking again only asks the
+   * service again.
+   */
+  public static isRetriedStatusCode(data: {
+    statusCode: number | undefined | null;
+    healthyErrorStatusCodes?: ReadonlyArray<StatusCodeRange> | undefined;
+  }): boolean {
+    return (
+      MonitorRetry.isErrorStatusCode(data.statusCode) &&
+      !MonitorRetry.isHealthyErrorStatusCode(data)
+    );
+  }
+
+  /*
+   * Whether an answer with this status is an error status (400-599) the
+   * step's criteria take as healthy: the answer its check is for.
+   */
+  public static isHealthyErrorStatusCode(data: {
+    statusCode: number | undefined | null;
+    healthyErrorStatusCodes?: ReadonlyArray<StatusCodeRange> | undefined;
+  }): boolean {
+    return (
+      MonitorRetry.isErrorStatusCode(data.statusCode) &&
+      StatusCodeRanges.includes(data.healthyErrorStatusCodes, data.statusCode)
+    );
+  }
+
+  /*
+   * Whether an answer this slow is tried again: slower than ten seconds,
+   * unless the step says no criteria reads the response time - then a
+   * second answer could only differ in what nothing reads, or be worse.
+   */
+  public static isRetriedSlowResponse(data: {
+    responseTimeInMs: number;
+    retrySlowResponses?: boolean | undefined;
+  }): boolean {
+    return (
+      data.responseTimeInMs > SLOW_RESPONSE_RETRY_AFTER_MS &&
+      data.retrySlowResponses !== false
+    );
+  }
+
   public static canRetry(data: {
     /*
      * 1-based number of the attempt that just failed. Callers that track it
@@ -47,6 +105,14 @@ export default class MonitorRetry {
     return (
       attemptNumber <= MonitorRetry.resolveRetries(data) &&
       MonitorCheckBudget.hasTimeForRetry()
+    );
+  }
+
+  private static isErrorStatusCode(
+    statusCode: number | undefined | null,
+  ): statusCode is number {
+    return (
+      typeof statusCode === "number" && statusCode >= 400 && statusCode < 600
     );
   }
 

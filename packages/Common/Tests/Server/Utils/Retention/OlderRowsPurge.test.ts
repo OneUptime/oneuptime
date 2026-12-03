@@ -962,11 +962,15 @@ describe("a self-hosted server's lengths for its logs", () => {
  * ROWS STILL IN FLIGHT STAY, HOWEVER OLD (issue #12202): a table that says
  * which rows the purge by age may take (getRowsPurgedByAge) has every
  * batch narrowed to them, on every installation - a workflow run waiting on
- * a Sleep, an on-call run still paging.
+ * a Sleep, an on-call run still paging, an AI run still going (#12205).
+ * The table is told the batch's cutoff, so a row that goes with others - a
+ * Code task's turns, a chat's runs - stays while one of them is not due.
  */
 describe("rows still in flight", () => {
-  const inFlight: (getQuery: () => Record<string, unknown>) => FakeService = (
-    getQuery: () => Record<string, unknown>,
+  const inFlight: (
+    getQuery: (cutoff?: Date) => Record<string, unknown>,
+  ) => FakeService = (
+    getQuery: (cutoff?: Date) => Record<string, unknown>,
   ): FakeService => {
     // As WorkflowLogService says it: by overriding getRowsPurgedByAge.
     class RunsInFlight extends DatabaseService<BaseModel> {
@@ -975,8 +979,8 @@ describe("rows still in flight", () => {
         this.hardDeleteItemsOlderThanInDays("createdAt", 30);
       }
 
-      public override getRowsPurgedByAge(): Query<BaseModel> {
-        return getQuery() as Query<BaseModel>;
+      public override getRowsPurgedByAge(cutoff?: Date): Query<BaseModel> {
+        return getQuery(cutoff) as Query<BaseModel>;
       }
     }
 
@@ -1038,6 +1042,19 @@ describe("rows still in flight", () => {
     );
   });
 
+  test("the table is told the batch's cutoff: the same instant the batch deletes before", async () => {
+    const told: Array<Date | undefined> = [];
+    const service: FakeService = inFlight((cutoff?: Date) => {
+      told.push(cutoff);
+      return workflowRunsInFlight();
+    });
+
+    await OlderRowsPurge.purgeBatch(service);
+
+    expect(told).toEqual([new Date(START.getTime() - 30 * DAY_MS)]);
+    expect(cutoffOf(requestOf(service), "createdAt")).toEqual(told[0]);
+  });
+
   test("never narrows the age away: a condition on the window's own column is left out", async () => {
     const service: FakeService = inFlight(() => {
       return {
@@ -1072,7 +1089,7 @@ describe("rows still in flight", () => {
     ]);
   });
 
-  test("the workflow runs, on-call runs and security event connection runs the job walks say so; every other table lets it take every row due", () => {
+  test("the workflow runs, on-call runs, security event connection runs and OneUptime AI's runs and chats the job walks say so; every other table lets it take every row due", () => {
     const workflowRuns: Record<
       string,
       FindOperator<unknown>
@@ -1120,6 +1137,8 @@ describe("rows still in flight", () => {
     }
 
     expect(narrowed.sort()).toEqual([
+      "AIConversation",
+      "AIRun",
       "OnCallDutyPolicyExecutionLog",
       "SecurityEventConnectionRun",
       "WorkflowLog",

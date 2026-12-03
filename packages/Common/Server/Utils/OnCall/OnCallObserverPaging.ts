@@ -6,8 +6,10 @@ import UserNotificationEventType from "../../../Types/UserNotification/UserNotif
 import OnCallDutyPolicyExecutionLogService from "../../Services/OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyService from "../../Services/OnCallDutyPolicyService";
 import QueryHelper from "../../Types/Database/QueryHelper";
-import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import OnCallPolicyStartFailures, {
+  OnCallPolicyPageRole,
+} from "./OnCallPolicyStartFailures";
 import { OnCallRulePagingHold } from "./OnCallRulePagingHold";
 
 /*
@@ -113,13 +115,18 @@ export default class OnCallObserverPaging {
 
           paged.push(policyId);
         } catch (err) {
-          logger.error(
-            `Could not page on-call policy ${policyId} as observers.`,
-            {
-              projectId: data.projectId.toString(),
-            } as LogAttributes,
-          );
-          logger.error(err as Error);
+          /*
+           * Its run was never written, so it paged nobody: logged with the
+           * record and the policy, and counted with the responders' that
+           * could not start (OnCallPolicyStartFailures).
+           */
+          OnCallPolicyStartFailures.report({
+            projectId: data.projectId,
+            record: data.record,
+            policyId: policyId,
+            error: err,
+            role: OnCallPolicyPageRole.Observer,
+          });
         }
       }),
     );

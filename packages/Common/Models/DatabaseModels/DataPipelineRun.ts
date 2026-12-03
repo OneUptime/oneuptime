@@ -134,7 +134,6 @@ export default class DataPipelineRun extends BaseModel {
   public dataPipeline?: DataPipeline = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

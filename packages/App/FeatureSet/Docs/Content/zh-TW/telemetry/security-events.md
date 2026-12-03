@@ -206,7 +206,7 @@ curl -X POST "https://oneuptime.com/security-events/v1/ingest" \
 | CEF、LEEF | 產品的 syslog，由 [rsyslog](/docs/telemetry/syslog) 轉送 |
 | Palo Alto Networks、FortiGate、Cisco ASA | 防火牆本身的 syslog，由 [rsyslog](/docs/telemetry/syslog) 轉送 |
 | Kubernetes 稽核日誌 | API 伺服器的稽核日誌檔案，由收集器的 `filelog` 接收器讀取 |
-| Web 攻擊 | Web 伺服器的存取日誌，由收集器的 `filelog` 接收器讀取 |
+| Web 攻擊 | Web 伺服器的存取日誌，或 HAProxy 自己的日誌，由收集器的 `filelog` 接收器讀取 |
 
 在 **你的日誌** 上，每一類都會顯示上次找到它的時間，**檢查一行日誌** 則會在任何日誌到達之前，顯示你貼上的一行會變成什麼。OneUptime 會像掃描讀取你的日誌那樣，結合你的[受信任的代理伺服器](#受信任的代理伺服器)和存取日誌的設定來讀取這一行，所以它指出的用戶端與儲存的事件將指出的相同，並且不儲存任何內容。
 
@@ -298,7 +298,7 @@ Key Vault、儲存體帳戶和 Azure SQL 資料庫各自保留一份自己的稽
 
 只有當請求的傳送者無法寫出某個位址時，事件才會把它指明為請求的來源。這個位址是經過驗證的，它會成為事件的 **來源 IP**：偵測規則會計算它，威脅情報會比對它，案件的 **回應計畫** 會建議封鎖它。請求指明的其他任何位址都只是聲稱的：事件把它保留為 **聲稱的 IP**，任何功能都不會計算或封鎖它。
 
-- 連線本身的位址是經過驗證的：伺服器跨度的 `network.peer.address`，或 Web 伺服器存取日誌行的第一個欄位。沒有人能把它寫進請求。
+- 連線本身的位址是經過驗證的：伺服器跨度的 `network.peer.address`、Web 伺服器存取日誌行的第一個欄位，或 HAProxy 在自己的日誌行中最先寫下的用戶端。沒有人能把它寫進請求。
 - 在你信任的代理伺服器之後，連線的位址是代理伺服器的位址，用戶端是代理伺服器在 `X-Forwarded-For` 中轉送的位址。每個代理伺服器都會附加它接受連線時的位址，所以 OneUptime 從右往左讀取這個標頭，取第一個不是你信任的代理伺服器的位址。傳送者在標頭中寫的內容落在它的左邊，仍然只是聲稱。
 - 請求對自身指明的位址是聲稱的：檢測從標頭左側填入的 `client.address`、`X-Forwarded-For` 的其餘部分，以及 `Forwarded`。
 
@@ -392,6 +392,13 @@ log_format timed '$remote_addr - $remote_user [$time_local] "$request" '
 - 當 nginx 透過它的 realip 模組或 ingress-nginx 的 `use-forwarded-headers`，自己根據 `X-Forwarded-For` 設定 `$remote_addr` 時，它會相信 `set_real_ip_from` 或 `proxy-real-ip-cidr` 指定的任何人，而 ingress-nginx 的預設值指定了所有人。請在 `$http_x_forwarded_for` 旁邊記錄真正發起連線的位址 `$realip_remote_addr`：安全事件隨後會把 `$realip_remote_addr` 讀作連線，把 `$remote_addr` 只讀作聲稱的位址，並依據你的受信任的代理伺服器作出判斷。
 
 專案擁有者、專案管理員或安全性管理員可以提供該格式，每次變更都會記錄在專案的稽核日誌中。
+
+#### HAProxy 自己的日誌
+
+HAProxy 的 `option httplog` 和 `option httpslog` 日誌行會依照 HAProxy 寫下的樣子讀取，即使前面有 rsyslog 在 `/var/log/haproxy.log` 中加上的 syslog 標頭，也不需要 **日誌格式**：你為 Web 伺服器提供的格式不會改變它們的讀取方式。每個事件都會寫明用戶端、HAProxy 的回應和請求，並把前端、後端和伺服器儲存在 `haproxy.frontend_name`、`haproxy.backend_name` 和 `haproxy.server_name` 中。
+
+- HAProxy 寫下的是連線到它的位址。在負載平衡器之後，請讓 HAProxy 改為寫下用戶端：接受負載平衡器傳來的 PROXY 協定（在其 `bind` 行上加 `accept-proxy`），或僅針對負載平衡器的連線，用 `http-request set-src` 從負載平衡器的 `X-Forwarded-For` 設定用戶端。請求攜帶的任何內容，例如 HAProxy 擷取的標頭，都不會被當作用戶端讀取。
+- HAProxy 記錄的大小包含標頭，所以對 `/.env` 這類含有機密資訊的檔案回傳的 200 無法說明傳送了什麼，也不會成為事件。HAProxy 後面的 Web 伺服器的存取日誌會記錄它傳送內容的大小。
 
 ### 已被清除規則隱藏
 

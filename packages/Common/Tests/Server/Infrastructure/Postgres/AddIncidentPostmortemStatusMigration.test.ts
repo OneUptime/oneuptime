@@ -270,9 +270,12 @@ describe("the statuses table", () => {
       IncidentPostmortemStatus,
     );
 
+    /*
+     * The migration also built ("projectId"); ("projectId", "order") leads
+     * with it, so the model stopped declaring it and #12209 dropped it.
+     */
     expect(indexes).toEqual(
       expect.arrayContaining([
-        ["projectId"],
         ["projectId", "order"],
         ["projectId", "isNotStartedStatus"],
       ]),

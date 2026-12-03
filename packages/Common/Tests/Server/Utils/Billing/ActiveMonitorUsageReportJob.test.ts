@@ -129,6 +129,35 @@ describe("ActiveMonitorUsageReportJob.queue", () => {
     expect(addJob).not.toHaveBeenCalled();
   });
 
+  /*
+   * With the queues on a Valkey of their own (VALKEY_QUEUE_*), that one
+   * decides: a job added while it is down would wait for it, and the
+   * monitor's create or delete with it.
+   */
+  test("with the queue Valkey separate and down, queues nothing though the cache Valkey is up: the count is reported now", async () => {
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest.spyOn(Redis, "getJobDataClient").mockReturnValue({} as ClientType);
+    jest.spyOn(Redis, "isJobDataConnected").mockReturnValue(false);
+
+    await expect(
+      ActiveMonitorUsageReportJob.queue({ projectId: PROJECT_ID }),
+    ).resolves.toBe(false);
+    expect(addJob).not.toHaveBeenCalled();
+  });
+
+  test("with the queue Valkey separate and up, queues the report though the cache Valkey is down", async () => {
+    jest.spyOn(Redis, "getClient").mockReturnValue(null);
+    jest.spyOn(Redis, "isConnected").mockReturnValue(false);
+    jest.spyOn(Redis, "isQueueValkeySeparate").mockReturnValue(true);
+    jest.spyOn(Redis, "getJobDataClient").mockReturnValue({} as ClientType);
+    jest.spyOn(Redis, "isJobDataConnected").mockReturnValue(true);
+
+    await expect(
+      ActiveMonitorUsageReportJob.queue({ projectId: PROJECT_ID }),
+    ).resolves.toBe(true);
+    expect(addJob).toHaveBeenCalledTimes(1);
+  });
+
   test("a job that cannot be queued is warned of, never thrown: the count is reported now", async () => {
     const failure: Error = new Error("Connection is closed.");
     addJob.mockRejectedValue(failure);

@@ -83,7 +83,11 @@ function detectWorkerProcesses(env) {
 
   const result = spawnSync(
     "bash",
-    ["-c", `${source.slice(start, end + 3)}\ndetect_worker_processes`],
+    [
+      "--norc",
+      "-c",
+      `${source.slice(start, end + 3)}\ndetect_worker_processes`,
+    ],
     { encoding: "utf8", env: { PATH: process.env.PATH, ...env } },
   );
 

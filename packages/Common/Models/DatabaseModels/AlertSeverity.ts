@@ -168,7 +168,6 @@ export default class AlertSeverity extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

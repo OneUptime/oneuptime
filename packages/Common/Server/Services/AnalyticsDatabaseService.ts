@@ -69,8 +69,15 @@ import JsonEachRowBody, {
 import JsonCompactEachRowBody, {
   JSON_COMPACT_EACH_ROW_INSERT_SETTINGS,
   JSON_COMPACT_EACH_ROW_WITH_NAMES,
+  JsonCompactEachRowLines,
   isJsonCompactInsertEnabled,
 } from "../Utils/AnalyticsDatabase/JsonCompactEachRowBody";
+import {
+  InsertBodyCompression,
+  compressInsertBody,
+  getContentEncoding,
+  readInsertBodyCompression,
+} from "../Utils/AnalyticsDatabase/InsertBodyCompression";
 import BaseService from "./BaseService";
 import {
   ClickHouseSettings,
@@ -495,6 +502,42 @@ export default class AnalyticsDatabaseService<
     return this.nullSameAsLeftOutColumns.has(column);
   }
 
+  // Every column of the model, in the model's order.
+  private modelColumnKeys: Array<string> | null = null;
+
+  /*
+   * The rows as a worker posts them to the telemetry-writer tier, with their
+   * columns named once (#12225). The names line lists every column of the
+   * model, in the model's order, whichever keys the rows write. So the
+   * batches of every worker on this release get the same line, and the
+   * writer inserts them together. Returns null when the rows go as
+   * JSONEachRow lines: a row writes a key the model does not declare, or
+   * CLICKHOUSE_INSERT_JSON_COMPACT=false.
+   */
+  public encodeJsonCompactLines(
+    rows: ReadonlyArray<JSONObject>,
+  ): JsonCompactEachRowLines | null {
+    if (!isJsonCompactInsertEnabled()) {
+      return null;
+    }
+
+    if (!this.modelColumnKeys) {
+      this.modelColumnKeys = this.model.tableColumns.map(
+        (column: AnalyticsTableColumn): string => {
+          return column.key;
+        },
+      );
+    }
+
+    return JsonCompactEachRowBody.encodeUnderNames(
+      rows,
+      this.modelColumnKeys,
+      (column: string): boolean => {
+        return this.isNullSameAsLeftOut(column);
+      },
+    );
+  }
+
   /*
    * Rows already written as JSONEachRow lines - a worker's, posted to the
    * telemetry-writer tier as NDJSON (#12220) - inserted as they are: the
@@ -519,12 +562,72 @@ export default class AnalyticsDatabaseService<
     );
   }
 
+  /*
+   * Rows already written as JSONCompactEachRowWithNames lines, inserted as
+   * they are, under the names line they came with (#12225). These are the
+   * rows of workers' compact posts to the telemetry-writer tier. No row is
+   * parsed or written again, and ClickHouse reads them with the settings
+   * insertJsonRows sends for its own compact inserts.
+   */
+  @CaptureSpan()
+  public async insertJsonCompactLines(
+    lines: JsonCompactEachRowLines,
+    options?: InsertJsonRowsOptions,
+  ): Promise<void> {
+    if (!lines || lines.rowCount === 0) {
+      return;
+    }
+
+    await this.insertBody(
+      lines.rowCount,
+      (): InsertBody => {
+        return {
+          format: JSON_COMPACT_EACH_ROW_WITH_NAMES,
+          chunks: [lines.names, ...lines.chunks],
+        };
+      },
+      options,
+    );
+  }
+
+  /*
+   * The client an insert's body goes through, and how the body is
+   * compressed for it (#12228). Normally that is the ingest pool's insert
+   * body client, with the compression InsertBodyCompression reads from the
+   * environment: zstd by default, and none wherever request compression is
+   * off. A client that is not the pool's own, such as a stand-in a test
+   * wires in, gets the body as it is and sends it the way it is set up to.
+   */
+  private getInsertBodyTarget(): {
+    client: ClickhouseClient;
+    compression: InsertBodyCompression;
+  } {
+    const ingestClient: ClickhouseClient = this.getIngestClient();
+
+    if (typeof this.ingestDatabase?.getInsertBodyClient !== "function") {
+      return { client: ingestClient, compression: "none" };
+    }
+
+    const compression: InsertBodyCompression = readInsertBodyCompression();
+    const insertBodyClient: ClickhouseClient | null =
+      this.ingestDatabase.getInsertBodyClient(
+        ingestClient,
+        getContentEncoding(compression),
+      );
+
+    if (!insertBodyClient) {
+      return { client: ingestClient, compression: "none" };
+    }
+
+    return { client: insertBodyClient, compression: compression };
+  }
+
   private async insertBody(
     rowCount: number,
     getBody: () => InsertBody,
     options?: InsertJsonRowsOptions,
   ): Promise<void> {
-    const client: ClickhouseClient = this.getIngestClient();
+    const { client, compression } = this.getInsertBodyTarget();
 
     const tableName: string = this.model.tableName;
 
@@ -552,11 +655,15 @@ export default class AnalyticsDatabaseService<
         "db.collection.name": tableName,
         "db.clickhouse.rows": rowCount,
         "db.clickhouse.bytes": encodedBytes,
+        "db.clickhouse.body_compression": compression,
       });
 
       const result: ExecResult<Stream> = (await client.exec({
         query: `INSERT INTO ${tableName} FORMAT ${body.format}`,
-        values: JsonEachRowBody.toStream(body.chunks),
+        values: compressInsertBody(
+          JsonEachRowBody.toStream(body.chunks),
+          compression,
+        ),
         clickhouse_settings:
           body.format === JSON_COMPACT_EACH_ROW_WITH_NAMES
             ? {

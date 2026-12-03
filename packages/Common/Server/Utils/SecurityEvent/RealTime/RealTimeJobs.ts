@@ -5,16 +5,27 @@ import {
   DETECTION_EVALUATION_DELAY_IN_SECONDS,
   DETECTION_MAX_LOOKBACK_IN_MINUTES,
 } from "../../../../Types/SecurityEvent/DetectionFindingConstants";
-import Queue, { QueueName } from "../../../Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "../../../Infrastructure/Queue";
 
 /*
  * The jobs a real-time rule runs on (Types/SecurityEvent/RealTimeDetection):
  * RealTimeDetections queues them, RealTimeDetectionJob runs them. Kept apart
  * from both, so the rule's own service can queue one without loading either.
  *
- *   - A confirmation: the events one write handed one rule, by id. A rule
- *     that counts, and a correlation, read the window of its interval
- *     around them, as it stood when they arrived (countsInWindows).
+ *   - A confirmation: the events one write handed the project's real-time
+ *     rules, by id, with every rule some of them may match (#12268). One
+ *     count tells whether they can all be read yet, for every rule; then
+ *     each rule reads its own, kept to the seconds the write arrived in
+ *     (`arrival`). A rule that counts, and a correlation, read the window
+ *     of its interval around them instead, as it stood when they arrived
+ *     (countsInWindows): never sooner than REAL_TIME_WINDOWED_FIRST_DELAY_MS
+ *     after the write, and at most DETECTION_MAX_WINDOWS_PER_RUN windows a
+ *     job, as a scheduled run reads. What a job leaves - a rule that counts
+ *     whose wait is not over, the windows past that many - a job that goes
+ *     on from it reads, without counting the events again (`continued`).
  *   - A handover: every event that arrived in a window, for a rule that has
  *     just started to run in real time. Until every process has read the
  *     rule again (REAL_TIME_RULES_CACHE_TTL_MS), the events it writes are
@@ -54,6 +65,24 @@ export interface RealTimeCandidate {
   time: string;
 }
 
+// A rule a confirmation is for, and the events its screen let through: their places in the job's `events`.
+export interface RealTimeJobRule {
+  ruleId: string;
+  events: Array<number>;
+  // The rule counts in windows (Types/SecurityEvent/RealTimeDetection), as the screen read it.
+  countsInWindows?: boolean | undefined;
+}
+
+/*
+ * When a confirmation's events arrived (createdAt, ISO 8601, in whole
+ * seconds as createdAt is): from the first second to the last, both
+ * included.
+ */
+export interface RealTimeArrival {
+  startTime: string;
+  endTime: string;
+}
+
 // The window a handover reads (ISO 8601), by when its events arrived.
 export interface RealTimeWindow {
   startTime: string;
@@ -62,12 +91,16 @@ export interface RealTimeWindow {
 
 export interface RealTimeJobData {
   projectId: string;
-  ruleId: string;
   events: Array<RealTimeCandidate>;
   attempt: number;
-  // The rule counts in windows (Types/SecurityEvent/RealTimeDetection): its job waits a little longer.
-  countsInWindows?: boolean | undefined;
-  // A handover's window: every event of it, rather than `events`.
+  // A confirmation's rules, each with the events it may match.
+  rules?: Array<RealTimeJobRule> | undefined;
+  // When a confirmation's events arrived, when every row said.
+  arrival?: RealTimeArrival | undefined;
+  // How many jobs went on from the first one to this: one that goes on reads its events without counting them.
+  continued?: number | undefined;
+  // A handover's rule, and its window: every event of it, rather than `events`.
+  ruleId?: string | undefined;
   window?: RealTimeWindow | undefined;
 }
 
@@ -107,11 +140,22 @@ export function getRealTimeHandoverWindow(data: {
   };
 }
 
-// When a confirming job runs: a few seconds after its write, then twice as long for each attempt.
+/*
+ * When a confirming job runs: a few seconds after its write - longer when
+ * every rule it is for counts in windows - then twice as long for each
+ * attempt. A job that goes on from another waits the difference between
+ * the two first waits: what is left of a rule that counts' own, when the
+ * job before it ran at the shorter one.
+ */
 export function getRealTimeJobDelayInMs(job: {
   attempt: number;
   countsInWindows?: boolean | undefined;
+  continued?: number | undefined;
 }): number {
+  if (job.continued) {
+    return REAL_TIME_WINDOWED_FIRST_DELAY_MS - REAL_TIME_FIRST_DELAY_MS;
+  }
+
   const first: number = job.countsInWindows
     ? REAL_TIME_WINDOWED_FIRST_DELAY_MS
     : REAL_TIME_FIRST_DELAY_MS;
@@ -119,20 +163,56 @@ export function getRealTimeJobDelayInMs(job: {
   return first * Math.pow(2, Math.max(1, job.attempt) - 1);
 }
 
+// Whether every rule a confirmation is for counts in windows: then it waits as long as they do from the start.
+export function doesRealTimeJobCountInWindows(job: RealTimeJobData): boolean {
+  const rules: Array<RealTimeJobRule> = job.rules || [];
+
+  return (
+    rules.length > 0 &&
+    rules.every((rule: RealTimeJobRule): boolean => {
+      return rule.countsInWindows === true;
+    })
+  );
+}
+
+// A confirming job as the queue takes it: later for every attempt, the first after a few seconds, then twice as long.
+function getRealTimeQueueJob(job: RealTimeJobData): QueueBulkJobInput {
+  return {
+    // The first event, the attempt and how far it went on: never two jobs for the same work.
+    jobId: `real-time-detection-${job.events[0]?.id || "none"}-${job.attempt}-${job.continued || 0}`,
+    jobName: REAL_TIME_DETECTION_JOB,
+    data: job as unknown as JSONObject,
+    options: {
+      delayInMs: getRealTimeJobDelayInMs({
+        attempt: job.attempt,
+        countsInWindows: doesRealTimeJobCountInWindows(job),
+        continued: job.continued,
+      }),
+      attempts: 1,
+    },
+  };
+}
+
 export default class RealTimeJobs {
-  // A confirming job, later for every attempt: the first after a few seconds, then twice as long.
+  // A confirming job: its next attempt, or the job that goes on from it.
   public static async enqueue(job: RealTimeJobData): Promise<void> {
-    await Queue.addJob(
-      QueueName.Worker,
-      // The rule, the first event and the attempt: never two jobs for the same work.
-      `real-time-detection-${job.ruleId}-${job.events[0]?.id || "none"}-${job.attempt}`,
-      REAL_TIME_DETECTION_JOB,
-      job as unknown as JSONObject,
-      {
-        delayInMs: getRealTimeJobDelayInMs(job),
-        attempts: 1,
-      },
-    );
+    await this.enqueueAll([job]);
+  }
+
+  /*
+   * Confirming jobs, together: a write's, one for each
+   * REAL_TIME_EVENTS_PER_JOB of its events, in one call (Queue.addJobs).
+   * It looks for no stored job: the same work added again - its first
+   * event, attempt and how far it went on - finds its job stored, waiting,
+   * running or done, and BullMQ keeps that job and adds nothing. So a job
+   * that is running never stops the rest, and none is run twice (#12586).
+   */
+  public static async enqueueAll(jobs: Array<RealTimeJobData>): Promise<void> {
+    if (jobs.length === 0) {
+      return;
+    }
+
+    await Queue.addJobs(QueueName.Worker, jobs.map(getRealTimeQueueJob));
   }
 
   /*

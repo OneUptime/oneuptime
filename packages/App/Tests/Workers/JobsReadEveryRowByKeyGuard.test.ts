@@ -51,7 +51,6 @@ const COMMON_MODULES_JOBS_RUN: Array<string> = [
  */
 const UNBOUNDED_READS_WHEN_WRITTEN: Record<string, number> = {
   "packages/App/FeatureSet/Workers/Jobs/Announcement/SendNotificationToSubscribers.ts": 3,
-  "packages/App/FeatureSet/Workers/Jobs/DataObservability/DataObservabilityJobs.ts": 1,
   "packages/App/FeatureSet/Workers/Jobs/Incident/SendNotificationToSubscribers.ts": 2,
   "packages/App/FeatureSet/Workers/Jobs/Incident/SendPostmortemNotificationToSubscribers.ts": 1,
   "packages/App/FeatureSet/Workers/Jobs/IncidentEpisode/SendNotificationToSubscribers.ts": 2,
@@ -67,7 +66,6 @@ const UNBOUNDED_READS_WHEN_WRITTEN: Record<string, number> = {
   "packages/Nginx/Jobs/WriteCustomCertsToDisk.ts": 3,
   "ee/Server/Billing/Jobs/PopulatePlanNameInProject.ts": 1,
   "ee/Server/Billing/Jobs/SendDailyEmailsToOwnersIfSubscriptionIsOverdue.ts": 2,
-  "ee/Server/Billing/Jobs/UpdateTeamMembersIfNull.ts": 1,
 };
 
 const SKIPPED_DIRECTORIES: Array<string> = [

@@ -574,6 +574,37 @@ describe("the Network Device Monitor page: polling", () => {
       "Off; on for devices discovery imports",
     );
   });
+
+  /*
+   * Neighbours and the hardware identity are kept on the probe between a
+   * device's polls (#12307, SnmpInventoryCache): read once an hour, and at
+   * once after a restart or when another device answers.
+   */
+  it("reads neighbours and the hardware identity as often as the probe keeps them", () => {
+    const cache: string = readSource("Probe/Utils/Snmp/SnmpInventoryCache.ts");
+    const monitor: string = readSource(
+      "Probe/Utils/Monitors/MonitorTypes/SnmpMonitor.ts",
+    );
+
+    expect(cache).toContain(
+      "export const SNMP_INVENTORY_REFRESH_MS: number = 60 * 60 * 1000;",
+    );
+    // A restart, and another device: sysUpTime gone back, sysObjectID, sysName or sysDescr changed.
+    expect(cache).toContain("sysUpTimeSeconds >= entry.sysUpTimeSeconds &&");
+    expect(cache).toContain(`systemInfo?.sysObjectId || "",`);
+    expect(cache).toContain(`systemInfo?.sysName || "",`);
+    expect(cache).toContain(`systemInfo?.sysDescr || "",`);
+    expect(DEVICE).toContain(
+      "so the probe reads them at a device's first poll, then once an hour, and again at the first poll after the device restarts or answers with another system name, description or `sysObjectID`; the polls in between keep what it last read.",
+    );
+
+    expect(monitor).toContain(
+      "const readsEndpoints: boolean = options.collectEndpoints === true;",
+    );
+    expect(DEVICE).toContain(
+      "A device with **Collect Connected Endpoints** on reads its neighbours on every poll.",
+    );
+  });
 });
 
 describe("the Network Device Monitor page: OIDs and SNMP tables", () => {

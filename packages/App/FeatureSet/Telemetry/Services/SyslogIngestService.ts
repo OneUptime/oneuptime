@@ -35,6 +35,7 @@ import LogDropFilterService, {
 } from "./LogDropFilterService";
 import LogScrubRuleService from "./LogScrubRuleService";
 import { loadProjectConfigOrNone } from "../Utils/ProjectConfigLoad";
+import { isScrubRulesUnreadable } from "../Utils/ScrubRulesUnreadable";
 import SecurityAddressVaultWriter, {
   SecurityAddressVaultBatch,
 } from "Common/Server/Utils/SecurityEvent/AddressVault/SecurityAddressVaultWriter";
@@ -245,7 +246,9 @@ export default class SyslogIngestService extends OtelIngestBaseService {
        * configured LogPipelines / drop filters / scrub rules are silently
        * bypassed for syslog — the most common log source for many
        * deployments. A load failure is logged and swallowed so a config
-       * lookup error can never fail ingest.
+       * lookup error can never fail ingest - but for scrub rules the
+       * project is known to have: the batch is not stored without them, and
+       * is tried again (#12550).
        */
       // All at once, each on its own (#12281).
       const [loadedPipelines, loadedDropFilters, loadedScrubRules]: [
@@ -573,11 +576,14 @@ export default class SyslogIngestService extends OtelIngestBaseService {
        */
       await Promise.allSettled(pendingAcks);
 
-      logger.error(
-        "Syslog ingest: critical error",
-        getLogAttributesFromRequest(req as RequestLike),
-      );
-      logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      // Logged where its scrub rules failed to load, once a minute (#12550).
+      if (!isScrubRulesUnreadable(error)) {
+        logger.error(
+          "Syslog ingest: critical error",
+          getLogAttributesFromRequest(req as RequestLike),
+        );
+        logger.error(error, getLogAttributesFromRequest(req as RequestLike));
+      }
       throw error;
     }
   }

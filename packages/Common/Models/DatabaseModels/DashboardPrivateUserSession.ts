@@ -194,7 +194,6 @@ export default class DashboardPrivateUserSession extends BaseModel {
     read: [],
     update: [],
   })
-  @Index({ unique: true })
   @TableColumn({
     type: TableColumnType.HashedString,
     title: "Refresh Token",

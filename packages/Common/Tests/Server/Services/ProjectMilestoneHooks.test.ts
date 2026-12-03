@@ -557,18 +557,27 @@ describe("where each activation milestone is set", () => {
     });
 
     test("first telemetry and first AI call: collected when the rows are handed over, kept only once ClickHouse accepted them", () => {
-      const body: string = methodBody(
-        readSource("Utils/Telemetry/TelemetryFanInWriter.ts"),
-        "public async submit(",
+      const source: string = readSource(
+        "Utils/Telemetry/TelemetryFanInWriter.ts",
       );
+      const submit: string = methodBody(source, "public async submit(");
 
-      expect(body).toContain("TelemetryMilestones.collect(tableName, rows);");
+      expect(submit).toContain("TelemetryMilestones.collect(tableName, rows);");
       // Of spans, the projects' first AI call too (#7325).
-      expect(body).toContain(
+      expect(submit).toContain(
         "TelemetryMilestones.collectLlmCalls(tableName, rows);",
       );
-      expect(body).toMatch(
-        /flushed\.then\(\s*\(\): void => \{\s*TelemetryMilestones\.markReached\(pendingMilestones\);\s*TelemetryMilestones\.markReached\(pendingLlmCalls\);\s*\},\s*\(\): void => \{/,
+      /*
+       * Both go into the buffer with the rows: submit() and submitLines()
+       * share enqueue() since #12220.
+       */
+      expect(submit).toMatch(
+        /return this\.enqueue\([\s\S]*\[pendingMilestones, pendingLlmCalls\],\s*\);/,
+      );
+
+      // Marked once the rows' ack resolves, so once ClickHouse took them; never when it rejects.
+      expect(methodBody(source, "private async enqueue(")).toMatch(
+        /flushed\.then\(\s*\(\): void => \{\s*for \(const pending of pendingMilestones\) \{\s*TelemetryMilestones\.markReached\(pending\);\s*\}\s*\},\s*\(\): void => \{/,
       );
     });
   });

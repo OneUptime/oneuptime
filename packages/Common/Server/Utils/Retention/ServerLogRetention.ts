@@ -10,11 +10,12 @@ import GlobalConfigService from "../../Services/GlobalConfigService";
 
 /*
  * HOW LONG THIS SERVER KEEPS ITS NOTIFICATION AND RUN LOGS (issue #12202),
- * as its master admin set it under Admin Dashboard > Settings > Data
- * Retention: read from GlobalConfig for a run of the daily purge by age
- * (OlderRowsPurge), where billing is off. Types/Retention/LogRetention says
- * which tables each kind holds, and how a length is read: empty, 0 or
- * anything that is not a number of days keeps every log of its kind.
+ * AND ITS AI HISTORY (#12205), as its master admin set it under Admin
+ * Dashboard > Settings > Data Retention: read from GlobalConfig for a run of
+ * the daily purge by age (OlderRowsPurge), where billing is off.
+ * Types/Retention/LogRetention says which tables each kind holds, and how a
+ * length is read: empty, 0 or anything that is not a number of days keeps
+ * every log of its kind.
  */
 export default class ServerLogRetention {
   public static async read(): Promise<LogRetentionInDays> {
@@ -23,6 +24,7 @@ export default class ServerLogRetention {
       select: {
         notificationLogRetentionInDays: true,
         runLogRetentionInDays: true,
+        aiHistoryRetentionInDays: true,
       },
       props: {
         isRoot: true,

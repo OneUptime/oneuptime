@@ -1,6 +1,6 @@
 # Værter
 
-Tilføj en Linux-, Windows- eller macOS-maskine til OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på værten, og OneUptime sender collectoren dens konfiguration og holder den opdateret: Der er ingen `config.yaml` at skrive, kopiere til hver vært eller holde i takt. For at ændre, hvad dine værter indsamler, redigerer du en collector-konfiguration én gang, og hver vært, den gælder for, får ændringen inden for et minut.
+Tilføj en Linux-, Windows- eller macOS-maskine til OneUptime med én kommando. Kommandoen installerer OpenTelemetry Collector på værten, og OneUptime sender collectoren dens konfiguration og holder den opdateret: Der er ingen `config.yaml` at skrive, kopiere til hver vært eller holde i takt. For at ændre, hvad dine værter indsamler, redigerer du en collector-konfiguration én gang, og hver vært, den gælder for, får ændringen inden for to minutter.
 
 :::cards
 - [Tilføj en vært](#tilføj-en-vært): Én kommando på Linux, Windows eller macOS.
@@ -17,13 +17,13 @@ Kommandoen installerer to programmer fra OpenTelemetry Collectors udgivelser, hv
 ```mermaid title="Én kommando, derefter holder OneUptime værten konfigureret"
 flowchart TB
     command["Installationskommandoen<br/>på værten"] --> supervisor["opampsupervisor"]
-    supervisor -->|"beder om sin konfiguration<br/>hvert 30. sekund"| oneuptime["OneUptime"]
+    supervisor -->|"beder om sin konfiguration<br/>hvert 2. minut"| oneuptime["OneUptime"]
     oneuptime -->|"den konfiguration,<br/>værten kører"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP over HTTPS"| oneuptime
 ```
 
-Supervisoren beder OneUptime om værtens konfiguration cirka hvert 30. sekund med din indtagelsesnøgle og rapporterer, hvilken konfiguration værten kører, og om den startede. Værten registreres under **Værter**, når supervisoren første gang forbinder, med maskinens navn, og dens sider fyldes ud, efterhånden som dens metrikker og logs ankommer.
+Supervisoren beder OneUptime om værtens konfiguration cirka hvert 2. minut med din indtagelsesnøgle og rapporterer, hvilken konfiguration værten kører, og om den startede. Værten registreres under **Værter**, når supervisoren første gang forbinder, med maskinens navn, og dens sider fyldes ud, efterhånden som dens metrikker og logs ankommer.
 
 Hver vært kører én konfiguration, valgt i denne rækkefølge:
 
@@ -144,7 +144,7 @@ Vælg **Rediger konfiguration** på konfigurationens side, ændr YAML-koden, og 
 
 ### Se den nå værterne
 
-Hver gemt ændring er en ny version, og de værter, den gælder for, får den inden for et minut. Konfigurationens fane **Værter** viser hver vært, dens collectors tilstand og den version, den kører.
+Hver gemt ændring er en ny version, og de værter, den gælder for, får den inden for to minutter. Konfigurationens fane **Værter** viser hver vært, dens collectors tilstand og den version, den kører.
 :::
 
 En vært kører den første konfiguration på listen, der gælder for den: Træk rækkerne under **Collector-konfigurationer** for at ændre rækkefølgen. Sæt de smalleste konfigurationer først, f.eks. en til webservere med `env:production`, og brede, f.eks. en til alle Linux-værter, efter dem. Hver række viser, hvor mange værter der kører konfigurationen, og på hvor mange den fejlede. Kortet **OneUptime-standarder** under listen viser, hvad en vært kører, når ingen konfiguration gælder, og hvor mange værter der kører det. For at ændre det for et system skal du vælge **Vis konfiguration** ved dets standard og derefter **Opret en konfiguration ud fra den**.

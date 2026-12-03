@@ -166,7 +166,6 @@ export default class WorkspaceUserGroup extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

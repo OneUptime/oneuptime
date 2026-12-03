@@ -56,7 +56,6 @@ import useMonitorUptimeSummary, {
   UseMonitorUptimeSummaryResult,
 } from "../../../Components/Monitor/Overview/useMonitorUptimeSummary";
 import Summary from "../../../Components/Monitor/SummaryView/Summary";
-import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";
 import PageComponentProps from "../../PageComponentProps";
 import MonitorViewOutletContext from "./MonitorViewOutletContext";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
@@ -88,13 +87,26 @@ import { MonitorUptimeCaveat } from "Common/Utils/Monitor/MonitorUptimeSummaryUt
 import React, {
   Fragment,
   FunctionComponent,
+  lazy,
   MutableRefObject,
   ReactElement,
+  Suspense,
   useEffect,
   useRef,
   useState,
 } from "react";
 import { useOutletContext } from "react-router-dom";
+
+/*
+ * What Security Events found about the monitor's hosts downloads when the
+ * card draws (#12616): its API reads the setup model, which brings the
+ * detection rule library (115 KB) with it.
+ */
+const ResourceSecurityCard: React.LazyExoticComponent<
+  typeof import("../../../Components/SecurityConnections/ResourceSecurityCard").default
+> = lazy(() => {
+  return import("../../../Components/SecurityConnections/ResourceSecurityCard");
+});
 
 /*
  * Monitor Overview: "is this monitor healthy, and is it actually checking?"
@@ -739,15 +751,18 @@ const MonitorView: FunctionComponent<PageComponentProps> = (): ReactElement => {
                  * What Security Events found about the hosts it checks this
                  * week, for whoever may read it - only for a monitor that
                  * checks a host (a website, an API, a ping, a port, a
-                 * certificate, a DNS name or a domain).
+                 * certificate, a DNS name or a domain). Nothing shows while
+                 * its code downloads, as nothing does while it reads.
                  */}
                 {getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? (
-                  <ResourceSecurityCard
-                    kind={SecurityConnectionKind.Monitor}
-                    modelId={modelId}
-                    refreshToken={data.manualRefreshCount}
-                    headerLayout="stacked"
-                  />
+                  <Suspense fallback={<></>}>
+                    <ResourceSecurityCard
+                      kind={SecurityConnectionKind.Monitor}
+                      modelId={modelId}
+                      refreshToken={data.manualRefreshCount}
+                      headerLayout="stacked"
+                    />
+                  </Suspense>
                 ) : (
                   <></>
                 )}

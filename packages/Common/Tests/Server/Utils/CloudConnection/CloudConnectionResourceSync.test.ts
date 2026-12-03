@@ -30,7 +30,9 @@ import logger from "../../../../Server/Utils/Logger";
  * a new one is found or created under the name the cloud gives it and
  * linked only while no other connection holds it; a resource an account
  * listed in full is seen; one that account no longer lists is archived;
- * and what the connection holds is counted from the rows themselves. A
+ * and what the connection holds is counted by the database, a row per type
+ * and Region (#12360). A read's rows come without the tags and the
+ * listing's hash only an inventory compares. A
  * resource another connection holds is left to it, a row no connection
  * holds is linked without a create, the connection's own archived row is
  * held, every live row is read however many there are, and a read at the
@@ -190,6 +192,38 @@ function archiveQueries(): Array<{ sql: string; parameters: Array<unknown> }> {
   });
 }
 
+function countQueries(): Array<{ sql: string; parameters: Array<unknown> }> {
+  return queries().filter((item: { sql: string }): boolean => {
+    return item.sql.includes("GROUP BY");
+  });
+}
+
+/*
+ * What Postgres answers the count with: the connection's live rows, a row
+ * per type and Region - an empty one for a row without either.
+ */
+function countedRows(rows: Array<Row>): Array<JSONObject> {
+  const counts: Map<string, JSONObject> = new Map();
+
+  for (const row of rows) {
+    if (row.isArchived) {
+      continue;
+    }
+
+    const key: string = `${row.cloudResourceType}\n${row.cloudRegion}`;
+    const entry: JSONObject = counts.get(key) || {
+      cloudResourceType: row.cloudResourceType,
+      cloudRegion: row.cloudRegion,
+      count: 0,
+    };
+
+    entry["count"] = (entry["count"] as number) + 1;
+    counts.set(key, entry);
+  }
+
+  return Array.from(counts.values());
+}
+
 // What a QueryHelper operator carries: a Raw one's parameters.
 function operatorValues(operator: unknown): Array<string> {
   const parameters: Record<string, unknown> =
@@ -298,7 +332,11 @@ beforeEach(() => {
   sighting = jest
     .spyOn(CloudResourceService, "recordMonitoredResourceSighting")
     .mockResolvedValue(HEARTBEAT_ROW_PRESENT);
-  query = jest.fn(async (_sql: string, parameters: Array<unknown>) => {
+  query = jest.fn(async (sql: string, parameters: Array<unknown>) => {
+    if (sql.includes("GROUP BY")) {
+      return countedRows(heldAfter);
+    }
+
     // UPDATE ... RETURNING answers [rows, count] through TypeORM's query().
     const ids: Array<string> = (parameters.find(Array.isArray) ||
       []) as Array<string>;
@@ -783,7 +821,7 @@ describe("gone resources", () => {
 });
 
 describe("what the connection holds", () => {
-  test("is counted from its live rows, read back after the sync", async () => {
+  test("is counted by the database after the sync, a row per type and Region: no row is read back", async () => {
     heldAfter = [
       rowOf(azureVm("vm-1")),
       rowOf(azureVm("vm-2")),
@@ -807,20 +845,82 @@ describe("what the connection holds", () => {
       { region: "eastus", count: 1 },
     ]);
 
-    const request: FindRequest = findRequests()[0]!;
-    expect(request.query).toEqual({
-      projectId: PROJECT,
-      cloudConnectionId: CONNECTION,
-      cloudResourceKind: CloudResourceKind.Resource,
-      isArchived: false,
+    // Not a row read back to be counted: one statement, whatever the connection holds.
+    expect(findRequests()).toHaveLength(0);
+    expect(countQueries()).toHaveLength(1);
+
+    const count: { sql: string; parameters: Array<unknown> } =
+      countQueries()[0]!;
+    expect(count.parameters).toEqual([
+      PROJECT.toString(),
+      CONNECTION.toString(),
+      CloudResourceKind.Resource,
+    ]);
+    // The connection's live rows of this project, not deleted, by type and Region.
+    expect(count.sql).toContain(`"projectId" = $1`);
+    expect(count.sql).toContain(`"cloudConnectionId" = $2`);
+    expect(count.sql).toContain(`"cloudResourceKind" = $3`);
+    expect(count.sql).toContain(`"isArchived" = false`);
+    expect(count.sql).toContain(`"deletedAt" IS NULL`);
+    expect(count.sql).toContain(`COUNT(*)::int AS "count"`);
+    expect(count.sql).toContain("GROUP BY 1, 2");
+  });
+
+  test("sums what the database counted: a type over its Regions, a Region over its types; a row without either counts toward the total only", async () => {
+    query.mockImplementation(async (sql: string) => {
+      return sql.includes("GROUP BY")
+        ? [
+            {
+              cloudResourceType: "AWS::EC2::Instance",
+              cloudRegion: "us-east-1",
+              count: 6000,
+            },
+            {
+              cloudResourceType: "AWS::EC2::Instance",
+              cloudRegion: "eu-west-1",
+              count: 1000,
+            },
+            {
+              cloudResourceType: "AWS::SQS::Queue",
+              cloudRegion: "us-east-1",
+              count: 3000,
+            },
+            // COALESCE: a row without a type or a Region.
+            { cloudResourceType: "", cloudRegion: "", count: 5 },
+            // node-postgres gives a bigint as text: COUNT(*)::int is a number, this reads either.
+            {
+              cloudResourceType: "AWS::S3::Bucket",
+              cloudRegion: "eu-west-1",
+              count: "2",
+            },
+          ]
+        : [[], 0];
     });
-    // By type and Region only: not every row's tags, after every read.
-    expect(request.select).toEqual({
-      _id: true,
-      cloudResourceType: true,
-      cloudRegion: true,
+
+    const result: CloudConnectionSyncResult = await sync({ discovered: [] });
+
+    expect(result.resourceCount).toBe(10007);
+    expect(result.resourceTypes).toEqual([
+      { type: "AWS::EC2::Instance", count: 7000 },
+      { type: "AWS::SQS::Queue", count: 3000 },
+      { type: "AWS::S3::Bucket", count: 2 },
+    ]);
+    expect(result.regions).toEqual([
+      { region: "us-east-1", count: 9000 },
+      { region: "eu-west-1", count: 1002 },
+    ]);
+  });
+
+  test("a connection that holds nothing counts none, without an error", async () => {
+    query.mockImplementation(async (sql: string) => {
+      return sql.includes("GROUP BY") ? [] : [[], 0];
     });
-    expect(request.props).toEqual({ isRoot: true });
+
+    const result: CloudConnectionSyncResult = await sync({ discovered: [] });
+
+    expect(result.resourceCount).toBe(0);
+    expect(result.resourceTypes).toEqual([]);
+    expect(result.regions).toEqual([]);
   });
 
   test("past 10,000 rows (2,000 archived), every live row is linked: a read that finds them all adds none", async () => {
@@ -839,7 +939,7 @@ describe("what the connection holds", () => {
     );
     heldAfter = [...live, ...archived];
 
-    const linked: Array<Row> = (await CloudConnectionResourceSync.loadLinked({
+    const linked: Array<Row> = (await CloudConnectionResourceSync.loadHeld({
       projectId: PROJECT,
       connectionId: CONNECTION,
     })) as never;
@@ -863,12 +963,94 @@ describe("what the connection holds", () => {
     expect(findOrCreate).not.toHaveBeenCalled();
     expect(lookups()).toHaveLength(0);
     expect(linkQueries()).toHaveLength(0);
+    // Counted in one statement: none of the 10,000 rows is read again.
+    expect(findRequests()).toHaveLength(0);
+    expect(countQueries()).toHaveLength(1);
     expect(result.resourceCount).toBe(10000);
     expect(result.hasMore).toBe(false);
   });
 });
 
 describe("the rows a connection holds", () => {
+  test("as a read knows them: its live rows, a page at a time by id, without the tags or the listing's hash", async () => {
+    heldAfter = [
+      ...Array.from(
+        { length: LINKED_ROWS_PER_PAGE + 3 },
+        (_value: unknown, index: number): Row => {
+          return {
+            ...rowOf(ec2(`i-${index}`)),
+            cloudTags: { team: "web" },
+            cloudInventoryFingerprint: "f".repeat(64),
+          };
+        },
+      ),
+      rowOf(ec2("i-archived"), true),
+    ];
+
+    const held: Array<Record<string, unknown>> =
+      (await CloudConnectionResourceSync.loadHeld({
+        projectId: PROJECT,
+        connectionId: CONNECTION,
+      })) as never;
+
+    expect(held).toHaveLength(LINKED_ROWS_PER_PAGE + 3);
+    expect(findRequests()).toHaveLength(2);
+
+    for (const request of findRequests()) {
+      expect(request.query).toEqual(
+        expect.objectContaining({
+          projectId: PROJECT,
+          cloudConnectionId: CONNECTION,
+          cloudResourceKind: CloudResourceKind.Resource,
+          isArchived: false,
+        }),
+      );
+      expect(request.limit).toBe(LINKED_ROWS_PER_PAGE);
+      expect(request.sort).toEqual({ _id: SortOrder.Ascending });
+      // What a read compares and tells the connector: not the tags, nor the listing's hash.
+      expect(request.select).toEqual({
+        _id: true,
+        resourceIdentifier: true,
+        providerResourceId: true,
+        cloudResourceType: true,
+        name: true,
+        cloudRegion: true,
+        cloudAccountId: true,
+        cloudResourceGroup: true,
+        isArchived: true,
+      });
+    }
+
+    expect(Object.keys(held[0]!).sort()).toEqual([
+      "cloudAccountId",
+      "cloudRegion",
+      "cloudResourceGroup",
+      "cloudResourceType",
+      "id",
+      "isArchived",
+      "name",
+      "providerResourceId",
+      "resourceIdentifier",
+    ]);
+  });
+
+  test("as an inventory compares them: with the tags and the listing's hash", async () => {
+    heldAfter = [rowOf(ec2("i-1"))];
+
+    await CloudConnectionResourceSync.loadLinked({
+      projectId: PROJECT,
+      connectionId: CONNECTION,
+    });
+
+    expect(findRequests()[0]!.select).toEqual(
+      expect.objectContaining({
+        resourceIdentifier: true,
+        cloudTags: true,
+        cloudInventoryFingerprint: true,
+      }),
+    );
+  });
+
   test("are its live rows, a page at a time by id, however many", async () => {
     heldAfter = [
       ...Array.from(

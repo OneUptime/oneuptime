@@ -15,13 +15,13 @@ import {
 } from "../../../Types/OnCallDutyPolicy/OnCallPageMerge";
 import UserNotificationEventType from "../../../Types/UserNotification/UserNotificationEventType";
 import UserNotificationExecutionStatus from "../../../Types/UserNotification/UserNotificationExecutionStatus";
-import OnCallDutyPolicyExecutionLogService from "../../Services/OnCallDutyPolicyExecutionLogService";
 import UserOnCallLogService from "../../Services/UserOnCallLogService";
 import UserService from "../../Services/UserService";
 import QueryHelper from "../../Types/Database/QueryHelper";
 import Select from "../../Types/Database/Select";
 import logger, { LogAttributes } from "../Logger";
 import CaptureSpan from "../Telemetry/CaptureSpan";
+import OnCallRunOfAPage from "./OnCallRunOfAPage";
 
 /*
  * ONE PAGE FOR SOMEBODY TWO PAGES REACH ABOUT ONE RECORD, ON THE SERVER
@@ -359,14 +359,12 @@ export default class OnCallPageMerge {
     }
 
     try {
+      /*
+       * The run, as its pages' messages read it too (OnCallRunOfAPage):
+       * one read for the merge and every message of the level (#12333).
+       */
       const run: OnCallDutyPolicyExecutionLog | null =
-        await OnCallDutyPolicyExecutionLogService.findOneById({
-          id: data.executionLogId,
-          select: RUN_KIND_SELECT,
-          props: {
-            isRoot: true,
-          },
-        });
+        await OnCallRunOfAPage.read(data.executionLogId);
 
       if (!isOnCallPageMergeable(run)) {
         return covers;

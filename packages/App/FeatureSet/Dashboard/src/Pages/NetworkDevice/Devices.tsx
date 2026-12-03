@@ -94,6 +94,7 @@ import useBulkCreateDeviceMonitors from "../../Components/NetworkDevice/DeviceMo
 import useBulkSwitchToProbePolling from "../../Components/NetworkDevice/useBulkSwitchToProbePolling";
 import useBulkSnmpCredentialProfileActions from "../../Components/NetworkDevice/useBulkSnmpCredentialProfileActions";
 import useBulkShortenDeviceNames from "../../Components/NetworkDevice/useBulkShortenDeviceNames";
+import { RoleNameWithIcon } from "../../Components/NetworkDevice/RoleIcon";
 import useBulkApplyNamingRules from "../../Components/NetworkDevice/Naming/useBulkApplyNamingRules";
 import useBulkSiteActions from "../../Components/NetworkDevice/useBulkSiteActions";
 import useBulkDeviceRoleActions from "../../Components/NetworkDevice/useBulkDeviceRoleActions";
@@ -1844,6 +1845,7 @@ const NetworkDevices: FunctionComponent<
             field: {
               networkDeviceRole: {
                 name: true,
+                topologyIcon: true,
               },
             },
             title: "Role",
@@ -1876,10 +1878,12 @@ const NetworkDevices: FunctionComponent<
                 );
               }
 
+              // With the icon the map draws the role with (#12555).
               return (
-                <span className="text-sm text-gray-900">
-                  {item.networkDeviceRole.name}
-                </span>
+                <RoleNameWithIcon
+                  name={item.networkDeviceRole.name}
+                  icon={item.networkDeviceRole.topologyIcon}
+                />
               );
             },
           },

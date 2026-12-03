@@ -108,7 +108,17 @@
     <script src="/admin/assets/js/tailwind-reading-direction.js"></script>
     <% } -%>
     
+    <%#
+      The app's environment, written here by the server that renders the
+      page so that the page waits on no request for it (#12423). Where the
+      server writes none - a standalone Admin Dashboard server - the page
+      loads env.js, as it always did.
+    -%>
+    <% if (typeof frontendEnvironmentScript !== 'undefined' && frontendEnvironmentScript) { %>
+    <script><%- frontendEnvironmentScript %></script>
+    <% } else { %>
     <script src="/admin/env.js"></script>
+    <% } %>
 
 
     <title><%= brandName %> Admin Dashboard</title>

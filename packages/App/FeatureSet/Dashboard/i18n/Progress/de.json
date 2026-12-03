@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 71388,
+    "keys": 71390,
     "untranslated": 2787
   },
   "sameAsEnglish": [
@@ -368,6 +368,7 @@
     "KeyDB",
     "Keystone",
     "Kilohertz",
+    "Kiosk",
     "Kiribati",
     "Kolla-Ansible",
     "Kubelet",
@@ -375,6 +376,7 @@
     "LUN",
     "LUNs",
     "LXC 201 · pve3",
+    "Laptop",
     "Largest Contentful Paint",
     "Layout",
     "Leader",
@@ -435,6 +437,7 @@
     "Missouri",
     "Mistral",
     "Mobile Apps",
+    "Modem",
     "Monaco",
     "MongoDB",
     "Monitor",
@@ -640,6 +643,7 @@
     "Seccomp",
     "Seccomp (Restricted)",
     "Senegal",
+    "Sensor",
     "Server",
     "Server / VM",
     "Server: {{server}}",

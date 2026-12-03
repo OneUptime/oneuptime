@@ -389,6 +389,17 @@ const TELEGRAM_WEBHOOK_SECRET_INITIAL_GENERATION: string = "initial";
 const TELEGRAM_WEBHOOK_SECRET_MISSING_VALUE: string = "__not_configured__";
 const TELEGRAM_WEBHOOK_SECRET_CACHE_TTL_SECONDS: number = 5;
 
+/*
+ * How long a rotated generation is kept. It only has to outlive what was
+ * cached under the generation before it - TELEGRAM_WEBHOOK_SECRET_CACHE_TTL_SECONDS
+ * - and a database read begun before the rotation. Once it runs out the
+ * generation reads as the initial one again, whose value ran out long
+ * before, so the next request reads the secret from the database. A day,
+ * not the 30 days a write that named no expiry got (#12180).
+ */
+const TELEGRAM_WEBHOOK_SECRET_GENERATION_TTL_SECONDS: number =
+  OneUptimeDate.getSecondsInDays(1);
+
 interface TelegramWebhookSecretTokenLoadResult {
   value: string | undefined;
   isCurrentGeneration: boolean;
@@ -1203,6 +1214,7 @@ export class Service extends DatabaseService<Model> {
       TELEGRAM_WEBHOOK_SECRET_CACHE_NAMESPACE,
       TELEGRAM_WEBHOOK_SECRET_GENERATION_KEY,
       ObjectID.generate().toString(),
+      { expiresInSeconds: TELEGRAM_WEBHOOK_SECRET_GENERATION_TTL_SECONDS },
     );
   }
 

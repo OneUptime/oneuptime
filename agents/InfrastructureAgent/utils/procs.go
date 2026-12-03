@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/shirou/gopsutil/v4/cpu"
+	"github.com/shirou/gopsutil/v4/mem"
 	"github.com/shirou/gopsutil/v4/process"
 )
 
@@ -37,44 +38,36 @@ func truncateCmdline(s string, maxBytes int) string {
 	return s[:n]
 }
 
-// runningProcess is what the agent reads of a running process. gopsutil's
-// *process.Process is one (gopsutilProcess); tests stand in for processes the
-// agent cannot read all of, as Windows' protected ones.
+// runningProcess is what the agent reads of a running process. On Linux the
+// agent reads /proc itself (procfsProcess, procs_linux.go); elsewhere
+// gopsutil's *process.Process is one (gopsutilProcess, procs_other.go). Tests
+// stand in for processes the agent cannot read all of, as Windows' protected
+// ones.
+//
+// CreateTime, Times and MemoryInfo rank the processes, and are read of every
+// one. The rest are read only of the processes reported.
 type runningProcess interface {
 	PID() int32
-	Name() (string, error)
-	Cmdline() (string, error)
 	CreateTime() (int64, error)
 	Times() (*cpu.TimesStat, error)
 	MemoryInfo() (*process.MemoryInfoStat, error)
-	MemoryPercent() (float32, error)
+	Name() (string, error)
+	Cmdline() (string, error)
 	Status() ([]string, error)
 	NumThreads() (int32, error)
 	Username() (string, error)
 }
 
-// gopsutilProcess is a process as gopsutil reads it.
-type gopsutilProcess struct {
-	*process.Process
-}
-
-func (p gopsutilProcess) PID() int32 {
-	return p.Pid
-}
-
-// listProcesses lists the processes running now. It is a variable so tests can
-// list processes of their own.
-var listProcesses = func() ([]runningProcess, error) {
-	processes, err := process.Processes()
+// totalMemoryBytes is the host's memory, read once a collection: a process's
+// memory percent is its resident memory over it, as gopsutil's
+// Process.MemoryPercent works it out, which read /proc/meminfo again for
+// every process. It is a variable so tests can give a host of their own.
+var totalMemoryBytes = func() (uint64, error) {
+	memory, err := mem.VirtualMemory()
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-
-	listed := make([]runningProcess, 0, len(processes))
-	for _, p := range processes {
-		listed = append(listed, gopsutilProcess{p})
-	}
-	return listed, nil
+	return memory.Total, nil
 }
 
 // processCPUReading is a process's CPU time at one collection: the seconds it
@@ -115,6 +108,97 @@ func cpuPercentSince(previous processCPUReading, hasPrevious bool, current proce
 	return usedSeconds / elapsedSeconds * 100, true
 }
 
+// rankedProcess is a listed process, with what ranks it among the others.
+type rankedProcess struct {
+	process       runningProcess
+	createTimeMs  int64
+	hasCreateTime bool
+	cpuPercent    float64
+	memoryBytes   uint64
+	hasMemory     bool
+}
+
+// rankProcess reads what ranks p - its CPU since the previous collection and
+// its resident memory - and keeps its CPU reading for the next collection.
+func rankProcess(p runningProcess, readings map[int32]processCPUReading) rankedProcess {
+	ranked := rankedProcess{process: p}
+
+	createdMs, err := p.CreateTime()
+	if err == nil {
+		ranked.createTimeMs = createdMs
+		ranked.hasCreateTime = true
+		if times, err := p.Times(); err == nil {
+			reading := processCPUReading{
+				createTimeMs: createdMs,
+				cpuSeconds:   times.User + times.System,
+				at:           time.Now(),
+			}
+			readings[p.PID()] = reading
+			previous, hasPrevious := processCPUReadings[p.PID()]
+			if cpu, ok := cpuPercentSince(previous, hasPrevious, reading); ok {
+				ranked.cpuPercent = cpu
+			}
+		}
+	}
+	if memInfo, err := p.MemoryInfo(); err == nil && memInfo != nil {
+		ranked.memoryBytes = memInfo.RSS
+		ranked.hasMemory = true
+	}
+
+	return ranked
+}
+
+// reportedProcess reads what is reported of a ranked process, or nil when its
+// name cannot be read: nothing could find it. Any other failure is non-fatal,
+// and leaves its field at zero, so the payload stays compatible with older
+// backends.
+func reportedProcess(ranked rankedProcess, totalMemory uint64) *model.ServerProcess {
+	p := ranked.process
+
+	name, err := p.Name()
+	if err != nil {
+		return nil
+	}
+	// The command line of a protected process - lsass.exe, csrss.exe and
+	// the like on Windows - cannot be read even by an administrator. The
+	// process is reported by its name with no command: leaving it out
+	// made it read as not executing.
+	cmdline, err := p.Cmdline()
+	if err != nil {
+		cmdline = ""
+	} else {
+		cmdline = truncateCmdline(cmdline, MaxProcessCmdlineBytes)
+	}
+
+	proc := &model.ServerProcess{
+		Pid:        p.PID(),
+		Name:       name,
+		Command:    cmdline,
+		CPUPercent: ranked.cpuPercent,
+	}
+	if ranked.hasCreateTime {
+		proc.CreateTimeMs = ranked.createTimeMs
+	}
+	if ranked.hasMemory {
+		proc.MemoryBytes = ranked.memoryBytes
+		if totalMemory > 0 {
+			// As gopsutil's Process.MemoryPercent works it out.
+			proc.MemoryPercent = 100 * float32(ranked.memoryBytes) / float32(totalMemory)
+		}
+	}
+	if statuses, err := p.Status(); err == nil && len(statuses) > 0 {
+		proc.Status = statuses[0]
+	}
+	if threads, err := p.NumThreads(); err == nil {
+		proc.Threads = threads
+	}
+	if username, err := p.Username(); err == nil {
+		proc.Username = username
+	}
+
+	return proc
+}
+
 // GetServerProcesses retrieves the list of server processes with enriched metrics
 // (CPU%, memory, threads, status) where available. Missing enrichment fields fall
 // back to zero so the payload stays compatible with older backends.
@@ -122,6 +206,13 @@ func cpuPercentSince(previous processCPUReading, hasPrevious bool, current proce
 // A process's CPU% is the CPU it used since the previous collection, as a
 // percent of one core. Its first collection (and every process's first, after
 // the agent starts) has nothing to compare with and reports no CPU%.
+//
+// What ranks the processes - CPU time, start and resident memory - is read of
+// every one; the rest - name, command line, status, threads and user - only of
+// the processes reported. On Linux, reading all of it of every process, to
+// report the top 100, opened 13 files a process every 30 seconds. Now it is
+// one file a process, and four more for each process reported
+// (procs_linux.go).
 //
 // It returns nil - and the report then has no process list - when no process
 // could be read: the processes could not be listed, or none of them named. A
@@ -137,85 +228,56 @@ func GetServerProcesses() []*model.ServerProcess {
 	processCPUReadingsMu.Lock()
 	defer processCPUReadingsMu.Unlock()
 	readings := make(map[int32]processCPUReading, len(processList))
-	serverProcesses := make([]*model.ServerProcess, 0, len(processList))
-
+	ranked := make([]rankedProcess, 0, len(processList))
 	for _, p := range processList {
-		name, err := p.Name()
-		if err != nil {
-			continue
-		}
-		// The command line of a protected process - lsass.exe, csrss.exe and
-		// the like on Windows - cannot be read even by an administrator. The
-		// process is reported by its name with no command: leaving it out
-		// made it read as not executing.
-		cmdline, err := p.Cmdline()
-		if err != nil {
-			cmdline = ""
-		} else {
-			cmdline = truncateCmdline(cmdline, MaxProcessCmdlineBytes)
-		}
-
-		proc := &model.ServerProcess{
-			Pid:     p.PID(),
-			Name:    name,
-			Command: cmdline,
-		}
-
-		// Enrich with per-process resource usage. Any failure is non-fatal.
-		createdMs, createErr := p.CreateTime()
-		if createErr == nil {
-			proc.CreateTimeMs = createdMs
-		}
-		if times, err := p.Times(); err == nil && createErr == nil {
-			reading := processCPUReading{
-				createTimeMs: createdMs,
-				cpuSeconds:   times.User + times.System,
-				at:           time.Now(),
-			}
-			readings[p.PID()] = reading
-			previous, hasPrevious := processCPUReadings[p.PID()]
-			if cpu, ok := cpuPercentSince(previous, hasPrevious, reading); ok {
-				proc.CPUPercent = cpu
-			}
-		}
-		if memInfo, err := p.MemoryInfo(); err == nil && memInfo != nil {
-			proc.MemoryBytes = memInfo.RSS
-		}
-		if memPct, err := p.MemoryPercent(); err == nil {
-			proc.MemoryPercent = memPct
-		}
-		if statuses, err := p.Status(); err == nil && len(statuses) > 0 {
-			proc.Status = statuses[0]
-		}
-		if threads, err := p.NumThreads(); err == nil {
-			proc.Threads = threads
-		}
-		if username, err := p.Username(); err == nil {
-			proc.Username = username
-		}
-
-		serverProcesses = append(serverProcesses, proc)
+		ranked = append(ranked, rankProcess(p, readings))
 	}
 
 	// Only this collection's processes are kept: an exited one is let go.
 	processCPUReadings = readings
 
+	// When more processes run than are reported, the top ones are reported:
+	// by CPU%, then resident memory, then PID. A process that cannot be named
+	// is passed over for the next.
+	capped := maxReportedProcesses > 0 && len(ranked) > maxReportedProcesses
+	if capped {
+		sort.Slice(ranked, func(i, j int) bool {
+			if ranked[i].cpuPercent != ranked[j].cpuPercent {
+				return ranked[i].cpuPercent > ranked[j].cpuPercent
+			}
+			if ranked[i].memoryBytes != ranked[j].memoryBytes {
+				return ranked[i].memoryBytes > ranked[j].memoryBytes
+			}
+			return ranked[i].process.PID() < ranked[j].process.PID()
+		})
+	}
+
+	var totalMemory uint64
+	if len(ranked) > 0 {
+		if total, err := totalMemoryBytes(); err == nil {
+			totalMemory = total
+		} else {
+			slog.Warn("Failed to read the host's memory; processes are reported without their memory percent", "error", err)
+		}
+	}
+
+	reported := len(ranked)
+	if capped {
+		reported = maxReportedProcesses
+	}
+	serverProcesses := make([]*model.ServerProcess, 0, reported)
+	for _, r := range ranked {
+		if capped && len(serverProcesses) == maxReportedProcesses {
+			break
+		}
+		if proc := reportedProcess(r, totalMemory); proc != nil {
+			serverProcesses = append(serverProcesses, proc)
+		}
+	}
+
 	if len(serverProcesses) == 0 {
 		slog.Error("No process could be read; the report will have no process list", "processesListed", len(processList))
 		return nil
-	}
-
-	if maxReportedProcesses > 0 && len(serverProcesses) > maxReportedProcesses {
-		sort.Slice(serverProcesses, func(i, j int) bool {
-			if serverProcesses[i].CPUPercent != serverProcesses[j].CPUPercent {
-				return serverProcesses[i].CPUPercent > serverProcesses[j].CPUPercent
-			}
-			if serverProcesses[i].MemoryBytes != serverProcesses[j].MemoryBytes {
-				return serverProcesses[i].MemoryBytes > serverProcesses[j].MemoryBytes
-			}
-			return serverProcesses[i].Pid < serverProcesses[j].Pid
-		})
-		serverProcesses = serverProcesses[:maxReportedProcesses]
 	}
 
 	return serverProcesses

@@ -59,6 +59,7 @@ import MonitorStep, {
   clampMonitorRetryCount,
   DEFAULT_MONITOR_REQUEST_TIMEOUT_IN_MS,
   DEFAULT_PING_REQUEST_TIMEOUT_IN_MS,
+  MonitorStepType,
 } from "Common/Types/Monitor/MonitorStep";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import BrowserType from "Common/Types/Monitor/SyntheticMonitors/BrowserType";
@@ -68,6 +69,10 @@ import ProbeMonitorResponse from "Common/Types/Probe/ProbeMonitorResponse";
 import ScreenSizeType from "Common/Types/ScreenSizeType";
 import API from "Common/Utils/API";
 import MonitorRequestBody from "Common/Utils/Monitor/MonitorRequestBody";
+import MonitorStepRetryHints, {
+  StepRetryHints,
+} from "Common/Utils/Monitor/MonitorStepRetryHints";
+import { StatusCodeRange } from "Common/Types/Monitor/StatusCodeRanges";
 import ConfigLogLevel from "Common/Server/Types/ConfigLogLevel";
 import logger from "Common/Server/Utils/Logger";
 import LogSecretValues from "Common/Server/Utils/LogSecretValues";
@@ -318,6 +323,8 @@ export default class MonitorUtil {
           monitorId: monitorTest.id!,
           monitorStep: monitorStep,
           projectId: monitorTest.projectId!,
+          defaultMonitorStatusId:
+            monitorTest.monitorSteps.data?.defaultMonitorStatusId,
         });
       } catch (err) {
         result = this.getStepThrewResult({
@@ -552,6 +559,8 @@ export default class MonitorUtil {
           monitorId: monitor.id!,
           monitorStep: monitorStep,
           projectId: monitor.projectId!,
+          defaultMonitorStatusId:
+            monitor.monitorSteps.data?.defaultMonitorStatusId,
         });
       } catch (err) {
         result = this.getStepThrewResult({
@@ -721,7 +730,57 @@ export default class MonitorUtil {
     }
   }
 
-  public static isHeadRequest(monitorStep: MonitorStep): boolean {
+  /*
+   * What a Website or API check of this step tries again (#12305,
+   * MonitorRetry): the hints the server worked out from its criteria before
+   * it took them out - or, for a step that still carries them (a Test
+   * Monitor run), worked out here the same way (MonitorStepRetryHints). A
+   * step with neither - stripped by an older server - tries every error and
+   * slow answer again, as before: its empty criteria are not read as a step
+   * whose criteria no answer could meet.
+   */
+  public static getRetryHints(
+    monitorStep: MonitorStep,
+    defaultMonitorStatusId?: ObjectID | undefined,
+  ): {
+    healthyErrorStatusCodes?: Array<StatusCodeRange> | undefined;
+    retrySlowResponses?: boolean | undefined;
+  } {
+    const step: MonitorStepType | undefined = monitorStep.data;
+    const hasCriteria: boolean =
+      (step?.monitorCriteria?.data?.monitorCriteriaInstanceArray?.length || 0) >
+      0;
+    let fromCriteria: StepRetryHints | undefined = undefined;
+    const getFromCriteria: () => StepRetryHints = (): StepRetryHints => {
+      if (!fromCriteria) {
+        fromCriteria = MonitorStepRetryHints.of({
+          monitorStep: monitorStep,
+          defaultMonitorStatusId: defaultMonitorStatusId,
+        });
+      }
+
+      return fromCriteria;
+    };
+
+    return {
+      healthyErrorStatusCodes: Array.isArray(step?.healthyErrorStatusCodes)
+        ? step!.healthyErrorStatusCodes
+        : hasCriteria
+          ? getFromCriteria().healthyErrorStatusCodes
+          : undefined,
+      retrySlowResponses:
+        typeof step?.retrySlowResponses === "boolean"
+          ? step.retrySlowResponses
+          : hasCriteria
+            ? getFromCriteria().readsResponseTime
+            : undefined,
+    };
+  }
+
+  public static isHeadRequest(
+    monitorStep: MonitorStep,
+    defaultMonitorStatusId?: ObjectID | undefined,
+  ): boolean {
     /*
      * Prefer the precomputed flag set by /monitor/list when monitorCriteria
      * was stripped on the wire (#11745); fall back to inspecting
@@ -763,6 +822,17 @@ export default class MonitorUtil {
           }
         }
       }
+
+      /*
+       * Criteria that take only error answers as healthy are asked with
+       * GET, as the server decides it (ClaimedMonitor.computeUseHeadRequest).
+       */
+      return !MonitorStepRetryHints.expectsErrorStatus(
+        MonitorStepRetryHints.of({
+          monitorStep: monitorStep,
+          defaultMonitorStatusId: defaultMonitorStatusId,
+        }),
+      );
     }
 
     return true;
@@ -793,6 +863,12 @@ export default class MonitorUtil {
     monitorType: MonitorType;
     monitorId: ObjectID;
     projectId: ObjectID;
+    /*
+     * The monitor's default status (MonitorSteps.defaultMonitorStatusId):
+     * what a step that still carries its criteria - a Test Monitor run's -
+     * has its retry hints worked out with (getRetryHints, #12305).
+     */
+    defaultMonitorStatusId?: ObjectID | undefined;
   }): Promise<ProbeMonitorResponse | null> {
     const startNs: bigint = process.hrtime.bigint();
     const monitorTypeAttr: string = data.monitorType?.toString() || "unknown";
@@ -848,6 +924,7 @@ export default class MonitorUtil {
     monitorType: MonitorType;
     monitorId: ObjectID;
     projectId: ObjectID;
+    defaultMonitorStatusId?: ObjectID | undefined;
   }): Promise<ProbeMonitorResponse | null> {
     const monitorStep: MonitorStep = data.monitorStep;
     const monitorType: MonitorType = data.monitorType;
@@ -1265,12 +1342,20 @@ export default class MonitorUtil {
         monitorStep.data?.monitorDestination as URL,
       );
 
+      const retryHints: ReturnType<typeof MonitorUtil.getRetryHints> =
+        MonitorUtil.getRetryHints(monitorStep, data.defaultMonitorStatusId);
+
       const response: ProbeWebsiteResponse | null = await WebsiteMonitor.ping(
         websiteUrl,
         {
-          isHeadRequest: MonitorUtil.isHeadRequest(monitorStep),
+          isHeadRequest: MonitorUtil.isHeadRequest(
+            monitorStep,
+            data.defaultMonitorStatusId,
+          ),
           monitorId: monitorId,
           retry: retryCount,
+          healthyErrorStatusCodes: retryHints.healthyErrorStatusCodes,
+          retrySlowResponses: retryHints.retrySlowResponses,
           timeout: new PositiveNumber(requestTimeoutInMs),
           doNotFollowRedirects: monitorStep.data?.doNotFollowRedirects || false,
           allowSelfSignedCertificates:
@@ -1311,7 +1396,12 @@ export default class MonitorUtil {
         monitorStep.data?.monitorDestination as URL,
       );
 
+      const retryHints: ReturnType<typeof MonitorUtil.getRetryHints> =
+        MonitorUtil.getRetryHints(monitorStep, data.defaultMonitorStatusId);
+
       const response: APIResponse | null = await ApiMonitor.ping(apiUrl, {
+        healthyErrorStatusCodes: retryHints.healthyErrorStatusCodes,
+        retrySlowResponses: retryHints.retrySlowResponses,
         requestHeaders: monitorStep.data?.requestHeaders || {},
         /*
          * The body as written: any JSON value - an object, an array or a

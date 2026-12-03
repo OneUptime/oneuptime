@@ -26,6 +26,35 @@ export const PERMISSION_ROWS_VERSION_FIELD: string = "permissionRowsVersion";
  */
 export const L1_PERMISSION_CACHE_TTL_MS: number = 30_000;
 
+/*
+ * How long a permission set is kept in Valkey: 18 hours, lengthened by up
+ * to a quarter (permissionSetExpiresInSeconds) so sets written together -
+ * every active member's, after Valkey restarts or a release changes
+ * PERMISSION_ROWS_VERSION - do not all run out together: under a day,
+ * whatever the jitter (#12180). It was 30 days, GlobalCache's default
+ * then: a key for each member and project anyone had touched in a month.
+ *
+ * Nothing waits on it to see a change. Every change to a membership, a
+ * team's permissions or a custom role deletes or rewrites the sets it
+ * touches (AccessTokenService), and tells every server to drop its own
+ * copy (RealtimeAccessChanges); and every reader (AccessTokenService
+ * .getUserTenantAccessPermission(s), .getUserGlobalAccessPermission) builds
+ * a set that is not there from the memberships, in one or two statements -
+ * so one that ran out reads as one just deleted. All it bounds is how long a
+ * set Valkey kept by mistake - a delete that failed - can still be served.
+ */
+export const PERMISSION_SET_TTL_SECONDS: number = 18 * 60 * 60;
+
+/*
+ * The expiry of one write of a set: PERMISSION_SET_TTL_SECONDS lengthened
+ * by up to a quarter, drawn for each write, as GlobalCache.withJitter
+ * draws it. Not through withJitter itself: the suites that stand in for
+ * GlobalCache at its module give it only the reads and writes.
+ */
+export function permissionSetExpiresInSeconds(): number {
+  return Math.ceil(PERMISSION_SET_TTL_SECONDS * (1 + Math.random() * 0.25));
+}
+
 export interface SerializedPermissionHash {
   serializedJson: string;
   sha256Hex: string;
@@ -223,9 +252,9 @@ export default class UserPermissionUtil {
    *
    * Applied on the way out of the cache as well as at refresh time. A snapshot
    * written before this existed would otherwise keep a signed-in member locked
-   * out until something invalidated it, and the cache entry lives for 30 days
-   * (GlobalCache.setString's default) unless a team or membership change
-   * rewrites it first.
+   * out until something invalidated it, and the cache entry lives for up to
+   * PERMISSION_SET_TTL_SECONDS (30 days when this was written) unless a team
+   * or membership change rewrites it first.
    *
    * Deliberately NOT part of `getDefaultUserTenantAccessPermission`: that is
    * also the permission set handed to a user who has not satisfied a project's
@@ -435,7 +464,7 @@ export default class UserPermissionUtil {
    * permission rows it was built from (PERMISSION_ROWS_VERSION), so it is
    * never served once a migration has changed those rows
    * (isCachedFromCurrentPermissionRows). Every write of a set goes through
-   * here (AccessTokenService), with GlobalCache's expiry of 30 days.
+   * here (AccessTokenService), kept for PERMISSION_SET_TTL_SECONDS.
    */
   @CaptureSpan()
   public static async cacheUserTenantAccessPermission(
@@ -447,6 +476,7 @@ export default class UserPermissionUtil {
       PermissionNamespace.ProjectPermission,
       this.buildTenantPermissionCacheKey(userId, projectId),
       this.toCachedTenantAccessPermission(permission),
+      { expiresInSeconds: permissionSetExpiresInSeconds() },
     );
 
     const normalized: UserTenantAccessPermission =
@@ -464,7 +494,9 @@ export default class UserPermissionUtil {
     userId: ObjectID,
     permission: UserGlobalAccessPermission,
   ): Promise<void> {
-    await GlobalCache.setJSON("user", userId.toString(), permission);
+    await GlobalCache.setJSON("user", userId.toString(), permission, {
+      expiresInSeconds: permissionSetExpiresInSeconds(),
+    });
 
     this.globalPermissionL1Cache.set(
       this.buildL1GlobalKey(userId),
@@ -543,9 +575,9 @@ export default class UserPermissionUtil {
    * that team owns (PrivateRecordPermission), and a row that names no team
    * only the ones the user owns. Such a set is read as missing, so the
    * caller rebuilds it from the memberships (AccessTokenService
-   * .getUserTenantAccessPermission) rather than serve it until it expires,
-   * 30 days later. Only the rows every member holds without a team
-   * (TEAMLESS_PERMISSIONS) name none.
+   * .getUserTenantAccessPermission) rather than serve it until it expires
+   * (PERMISSION_SET_TTL_SECONDS). Only the rows every member holds without
+   * a team (TEAMLESS_PERMISSIONS) name none.
    */
   public static hasRowWithoutTeam(
     permission: UserTenantAccessPermission,

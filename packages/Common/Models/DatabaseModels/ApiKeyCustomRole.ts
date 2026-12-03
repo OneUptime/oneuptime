@@ -236,7 +236,6 @@ export default class ApiKeyCustomRole extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -162,7 +162,6 @@ export default class NetworkDeviceDiagnostic extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -338,7 +337,6 @@ export default class NetworkDeviceDiagnostic extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,

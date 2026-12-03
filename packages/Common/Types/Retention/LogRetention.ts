@@ -1,6 +1,6 @@
 /*
  * HOW LONG A SELF-HOSTED SERVER KEEPS ITS NOTIFICATION AND RUN LOGS
- * (OneUptime issue #12202).
+ * (OneUptime issue #12202), AND ITS AI HISTORY (#12205).
  *
  * Every email, SMS, call, push notification, WhatsApp and Telegram message,
  * webhook and workspace message a project sends is logged, and so is every
@@ -12,7 +12,8 @@
  * pipeline runs after 90. A self-hosted server kept every one of them for
  * good, and its database grew without bound. Its master admin now picks how
  * long it keeps each kind, under Admin Dashboard > Settings > Data Retention
- * (GlobalConfig.notificationLogRetentionInDays and runLogRetentionInDays):
+ * (GlobalConfig.notificationLogRetentionInDays, runLogRetentionInDays and
+ * aiHistoryRetentionInDays):
  *
  *   - Notification logs, what a project's Notification Logs page lists:
  *     its emails, SMS, calls, push notifications, WhatsApp and Telegram
@@ -25,6 +26,15 @@
  *     from 90 days to three years: a data pipeline learns when it runs from
  *     its runs, as many as Cloud keeps, and a plan's workflow runs are
  *     counted over the last 30 days.
+ *   - AI history (issue #12205): what OneUptime AI did for a project - its
+ *     Code tasks, its investigations of incidents and alerts, its chats -
+ *     with every step it took (AIRunEvent) and its recordings. 90 days
+ *     unless changed, from 30 days to three years, as on OneUptime Cloud
+ *     (CLOUD_AI_HISTORY_RETENTION_IN_DAYS). A run still going, a Code task
+ *     with a turn newer than the length, one whose pull request is still
+ *     open or whose fix is still checked in production, and a chat someone
+ *     wrote in since stay (AIRunService and AIConversationService,
+ *     getRowsPurgedByAge).
  *
  * Empty keeps every log of its kind, as before. A server starts at the
  * defaults, an upgraded one too. Every day the Workers job
@@ -36,16 +46,18 @@
 
 import { NO_BREAK_SPACE } from "../NoBreakSpaces";
 
-// The two kinds of log a server's master admin keeps for a length of their own.
+// The kinds of log a server's master admin keeps for a length of their own.
 export enum LogRetentionKind {
   NotificationLogs = "NotificationLogs",
   RunLogs = "RunLogs",
+  AIHistory = "AIHistory",
 }
 
 // The GlobalConfig columns the lengths are kept in.
 export type LogRetentionColumn =
   | "notificationLogRetentionInDays"
-  | "runLogRetentionInDays";
+  | "runLogRetentionInDays"
+  | "aiHistoryRetentionInDays";
 
 /*
  * A length a master admin picks from a list, as the helpers below judge and
@@ -74,6 +86,15 @@ export const KEEP_EVERY_LOG: number = 0;
 export const DEFAULT_NOTIFICATION_LOG_RETENTION_IN_DAYS: number = 30;
 
 export const DEFAULT_RUN_LOG_RETENTION_IN_DAYS: number = 90;
+
+export const DEFAULT_AI_HISTORY_RETENTION_IN_DAYS: number = 90;
+
+/*
+ * How long OneUptime Cloud keeps OneUptime AI's history, whatever
+ * GlobalConfig says: the window of AIRunService and AIConversationService
+ * where billing is on (#12205).
+ */
+export const CLOUD_AI_HISTORY_RETENTION_IN_DAYS: number = 90;
 
 export const NOTIFICATION_LOG_RETENTION: LogRetentionPolicy = {
   kind: LogRetentionKind.NotificationLogs,
@@ -108,17 +129,34 @@ export const RUN_LOG_RETENTION: LogRetentionPolicy = {
   noun: "run logs",
 };
 
+/*
+ * A run's steps (AIRunEvent) and recordings (AIRunRecording) go with it,
+ * and a chat's messages (AIConversationMessage) with it: the database
+ * deletes them with the row they belong to.
+ */
+export const AI_HISTORY_RETENTION: LogRetentionPolicy = {
+  kind: LogRetentionKind.AIHistory,
+  column: "aiHistoryRetentionInDays",
+  defaultInDays: DEFAULT_AI_HISTORY_RETENTION_IN_DAYS,
+  choicesInDays: [30, 90, 180, 365, 730, 1095],
+  tables: ["AIRun", "AIConversation"],
+  noun: "AI tasks, investigations and chats",
+};
+
 export const LOG_RETENTION_POLICIES: ReadonlyArray<LogRetentionPolicy> = [
   NOTIFICATION_LOG_RETENTION,
   RUN_LOG_RETENTION,
+  AI_HISTORY_RETENTION,
 ];
 
 export function getLogRetentionPolicy(
   kind: LogRetentionKind,
 ): LogRetentionPolicy {
-  return kind === LogRetentionKind.RunLogs
-    ? RUN_LOG_RETENTION
-    : NOTIFICATION_LOG_RETENTION;
+  return (
+    LOG_RETENTION_POLICIES.find((policy: LogRetentionPolicy): boolean => {
+      return policy.kind === kind;
+    }) || NOTIFICATION_LOG_RETENTION
+  );
 }
 
 /*
@@ -131,6 +169,7 @@ export type LogRetentionInDays = Record<LogRetentionKind, number>;
 export const KEEP_EVERY_LOG_RETENTION: Readonly<LogRetentionInDays> = {
   [LogRetentionKind.NotificationLogs]: KEEP_EVERY_LOG,
   [LogRetentionKind.RunLogs]: KEEP_EVERY_LOG,
+  [LogRetentionKind.AIHistory]: KEEP_EVERY_LOG,
 };
 
 // Days as a form or an API client may send them: as text.

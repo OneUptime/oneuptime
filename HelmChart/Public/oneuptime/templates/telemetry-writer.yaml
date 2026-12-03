@@ -50,7 +50,7 @@ spec:
       app: {{ printf "%s-%s" $.Release.Name "telemetry-writer"  }}
   {{- $twAutoscaling := $.Values.telemetryWriter.autoscaling | default dict }}
   {{- $twKeda := $.Values.telemetryWriter.keda | default dict }}
-  {{- if not (or $twAutoscaling.enabled (and $.Values.keda.enabled $twKeda.enabled)) }}
+  {{- if not (or $twAutoscaling.enabled (and $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "telemetryWriter")))) }}
   replicas: {{ include "oneuptime.effectiveReplicaCount" (dict "Values" $.Values "Service" "telemetryWriter" "Configured" $.Values.telemetryWriter.replicaCount "StockDefault" 2 "Fallback" $.Values.deployment.replicaCount) }}
   {{- end }}
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
@@ -165,6 +165,16 @@ spec:
             {{- end }}
             - name: PORT
               value: {{ $.Values.telemetryWriter.ports.http | quote }}
+            # The Telemetry feature set alone, which mounts the insert
+            # endpoint (APP_ROLE=telemetry-writer, #12135). telemetryWriter.role
+            # "all" starts every feature set, as these pods did up to 18.3.0;
+            # telemetryWriter.enabledFeatures names them instead.
+            - name: APP_ROLE
+              value: {{ $.Values.telemetryWriter.role | default "telemetry-writer" | quote }}
+            {{- if $.Values.telemetryWriter.enabledFeatures }}
+            - name: ENABLED_FEATURES
+              value: {{ include "oneuptime.envValue" $.Values.telemetryWriter.enabledFeatures }}
+            {{- end }}
             # Writer pods never consume BullMQ queues — they only serve the
             # insert endpoint. (TELEMETRY_WRITER_URL is deliberately absent:
             # that is what makes this pod insert into ClickHouse directly.)
@@ -239,7 +249,7 @@ spec:
 {{- if and $twEnabled (not $.Values.deployment.disableDeployments) }}
 {{- $twAutoscaling := $.Values.telemetryWriter.autoscaling | default dict }}
 {{- $twKeda := $.Values.telemetryWriter.keda | default dict }}
-{{- if and $twAutoscaling.enabled (not (and $.Values.keda.enabled $twKeda.enabled)) }}
+{{- if and $twAutoscaling.enabled (not (and $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "telemetryWriter")))) }}
 # OneUptime telemetry-writer autoscaler (CPU/memory HPA; skipped when the
 # KEDA shed-rate scaler manages this deployment). Explicit opt-in only —
 # the Override block always carries an `enabled` key, so the global

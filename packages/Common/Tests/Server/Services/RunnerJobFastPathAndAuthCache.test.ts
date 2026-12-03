@@ -129,8 +129,10 @@ class FakeRedisClient extends EventEmitter {
     return sub;
   }
 
-  public async subscribe(channel: string): Promise<number> {
-    this.subscribedChannels.add(channel);
+  public async subscribe(...channels: Array<string>): Promise<number> {
+    for (const channel of channels) {
+      this.subscribedChannels.add(channel);
+    }
     return this.subscribedChannels.size;
   }
 

@@ -87,7 +87,10 @@ import {
  *   - Postgres is asked again FAILED_READ_RETRY_MS later, not by every
  *     batch, and what it answers once it can is used at once;
  *   - the failure is logged once a minute for each kind, not each batch;
- *   - a project never read on this server goes without, as before.
+ *   - a project never read on this server, while which projects have
+ *     each kind was never read either, goes without, as before. One known
+ *     to have scrub rules is held back instead, and tried again (#12550,
+ *     ScrubRulesNeverReadHeldBack.test.ts).
  *
  * And for an OTLP metrics batch's pipeline rules, and a session replay
  * chunk's scrub rules - never read, its load still throws, and the chunk
@@ -377,14 +380,17 @@ describe.each(
     expect(loggedWarnings).toContain(POSTGRES_DOWN);
   });
 
-  test("a project never read on this server, its read failing, goes without its configuration, as before: stored, and logged once a minute", async () => {
+  test("a project never read on this server, its read failing, and which projects have each kind never read either: goes without its configuration, as before - stored, and logged once a minute", async () => {
     surface.setup();
     readsTheProjectsRules();
     isPostgresDown = true;
 
     await surface.ingestSecret();
 
-    // Nothing to fall back on: stored as sent (#12550 proposes a retry).
+    /*
+     * Nothing to fall back on, and not known to have any: stored as sent.
+     * A project known to have scrub rules is held back instead (#12550).
+     */
     expectSecretStoredAsSent();
 
     resetStoredRows();

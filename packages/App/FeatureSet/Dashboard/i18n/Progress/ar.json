@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 71388,
+    "keys": 71390,
     "untranslated": 0
   },
   "sameAsEnglish": [
@@ -270,6 +270,7 @@
     "Trace ID: 4e3e0ec6-2938-40b1-8504-09eb1d4b0dee",
     "Traceroute",
     "UID",
+    "UPS",
     "UTC",
     "Unisphere",
     "Up & In",

@@ -15,7 +15,9 @@ import GlobalProbeSnmpTrapReportService from "Common/Server/Services/GlobalProbe
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import ProbeService from "Common/Server/Services/ProbeService";
 import NetworkDeviceHydrationUtil from "Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil";
-import SnmpTrapReceiverUsers from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
+import SnmpTrapReceiverUsers, {
+  SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS,
+} from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
 import Response from "Common/Server/Utils/Response";
 import IP from "Common/Types/IP/IP";
 import { JSONObject } from "Common/Types/JSON";
@@ -226,9 +228,10 @@ function described(
 beforeEach(() => {
   NetworkDeviceHydrationUtil.clearSourceMatchCache();
 
-  jest
-    .spyOn(SnmpTrapReceiverUsers, "getUsersForProbe")
-    .mockResolvedValue(DNS_NAMED_RECEIVER_USERS as never);
+  jest.spyOn(SnmpTrapReceiverUsers, "readUsersForProbe").mockResolvedValue({
+    users: DNS_NAMED_RECEIVER_USERS,
+    keepForMs: SNMP_TRAP_RECEIVER_DNS_USERS_KEPT_FOR_MS,
+  } as never);
 
   keptOnProbe = jest
     .spyOn(ProbeService, "recordSnmpTrapReceiverReport")

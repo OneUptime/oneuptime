@@ -14,9 +14,10 @@
 #
 # Runs schema + data migrations ONCE per release, in a single dedicated pod,
 # instead of on every app/worker/nginx replica on boot. The runtime pods are
-# then gated off (RUN_DATABASE_MIGRATIONS_ON_BOOT=false). Since the runners
-# take no advisory lock, this Job is what keeps two replicas from running the
-# same data migration concurrently — keep it enabled.
+# then gated off (RUN_DATABASE_MIGRATIONS_ON_BOOT=false), which keeps boot DDL
+# off the pooled runtime connections. Runners that do boot together take
+# turns rather than race: the schema step, the startup migrations and the data
+# migrations each hold a Postgres advisory lock.
 #
 # Connects DIRECTLY to the backend (DirectPostgres) so migrations never depend
 # on the pooler. Blocking (hook) vs async is controlled by migrate.hook.

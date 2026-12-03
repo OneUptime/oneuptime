@@ -33,6 +33,7 @@ import {
 import CodeFixTaskContext from "../../Types/AI/CodeFixTaskContext";
 import { CodeTaskChanges, CodeTaskOutcome } from "../../Types/AI/CodeTask";
 import LlmType from "../../Types/LLM/LlmType";
+import UNSYNCHRONIZED_INDEX from "../../Types/Database/UnsynchronizedIndex";
 
 /*
  * One AI agent execution (a chat turn today; an investigation later). Runs
@@ -97,6 +98,13 @@ import LlmType from "../../Types/LLM/LlmType";
 @Index(["completedAt"], {
   where: `"codeFixTaskType" IN ('GitHubIssueFix', 'GitHubPullRequestRevision', 'GitHubPullRequestReview') AND ("taskContext" -> 'github') IS NOT NULL AND ("taskContext" #>> '{github,reportedToGitHubAt}') IS NULL AND "deletedAt" IS NULL`,
 })
+/*
+ * The daily purge of AI history reads every project's runs older than the
+ * server keeps them (#12205, OlderRowsPurge): BRIN("createdAt"), as runs are
+ * written in time order. Built by AddAIHistoryBrinIndexes, which TypeORM's
+ * @Index cannot say: declared by name so the schema builder leaves it.
+ */
+@Index("IDX_AIRUN_CREATED_AT_BRIN", ["createdAt"], UNSYNCHRONIZED_INDEX)
 export default class AIRun extends BaseModel {
   @ColumnAccessControl({
     create: [],

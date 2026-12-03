@@ -2381,9 +2381,12 @@ describe("changing a monitor's criteria", () => {
     expect(CRITERIA_LIST_FORM).toContain(
       "if (addedCriteriaIds.current.has(criteriaId)) {\n      return false;\n    }",
     );
-    // The drag handle is the first thing in a criteria's header.
+    /*
+     * The drag handle is the first thing in a criteria's header: drawn at
+     * once, and wired up once the drag library is there (#12416).
+     */
     const handle: number = CRITERIA_LIST_FORM.indexOf(
-      "{...draggableProvided.dragHandleProps}",
+      "{...draggableProvided?.dragHandleProps}",
     );
     const toggle: number = CRITERIA_LIST_FORM.indexOf(
       "aria-expanded={!isCollapsed}",

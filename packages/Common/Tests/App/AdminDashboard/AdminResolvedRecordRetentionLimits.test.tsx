@@ -1517,6 +1517,8 @@ describe("Settings > Data Retention", () => {
       "Notification and Run Log Retention",
       // How long it keeps the check behind a change whole (#12203).
       "Full Check Retention",
+      // How long it keeps OneUptime AI's tasks, investigations and chats (#12205).
+      "AI History Retention",
       "Telemetry Data Retention Limits",
       "Monitor Log Retention Settings",
       "Monitor Metric Retention Settings",

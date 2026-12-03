@@ -17,6 +17,7 @@ import {
   PROXMOX_AGENT_VERSION,
   STORAGE_ARRAY_AGENT_VERSION,
   VMWARE_AGENT_VERSION,
+  XCP_NG_AGENT_COLLECTOR_VERSION,
   XCP_NG_AGENT_VERSION,
   getAgentLatestVersion,
   getAgentVersionState,
@@ -804,7 +805,7 @@ describe("the XCP-ng agent reports the collector its compose file pins", () => {
       name: "OneUptime XCP-ng Agent",
       latestVersionSource: AgentLatestVersionSource.PinnedCollector,
       pinnedVersion: XCP_NG_AGENT_VERSION,
-      collectorVersion: XCP_NG_AGENT_VERSION,
+      collectorVersion: XCP_NG_AGENT_COLLECTOR_VERSION,
     });
   });
 });

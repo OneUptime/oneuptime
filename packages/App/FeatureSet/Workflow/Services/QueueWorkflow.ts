@@ -829,8 +829,9 @@ export default class QueueWorkflow {
 
   /*
    * Whether the project's plan lets one more workflow run start now. Asked
-   * by every run before it is queued (addWorkflowToQueue), and by the
-   * schedule reconciler before it registers a schedule.
+   * by every run before it is queued (addWorkflowToQueue), by each firing
+   * of a schedule before it runs (RunWorkflow, #12521), and by the schedule
+   * reconciler before it registers a schedule.
    */
   public static async checkPlan(
     projectId: ObjectID,

@@ -19,6 +19,8 @@ import PushNotificationService from "../../../Server/Services/PushNotificationSe
 import WorkspaceNotificationRuleService from "../../../Server/Services/WorkspaceNotificationRuleService";
 import WorkspaceUserNotificationService from "../../../Server/Services/WorkspaceUserNotificationService";
 import logger from "../../../Server/Utils/Logger";
+import SharedReads from "../../../Server/Utils/SharedReads";
+import WorkspaceType from "../../../Types/Workspace/WorkspaceType";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import Alert from "../../../Models/DatabaseModels/Alert";
 import UserOnCallLog from "../../../Models/DatabaseModels/UserOnCallLog";
@@ -1540,12 +1542,15 @@ describe("UserNotificationRuleService.startUserNotificationRulesExecution", () =
         )
         .mockResolvedValue(undefined as never);
 
+      // The episode has a channel: its rules are read, with its channels.
+      const episodeChannels: Array<unknown> = [{ id: "C0EP", name: "ep-1" }];
+
       jest
         .spyOn(AlertEpisodeService, "getWorkspaceChannelForEpisode")
-        .mockResolvedValue([] as never);
+        .mockResolvedValue(episodeChannels as never);
       jest
         .spyOn(IncidentEpisodeService, "getWorkspaceChannelForEpisode")
-        .mockResolvedValue([] as never);
+        .mockResolvedValue(episodeChannels as never);
 
       await expect(
         UserNotificationRuleService.startUserNotificationRulesExecution(
@@ -1565,6 +1570,7 @@ describe("UserNotificationRuleService.startUserNotificationRulesExecution", () =
         projectId: PROJECT_ID,
         notificationFor: episodeCase.notificationFor,
         notificationRuleEventType: episodeCase.ruleEventType,
+        recordChannels: episodeChannels,
       });
       expect(loggerError).not.toHaveBeenCalled();
     },
@@ -1611,13 +1617,14 @@ describe("UserNotificationRuleService.runWorkspaceRulesForOnCallNotification", (
       )
       .mockResolvedValue(undefined as never);
 
+    // The record has a channel unless a test says otherwise.
     incidentChannels = jest
       .spyOn(IncidentService, "getWorkspaceChannelForIncident")
-      .mockResolvedValue([] as never);
+      .mockResolvedValue([{ id: "C0INC", name: "incident-1" }] as never);
 
     alertChannels = jest
       .spyOn(AlertService, "getWorkspaceChannelForAlert")
-      .mockResolvedValue([] as never);
+      .mockResolvedValue([{ id: "C0ALR", name: "alert-1" }] as never);
   });
 
   afterEach(() => {
@@ -1725,6 +1732,7 @@ describe("UserNotificationRuleService.runWorkspaceRulesForOnCallNotification", (
         projectId: PROJECT_ID,
         notificationFor: episodeCase.record,
         notificationRuleEventType: episodeCase.eventType,
+        recordChannels: channels,
       });
 
       expect(
@@ -1915,6 +1923,96 @@ describe("UserNotificationRuleService.runWorkspaceRulesForOnCallNotification", (
     expect(loggerError).toHaveBeenCalled();
   });
 
+  /*
+   * The record's channels are read once for the person paged (#12333): the
+   * rules read is handed them rather than reading them again for each
+   * workspace, and the invite is handed the same list.
+   */
+  test("the record's channels are read once, and the rules read and the invite are handed them", async () => {
+    const channels: Array<unknown> = [
+      { id: "C0ONE", name: "incident-9", workspaceType: WorkspaceType.Slack },
+    ];
+    incidentChannels.mockResolvedValue(channels as never);
+    getRules.mockResolvedValue([{ _id: "rule-1" }] as never);
+
+    await UserNotificationRuleService.runWorkspaceRulesForOnCallNotification({
+      projectId: PROJECT_ID,
+      incidentId: INCIDENT_ID,
+      userId: USER_ID,
+    });
+
+    expect(incidentChannels).toHaveBeenCalledTimes(1);
+    expect(incidentChannels.mock.calls[0]![0]).toEqual({
+      incidentId: INCIDENT_ID,
+    });
+
+    const rulesArg: { recordChannels?: Array<unknown> } = getRules.mock
+      .calls[0]![0] as { recordChannels?: Array<unknown> };
+    expect(rulesArg.recordChannels).toBe(channels);
+
+    const inviteArg: { workspaceChannels: Array<unknown> } = inviteUsers.mock
+      .calls[0]![0] as { workspaceChannels: Array<unknown> };
+    expect(inviteArg.workspaceChannels).toBe(channels);
+  });
+
+  /*
+   * A record with no channel has nothing to join: no rule is read for it,
+   * and nobody is invited - as before, when the rules read found none and
+   * the invite stopped there.
+   */
+  test("a record with no channel: no rule is read, and nobody is invited", async () => {
+    incidentChannels.mockResolvedValue([] as never);
+
+    await UserNotificationRuleService.runWorkspaceRulesForOnCallNotification({
+      projectId: PROJECT_ID,
+      incidentId: INCIDENT_ID,
+      userId: USER_ID,
+    });
+
+    expect(incidentChannels).toHaveBeenCalledTimes(1);
+    expect(getRules).not.toHaveBeenCalled();
+    expect(inviteUsers).not.toHaveBeenCalled();
+  });
+
+  /*
+   * Read for each person, never kept for a level: a channel opened between
+   * two people's pages is joined by the second (its own creation adds the
+   * first, who was paged before it).
+   */
+  test("inside a level's pass, each person paged reads the record's channels afresh", async () => {
+    incidentChannels.mockResolvedValueOnce([] as never).mockResolvedValueOnce([
+      {
+        id: "C0NEW",
+        name: "incident-10",
+        workspaceType: WorkspaceType.Slack,
+      },
+    ] as never);
+    getRules.mockResolvedValue([{ _id: "rule-1" }] as never);
+
+    const SECOND_USER_ID: ObjectID = new ObjectID(
+      "44444444-4444-4444-8444-4444444444ff",
+    );
+
+    await SharedReads.share(async (): Promise<void> => {
+      for (const userId of [USER_ID, SECOND_USER_ID]) {
+        await UserNotificationRuleService.runWorkspaceRulesForOnCallNotification(
+          {
+            projectId: PROJECT_ID,
+            incidentId: INCIDENT_ID,
+            userId: userId,
+          },
+        );
+      }
+    });
+
+    expect(incidentChannels).toHaveBeenCalledTimes(2);
+    expect(inviteUsers).toHaveBeenCalledTimes(1);
+
+    const inviteArg: { userIds: Array<ObjectID> } = inviteUsers.mock
+      .calls[0]![0] as { userIds: Array<ObjectID> };
+    expect(inviteArg.userIds).toEqual([SECOND_USER_ID]);
+  });
+
   test("a failing channel lookup DOES reject (it is awaited, unlike the invite)", async () => {
     incidentChannels.mockRejectedValue(
       new Error("workspace api down") as never,
@@ -1929,5 +2027,224 @@ describe("UserNotificationRuleService.runWorkspaceRulesForOnCallNotification", (
     ).rejects.toThrow("workspace api down");
 
     expect(inviteUsers).not.toHaveBeenCalled();
+  });
+});
+
+/*
+ * ------------------------------------------------------------------------- *
+ * (F) The rules whose channels the person paged joins, read with the
+ *     record's channels handed in (#12333).
+ * -------------------------------------------------------------------------
+ */
+
+describe("WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue, with the record's channels", () => {
+  const SLACK_RULE: string = "aaaaaaaa-0000-4000-8000-000000012333";
+  const OWNERS_ONLY_RULE: string = "aaaaaaaa-0000-4000-8000-000000012334";
+  const NO_CHANNEL_RULE: string = "aaaaaaaa-0000-4000-8000-000000012335";
+  const TEAMS_RULE: string = "aaaaaaaa-0000-4000-8000-000000012336";
+
+  let ruleReads: jest.SpyInstance;
+  let incidentChannels: jest.SpyInstance;
+
+  function rule(data: {
+    id: string;
+    workspaceType: WorkspaceType;
+    invitesOnCall: boolean;
+  }): JSONObject {
+    return {
+      _id: data.id,
+      id: new ObjectID(data.id),
+      workspaceType: data.workspaceType,
+      eventType: NotificationRuleEventType.Incident,
+      notificationRule: {
+        shouldCreateNewChannel: true,
+        shouldAutomaticallyInviteOnCallUsersToNewChannel: data.invitesOnCall,
+        shouldInviteOwnersToNewChannel: !data.invitesOnCall,
+      },
+    } as unknown as JSONObject;
+  }
+
+  const channels: Array<JSONObject> = [
+    {
+      id: "C0SLACK",
+      name: "incident-11",
+      workspaceType: WorkspaceType.Slack,
+      notificationRuleIds: [SLACK_RULE, OWNERS_ONLY_RULE],
+    },
+    {
+      id: "C0TEAMS",
+      name: "incident-11",
+      workspaceType: WorkspaceType.MicrosoftTeams,
+      notificationRuleId: TEAMS_RULE,
+    },
+  ];
+
+  beforeEach(() => {
+    ruleReads = jest
+      .spyOn(WorkspaceNotificationRuleService, "findBy")
+      .mockImplementation((async (data: {
+        query: { workspaceType?: WorkspaceType };
+      }) => {
+        if (data.query.workspaceType === WorkspaceType.Slack) {
+          return [
+            rule({
+              id: SLACK_RULE,
+              workspaceType: WorkspaceType.Slack,
+              invitesOnCall: true,
+            }),
+            rule({
+              id: OWNERS_ONLY_RULE,
+              workspaceType: WorkspaceType.Slack,
+              invitesOnCall: false,
+            }),
+            rule({
+              id: NO_CHANNEL_RULE,
+              workspaceType: WorkspaceType.Slack,
+              invitesOnCall: true,
+            }),
+          ];
+        }
+
+        if (data.query.workspaceType === WorkspaceType.MicrosoftTeams) {
+          return [
+            rule({
+              id: TEAMS_RULE,
+              workspaceType: WorkspaceType.MicrosoftTeams,
+              invitesOnCall: true,
+            }),
+          ];
+        }
+
+        return [];
+      }) as never);
+
+    incidentChannels = jest
+      .spyOn(IncidentService, "getWorkspaceChannelForIncident")
+      .mockImplementation((async (data: { workspaceType?: WorkspaceType }) => {
+        return channels.filter((channel: JSONObject): boolean => {
+          return (
+            !data.workspaceType ||
+            channel["workspaceType"] === data.workspaceType
+          );
+        });
+      }) as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  function ruleIdsOf(
+    rules: Array<{ id?: ObjectID | null | undefined }>,
+  ): Array<string> {
+    return rules
+      .map((found: { id?: ObjectID | null | undefined }): string => {
+        return found.id?.toString() || "";
+      })
+      .sort();
+  }
+
+  test("the channels handed in are not read again, and the rules are the same as reading them for each workspace", async () => {
+    const asBefore: Array<{ id?: ObjectID | null | undefined }> =
+      await WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue(
+        {
+          projectId: PROJECT_ID,
+          notificationFor: { incidentId: INCIDENT_ID },
+          notificationRuleEventType: NotificationRuleEventType.Incident,
+        },
+      );
+
+    // Read for each of the three workspaces, as before.
+    expect(incidentChannels).toHaveBeenCalledTimes(3);
+    incidentChannels.mockClear();
+
+    const handedIn: Array<{ id?: ObjectID | null | undefined }> =
+      await WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue(
+        {
+          projectId: PROJECT_ID,
+          notificationFor: { incidentId: INCIDENT_ID },
+          notificationRuleEventType: NotificationRuleEventType.Incident,
+          recordChannels: channels as never,
+        },
+      );
+
+    expect(incidentChannels).not.toHaveBeenCalled();
+    expect(ruleIdsOf(handedIn)).toEqual(ruleIdsOf(asBefore));
+
+    // The rules that own one of the channels and add on-call responders: no owners-only rule, no rule without a channel.
+    expect(ruleIdsOf(handedIn)).toEqual([SLACK_RULE, TEAMS_RULE].sort());
+  });
+
+  test("a workspace the record has no channel in reads no rules", async () => {
+    await WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue(
+      {
+        projectId: PROJECT_ID,
+        notificationFor: { incidentId: INCIDENT_ID },
+        notificationRuleEventType: NotificationRuleEventType.Incident,
+        recordChannels: [channels[0]] as never,
+      },
+    );
+
+    expect(ruleReads).toHaveBeenCalledTimes(1);
+    expect(
+      (ruleReads.mock.calls[0]![0] as { query: JSONObject }).query[
+        "workspaceType"
+      ],
+    ).toBe(WorkspaceType.Slack);
+  });
+
+  test("inside a pass the project's rules are read once for everybody; outside it each reads them", async () => {
+    const read: () => Promise<unknown> = (): Promise<unknown> => {
+      return WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue(
+        {
+          projectId: PROJECT_ID,
+          notificationFor: { incidentId: INCIDENT_ID },
+          notificationRuleEventType: NotificationRuleEventType.Incident,
+          recordChannels: [channels[0]] as never,
+        },
+      );
+    };
+
+    await SharedReads.share(async (): Promise<void> => {
+      await read();
+      await read();
+      await read();
+    });
+
+    expect(ruleReads).toHaveBeenCalledTimes(1);
+
+    await read();
+    await read();
+
+    expect(ruleReads).toHaveBeenCalledTimes(3);
+  });
+
+  test("a rules read that fails inside a pass is not kept: the next person's read reads again", async () => {
+    ruleReads.mockRejectedValueOnce(new Error("connection reset") as never);
+
+    await SharedReads.share(async (): Promise<void> => {
+      await expect(
+        WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue({
+          projectId: PROJECT_ID,
+          notificationFor: { incidentId: INCIDENT_ID },
+          notificationRuleEventType: NotificationRuleEventType.Incident,
+          recordChannels: [channels[0]] as never,
+        }),
+      ).rejects.toThrow("connection reset");
+
+      const rules: Array<{ id?: ObjectID | null | undefined }> =
+        await WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue(
+          {
+            projectId: PROJECT_ID,
+            notificationFor: { incidentId: INCIDENT_ID },
+            notificationRuleEventType: NotificationRuleEventType.Incident,
+            recordChannels: [channels[0]] as never,
+          },
+        );
+
+      expect(ruleIdsOf(rules)).toEqual([SLACK_RULE]);
+    });
+
+    expect(ruleReads).toHaveBeenCalledTimes(2);
   });
 });

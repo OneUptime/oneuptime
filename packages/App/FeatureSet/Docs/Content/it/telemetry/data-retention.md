@@ -100,6 +100,7 @@ Servizi, host, cluster Kubernetes, host Docker e Podman, cluster Docker Swarm, P
 | Log di notifica: email, SMS, chiamate, notifiche push, webhook e messaggi WhatsApp, Telegram e dello spazio di lavoro | 30 giorni, salvo modifiche; 3 giorni su OneUptime Cloud | Su un'installazione self-hosted, **Log di notifica** nell'Admin Dashboard |
 | Log di esecuzione: esecuzioni dei flussi di lavoro, esecuzioni delle politiche di reperibilità e gli avvisi che hanno inviato, esecuzioni delle pipeline di dati e log IA | 90 giorni, salvo modifiche; su OneUptime Cloud, 30 giorni, e 90 per le esecuzioni delle pipeline di dati | Su un'installazione self-hosted, **Log di esecuzione** nell'Admin Dashboard |
 | Il controllo dietro ogni incidente, avviso e cambio di stato di un monitor, come lo mostra **Visualizza log** | Per intero per 90 giorni, salvo modifiche, 90 giorni su OneUptime Cloud; poi solo il suo riepilogo: codice di stato, tempo di risposta e criteri soddisfatti | Su un'installazione self-hosted, **Controlli completi** nell'Admin Dashboard |
+| Le attività di codice, le indagini su incidenti e avvisi e le chat di OneUptime AI, con ogni passaggio compiuto dall'IA | 90 giorni, salvo modifiche, 90 giorni su OneUptime Cloud, contati dall'ultimo messaggio di un'attività o di una chat; ciò che è ancora in corso viene conservato, così come un'attività la cui richiesta di pull è aperta o la cui correzione unita è ancora verificata in produzione | Su un'installazione self-hosted, **Attività, indagini e chat** nell'Admin Dashboard |
 
 ## Quanto costa la conservazione
 

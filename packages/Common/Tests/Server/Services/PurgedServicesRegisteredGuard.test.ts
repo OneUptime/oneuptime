@@ -539,10 +539,10 @@ describe("the sweep sees every way a service asks", () => {
 
   /*
    * A self-hosted server's length for its notification and run logs
-   * (#12202): every log table of either kind asks for it, beside OneUptime
-   * Cloud's window.
+   * (#12202) and its AI history (#12205): every table of each kind asks for
+   * it, beside OneUptime Cloud's window.
    */
-  test("the server's length for its logs: every notification and run log table", () => {
+  test("the server's length for its logs: every notification and run log table, and OneUptime AI's runs and chats", () => {
     for (const module of [
       "CallLogService",
       "EmailLogService",
@@ -557,6 +557,8 @@ describe("the sweep sees every way a service asks", () => {
       "OnCallDutyPolicyExecutionLogService",
       "UserOnCallLogService",
       "WorkflowLogService",
+      "AIRunService",
+      "AIConversationService",
     ]) {
       expect(
         ASKERS.find((asker: PurgeAsker): boolean => {
@@ -569,7 +571,7 @@ describe("the sweep sees every way a service asks", () => {
       ASKERS.filter((asker: PurgeAsker): boolean => {
         return asker.asks.includes(PurgeAsk.ServerLogLength);
       }).length,
-    ).toBe(13);
+    ).toBe(15);
   });
 
   test("soft-deleted rows purged on every install: the discovered devices", () => {

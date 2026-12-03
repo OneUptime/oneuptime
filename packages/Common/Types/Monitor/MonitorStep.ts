@@ -56,6 +56,7 @@ import MonitorStepMetricMonitor, {
   MonitorStepMetricMonitorUtil,
 } from "./MonitorStepMetricMonitor";
 import MonitorStepRollingTime from "./MonitorStepRollingTime";
+import StatusCodeRanges, { StatusCodeRange } from "./StatusCodeRanges";
 import MonitorStepExceptionMonitor, {
   MonitorStepExceptionMonitorUtil,
 } from "./MonitorStepExceptionMonitor";
@@ -364,6 +365,22 @@ export interface MonitorStepType {
    * when a DNSSEC criterion actually inspects it. Never stored in Postgres.
    */
   checkDnssec?: boolean | undefined;
+
+  /*
+   * Precomputed by the server for Website and API probes before it strips
+   * monitorCriteria (#12305): the error statuses (400-599) the criteria take
+   * as healthy, as ranges ([[401, 401]]). An answer with one is the answer
+   * the check is for, and the probe does not try it again
+   * (MonitorStepRetryHints). Never set by users or stored in Postgres.
+   */
+  healthyErrorStatusCodes?: Array<StatusCodeRange> | undefined;
+
+  /*
+   * Precomputed with it (#12305): whether the probe tries a response slower
+   * than ten seconds again - only when a criteria reads the response time.
+   * Never set by users or stored in Postgres.
+   */
+  retrySlowResponses?: boolean | undefined;
 }
 
 /*
@@ -376,6 +393,8 @@ const PROBE_ONLY_FIELDS: ReadonlyArray<string> = [
   "secretValuesToHide",
   "useHeadRequest",
   "checkDnssec",
+  "healthyErrorStatusCodes",
+  "retrySlowResponses",
 ];
 
 export default class MonitorStep extends DatabaseProperty {
@@ -1652,6 +1671,13 @@ export default class MonitorStep extends DatabaseProperty {
             typeof this.data.checkDnssec === "boolean"
               ? this.data.checkDnssec
               : undefined,
+          healthyErrorStatusCodes: StatusCodeRanges.read(
+            this.data.healthyErrorStatusCodes,
+          ),
+          retrySlowResponses:
+            typeof this.data.retrySlowResponses === "boolean"
+              ? this.data.retrySlowResponses
+              : undefined,
         },
       });
     }
@@ -1992,6 +2018,13 @@ export default class MonitorStep extends DatabaseProperty {
       checkDnssec:
         typeof json["checkDnssec"] === "boolean"
           ? json["checkDnssec"]
+          : undefined,
+      healthyErrorStatusCodes: StatusCodeRanges.read(
+        json["healthyErrorStatusCodes"],
+      ),
+      retrySlowResponses:
+        typeof json["retrySlowResponses"] === "boolean"
+          ? json["retrySlowResponses"]
           : undefined,
     }) as any;
 

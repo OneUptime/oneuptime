@@ -265,27 +265,44 @@ describe("RunnerJobService.watchPendingJobs: a claim waiting for work", () => {
     expect(await woken).toBe(true);
   });
 
-  test("a subscriber that lost its connection is replaced, not kept open beside the new one", async () => {
+  test("a subscriber that lost its connection is not replaced: claims look again every 5 seconds until it is back and subscribed again (#12177)", async () => {
     await watch();
     expect(valkey.subscribers).toHaveLength(1);
 
-    const lost: FakePendingJobValkey = valkey.subscribers[0]!;
-    lost.status = "reconnecting";
+    // Lost: the client reconnects by itself, with the app's retry strategy.
+    const subscriber: FakePendingJobValkey = valkey.subscribers[0]!;
+    subscriber.status = "reconnecting";
+    subscriber.emit("close");
+
+    jest.useFakeTimers();
+    const meanwhile: PendingJobWatch = await watch();
+    let lookAgain: boolean | null = null;
+    void meanwhile.wait(25_000).then((answer: boolean): void => {
+      lookAgain = answer;
+    });
+
+    jest.advanceTimersByTime(PENDING_JOB_RECHECK_WITHOUT_PUBSUB_MS);
+    await Promise.resolve();
+
+    expect(lookAgain).toBe(true);
+    // No connection opened beside it, and it was not closed.
+    expect(valkey.subscribers).toHaveLength(1);
+    expect(subscriber.status).toBe("reconnecting");
+    jest.useRealTimers();
+
+    // Back: both channels are subscribed again, and wake-ups arrive again.
+    subscriber.status = "ready";
+    subscriber.emit("ready");
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
 
     const waiting: PendingJobWatch = await watch();
-
-    expect(lost.status).toBe("end");
-    expect(valkey.subscribers).toHaveLength(2);
-    expect(valkey.subscribers[1]!.status).toBe("ready");
-
     const woken: Promise<boolean> = waiting.wait(25_000);
     await RunnerJobServiceClass.notifyPendingJobHint(AGENT);
 
     expect(await woken).toBe(true);
-
-    // Later claims share the new subscriber.
-    await watch();
-    expect(valkey.subscribers).toHaveLength(2);
+    expect(valkey.subscribers).toHaveLength(1);
   });
 
   test("shutdown: every waiting claim is answered at once, and none waits after", async () => {

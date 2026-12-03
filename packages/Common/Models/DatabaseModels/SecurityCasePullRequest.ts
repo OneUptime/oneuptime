@@ -194,7 +194,6 @@ export default class SecurityCasePullRequest extends BaseModel {
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(linkColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

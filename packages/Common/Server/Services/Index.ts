@@ -216,6 +216,13 @@ import RunbookLabelRuleService from "./RunbookLabelRuleService";
 import RunbookVariableService from "./RunbookVariableService";
 import AIInsightService from "./AIInsightService";
 import AIRunRecordingService from "./AIRunRecordingService";
+/*
+ * OneUptime AI's history, purged by age (#12205): the runs before the chats,
+ * so a chat's runs - with their steps - go a batch at a time first, and the
+ * chat, with only its messages, after them.
+ */
+import AIRunService from "./AIRunService";
+import AIConversationService from "./AIConversationService";
 
 // Monitors
 import MonitorService from "./MonitorService";
@@ -922,6 +929,8 @@ const services: Array<BaseService> = [
   RunbookVariableService,
   AIInsightService,
   AIRunRecordingService,
+  AIRunService,
+  AIConversationService,
   MonitorFeedService,
   KubernetesClusterFeedService,
   DockerHostFeedService,

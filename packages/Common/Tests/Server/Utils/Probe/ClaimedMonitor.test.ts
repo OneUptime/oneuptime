@@ -5,6 +5,7 @@ import ClaimedMonitor, {
 } from "../../../../Server/Utils/Probe/ClaimedMonitor";
 import HTTPMethod from "../../../../Types/API/HTTPMethod";
 import { JSONObject } from "../../../../Types/JSON";
+import FilterCondition from "../../../../Types/Filter/FilterCondition";
 import { CheckOn, FilterType } from "../../../../Types/Monitor/CriteriaFilter";
 import MonitorCriteria from "../../../../Types/Monitor/MonitorCriteria";
 import MonitorCriteriaInstance from "../../../../Types/Monitor/MonitorCriteriaInstance";
@@ -287,6 +288,114 @@ describe("ClaimedMonitor.stripCriteriaForProbe", () => {
     );
     expect((dbJson["value"] as JSONObject)["useHeadRequest"]).toBeUndefined();
     expect((dbJson["value"] as JSONObject)["checkDnssec"]).toBeUndefined();
+    expect(
+      (dbJson["value"] as JSONObject)["healthyErrorStatusCodes"],
+    ).toBeUndefined();
+    expect(
+      (dbJson["value"] as JSONObject)["retrySlowResponses"],
+    ).toBeUndefined();
+  });
+
+  /*
+   * The retry hints (#12305): a Website or API probe is told the error
+   * statuses the criteria take as healthy - not tried again - and whether
+   * a slow answer is, before the criteria go.
+   */
+  test("works out the retry hints of a Website or API step before stripping monitorCriteria", () => {
+    const operational: ObjectID = ObjectID.generate();
+
+    for (const monitorType of [MonitorType.Website, MonitorType.API]) {
+      const monitor: Monitor = new Monitor(new ObjectID(MONITOR_ID));
+      monitor.projectId = new ObjectID(PROJECT_ID);
+      monitor.monitorType = monitorType;
+
+      // "401 is online": the default status, and nothing opened.
+      const unauthorizedIsOnline: MonitorCriteriaInstance =
+        new MonitorCriteriaInstance();
+      unauthorizedIsOnline.data!.filterCondition = FilterCondition.All;
+      unauthorizedIsOnline.data!.filters = [
+        {
+          checkOn: CheckOn.ResponseStatusCode,
+          filterType: FilterType.EqualTo,
+          value: 401,
+        },
+      ];
+      unauthorizedIsOnline.data!.changeMonitorStatus = true;
+      unauthorizedIsOnline.data!.monitorStatusId = operational;
+
+      // Anything else takes it offline, with an incident.
+      const otherwiseOffline: MonitorCriteriaInstance =
+        new MonitorCriteriaInstance();
+      otherwiseOffline.data!.filterCondition = FilterCondition.Any;
+      otherwiseOffline.data!.filters = [
+        {
+          checkOn: CheckOn.IsOnline,
+          filterType: FilterType.False,
+          value: undefined,
+        },
+        {
+          checkOn: CheckOn.ResponseStatusCode,
+          filterType: FilterType.NotEqualTo,
+          value: 401,
+        },
+      ];
+      otherwiseOffline.data!.changeMonitorStatus = true;
+      otherwiseOffline.data!.monitorStatusId = ObjectID.generate();
+      otherwiseOffline.data!.createIncidents = true;
+      otherwiseOffline.data!.incidents = [
+        {
+          id: ObjectID.generate().toString(),
+          title: "Offline",
+          description: "Offline",
+        },
+      ];
+
+      const criteria: MonitorCriteria = new MonitorCriteria();
+      criteria.data!.monitorCriteriaInstanceArray = [
+        unauthorizedIsOnline,
+        otherwiseOffline,
+      ];
+
+      const step: MonitorStep = new MonitorStep();
+      step.data!.requestType = HTTPMethod.GET;
+      step.data!.monitorCriteria = criteria;
+
+      const steps: MonitorSteps = new MonitorSteps();
+      steps.data!.monitorStepsInstanceArray = [step];
+      steps.data!.defaultMonitorStatusId = operational;
+      monitor.monitorSteps = steps;
+
+      ClaimedMonitor.stripCriteriaForProbe(monitor);
+
+      expect({
+        monitorType,
+        healthyErrorStatusCodes: step.data!.healthyErrorStatusCodes,
+        retrySlowResponses: step.data!.retrySlowResponses,
+        // Only error answers are healthy: a Website asks with GET.
+        useHeadRequest: step.data!.useHeadRequest,
+        criteria: step.data!.monitorCriteria.data!.monitorCriteriaInstanceArray,
+      }).toEqual({
+        monitorType,
+        healthyErrorStatusCodes: [[401, 401]],
+        retrySlowResponses: false,
+        useHeadRequest: monitorType === MonitorType.Website ? false : undefined,
+        criteria: [],
+      });
+    }
+  });
+
+  test("hints a step already carries are kept, never worked out again from criteria already stripped", () => {
+    const monitor: Monitor = ClaimedMonitor.fromRow(fullRow());
+    const step: MonitorStep =
+      monitor.monitorSteps!.data!.monitorStepsInstanceArray[0]!;
+    step.data!.healthyErrorStatusCodes = [[401, 401]];
+    step.data!.retrySlowResponses = true;
+
+    ClaimedMonitor.stripCriteriaForProbe(monitor);
+    ClaimedMonitor.stripCriteriaForProbe(monitor);
+
+    expect(step.data!.healthyErrorStatusCodes).toEqual([[401, 401]]);
+    expect(step.data!.retrySlowResponses).toBe(true);
   });
 
   test("sets useHeadRequest=false when Website criteria inspects ResponseBody or JavaScriptExpression", () => {

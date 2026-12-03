@@ -566,6 +566,8 @@ describe("docker-compose.yml: PowerStore's syslog collector", () => {
       "ONEUPTIME_INGESTION_KEY=${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_TELEMETRY_INGESTION_KEY:-}}",
       "STORAGE_ARRAY_NAME=${STORAGE_ARRAY_NAME}",
       "STORAGE_SYSTEM=${STORAGE_SYSTEM:-dell.powerstore}",
+      // The Go runtime's, fixed at the memory limiter's limit (#12456).
+      "GOMEMLIMIT=256MiB",
     ]);
     const read = new Set(
       [...agentText(SYSLOG_CONFIG).matchAll(/\$\{env:([A-Z0-9_]+)\}/g)].map(
@@ -574,10 +576,14 @@ describe("docker-compose.yml: PowerStore's syslog collector", () => {
         },
       ),
     );
+    // Every variable but GOMEMLIMIT, which the Go runtime reads.
     expect([...read].sort()).toEqual(
       service.environment
         .map((line) => {
           return line.split("=")[0];
+        })
+        .filter((name) => {
+          return name !== "GOMEMLIMIT";
         })
         .sort(),
     );

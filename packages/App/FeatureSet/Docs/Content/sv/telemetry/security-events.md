@@ -206,7 +206,7 @@ Varje typ når OneUptime som vanliga loggar:
 | CEF, LEEF | Produktens syslog, vidarebefordrad av [rsyslog](/docs/telemetry/syslog) |
 | Palo Alto Networks, FortiGate, Cisco ASA | Brandväggens egen syslog, vidarebefordrad av [rsyslog](/docs/telemetry/syslog) |
 | Kubernetes-granskningsloggar | API-serverns granskningsloggfil, läst av collectorns `filelog`-receiver |
-| Webbattacker | En webbservers åtkomstlogg, läst av collectorns `filelog`-receiver |
+| Webbattacker | En webbservers åtkomstlogg, eller HAProxys egen, läst av collectorns `filelog`-receiver |
 
 På **Dina loggar** visar varje typ när den senast hittades, och **Kontrollera en loggrad** visar vad en rad som du klistrar in blir, innan någon har kommit. OneUptime läser raden så som skanningarna läser dina loggar, med dina [betrodda proxyservrar](#betrodda-proxyservrar) och inställningarna för dina åtkomstloggar, så den anger den klient som den sparade händelsen kommer att ange, och sparar inget.
 
@@ -298,7 +298,7 @@ Händelser som lagrades före OneUptime 14.0.84 lämnar processfälten tomma och
 
 En händelse nämner adressen som en begäran kom från bara när begärans avsändare inte själv kan ha skrivit den. Den adressen är verifierad, och den blir händelsens **Käll-IP**: Detektionsregler räknar den, hotunderrättelser matchar den, och ett ärendes **Responsplan** erbjuder att blockera den. Varje annan adress som en begäran nämner är bara uppgiven: Händelsen behåller den som **Uppgiven IP**, och ingenting räknar eller blockerar den.
 
-- Anslutningens egen adress är verifierad: `network.peer.address` i ett serverspann, eller det första fältet på en rad i en webbservers åtkomstlogg. Ingen kan skriva in den i en begäran.
+- Anslutningens egen adress är verifierad: `network.peer.address` i ett serverspann, det första fältet på en rad i en webbservers åtkomstlogg, eller klienten som HAProxy skriver först i sina egna rader. Ingen kan skriva in den i en begäran.
 - Bakom en proxy du litar på är anslutningens adress proxyns, och klienten är adressen som proxyn vidarebefordrade i `X-Forwarded-For`. Varje proxy lägger till adressen som den tog emot anslutningen från, så OneUptime läser headern från höger och tar den första adressen som inte är en proxy du litar på. Det som en avsändare skriver i headern hamnar till vänster om den och förblir ett påstående.
 - En adress som en begäran nämner om sig själv är uppgiven: `client.address`, som instrumenteringen fyller i från vänster sida av headern, resten av `X-Forwarded-For` och `Forwarded`.
 
@@ -392,6 +392,13 @@ Varje rad i ditt format läses fält för fält: adressen som anslöt från `$re
 - När nginx själv sätter `$remote_addr` från `X-Forwarded-For`, med sin realip-modul eller ingress-nginx `use-forwarded-headers`, tror den på vem som helst som `set_real_ip_from` eller `proxy-real-ip-cidr` anger, och standardvärdet i ingress-nginx anger alla. Logga adressen som verkligen anslöt, `$realip_remote_addr`, bredvid `$http_x_forwarded_for`: Säkerhetshändelser läser då `$realip_remote_addr` som anslutningen, `$remote_addr` bara som ett påstående, och avgör med dina betrodda proxyservrar.
 
 En Projektägare, Projektadministratör eller Säkerhetsadministratör anger det, och varje ändring finns i projektets granskningslogg.
+
+#### HAProxys egna loggar
+
+Raderna från `option httplog` och `option httpslog` läses så som HAProxy skriver dem, även bakom syslog-headern som rsyslog lägger till i `/var/log/haproxy.log`, och behöver inget **Loggformat**: Ett format som du har angett för dina webbservrar lämnar dem som de är. Varje händelse nämner klienten, vad HAProxy svarade och förfrågan, och sparar frontend, backend och server i `haproxy.frontend_name`, `haproxy.backend_name` och `haproxy.server_name`.
+
+- HAProxy skriver adressen som anslöt till den. Bakom en lastbalanserare ska HAProxy i stället skriva klienten: Ta emot PROXY-protokollet från lastbalanseraren (`accept-proxy` på dess `bind`-rad), eller sätt klienten från lastbalanserarens `X-Forwarded-For` med `http-request set-src`, bara för lastbalanserarens anslutningar. Inget som en förfrågan bär med sig, till exempel en header som HAProxy har fångat, läses som klienten.
+- Storleken som HAProxy loggar räknar med headrarna, så ett 200-svar på en fil med hemligheter, till exempel `/.env`, säger ingenting om vad som skickades, och blir ingen händelse. Åtkomstloggen från webbservern bakom HAProxy registrerar storleken på det den skickade.
 
 ### Dold av en rensningsregel
 

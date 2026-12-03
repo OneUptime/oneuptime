@@ -34,6 +34,13 @@ metadata:
     app.kubernetes.io/part-of: oneuptime
     app.kubernetes.io/managed-by: Helm
     appname: oneuptime
+  annotations:
+    # The installation holds OneUptime's telemetry, so `helm uninstall`, or an
+    # upgrade with clickhouseOperator.altinity.enabled turned off, leaves it in
+    # place rather than deleting it: delete it yourself once nothing needs it
+    # (kubectl delete chi <release>-clickhouse-altinity). Its volumes are
+    # Retain below, so even that keeps the data until the claims are deleted.
+    helm.sh/resource-policy: keep
 spec:
   defaults:
     templates:
@@ -105,8 +112,8 @@ spec:
       # ON CLUSTER '<name>' DDL and Distributed('<name>', …) against it.
       - name: {{ $altinity.cluster.name | default "oneuptime" }}
         layout:
-          shardsCount: {{ $altinity.cluster.shardsCount | default 1 }}
-          replicasCount: {{ $altinity.cluster.replicasCount | default 1 }}
+          shardsCount: {{ include "oneuptime.altinity.shards" . }}
+          replicasCount: {{ include "oneuptime.altinity.replicas" . }}
   templates:
     podTemplates:
       - name: clickhouse-pod-template
@@ -218,6 +225,9 @@ spec:
               port: 9009
     volumeClaimTemplates:
       - name: data-volume-template
+        # The operator's default is Delete: deleting the installation, or a
+        # replica or shard of it, deleted the volumes with it.
+        reclaimPolicy: Retain
         spec:
           accessModes:
             - ReadWriteOnce
@@ -234,7 +244,7 @@ spec:
             requests:
               storage: {{ include "oneuptime.effectivePersistenceSize" (dict "Values" .Values "Service" "clickhouse" "Configured" ($altinity.persistence.size | default "25Gi") "StockDefault" "25Gi") | quote }}
 {{- $altPdb := $altinity.podDisruptionBudget | default dict }}
-{{- $altReplicas := int ($altinity.cluster.replicasCount | default 1) }}
+{{- $altReplicas := int (include "oneuptime.altinity.replicas" .) }}
 {{- $altPdbEnabled := gt $altReplicas 1 }}
 {{- if kindIs "bool" $altPdb.enabled }}
 {{- $altPdbEnabled = $altPdb.enabled }}

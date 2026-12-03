@@ -44,6 +44,13 @@ ENV DOCKER_HOST_NAME=docker-host
 # version -- see otel-collector-config.yaml.
 ENV DOCKER_API_VERSION=
 
+# The Go runtime's soft memory limit: the memory limiter's limit_mib (512)
+# in otel-collector-config.yaml, so the collector collects garbage harder as
+# the limiter starts shedding load, however the image is run. The compose
+# file and install.sh give the container a quarter more (mem_limit, --memory),
+# as the Kubernetes agent's chart sizes its collectors.
+ENV GOMEMLIMIT=512MiB
+
 # Run as root so the collector can read the Docker socket and
 # /var/lib/docker/containers/*/*-json.log without additional user/group
 # configuration. The base image defaults to a non-root user (10001) which

@@ -1,13 +1,21 @@
 import DataSecurityRunner, {
   buildAutomaticAiProjectsStatement,
+  buildDataSecurityConnectionsStatement,
   buildDiscoveryProjectsStatement,
   buildEvaluationProjectsStatement,
+  buildPostureChangesStatement,
   buildTelemetryScanProjectsStatement,
   CONFIGURATION_READ_INTERVAL_IN_HOURS,
+  countRequests,
+  CountedTransport,
+  DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
   DATA_SECURITY_TURN_TIME_LIMIT_IN_MS,
   DISCOVERY_PROJECTS_PAGE_SIZE,
   getConnectionDataSecurityLevel,
   getFingerprintKey,
+  LAST_CONFIGURATION_READS_STATEMENT,
+  MAX_CHANGED_ACCOUNTS_READ,
+  POSTURE_CHANGING_OPERATIONS,
   ProjectsPage,
   ProjectsStatement,
   TELEMETRY_SCAN_SEEN_WITHIN_IN_MINUTES,
@@ -71,7 +79,22 @@ import DataSecuritySettingService from "../../../../Server/Services/DataSecurity
 import DataStoreFindingService from "../../../../Server/Services/DataStoreFindingService";
 import DataStoreService from "../../../../Server/Services/DataStoreService";
 import CreateBy from "../../../../Server/Types/Database/CreateBy";
-import { CloudConnectionSettings } from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
+import {
+  CloudConnectionSettings,
+  CloudConnectorTransport,
+} from "../../../../Server/Utils/CloudConnection/CloudConnectorTypes";
+import DataSourceHttpFetch, {
+  DataSourceHttpResponse,
+} from "../../../../Server/Utils/DataSource/HttpFetch";
+import { Statement } from "../../../../Server/Utils/AnalyticsDatabase/Statement";
+import CloudAccountService from "../../../../Server/Services/CloudAccountService";
+import CloudAccount from "../../../../Models/DatabaseModels/CloudAccount";
+import AnalyticsTableName from "../../../../Types/AnalyticsDatabase/AnalyticsTableName";
+import {
+  ChangeEventAttribute,
+  ChangeEventSource,
+  ChangeEventStatus,
+} from "../../../../Utils/Telemetry/ChangeEventFields";
 import logger from "../../../../Server/Utils/Logger";
 import CloudConnection from "../../../../Models/DatabaseModels/CloudConnection";
 import DataSecurityCustomDataType from "../../../../Models/DatabaseModels/DataSecurityCustomDataType";
@@ -80,6 +103,7 @@ import DataSecuritySetting from "../../../../Models/DatabaseModels/DataSecurityS
 import DataStore from "../../../../Models/DatabaseModels/DataStore";
 import DataStoreFinding from "../../../../Models/DatabaseModels/DataStoreFinding";
 import { CloudProvider } from "../../../../Types/Cloud/CloudPlatform";
+import { CLOUD_CONNECTION_DATA_SECURITY_LEVELS } from "../../../../Types/CloudConnection/CloudConnectionCatalog";
 import LIMIT_MAX from "../../../../Types/Database/LimitMax";
 import OneUptimeDate from "../../../../Types/Date";
 import { JSONObject } from "../../../../Types/JSON";
@@ -1885,31 +1909,175 @@ describe("scanStore: a BigQuery dataset", () => {
 });
 
 describe("dueConnections", () => {
+  const OTHER_PROJECT_ID: ObjectID = new ObjectID(
+    "55555555-5555-4555-8555-555555555555",
+  );
+
   function connectionNamed(
     id: ObjectID,
     projectId: ObjectID,
     level: string | undefined,
+    provider: CloudProvider = CloudProvider.AWS,
   ): CloudConnection {
     const connection: CloudConnection = new CloudConnection(id);
     connection.projectId = projectId;
+    connection.provider = provider;
     connection.config = level === undefined ? {} : { dataSecurity: level };
     return connection;
   }
 
-  function changesIn(projectIds: Array<string>): void {
-    jest.spyOn(ChangeEventService, "executeQuery").mockResolvedValue({
+  function hoursAgo(hours: number): Date {
+    return new Date(NOW.getTime() - hours * HOUR_IN_MS);
+  }
+
+  /*
+   * Each connection's last configuration read of the last day, a row per
+   * connection, as Postgres answers LAST_CONFIGURATION_READS_STATEMENT.
+   */
+  function readsAre(
+    reads: Array<{ connection: CloudConnection; startedAt: Date | string }>,
+  ): jest.Mock {
+    const query: jest.Mock = jest.fn(async () => {
+      return reads.map(
+        (read: { connection: CloudConnection; startedAt: Date | string }) => {
+          return {
+            cloudConnectionId: read.connection.id!.toString(),
+            lastReadAt: read.startedAt,
+          };
+        },
+      );
+    });
+
+    jest
+      .spyOn(DataSecurityScanService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+
+    return query;
+  }
+
+  // What the change log answers: each account's newest change, as ClickHouse writes it.
+  function changesAre(
+    changes: Array<{
+      projectId: ObjectID;
+      provider?: CloudProvider | undefined;
+      accountId: string;
+      changedAt: Date;
+    }>,
+  ): jest.SpyInstance {
+    return jest.spyOn(ChangeEventService, "executeQuery").mockResolvedValue({
       json: async () => {
         return {
-          data: projectIds.map((projectId: string) => {
-            return { projectId };
-          }),
+          data: changes.map(
+            (change: {
+              projectId: ObjectID;
+              provider?: CloudProvider | undefined;
+              accountId: string;
+              changedAt: Date;
+            }) => {
+              return {
+                projectId: change.projectId.toString(),
+                cloudProvider: change.provider || CloudProvider.AWS,
+                cloudAccountId: change.accountId,
+                // An Int64, which ClickHouse's JSON quotes.
+                changedAtInMs: String(change.changedAt.getTime()),
+              };
+            },
+          ),
         };
       },
     } as never);
   }
 
-  test("a connection on for Data Security and not read for a day is due; one read since is not, unless its cloud changed", async () => {
-    const changedProject: ObjectID = ObjectID.generate();
+  // The project's accounts, each with the connection that reads it.
+  function accountsAre(
+    accounts: Array<{
+      projectId: ObjectID;
+      provider?: CloudProvider | undefined;
+      accountId: string;
+      connection?: CloudConnection | undefined;
+    }>,
+  ): jest.SpyInstance {
+    return jest.spyOn(CloudAccountService, "findBy").mockResolvedValue(
+      accounts.map(
+        (data: {
+          projectId: ObjectID;
+          provider?: CloudProvider | undefined;
+          accountId: string;
+          connection?: CloudConnection | undefined;
+        }): CloudAccount => {
+          const account: CloudAccount = new CloudAccount();
+          account.projectId = data.projectId;
+          account.provider = data.provider || CloudProvider.AWS;
+          account.accountId = data.accountId;
+
+          if (data.connection) {
+            account.cloudConnectionId = data.connection.id!;
+          }
+
+          return account;
+        },
+      ) as never,
+    );
+  }
+
+  /*
+   * The project's cloud connections, as Postgres answers the due read's
+   * statement (buildDataSecurityConnectionsStatement): the enabled ones
+   * whose `dataSecurity` setting is one of the statement's levels, after
+   * its id, in id order, up to its limit.
+   */
+  function connectionsAre(connections: Array<CloudConnection>): jest.Mock {
+    const query: jest.Mock = jest.fn(
+      async (_sql: string, params: Array<unknown>) => {
+        const [afterConnectionId, limit, key, levels] = params as [
+          string,
+          number,
+          string,
+          Array<string>,
+        ];
+
+        return connections
+          .filter((connection: CloudConnection): boolean => {
+            const level: unknown = (connection.config || {})[key];
+
+            return (
+              connection.isEnabled !== false &&
+              Boolean(connection.projectId) &&
+              typeof level === "string" &&
+              levels.includes(level) &&
+              connection.id!.toString() > afterConnectionId
+            );
+          })
+          .sort((a: CloudConnection, b: CloudConnection): number => {
+            return a.id!.toString() < b.id!.toString() ? -1 : 1;
+          })
+          .slice(0, limit)
+          .map((connection: CloudConnection) => {
+            return {
+              cloudConnectionId: connection.id!.toString(),
+              projectId: connection.projectId!.toString(),
+              provider: connection.provider,
+            };
+          });
+      },
+    );
+
+    jest
+      .spyOn(CloudConnectionService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+
+    return query;
+  }
+
+  async function dueIds(): Promise<Array<string>> {
+    return (await DataSecurityRunner.dueConnections()).map(
+      (item: { cloudConnectionId: ObjectID }): string => {
+        return item.cloudConnectionId.toString();
+      },
+    );
+  }
+
+  test("a connection on for Data Security and not read for a day is due; one read since is not", async () => {
     const unread: CloudConnection = connectionNamed(
       ObjectID.generate(),
       PROJECT_ID,
@@ -1925,56 +2093,421 @@ describe("dueConnections", () => {
       PROJECT_ID,
       undefined,
     );
-    const changed: CloudConnection = connectionNamed(
-      ObjectID.generate(),
-      changedProject,
-      "configuration",
-    );
-    const connectionsSpy: jest.SpyInstance = jest
-      .spyOn(CloudConnectionService, "findBy")
-      .mockResolvedValue([unread, read, off, changed] as never);
-    const recentReads: Array<DataSecurityScan> = [read, changed].map(
-      (connection: CloudConnection): DataSecurityScan => {
-        const scan: DataSecurityScan = new DataSecurityScan();
-        scan.cloudConnectionId = connection.id!;
-        return scan;
-      },
-    );
-    const scansSpy: jest.SpyInstance = jest
-      .spyOn(DataSecurityScanService, "findBy")
-      .mockResolvedValue(recentReads as never);
-    changesIn([changedProject.toString()]);
+    const connectionsSpy: jest.Mock = connectionsAre([unread, read, off]);
+    const scansSpy: jest.Mock = readsAre([
+      { connection: read, startedAt: hoursAgo(23) },
+    ]);
+    changesAre([]);
 
     const due: Array<{ projectId: ObjectID; cloudConnectionId: ObjectID }> =
       await DataSecurityRunner.dueConnections();
 
-    expect(
-      due.map((item: { cloudConnectionId: ObjectID }): string => {
-        return item.cloudConnectionId.toString();
-      }),
-    ).toEqual([unread.id!.toString(), changed.id!.toString()]);
-    expect(
-      (connectionsSpy.mock.calls[0]![0] as { query: JSONObject }).query,
-    ).toEqual({ isEnabled: true });
+    expect(due).toEqual([
+      { projectId: PROJECT_ID, cloudConnectionId: unread.id! },
+    ]);
+    // The connections Data Security is on for, from the first id, in one statement.
+    expect(connectionsSpy).toHaveBeenCalledTimes(1);
+    expect(connectionsSpy.mock.calls[0]![0]).toBe(
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: "00000000-0000-0000-0000-000000000000",
+        limit: DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
+      }).sql,
+    );
+    expect(connectionsSpy.mock.calls[0]![1]).toEqual([
+      "00000000-0000-0000-0000-000000000000",
+      DATA_SECURITY_CONNECTIONS_PAGE_SIZE,
+      "dataSecurity",
+      ["configuration", "content"],
+    ]);
 
-    // The connections read in the last day, in one query.
+    // Each connection's last read of the last day, in one statement.
     expect(scansSpy).toHaveBeenCalledTimes(1);
+    expect(scansSpy.mock.calls[0]![0]).toBe(LAST_CONFIGURATION_READS_STATEMENT);
+    expect(scansSpy.mock.calls[0]![1]).toEqual([
+      DataSecurityScanKind.Configuration,
+      hoursAgo(CONFIGURATION_READ_INTERVAL_IN_HOURS),
+    ]);
+  });
 
-    const findBy: { query: JSONObject; select: JSONObject; limit: number } =
-      scansSpy.mock.calls[0]![0];
+  test("each connection's last read is a row of its own, however many reads the day holds", () => {
+    const sql: string = LAST_CONFIGURATION_READS_STATEMENT;
 
-    expect(findBy.query["kind"]).toBe(DataSecurityScanKind.Configuration);
-    expect(findBy.select).toEqual({ cloudConnectionId: true });
-    expect(findBy.limit).toBe(LIMIT_MAX);
+    // The newest of the connection's reads, of any outcome: a failed read waits a day too.
+    expect(sql).toContain(
+      'SELECT "cloudConnectionId", MAX("startedAt") AS "lastReadAt" FROM "DataSecurityScan"',
+    );
+    expect(sql).toContain('GROUP BY "cloudConnectionId"');
+    expect(sql).toContain('"kind" = $1 AND "startedAt" >= $2');
+    expect(sql).toContain('"cloudConnectionId" IS NOT NULL');
+    expect(sql).toContain('"deletedAt" IS NULL');
+    expect(sql).not.toContain('"status"');
+    // No cut: at most a row per connection, never a day's reads stopped at LIMIT_MAX.
+    expect(sql).not.toContain("LIMIT");
+  });
+
+  test("a change before the connection's last read was seen by it", async () => {
+    const connection: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    connectionsAre([connection]);
+    // As Postgres may hand a time back: as text.
+    readsAre([{ connection, startedAt: hoursAgo(1).toISOString() }]);
+    accountsAre([
+      { projectId: PROJECT_ID, accountId: "111111111111", connection },
+    ]);
+    changesAre([
+      {
+        projectId: PROJECT_ID,
+        accountId: "111111111111",
+        changedAt: hoursAgo(2),
+      },
+    ]);
+
+    expect(await dueIds()).toEqual([]);
+  });
+
+  test("a change in one of its accounts after its last read makes a connection due once that read is 3 hours old", async () => {
+    const settled: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    const recent: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    const before: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "content",
+    );
+    connectionsAre([settled, recent, before]);
+    readsAre([
+      { connection: settled, startedAt: hoursAgo(4) },
+      { connection: recent, startedAt: hoursAgo(2) },
+      { connection: before, startedAt: hoursAgo(4) },
+    ]);
+    accountsAre([
+      { projectId: PROJECT_ID, accountId: "111111111111", connection: settled },
+      { projectId: PROJECT_ID, accountId: "222222222222", connection: recent },
+      { projectId: PROJECT_ID, accountId: "333333333333", connection: before },
+    ]);
+    changesAre([
+      {
+        projectId: PROJECT_ID,
+        accountId: "111111111111",
+        changedAt: hoursAgo(3.5),
+      },
+      // Seen since a read 2 hours ago: it waits for the read to be 3 hours old.
+      {
+        projectId: PROJECT_ID,
+        accountId: "222222222222",
+        changedAt: hoursAgo(1),
+      },
+      // Before the last read, which saw it.
+      {
+        projectId: PROJECT_ID,
+        accountId: "333333333333",
+        changedAt: hoursAgo(5),
+      },
+    ]);
+
+    expect(await dueIds()).toEqual([settled.id!.toString()]);
+  });
+
+  test("the change waits, and is read once the read before it is old enough", async () => {
+    const connection: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    connectionsAre([connection]);
+    accountsAre([
+      { projectId: PROJECT_ID, accountId: "111111111111", connection },
+    ]);
+    changesAre([
+      {
+        projectId: PROJECT_ID,
+        accountId: "111111111111",
+        changedAt: hoursAgo(2.5),
+      },
+    ]);
+
+    // Read 2 hours 59 minutes ago: not yet.
+    readsAre([
+      { connection, startedAt: new Date(hoursAgo(3).getTime() + 60 * 1000) },
+    ]);
+    expect(await dueIds()).toEqual([]);
+
+    // Read exactly 3 hours ago: now.
+    readsAre([{ connection, startedAt: hoursAgo(3) }]);
+    expect(await dueIds()).toEqual([connection.id!.toString()]);
+  });
+
+  test("a change is the connection's that reads its account: another connection of the project is not read for it", async () => {
+    const reader: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    const neighbour: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    connectionsAre([reader, neighbour]);
+    readsAre([
+      { connection: reader, startedAt: hoursAgo(6) },
+      { connection: neighbour, startedAt: hoursAgo(6) },
+    ]);
+    accountsAre([
+      { projectId: PROJECT_ID, accountId: "111111111111", connection: reader },
+      {
+        projectId: PROJECT_ID,
+        accountId: "222222222222",
+        connection: neighbour,
+      },
+    ]);
+    changesAre([
+      {
+        projectId: PROJECT_ID,
+        accountId: "111111111111",
+        changedAt: hoursAgo(5),
+      },
+    ]);
+
+    expect(await dueIds()).toEqual([reader.id!.toString()]);
+  });
+
+  test("a change in an account no data-security connection reads is every data-security connection's of its project and cloud", async () => {
+    const first: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    const second: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "content",
+    );
+    const azure: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+      CloudProvider.Azure,
+    );
+    const elsewhere: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      OTHER_PROJECT_ID,
+      "configuration",
+    );
+    // Reads the account, but not for Data Security.
+    const inventoryOnly: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      undefined,
+    );
+    connectionsAre([first, second, azure, elsewhere, inventoryOnly]);
+    readsAre(
+      [first, second, azure, elsewhere].map((connection: CloudConnection) => {
+        return { connection, startedAt: hoursAgo(6) };
+      }),
+    );
+    accountsAre([
+      {
+        projectId: PROJECT_ID,
+        accountId: "777777777777",
+        connection: inventoryOnly,
+      },
+    ]);
+    changesAre([
+      // The account of a connection off for Data Security.
+      {
+        projectId: PROJECT_ID,
+        accountId: "777777777777",
+        changedAt: hoursAgo(5),
+      },
+      // An account no connection reads.
+      {
+        projectId: PROJECT_ID,
+        accountId: "888888888888",
+        changedAt: hoursAgo(4),
+      },
+    ]);
+
+    expect((await dueIds()).sort()).toEqual(
+      [first.id!.toString(), second.id!.toString()].sort(),
+    );
+  });
+
+  test("the provider and project are matched whatever their letters", async () => {
+    const connection: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+      CloudProvider.Azure,
+    );
+    connectionsAre([connection]);
+    readsAre([{ connection, startedAt: hoursAgo(6) }]);
+    accountsAre([]);
+    jest.spyOn(ChangeEventService, "executeQuery").mockResolvedValue({
+      json: async () => {
+        return {
+          data: [
+            {
+              projectId: PROJECT_ID.toString().toUpperCase(),
+              cloudProvider: "AZURE",
+              cloudAccountId: "9F6C3B1E-2D4A-4C8B-9E7F-1A2B3C4D5E6F",
+              changedAtInMs: String(hoursAgo(5).getTime()),
+            },
+          ],
+        };
+      },
+    } as never);
+
+    expect(await dueIds()).toEqual([connection.id!.toString()]);
+  });
+
+  test("an Azure subscription's change is its reader's, matched whatever the letters of its id", async () => {
+    const reader: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+      CloudProvider.Azure,
+    );
+    const neighbour: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+      CloudProvider.Azure,
+    );
+    connectionsAre([reader, neighbour]);
+    readsAre([
+      { connection: reader, startedAt: hoursAgo(6) },
+      { connection: neighbour, startedAt: hoursAgo(6) },
+    ]);
+    accountsAre([
+      {
+        projectId: PROJECT_ID,
+        provider: CloudProvider.Azure,
+        accountId: "9f6c3b1e-2d4a-4c8b-9e7f-1a2b3c4d5e6f",
+        connection: reader,
+      },
+    ]);
+    changesAre([
+      {
+        projectId: PROJECT_ID,
+        provider: CloudProvider.Azure,
+        accountId: "9F6C3B1E-2D4A-4C8B-9E7F-1A2B3C4D5E6F",
+        changedAt: hoursAgo(5),
+      },
+    ]);
+
+    expect(await dueIds()).toEqual([reader.id!.toString()]);
+  });
+
+  test("the accounts are looked up once, for the projects and accounts the changes name", async () => {
+    const connection: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    connectionsAre([connection]);
+    readsAre([{ connection, startedAt: hoursAgo(6) }]);
+    const accountsSpy: jest.SpyInstance = accountsAre([]);
+    changesAre([
+      {
+        projectId: PROJECT_ID,
+        accountId: "111111111111",
+        changedAt: hoursAgo(5),
+      },
+      {
+        projectId: OTHER_PROJECT_ID,
+        accountId: " 111111111111 ",
+        changedAt: hoursAgo(5),
+      },
+      {
+        projectId: OTHER_PROJECT_ID,
+        accountId: "222222222222",
+        changedAt: hoursAgo(4),
+      },
+      // A change the log names no account of is its project's.
+      { projectId: OTHER_PROJECT_ID, accountId: "", changedAt: hoursAgo(4) },
+    ]);
+
+    await DataSecurityRunner.dueConnections();
+
+    expect(accountsSpy).toHaveBeenCalledTimes(1);
+
+    const findBy: {
+      query: Record<string, RawOperator>;
+      select: JSONObject;
+      limit: number;
+    } = accountsSpy.mock.calls[0]![0];
+
     expect(
-      Object.values(
-        (findBy.query["startedAt"] as unknown as RawOperator)
-          .objectLiteralParameters,
-      )[0],
-    ).toEqual(
-      new Date(
-        NOW.getTime() - CONFIGURATION_READ_INTERVAL_IN_HOURS * HOUR_IN_MS,
-      ),
+      Object.values(findBy.query["projectId"]!.objectLiteralParameters)[0],
+    ).toEqual([PROJECT_ID.toString(), OTHER_PROJECT_ID.toString()]);
+    expect(
+      Object.values(findBy.query["accountId"]!.objectLiteralParameters)[0],
+    ).toEqual(["111111111111", "222222222222"]);
+    expect(findBy.select).toEqual({
+      projectId: true,
+      provider: true,
+      accountId: true,
+      cloudConnectionId: true,
+    });
+    expect(findBy.limit).toBe(LIMIT_MAX);
+  });
+
+  test("with no change in the last day, no account is looked up", async () => {
+    const connection: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    connectionsAre([connection]);
+    readsAre([{ connection, startedAt: hoursAgo(6) }]);
+    const accountsSpy: jest.SpyInstance = accountsAre([]);
+    changesAre([]);
+
+    expect(await dueIds()).toEqual([]);
+    expect(accountsSpy).not.toHaveBeenCalled();
+  });
+
+  test("with no connection on for Data Security, neither the reads nor the change log is read", async () => {
+    connectionsAre([
+      connectionNamed(ObjectID.generate(), PROJECT_ID, undefined),
+      connectionNamed(ObjectID.generate(), PROJECT_ID, "off"),
+    ]);
+    const scansSpy: jest.Mock = readsAre([]);
+    const changesSpy: jest.SpyInstance = changesAre([]);
+
+    expect(await dueIds()).toEqual([]);
+    expect(scansSpy).not.toHaveBeenCalled();
+    expect(changesSpy).not.toHaveBeenCalled();
+  });
+
+  test("the change log is read once, for the last day's changes", async () => {
+    const connection: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "configuration",
+    );
+    connectionsAre([connection]);
+    readsAre([]);
+    const changesSpy: jest.SpyInstance = changesAre([]);
+
+    await DataSecurityRunner.dueConnections();
+
+    expect(changesSpy).toHaveBeenCalledTimes(1);
+    expect((changesSpy.mock.calls[0]![0] as Statement).query_params).toEqual(
+      buildPostureChangesStatement(
+        hoursAgo(CONFIGURATION_READ_INTERVAL_IN_HOURS),
+      ).query_params,
     );
   });
 
@@ -1984,22 +2517,378 @@ describe("dueConnections", () => {
       PROJECT_ID,
       "content",
     );
-    jest
-      .spyOn(CloudConnectionService, "findBy")
-      .mockResolvedValue([read] as never);
-    const scan: DataSecurityScan = new DataSecurityScan();
-    scan.cloudConnectionId = read.id!;
-    jest
-      .spyOn(DataSecurityScanService, "findBy")
-      .mockResolvedValue([scan] as never);
+    const unread: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "content",
+    );
+    connectionsAre([read, unread]);
+    readsAre([{ connection: read, startedAt: hoursAgo(20) }]);
     jest
       .spyOn(ChangeEventService, "executeQuery")
       .mockRejectedValue(new Error("ClickHouse went away"));
 
-    expect(await DataSecurityRunner.dueConnections()).toEqual([]);
+    expect(await dueIds()).toEqual([unread.id!.toString()]);
     expect(errorSpy).toHaveBeenCalledWith(
       "DataSecurity: could not read cloud changes:",
     );
+  });
+
+  test("a row the change log cannot date is passed over", async () => {
+    const connection: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "content",
+    );
+    connectionsAre([connection]);
+    readsAre([{ connection, startedAt: hoursAgo(20) }]);
+    accountsAre([]);
+    jest.spyOn(ChangeEventService, "executeQuery").mockResolvedValue({
+      json: async () => {
+        return {
+          data: [
+            {
+              projectId: PROJECT_ID.toString(),
+              cloudProvider: "aws",
+              cloudAccountId: "111111111111",
+              changedAtInMs: "not a time",
+            },
+            {
+              projectId: "",
+              cloudProvider: "aws",
+              cloudAccountId: "111111111111",
+              changedAtInMs: String(hoursAgo(5).getTime()),
+            },
+          ],
+        };
+      },
+    } as never);
+
+    expect(await dueIds()).toEqual([]);
+  });
+
+  test("past 5,000 connections, every one Data Security is on for is judged, a page at a time (#12626)", async () => {
+    const on: Array<CloudConnection> = [];
+    const all: Array<CloudConnection> = [];
+
+    // 5,003 connections never read, beside as many with Data Security off or unset.
+    for (let index: number = 0; index < 5_003; index++) {
+      const connection: CloudConnection = connectionNamed(
+        ObjectID.generate(),
+        index % 2 === 0 ? PROJECT_ID : OTHER_PROJECT_ID,
+        index % 3 === 0 ? "content" : "configuration",
+      );
+      on.push(connection);
+      all.push(
+        connection,
+        connectionNamed(
+          ObjectID.generate(),
+          PROJECT_ID,
+          index % 2 === 0 ? "off" : undefined,
+        ),
+      );
+    }
+
+    const connectionsSpy: jest.Mock = connectionsAre(all);
+    readsAre([]);
+    changesAre([]);
+
+    const due: Array<string> = await dueIds();
+    const onIds: Array<string> = on
+      .map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      })
+      .sort();
+
+    expect(due).toHaveLength(5_003);
+    expect([...due].sort()).toEqual(onIds);
+
+    // Five full pages and a short one, each after the last id of the page before.
+    expect(connectionsSpy).toHaveBeenCalledTimes(6);
+    expect(
+      connectionsSpy.mock.calls.map((call: Array<unknown>): unknown => {
+        return (call[1] as Array<unknown>)[0];
+      }),
+    ).toEqual([
+      "00000000-0000-0000-0000-000000000000",
+      onIds[999],
+      onIds[1999],
+      onIds[2999],
+      onIds[3999],
+      onIds[4999],
+    ]);
+  });
+
+  test("a small page reads every connection Data Security is on for, in id order, and a full last page is followed by an empty one", async () => {
+    const on: Array<CloudConnection> = [];
+
+    for (let index: number = 0; index < 4; index++) {
+      on.push(
+        connectionNamed(ObjectID.generate(), PROJECT_ID, "configuration"),
+      );
+    }
+
+    const disabled: CloudConnection = connectionNamed(
+      ObjectID.generate(),
+      PROJECT_ID,
+      "content",
+    );
+    disabled.isEnabled = false;
+    const connectionsSpy: jest.Mock = connectionsAre([
+      ...on,
+      disabled,
+      connectionNamed(ObjectID.generate(), PROJECT_ID, "off"),
+    ]);
+    const onIds: Array<string> = on
+      .map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      })
+      .sort();
+
+    const listed: Array<CloudConnection> =
+      await DataSecurityRunner.listDataSecurityConnections(2);
+
+    expect(
+      listed.map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      }),
+    ).toEqual(onIds);
+    expect(listed[0]!.projectId).toEqual(PROJECT_ID);
+    expect(listed[0]!.provider).toBe(CloudProvider.AWS);
+    expect(
+      connectionsSpy.mock.calls.map((call: Array<unknown>): unknown => {
+        return call[1];
+      }),
+    ).toEqual([
+      [
+        "00000000-0000-0000-0000-000000000000",
+        2,
+        "dataSecurity",
+        ["configuration", "content"],
+      ],
+      [onIds[1], 2, "dataSecurity", ["configuration", "content"]],
+      [onIds[3], 2, "dataSecurity", ["configuration", "content"]],
+    ]);
+  });
+
+  test("a row with no valid id or project is passed over, and a page that moves on to no later id ends the read", async () => {
+    const first: string = "0192f1a0-0000-7000-8000-000000000001";
+    const second: string = "0192f1a0-0000-7000-8000-000000000002";
+    // A stand-in that answers every statement with the same full page.
+    const query: jest.Mock = jest.fn(async () => {
+      return [
+        { cloudConnectionId: "not an id", projectId: PROJECT_ID.toString() },
+        { cloudConnectionId: first, projectId: PROJECT_ID.toString() },
+        { cloudConnectionId: second, projectId: null, provider: "aws" },
+      ];
+    });
+    jest
+      .spyOn(CloudConnectionService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+
+    const listed: Array<CloudConnection> =
+      await DataSecurityRunner.listDataSecurityConnections(3);
+
+    expect(
+      listed.map((connection: CloudConnection): string => {
+        return connection.id!.toString();
+      }),
+    ).toEqual([first]);
+    // The second statement starts after the row with no project, and ends the read.
+    expect(query).toHaveBeenCalledTimes(2);
+    expect((query.mock.calls[1] as Array<Array<unknown>>)[1]![0]).toBe(second);
+  });
+
+  test("an answer that is not a list of rows lists no connection", async () => {
+    const query: jest.Mock = jest.fn(async () => {
+      return undefined;
+    });
+    jest
+      .spyOn(CloudConnectionService, "getRepository")
+      .mockReturnValue({ manager: { query } } as never);
+
+    expect(await DataSecurityRunner.listDataSecurityConnections()).toEqual([]);
+    expect(query).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("buildDataSecurityConnectionsStatement (#12626)", () => {
+  test("the enabled connections of a project Data Security is on for, after an id, in id order, with no config loaded", () => {
+    const statement: { sql: string; params: Array<unknown> } =
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: CONNECTION_ID.toString(),
+        limit: 250,
+      });
+
+    expect(statement.sql).toContain('FROM "CloudConnection" c');
+    expect(statement.sql).toContain('c."deletedAt" IS NULL');
+    expect(statement.sql).toContain('c."isEnabled" = true');
+    expect(statement.sql).toContain('c."projectId" IS NOT NULL');
+    // The level is read in the statement: a connection off takes no place in a page.
+    expect(statement.sql).toContain('c."config" ->> $3 = ANY($4::text[])');
+    expect(statement.sql).toContain('c."_id" > $1::uuid');
+    expect(statement.sql).toContain('ORDER BY c."_id" ASC');
+    expect(statement.sql).toContain("LIMIT $2");
+    expect(statement.sql.split("FROM")[0]).not.toContain('"config"');
+    expect(statement.params).toEqual([
+      CONNECTION_ID.toString(),
+      250,
+      "dataSecurity",
+      ["configuration", "content"],
+    ]);
+  });
+
+  test("its levels are the ones getConnectionDataSecurityLevel reads as on", () => {
+    const levels: Array<string> = buildDataSecurityConnectionsStatement({
+      afterConnectionId: CONNECTION_ID.toString(),
+      limit: 1,
+    }).params[3] as Array<string>;
+
+    for (const level of CLOUD_CONNECTION_DATA_SECURITY_LEVELS) {
+      expect(levels.includes(level)).toBe(
+        getConnectionDataSecurityLevel({ dataSecurity: level }) !== "off",
+      );
+    }
+
+    expect(levels).not.toContain("off");
+  });
+
+  test("its limit is a whole number of at least one", () => {
+    expect(
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: CONNECTION_ID.toString(),
+        limit: 0,
+      }).params[1],
+    ).toBe(1);
+    expect(
+      buildDataSecurityConnectionsStatement({
+        afterConnectionId: CONNECTION_ID.toString(),
+        limit: 12.7,
+      }).params[1],
+    ).toBe(12);
+  });
+});
+
+describe("buildPostureChangesStatement", () => {
+  const SINCE: Date = new Date("2026-10-26T12:00:00.000Z");
+
+  test("reads each account's newest change that makes a read due, a row per project, cloud and account", () => {
+    const statement: Statement = buildPostureChangesStatement(SINCE);
+    const sql: string = statement.query.replace(/\s+/g, " ");
+    const params: Array<unknown> = Object.values(statement.query_params);
+
+    expect(sql).toMatch(
+      /^SELECT projectId, attributes\[\{p0:String\}\] AS cloudProvider, attributes\[\{p1:String\}\] AS cloudAccountId, toUnixTimestamp64Milli\(max\(time\)\) AS changedAtInMs FROM /,
+    );
+    expect(sql).toContain(
+      `.${AnalyticsTableName.ChangeEvent} WHERE time >= {p2:DateTime64(9)}`,
+    );
+    expect(sql).toContain(
+      "GROUP BY projectId, cloudProvider, cloudAccountId LIMIT {p",
+    );
+    expect(sql).toContain("retentionDate >= now()");
+    expect(statement.query_params["p0"]).toBe(
+      ChangeEventAttribute.CloudProvider,
+    );
+    expect(statement.query_params["p1"]).toBe(
+      ChangeEventAttribute.CloudAccountId,
+    );
+    expect(params).toContain(MAX_CHANGED_ACCOUNTS_READ);
+  });
+
+  test("a change counts when the cloud's log recorded it, it is one that changes a store's exposure, and it did not fail", () => {
+    const statement: Statement = buildPostureChangesStatement(SINCE);
+    const params: Array<unknown> = Object.values(statement.query_params);
+
+    expect(params).toContain(ChangeEventAttribute.Source);
+    expect(params).toContain(ChangeEventSource.Cloud);
+    expect(params).toContain(ChangeEventAttribute.CloudOperation);
+    expect(params).toContainEqual([...POSTURE_CHANGING_OPERATIONS]);
+    expect(params).toContain(ChangeEventAttribute.Status);
+    expect(params).toContain(ChangeEventStatus.Failed);
+  });
+
+  test("a DynamoDB UpdateTable counts unless it says it changed nothing a read reads: auto scaling's throughput is left out", () => {
+    const statement: Statement = buildPostureChangesStatement(SINCE);
+    const sql: string = statement.query.replace(/\s+/g, " ");
+    const index: number = Object.entries(statement.query_params).findIndex(
+      ([, value]: [string, unknown]): boolean => {
+        return value === ChangeEventAttribute.CloudChangesPosture;
+      },
+    );
+
+    expect(index).toBeGreaterThan(-1);
+    // A change that says nothing - every other operation's, an older one's - is kept.
+    expect(sql).toContain(
+      `attributes[{p${index}:String}] != {p${index + 1}:String}`,
+    );
+    expect(statement.query_params[`p${index + 1}`]).toBe("false");
+  });
+
+  test("carries every value as a parameter, never in its text", () => {
+    const sql: string = buildPostureChangesStatement(SINCE).query;
+
+    for (const literal of [
+      "oneuptime.change.source",
+      "oneuptime.cloud.operation",
+      "oneuptime.cloud.changes_posture",
+      "dynamodb:UpdateTable",
+      "'cloud'",
+      "'false'",
+    ]) {
+      expect([literal, sql.includes(literal)]).toEqual([literal, false]);
+    }
+
+    expect(buildPostureChangesStatement(SINCE).query_params["p2"]).toBe(
+      "2026-10-26 12:00:00.000000000",
+    );
+  });
+});
+
+describe("countRequests", () => {
+  test("counts every request it hands on, answered or refused, and hands back the answer", async () => {
+    const answer: DataSourceHttpResponse = {
+      statusCode: 200,
+      bodyText: "{}",
+      bodyJson: {},
+    };
+    let calls: number = 0;
+    const counted: CountedTransport = countRequests(
+      async (): Promise<DataSourceHttpResponse> => {
+        calls++;
+
+        if (calls === 3) {
+          throw new Error("socket hang up");
+        }
+
+        return answer;
+      },
+    );
+
+    expect(counted.count()).toBe(0);
+    expect(
+      await counted.transport({ url: "https://sts.amazonaws.com/" } as never),
+    ).toBe(answer);
+    await counted.transport({ url: "https://s3.amazonaws.com/" } as never);
+    await expect(
+      counted.transport({ url: "https://s3.amazonaws.com/" } as never),
+    ).rejects.toThrow("socket hang up");
+    expect(counted.count()).toBe(3);
+  });
+
+  test("each read counts its own", async () => {
+    const send: CloudConnectorTransport =
+      async (): Promise<DataSourceHttpResponse> => {
+        return { statusCode: 204, bodyText: "", bodyJson: undefined };
+      };
+    const first: CountedTransport = countRequests(send);
+    const second: CountedTransport = countRequests(send);
+
+    await first.transport({} as never);
+    await first.transport({} as never);
+    await second.transport({} as never);
+
+    expect([first.count(), second.count()]).toEqual([2, 1]);
   });
 });
 
@@ -2042,6 +2931,7 @@ describe("readConnection", () => {
       projectId: PROJECT_ID,
       connectionId: CONNECTION_ID,
       connectedAccountIds: ["123456789012"],
+      transport: expect.any(Function),
     });
     expect(querySpy.mock.calls[0]![1]).toEqual([PROJECT_ID.toString(), "aws"]);
     expect(recordSpy).toHaveBeenCalledWith({
@@ -2089,11 +2979,13 @@ describe("readConnection", () => {
       projectId: PROJECT_ID.toString(),
       connectionId: CONNECTION_ID.toString(),
       connectedSubscriptionIds: ["sub-1"],
+      transport: expect.any(Function),
     });
     expect(gcpSpy).toHaveBeenCalledWith(SETTINGS, {
       projectId: PROJECT_ID.toString(),
       connectionId: CONNECTION_ID.toString(),
       connectedProjectIds: ["sub-1"],
+      transport: expect.any(Function),
     });
     expect(
       recordSpy.mock.calls.map((call: Array<unknown>) => {
@@ -2142,6 +3034,168 @@ describe("readConnection", () => {
       kind: DataSecurityScanKind.Configuration,
       startedAt: NOW,
       errorMessage: "The role cannot be assumed.",
+      requestsMade: 0,
+    });
+  });
+
+  /*
+   * What a read cost the cloud account, kept on its scan (#12357): each
+   * request the reader sends goes through the transport the read hands it,
+   * and is counted there, answered or not.
+   */
+  describe("the requests a read sends, kept on its scan", () => {
+    let fetchSpy: jest.SpyInstance;
+
+    beforeEach(() => {
+      fetchSpy = jest
+        .spyOn(DataSourceHttpFetch, "fetch")
+        .mockImplementation(async (): Promise<DataSourceHttpResponse> => {
+          return { statusCode: 200, bodyText: "{}", bodyJson: {} };
+        });
+    });
+
+    // A reader that sends `count` requests through the transport it is handed.
+    function sending(
+      count: number,
+      then: () => CloudDataSecurityReadResult,
+    ): (
+      settings: CloudConnectionSettings,
+      options: { transport?: CloudConnectorTransport | undefined },
+    ) => Promise<CloudDataSecurityReadResult> {
+      return async (
+        _settings: CloudConnectionSettings,
+        options: { transport?: CloudConnectorTransport | undefined },
+      ): Promise<CloudDataSecurityReadResult> => {
+        for (let index: number = 0; index < count; index++) {
+          await options.transport!({
+            method: "GET",
+            url: `https://s3.eu-west-1.amazonaws.com/?request=${index}`,
+          });
+        }
+
+        return then();
+      };
+    }
+
+    test("a read's scan says how many requests it sent, and each went out", async () => {
+      connectionOf("configuration");
+      jest.spyOn(AwsReader, "readAwsDataSecurity").mockImplementation(
+        sending(7, () => {
+          return readResult(true);
+        }) as never,
+      );
+      jest
+        .spyOn(DataSecurityDiscovery, "recordCloudReads")
+        .mockResolvedValue(1);
+      const scanSpy: jest.SpyInstance = jest
+        .spyOn(DataSecurityScanService, "create")
+        .mockResolvedValue(new DataSecurityScan() as never);
+
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID);
+
+      expect(
+        (scanSpy.mock.calls[0]![0] as CreateBy<DataSecurityScan>).data
+          .requestsMade,
+      ).toBe(7);
+      expect(fetchSpy).toHaveBeenCalledTimes(7);
+      expect((fetchSpy.mock.calls[6]![0] as { url: string }).url).toBe(
+        "https://s3.eu-west-1.amazonaws.com/?request=6",
+      );
+    });
+
+    test("each read counts its own requests", async () => {
+      jest
+        .spyOn(DataSecurityDiscovery, "recordCloudReads")
+        .mockResolvedValue(1);
+      const scanSpy: jest.SpyInstance = jest
+        .spyOn(DataSecurityScanService, "create")
+        .mockResolvedValue(new DataSecurityScan() as never);
+      jest.spyOn(AzureReader, "readAzureDataSecurity").mockImplementation(
+        sending(3, () => {
+          return readResult(true);
+        }) as never,
+      );
+      jest.spyOn(GcpReader, "readGcpDataSecurity").mockImplementation(
+        sending(5, () => {
+          return readResult(false);
+        }) as never,
+      );
+
+      connectionOf("configuration", CloudProvider.Azure);
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID);
+      connectionOf("configuration", CloudProvider.GCP);
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID);
+
+      expect(
+        scanSpy.mock.calls.map((call: Array<unknown>): unknown => {
+          return (call[0] as CreateBy<DataSecurityScan>).data.requestsMade;
+        }),
+      ).toEqual([3, 5]);
+    });
+
+    test("a read that fails says how many requests it sent before it did", async () => {
+      connectionOf("configuration");
+      jest.spyOn(AwsReader, "readAwsDataSecurity").mockImplementation(
+        sending(2, () => {
+          throw new Error("The read ran out of time.");
+        }) as never,
+      );
+
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID);
+
+      expect(recordFailedSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          errorMessage: "The read ran out of time.",
+          requestsMade: 2,
+        }),
+      );
+    });
+
+    test("a request the cloud refuses is counted too", async () => {
+      connectionOf("configuration");
+      fetchSpy.mockRejectedValueOnce(new Error("socket hang up"));
+      jest
+        .spyOn(AwsReader, "readAwsDataSecurity")
+        .mockImplementation(
+          async (
+            _settings: CloudConnectionSettings,
+            options: { transport?: CloudConnectorTransport | undefined },
+          ): Promise<CloudDataSecurityReadResult> => {
+            await options.transport!({
+              method: "GET",
+              url: "https://sts.amazonaws.com/",
+            }).catch(() => {
+              return undefined;
+            });
+            await options.transport!({
+              method: "GET",
+              url: "https://sts.amazonaws.com/",
+            });
+            return readResult(true);
+          },
+        );
+      jest
+        .spyOn(DataSecurityDiscovery, "recordCloudReads")
+        .mockResolvedValue(1);
+      const scanSpy: jest.SpyInstance = jest
+        .spyOn(DataSecurityScanService, "create")
+        .mockResolvedValue(new DataSecurityScan() as never);
+
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID);
+
+      expect(
+        (scanSpy.mock.calls[0]![0] as CreateBy<DataSecurityScan>).data
+          .requestsMade,
+      ).toBe(2);
+    });
+
+    test("a connection not read sends nothing and records nothing", async () => {
+      connectionOf(undefined);
+
+      await DataSecurityRunner.readConnection(PROJECT_ID, CONNECTION_ID);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(recordFailedSpy).not.toHaveBeenCalled();
     });
   });
 });

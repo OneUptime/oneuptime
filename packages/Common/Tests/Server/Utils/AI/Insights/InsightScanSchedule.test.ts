@@ -1,5 +1,6 @@
 import InsightScanSchedule, {
   INSIGHT_PROJECT_SCAN_LEASE_IN_SECONDS,
+  INSIGHT_SCAN_CURSOR_TTL_IN_SECONDS,
   INSIGHT_SCAN_SCHEDULE_NAMESPACE,
   InsightProjectScanLease,
   getLookKey,
@@ -496,6 +497,7 @@ describe("the cursor: where the last run stopped", () => {
       INSIGHT_SCAN_SCHEDULE_NAMESPACE,
       "cursor",
       "not-an-id",
+      { expiresInSeconds: INSIGHT_SCAN_CURSOR_TTL_IN_SECONDS },
     );
 
     await expect(InsightScanSchedule.readCursor()).resolves.toBeNull();

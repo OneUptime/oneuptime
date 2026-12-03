@@ -24,6 +24,7 @@ import HostCollectorAgent, {
 } from "../../../../Server/Utils/HostCollector/HostCollectorAgent";
 import HostCollectorProjectConfigsMemo from "../../../../Server/Utils/HostCollector/HostCollectorProjectConfigsMemo";
 import OpAmpCodec, {
+  OpAmpAgentCapability,
   OpAmpAgentDescription,
   OpAmpRemoteConfigStatus,
   OpAmpServerErrorResponseType,
@@ -36,6 +37,7 @@ import {
 } from "../../../../Server/Utils/HostCollector/HostCollectorConfigHash";
 import {
   HOST_COLLECTOR_OPAMP_SETTINGS_FILE,
+  HOST_COLLECTOR_POLL_INTERVAL_SECONDS,
   getHostCollectorSentConfigHash,
 } from "../../../../Server/Utils/HostCollector/OpAmp/OpAmpExchange";
 import logger from "../../../../Server/Utils/Logger";
@@ -78,7 +80,7 @@ import {
  * many polls that say nothing new.
  *
  * Postgres is a few rows in maps behind the services' methods; Redis is a
- * map; the clock is the test's.
+ * map whose keys expire on the test's clock; the clock is the test's.
  */
 
 const PROJECT: ObjectID = new ObjectID("8f1e6c7a-0000-4000-8000-000000000001");
@@ -132,6 +134,8 @@ let configs: Array<FakeConfig>;
 let versions: Array<FakeVersion>;
 let labelIdsByName: Map<string, string>;
 let cache: Map<string, string>;
+let cacheExpiresAt: Map<string, number>;
+let hostReads: number;
 let writes: Array<Write>;
 let versionQueries: Array<Record<string, unknown>>;
 let configSorts: Array<Record<string, unknown>>;
@@ -189,6 +193,29 @@ function addVersion(config: FakeConfig, versionNumber: number): FakeVersion {
   return version;
 }
 
+// A key read as Redis reads it: gone once its time is up.
+function readCache(key: string): string | undefined {
+  const expiresAt: number | undefined = cacheExpiresAt.get(key);
+  if (expiresAt !== undefined && now >= expiresAt) {
+    cache.delete(key);
+    cacheExpiresAt.delete(key);
+  }
+  return cache.get(key);
+}
+
+function writeCache(
+  key: string,
+  value: string,
+  expiresInSeconds: number | undefined,
+): void {
+  cache.set(key, value);
+  if (expiresInSeconds === undefined) {
+    cacheExpiresAt.delete(key);
+  } else {
+    cacheExpiresAt.set(key, now + expiresInSeconds * 1000);
+  }
+}
+
 function installFakes(): void {
   jest
     .spyOn(HostService, "findOrCreateByHostIdentifier")
@@ -240,6 +267,7 @@ function installFakes(): void {
   jest
     .spyOn(HostService, "findOneById")
     .mockImplementation(async (data: { id: ObjectID }) => {
+      hostReads++;
       const host: FakeHost | undefined = hosts.find(
         (item: FakeHost): boolean => {
           return item.id === data.id.toString();
@@ -383,32 +411,47 @@ function installFakes(): void {
   jest
     .spyOn(GlobalCache, "getString")
     .mockImplementation(async (namespace: string, key: string) => {
-      return cache.get(`${namespace}:${key}`) ?? null;
+      return readCache(`${namespace}:${key}`) ?? null;
     });
   jest
     .spyOn(GlobalCache, "setString")
     .mockImplementation(
-      async (namespace: string, key: string, value: string) => {
-        cache.set(`${namespace}:${key}`, value);
+      async (
+        namespace: string,
+        key: string,
+        value: string,
+        options?: { expiresInSeconds?: number },
+      ) => {
+        writeCache(`${namespace}:${key}`, value, options?.expiresInSeconds);
       },
     );
   jest
     .spyOn(GlobalCache, "getJSONObject")
     .mockImplementation(async (namespace: string, key: string) => {
-      const value: string | undefined = cache.get(`${namespace}:${key}`);
+      const value: string | undefined = readCache(`${namespace}:${key}`);
       return value ? (JSON.parse(value) as JSONObject) : null;
     });
   jest
     .spyOn(GlobalCache, "setJSON")
     .mockImplementation(
-      async (namespace: string, key: string, value: JSONObject) => {
-        cache.set(`${namespace}:${key}`, JSON.stringify(value));
+      async (
+        namespace: string,
+        key: string,
+        value: JSONObject,
+        options?: { expiresInSeconds?: number },
+      ) => {
+        writeCache(
+          `${namespace}:${key}`,
+          JSON.stringify(value),
+          options?.expiresInSeconds,
+        );
       },
     );
   jest
     .spyOn(GlobalCache, "deleteKey")
     .mockImplementation(async (namespace: string, key: string) => {
       cache.delete(`${namespace}:${key}`);
+      cacheExpiresAt.delete(`${namespace}:${key}`);
     });
 
   jest.spyOn(OneUptimeDate, "getCurrentDate").mockImplementation((): Date => {
@@ -440,6 +483,7 @@ async function post(
     status?: OpAmpRemoteConfigStatus;
     hash?: string;
     errorMessage?: string;
+    capabilities?: number;
   } = {},
 ): Promise<OpAmpServerToAgent> {
   const result: HostCollectorMessageResult =
@@ -448,6 +492,7 @@ async function post(
       body: OpAmpCodec.encodeAgentToServer({
         instanceUid: data.instanceUid || INSTANCE_ONE,
         sequenceNum: data.sequenceNum ?? 1,
+        capabilities: data.capabilities,
         agentDescription: data.description,
         remoteConfigStatus:
           data.status === undefined && !data.hash
@@ -502,6 +547,8 @@ beforeEach(() => {
   versions = [];
   labelIdsByName = new Map<string, string>();
   cache = new Map<string, string>();
+  cacheExpiresAt = new Map<string, number>();
+  hostReads = 0;
   writes = [];
   versionQueries = [];
   configSorts = [];
@@ -612,7 +659,7 @@ describe("polls that say nothing new", () => {
     await installAndApply();
     const before: number = writes.length;
 
-    now += 30 * 1000;
+    now += HOST_COLLECTOR_POLL_INTERVAL_SECONDS * 1000;
     const response: OpAmpServerToAgent = await post({
       status: OpAmpRemoteConfigStatus.Applied,
       hash: hostsHash(),
@@ -620,6 +667,53 @@ describe("polls that say nothing new", () => {
 
     expect(response.remoteConfig).toBeUndefined();
     expect(writes.length).toBe(before);
+  });
+
+  test("tell a supervisor the installers set up to ask again in 2 minutes", async () => {
+    await installAndApply();
+
+    now += HOST_COLLECTOR_POLL_INTERVAL_SECONDS * 1000;
+    const response: OpAmpServerToAgent = await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: hostsHash(),
+      capabilities:
+        OpAmpAgentCapability.ReportsStatus |
+        OpAmpAgentCapability.AcceptsRemoteConfig |
+        OpAmpAgentCapability.ReportsEffectiveConfig |
+        OpAmpAgentCapability.ReportsHealth |
+        OpAmpAgentCapability.ReportsRemoteConfig |
+        OpAmpAgentCapability.ReportsHeartbeat,
+    });
+
+    expect(response.remoteConfig).toBeUndefined();
+    expect(response.connectionSettings?.opamp).toEqual({
+      heartbeatIntervalSeconds: 120,
+    });
+  });
+
+  test("a poll 2 minutes after the last, or 4 with one missed, finds the host in the shared cache: it reads no host row", async () => {
+    await installAndApply();
+    const reads: number = hostReads;
+
+    now += HOST_COLLECTOR_POLL_INTERVAL_SECONDS * 1000;
+    await post({ status: OpAmpRemoteConfigStatus.Applied, hash: hostsHash() });
+    now += 2 * HOST_COLLECTOR_POLL_INTERVAL_SECONDS * 1000;
+    await post({ status: OpAmpRemoteConfigStatus.Applied, hash: hostsHash() });
+
+    expect(hostReads).toBe(reads);
+  });
+
+  test("a host asked every 2 minutes is never quiet long enough to read as not reporting", () => {
+    /*
+     * Its last contact is written at most every few minutes, so it is at
+     * most that and a poll old - with a poll missed, two. The Dashboard
+     * reads a host as not reporting after 15 minutes without a word
+     * (HOST_COLLECTOR_SILENT_AFTER_MS, which its own tests pin).
+     */
+    expect(
+      HOST_COLLECTOR_LAST_CONTACT_WRITE_INTERVAL_MS +
+        2 * HOST_COLLECTOR_POLL_INTERVAL_SECONDS * 1000,
+    ).toBeLessThan(15 * 60 * 1000);
   });
 
   test("an instance that sends only its id is found again from the cache, or from the host", async () => {
@@ -1025,6 +1119,65 @@ describe("a config that fails on a host", () => {
       hash: good,
     });
     expect(sentYaml(retried)).toBe(config.configYaml);
+  });
+
+  test("a config saved through another OneUptime server reaches the host at its next poll, though this server keeps the project's configs", async () => {
+    await installAndApply();
+    const config: FakeConfig = addConfig({
+      configYaml: `${getHostCollectorDefaultConfig(HostCollectorOsType.Linux)}# first\n`,
+    });
+    const first: OpAmpServerToAgent = await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: hostsHash(),
+    });
+    expect(sentYaml(first)).toBe(config.configYaml);
+    const reads: number = configSorts.length;
+    await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: sentHash(first) as string,
+    });
+    // Answered from the configs this server keeps.
+    expect(configSorts.length).toBe(reads);
+
+    // Saved through another server: the row and the project's stamp change.
+    config.configYaml = `${getHostCollectorDefaultConfig(HostCollectorOsType.Linux)}# second\n`;
+    await HostCollectorProjectConfigsMemo.changeStamp(PROJECT.toString());
+
+    now += HOST_COLLECTOR_POLL_INTERVAL_SECONDS * 1000;
+    const next: OpAmpServerToAgent = await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: hostsHash(),
+    });
+
+    expect(sentYaml(next)).toBe(config.configYaml);
+    expect(configSorts.length).toBe(reads + 1);
+  });
+
+  test("while the project's stamp cannot be read, a poll answers from the configs this server keeps, without reading them", async () => {
+    await installAndApply();
+    addConfig({
+      configYaml: `${getHostCollectorDefaultConfig(HostCollectorOsType.Linux)}# kept\n`,
+    });
+    const first: OpAmpServerToAgent = await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: hostsHash(),
+    });
+    await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: sentHash(first) as string,
+    });
+    const reads: number = configSorts.length;
+
+    jest
+      .spyOn(GlobalCache, "getString")
+      .mockRejectedValue(new Error("the cache is down"));
+    const response: OpAmpServerToAgent = await post({
+      status: OpAmpRemoteConfigStatus.Applied,
+      hash: hostsHash(),
+    });
+
+    expect(response.remoteConfig).toBeUndefined();
+    expect(configSorts.length).toBe(reads);
   });
 
   test("a reinstall forgets the failure and gets its config", async () => {

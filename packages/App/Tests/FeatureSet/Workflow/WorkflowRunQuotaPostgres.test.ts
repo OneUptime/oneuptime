@@ -19,7 +19,11 @@
  *   - a schedule whose cron does not resolve is said as Not Scheduled, and
  *     is not counted;
  *   - every run counts, however it ended, a test run too; none older than
- *     30 days does, nor another project's.
+ *     30 days does, nor another project's;
+ *   - a schedule's firing asks the plan too (#12521): at the limit it does
+ *     not run, its row says why in a refused webhook run's words, and it is
+ *     not counted; once the project's runs are more than 30 days old, its
+ *     next firing runs, and is counted.
  *
  * Valkey is left out (Redis is not connected), so every count is read from
  * Postgres. WorkflowRunQuotaValkey holds the count kept in Valkey to it.
@@ -36,6 +40,7 @@
  */
 
 import QueueWorkflow from "../../../FeatureSet/Workflow/Services/QueueWorkflow";
+import RunWorkflow from "../../../FeatureSet/Workflow/Services/RunWorkflow";
 import Entities from "Common/Models/DatabaseModels/Index";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
@@ -44,9 +49,19 @@ import Redis from "Common/Server/Infrastructure/Redis";
 import ProjectService from "Common/Server/Services/ProjectService";
 import WorkflowService from "Common/Server/Services/WorkflowService";
 import WorkflowVariableService from "Common/Server/Services/WorkflowVariableService";
+import Components from "Common/Server/Types/Workflow/Components/Index";
+import ComponentCode, {
+  RunReturnType,
+} from "Common/Server/Types/Workflow/ComponentCode";
 import logger from "Common/Server/Utils/Logger";
 import { PlanType } from "Common/Types/Billing/SubscriptionPlan";
+import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
+import ComponentMetadata, {
+  ComponentType,
+  NodeDataProp,
+  NodeType,
+} from "Common/Types/Workflow/Component";
 import WorkflowPlan from "Common/Types/Workflow/WorkflowPlan";
 import WorkflowStatus from "Common/Types/Workflow/WorkflowStatus";
 import {
@@ -75,6 +90,40 @@ const DASHES: RegExp = /-/g;
 
 const GROWTH_LIMIT: number = WorkflowPlan.Growth;
 
+// "2026-12-03 10:00:01: <line>", as every run log line is stamped.
+const STAMPED_LINE: RegExp = /^.+?: (.*)$/;
+
+// A trigger that counts its runs: the first step of a schedule's firing.
+const TRIGGER_ID: string = "WorkflowRunQuotaPostgresTrigger";
+
+const TRIGGER_METADATA: ComponentMetadata = {
+  id: TRIGGER_ID,
+  title: "Run quota trigger",
+  category: "Test",
+  description: "A schedule's firing",
+  iconProp: IconProp.Workflow,
+  componentType: ComponentType.Trigger,
+  arguments: [],
+  returnValues: [],
+  inPorts: [],
+  outPorts: [],
+};
+
+const TRIGGER_NODE: NodeDataProp = {
+  error: "",
+  id: "quota-postgres-trigger-1",
+  internalId: "quota-postgres-trigger-1-internal",
+  nodeType: NodeType.Node,
+  metadata: TRIGGER_METADATA,
+  metadataId: TRIGGER_ID,
+  arguments: {},
+  returnValues: {},
+  componentType: ComponentType.Trigger,
+};
+
+const registry: Record<string, ComponentCode | undefined> =
+  Components as unknown as Record<string, ComponentCode | undefined>;
+
 interface Attempted {
   queued: number;
 }
@@ -91,6 +140,9 @@ describePostgres("the runs a plan counts, read from Postgres", () => {
   let workflowId: ObjectID = ObjectID.generate();
 
   let addJob: ReturnType<typeof jest.spyOn>;
+
+  // How often the workflow's trigger ran: its runs, not its refusals.
+  let fired: number = 0;
 
   /*
    * `count` rows of the project's run log, `daysAgo` days old (a second
@@ -159,6 +211,43 @@ describePostgres("the runs a plan counts, read from Postgres", () => {
     return { queued: addJob.mock.calls.length - before };
   }
 
+  // A firing of the workflow's schedule, as the queue's worker hands it: no run log yet.
+  async function scheduleFires(): Promise<void> {
+    const runner: RunWorkflow = new RunWorkflow();
+
+    jest.spyOn(runner, "makeRunStack").mockResolvedValue({
+      startWithComponentId: TRIGGER_NODE.id,
+      stack: { [TRIGGER_NODE.id]: { node: TRIGGER_NODE, outPorts: {} } },
+    });
+    jest.spyOn(runner, "getVariables").mockResolvedValue({
+      storageMap: {
+        local: { variables: {}, components: {} },
+        global: { variables: {} },
+      },
+      variables: [],
+    });
+
+    await runner.runWorkflow({
+      arguments: {},
+      workflowId: workflowId,
+      workflowLogId: null,
+      timeout: 5_000,
+    });
+  }
+
+  // The logs of the project's rows of `status`, oldest first, without their time stamps.
+  async function logsOf(status: WorkflowStatus): Promise<Array<string>> {
+    const rows: Array<{ logs: string }> = await database.query(
+      `SELECT "logs" FROM "${schema}"."WorkflowLog"
+       WHERE "projectId" = $1 AND "workflowStatus" = $2 ORDER BY "createdAt"`,
+      [projectId.toString(), status],
+    );
+
+    return rows.map((row: { logs: string }): string => {
+      return row.logs.match(STAMPED_LINE)?.[1] ?? row.logs;
+    });
+  }
+
   beforeAll(async () => {
     database = new DataSource({
       type: "postgres",
@@ -203,6 +292,14 @@ describePostgres("the runs a plan counts, read from Postgres", () => {
   beforeEach(() => {
     projectId = ObjectID.generate();
     workflowId = ObjectID.generate();
+    fired = 0;
+
+    registry[TRIGGER_ID] = {
+      run: async (): Promise<RunReturnType> => {
+        fired++;
+        return { returnValues: {}, executePort: undefined };
+      },
+    } as unknown as ComponentCode;
 
     for (const level of ["debug", "info", "warn", "error"] as const) {
       jest.spyOn(logger, level).mockImplementation(() => {
@@ -224,8 +321,11 @@ describePostgres("the runs a plan counts, read from Postgres", () => {
       .mockImplementation(async (): Promise<Workflow> => {
         const workflow: Workflow = new Workflow();
         workflow._id = workflowId.toString();
+        workflow.id = workflowId;
         workflow.isEnabled = true;
         workflow.projectId = projectId;
+        workflow.name = "Nightly export";
+        workflow.graph = { nodes: [], edges: [] };
         return workflow;
       });
 
@@ -241,6 +341,7 @@ describePostgres("the runs a plan counts, read from Postgres", () => {
   });
 
   afterEach(() => {
+    delete registry[TRIGGER_ID];
     jest.restoreAllMocks();
   });
 
@@ -376,5 +477,76 @@ describePostgres("the runs a plan counts, read from Postgres", () => {
     });
 
     expect(await counted()).toBe(6 * 2 + 1);
+  });
+
+  test("a schedule's firing at the limit does not run: its row says why in a refused webhook run's words, and the count stays where it was (#12521)", async () => {
+    await addRows({
+      status: WorkflowStatus.Success,
+      count: GROWTH_LIMIT,
+      daysAgo: 10,
+    });
+
+    // A call to the workflow's webhook, refused; then its schedule fires, three times.
+    expect(await attempt()).toEqual({ queued: 0 });
+    await scheduleFires();
+    await scheduleFires();
+    await scheduleFires();
+
+    expect(fired).toBe(0);
+    expect(await rowsByStatus()).toEqual({
+      [WorkflowStatus.Success]: GROWTH_LIMIT,
+      [WorkflowStatus.WorkflowCountExceeded]: 4,
+    });
+
+    const refusal: string = `Workflow cannot run because it already ran ${GROWTH_LIMIT} in the last 30 days. Your current plan limit is ${GROWTH_LIMIT}`;
+
+    expect(await logsOf(WorkflowStatus.WorkflowCountExceeded)).toEqual([
+      refusal,
+      refusal,
+      refusal,
+      refusal,
+    ]);
+    expect(await counted()).toBe(GROWTH_LIMIT);
+  });
+
+  test("once its runs are more than 30 days old, the schedule's next firing runs, and is counted, however many firings were refused since (#12521)", async () => {
+    // Its last runs, 31 days ago; then a schedule every five minutes, refused for a day.
+    await addRows({
+      status: WorkflowStatus.Success,
+      count: GROWTH_LIMIT,
+      daysAgo: 31,
+    });
+    await addRows({
+      status: WorkflowStatus.WorkflowCountExceeded,
+      count: 288,
+      daysAgo: 1,
+    });
+
+    expect(await counted()).toBe(0);
+
+    await scheduleFires();
+
+    expect(fired).toBe(1);
+    expect(await rowsByStatus()).toEqual({
+      [WorkflowStatus.Success]: GROWTH_LIMIT + 1,
+      [WorkflowStatus.WorkflowCountExceeded]: 288,
+    });
+    expect(await counted()).toBe(1);
+
+    // Back at the limit: the next firing is refused again.
+    await addRows({
+      status: WorkflowStatus.Success,
+      count: GROWTH_LIMIT - 1,
+      daysAgo: 2,
+    });
+
+    await scheduleFires();
+
+    expect(fired).toBe(1);
+    expect(await rowsByStatus()).toEqual({
+      [WorkflowStatus.Success]: GROWTH_LIMIT * 2,
+      [WorkflowStatus.WorkflowCountExceeded]: 289,
+    });
+    expect(await counted()).toBe(GROWTH_LIMIT);
   });
 });

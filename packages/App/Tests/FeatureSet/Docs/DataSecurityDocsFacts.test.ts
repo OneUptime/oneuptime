@@ -648,6 +648,16 @@ describe("Data Security overview", () => {
         "CONFIGURATION_READ_INTERVAL_IN_HOURS",
       ),
     ).toBe(24);
+    // A change makes a read due once the last one is this old (#12357).
+    expect(
+      constant(
+        `${SERVER}/DataSecurityRunner.ts`,
+        "POSTURE_CHANGE_READ_INTERVAL_IN_HOURS",
+      ),
+    ).toBe(3);
+    expect(schedule).toContain(
+      "| Read a cloud connection's configuration | Once a day, and within the hour after CloudTrail records a change to the access, encryption, backups or sharing of a store in one of its AWS accounts, but at least 3 hours after its last read |",
+    );
     expect(settingDefault("Scan Every (Hours)")).toBe("24");
     expect(schedule).toContain("| Sample a store's content | Every 24 hours,");
     expect(source("Common/Server/API/DataSecurityAPI.ts")).toContain(

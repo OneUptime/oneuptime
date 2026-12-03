@@ -249,7 +249,6 @@ export default class Team extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [

@@ -1050,10 +1050,23 @@ describe("release.yml: the charts are published after the images they install", 
   test("helm-chart-check lints and renders exactly what helm-chart-deploy does, and publishes nothing", () => {
     const check = jobs["helm-chart-check"];
     const deployed = helmChecks(jobs["helm-chart-deploy"]);
+    const eachOnce = [...new Set(deployed)];
 
-    // Both charts, linted and rendered.
-    expect(deployed).toHaveLength(4);
-    expect(helmChecks(check)).toEqual(deployed);
+    /*
+     * Both charts, linted and rendered: four commands. helm-chart-deploy
+     * runs one of them twice: it lints the oneuptime chart again after it
+     * has pinned that chart's images to the release's own tags in
+     * values.yaml, just before it packages it. The command and the
+     * templates are the same, so helm-chart-check runs each command once.
+     */
+    expect(deployed).toHaveLength(5);
+    expect(
+      deployed.filter((command, index) => {
+        return deployed.indexOf(command) !== index;
+      }),
+    ).toEqual(["helm lint oneuptime"]);
+    expect(eachOnce).toHaveLength(4);
+    expect(helmChecks(check)).toEqual(eachOnce);
 
     const all = (check.steps || []).map(stepCommand).join("\n");
     expect(all).not.toMatch(/\bhelm (package|push)\b|\bgit (push|commit)\b/);

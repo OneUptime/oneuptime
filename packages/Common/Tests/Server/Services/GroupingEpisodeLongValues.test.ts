@@ -209,7 +209,9 @@ const ENGINES: Array<EngineCase> = [
       incident.id = RECORD_ID;
       incident.projectId = PROJECT_ID;
       incident.title = values.title;
-      incident.description = values.description;
+      if (values.description !== undefined) {
+        incident.description = values.description;
+      }
       incident.isPrivate = values.isPrivate === true;
       incident.incidentSeverityId = SEVERITY_ID;
       return incident;
@@ -219,8 +221,12 @@ const ENGINES: Array<EngineCase> = [
       rule.id = RULE_ID;
       rule.projectId = PROJECT_ID;
       rule.name = shape.name ?? "Checkout incidents";
-      rule.episodeTitleTemplate = shape.titleTemplate;
-      rule.episodeDescriptionTemplate = shape.descriptionTemplate;
+      if (shape.titleTemplate !== undefined) {
+        rule.episodeTitleTemplate = shape.titleTemplate;
+      }
+      if (shape.descriptionTemplate !== undefined) {
+        rule.episodeDescriptionTemplate = shape.descriptionTemplate;
+      }
       rule.groupByIncidentTitle = shape.groupByTitle === true;
       rule.groupBySeverity = true;
       return rule;
@@ -271,7 +277,9 @@ const ENGINES: Array<EngineCase> = [
       alert.id = RECORD_ID;
       alert.projectId = PROJECT_ID;
       alert.title = values.title;
-      alert.description = values.description;
+      if (values.description !== undefined) {
+        alert.description = values.description;
+      }
       alert.isPrivate = values.isPrivate === true;
       alert.alertSeverityId = SEVERITY_ID;
       return alert;
@@ -281,8 +289,12 @@ const ENGINES: Array<EngineCase> = [
       rule.id = RULE_ID;
       rule.projectId = PROJECT_ID;
       rule.name = shape.name ?? "Checkout alerts";
-      rule.episodeTitleTemplate = shape.titleTemplate;
-      rule.episodeDescriptionTemplate = shape.descriptionTemplate;
+      if (shape.titleTemplate !== undefined) {
+        rule.episodeTitleTemplate = shape.titleTemplate;
+      }
+      if (shape.descriptionTemplate !== undefined) {
+        rule.episodeDescriptionTemplate = shape.descriptionTemplate;
+      }
       rule.groupByAlertTitle = shape.groupByTitle === true;
       rule.groupBySeverity = true;
       return rule;

@@ -2,6 +2,7 @@ import OnlineCheck from "../../OnlineCheck";
 import MonitorLogUrl from "../MonitorLogUrl";
 import MonitorRetry from "../MonitorRetry";
 import MonitorCheckBudget from "../MonitorCheckBudget";
+import HeadRequestRefusals from "../HeadRequestRefusals";
 import HTTPMethod from "Common/Types/API/HTTPMethod";
 import Headers from "Common/Types/API/Headers";
 import Protocol from "Common/Types/API/Protocol";
@@ -14,6 +15,7 @@ import ProbeAttempt from "Common/Types/Probe/ProbeAttempt";
 import RequestFailedDetails from "Common/Types/Probe/RequestFailedDetails";
 import WebsiteRequest, { WebsiteResponse } from "Common/Types/WebsiteRequest";
 import HttpPhaseTimings from "Common/Types/Monitor/HttpPhaseTimings";
+import { StatusCodeRange } from "Common/Types/Monitor/StatusCodeRanges";
 import API from "Common/Utils/API";
 import RequestFailedDetailsUtil from "Common/Utils/RequestFailedDetailsUtil";
 import MonitorUrlInText from "Common/Utils/Monitor/MonitorUrlInText";
@@ -74,6 +76,14 @@ export default class WebsiteMonitor {
       tlsClientKeyPassphrase?: string | undefined;
       attempts?: Array<ProbeAttempt> | undefined;
       executionContext?: HttpMonitorExecutionContext | undefined;
+      /*
+       * What the step's criteria say about trying an answer again (#12305,
+       * MonitorRetry): the error statuses they take as healthy, and whether
+       * a slow answer is tried again. Unset - a step from an older server -
+       * every error and slow answer is, as before.
+       */
+      healthyErrorStatusCodes?: ReadonlyArray<StatusCodeRange> | undefined;
+      retrySlowResponses?: boolean | undefined;
     },
   ): Promise<ProbeWebsiteResponse | null> {
     if (!options) {
@@ -105,7 +115,17 @@ export default class WebsiteMonitor {
 
     let requestType: HTTPMethod = HTTPMethod.GET;
 
-    if (options.isHeadRequest) {
+    /*
+     * Straight to GET for a target that answered HEAD with 405 or 501 in
+     * the last hour (HeadRequestRefusals, #12305).
+     */
+    if (
+      options.isHeadRequest &&
+      !HeadRequestRefusals.isRefused({
+        monitorId: options.monitorId,
+        url: url.toString(),
+      })
+    ) {
       requestType = HTTPMethod.HEAD;
     }
 
@@ -240,6 +260,17 @@ export default class WebsiteMonitor {
              * the fallback instead of reusing an agent behind the guard.
              */
             if (currentMethod === HTTPMethod.HEAD) {
+              // One that says it does not do HEAD is asked with GET for an hour.
+              if (
+                axios.isAxiosError(error) &&
+                HeadRequestRefusals.isRefusalStatus(error.response?.status)
+              ) {
+                HeadRequestRefusals.note({
+                  monitorId: options.monitorId,
+                  url: initialUrl,
+                });
+              }
+
               currentMethod = HTTPMethod.GET;
               continue;
             }
@@ -327,12 +358,20 @@ export default class WebsiteMonitor {
             : undefined,
       });
 
-      // Recheck error responses and responses slower than ten seconds.
+      /*
+       * Recheck error responses and responses slower than ten seconds -
+       * those the step's criteria could read otherwise (MonitorRetry).
+       */
 
       if (
-        ((result.responseStatusCode >= 400 &&
-          result.responseStatusCode < 600) ||
-          responseTimeInMS.toNumber() > 10000) &&
+        (MonitorRetry.isRetriedStatusCode({
+          statusCode: result.responseStatusCode,
+          healthyErrorStatusCodes: options.healthyErrorStatusCodes,
+        }) ||
+          MonitorRetry.isRetriedSlowResponse({
+            responseTimeInMs: responseTimeInMS.toNumber(),
+            retrySlowResponses: options.retrySlowResponses,
+          })) &&
         MonitorRetry.canRetry({
           attemptNumber: options.currentRetryCount,
           retries: options.retry,
@@ -406,6 +445,15 @@ export default class WebsiteMonitor {
       const statusCodeForAttempt: number | undefined = axios.isAxiosError(err)
         ? err.response?.status
         : undefined;
+      /*
+       * An answer with a status the step's criteria take as healthy - the
+       * 401 of a page behind a login - is the answer the check is for
+       * (#12305): it is not tried again, nor logged as a failure.
+       */
+      const isHealthyAnswer: boolean = MonitorRetry.isHealthyErrorStatusCode({
+        statusCode: statusCodeForAttempt,
+        healthyErrorStatusCodes: options.healthyErrorStatusCodes,
+      });
 
       /*
        * A sanitized guard refusal must not report how long it took. The two
@@ -438,6 +486,7 @@ export default class WebsiteMonitor {
 
       if (
         !(err instanceof BadDataException) &&
+        !isHealthyAnswer &&
         MonitorRetry.canRetry({
           attemptNumber: options.currentRetryCount,
           retries: options.retry,
@@ -502,6 +551,21 @@ export default class WebsiteMonitor {
           probeAttempts: options.attempts,
           totalAttempts: options.attempts.length,
         };
+      }
+
+      /*
+       * The target answered, with a status its criteria take as healthy: no
+       * need to ask whether this probe is online, and nothing to log as a
+       * failure (#12305).
+       */
+      if (isHealthyAnswer) {
+        if (isDebugLoggingEnabled) {
+          logger.debug(
+            `Website Monitor - Pinging ${options.monitorId?.toString()} ${requestType} ${MonitorLogUrl.write(url)} answered ${statusCodeForAttempt}, which its criteria take as healthy`,
+          );
+        }
+
+        return probeWebsiteResponse;
       }
 
       /*

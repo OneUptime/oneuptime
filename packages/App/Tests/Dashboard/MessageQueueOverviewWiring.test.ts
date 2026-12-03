@@ -511,8 +511,12 @@ describe("the liveness text follows discovery", () => {
     expect(JOB).toContain(
       `const EVERY_TEN_MINUTES: string = "*/${MESSAGE_QUEUE_DISCOVERY_INTERVAL_MINUTES} * * * *";`,
     );
-    expect(JOB).toContain(
-      "{ schedule: EVERY_TEN_MINUTES, runOnStartup: false }",
+    /*
+     * The job's own cron options: run on EVERY_TEN_MINUTES, not at startup.
+     * They also carry its time limit (#12154), so only these two are held.
+     */
+    expect(JOB).toMatch(
+      /RunCron\(\s*COMPUTE_SERVICE_DEPENDENCIES_JOB_NAME,\s*\{\s*schedule: EVERY_TEN_MINUTES,\s*runOnStartup: false,/,
     );
     expect(JOB).toContain(
       `export const WINDOW_MINUTES: number = ${MESSAGE_QUEUE_DISCOVERY_WINDOW_MINUTES};`,

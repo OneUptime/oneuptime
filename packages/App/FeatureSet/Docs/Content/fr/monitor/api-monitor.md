@@ -14,7 +14,7 @@ Un moniteur d'API appelle un point de terminaison HTTP selon une planification, 
 
 ## Fonctionnement
 
-À chaque vérification, une sonde envoie la requête, suit les redirections et enregistre le code de statut, le temps de réponse, les en-têtes et le corps. Une requête qui échoue, expire, répond avec un statut `4xx` ou `5xx`, ou prend plus de 10 secondes est retentée, jusqu'au nombre de nouvelles tentatives que vous autorisez. OneUptime passe ensuite le résultat dans les critères du moniteur.
+À chaque vérification, une sonde envoie la requête, suit les redirections et enregistre le code de statut, le temps de réponse, les en-têtes et le corps. Une requête qui échoue, expire, répond avec un statut `4xx` ou `5xx`, ou prend plus de 10 secondes est retentée, jusqu'au nombre de nouvelles tentatives que vous autorisez. Ce n'est pas le cas si les critères du moniteur acceptent cette réponse telle quelle. OneUptime passe ensuite le résultat dans les critères du moniteur.
 
 ```mermaid title="Une vérification d'une API"
 sequenceDiagram
@@ -98,7 +98,7 @@ Utilisez `{{random}}` de la même façon : `https://api.example.com/health?nocac
 
 ### Type de requête API
 
-La méthode HTTP à envoyer. **GET** est la valeur par défaut ; les autres sont **POST**, **PUT**, **PATCH**, **DELETE** et **HEAD**. Si une requête **HEAD** reçoit une réponse avec un statut `4xx` ou `5xx`, la sonde la répète en `GET`.
+La méthode HTTP à envoyer. **GET** est la valeur par défaut ; les autres sont **POST**, **PUT**, **PATCH**, **DELETE** et **HEAD**. Si une requête **HEAD** reçoit une réponse avec un statut `4xx` ou `5xx`, la sonde la répète en `GET`. Après qu'un serveur a répondu à `HEAD` par `405` ou `501`, ce moniteur envoie directement `GET` pendant l'heure qui suit.
 
 ### Plus de champs
 
@@ -152,7 +152,7 @@ Le certificat client n'est présenté que tant que la requête reste sur l'origi
 
 **Tentatives en cas d'échec** compte les nouvelles tentatives _après_ la première, donc `0` exécute la vérification une fois et `2` jusqu'à trois fois. Laissé vide, il utilise la valeur par défaut de la sonde : 3, sauf si `PROBE_MONITOR_RETRY_LIMIT` de la sonde indique autre chose. La sonde attend une seconde entre les tentatives. Une vérification doit tenir dans 90 % de l'intervalle de surveillance : chaque tentative dispose de tout le **Délai d'expiration de la requête (secondes)**, ou du temps restant s'il est plus court, et une tentative échouée n'est relancée que s'il reste le temps d'en faire une aussi longue. Un moniteur vérifié chaque minute, avec la valeur par défaut de 60 secondes, a droit à une seule tentative de 54 secondes quand rien ne répond.
 
-Ces échecs sont retentés : erreurs de connexion, expirations, réponses `4xx` et `5xx`, et réponses plus lentes que 10 secondes. Ceux-ci ne le sont pas, parce que réessayer n'y change rien : une URL invalide ou bloquée, plus de 10 redirections et une réponse de plus de 512 Kio.
+Ces échecs sont retentés : erreurs de connexion, expirations, réponses `4xx` et `5xx`, et réponses plus lentes que 10 secondes. Ceux-ci ne le sont pas, parce que réessayer n'y change rien : une URL invalide ou bloquée, plus de 10 redirections et une réponse de plus de 512 Kio. Un statut `4xx` ou `5xx` que vos critères comptent comme en ligne ne l'est pas non plus, comme le `401` d'une page derrière une connexion ou le `404` d'une adresse qui doit rester introuvable. Une réponse plus lente que 10 secondes n'est retentée que si un critère lit le temps de réponse.
 
 ## Critères de surveillance
 

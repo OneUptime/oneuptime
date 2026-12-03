@@ -1468,9 +1468,10 @@ export default class MailService {
   /*
    * Where send() reads a status page's logo to carry it inside an email
    * that shows it by its address (StatusPageCarriedLogo.readAddress): set
-   * by the notification service when it starts (Notification/Index.ts),
-   * because the read needs the database, which MailService never imports.
-   * Unset, a status page's logo stays its address, as it always was.
+   * by the notification service, or a worker, when it starts
+   * (Notification/ProcessHooks.ts), because the read needs the database,
+   * which MailService never imports. Unset, a status page's logo stays its
+   * address, as it always was.
    */
   private static statusPageLogoReader: CarriedLogoReader | null = null;
 
@@ -1483,9 +1484,10 @@ export default class MailService {
   /*
    * Where render() reads the server's own support address (#10941, Admin
    * Dashboard > Settings > Help and Support > Support Email), for an
-   * account email to name it: set by the notification service when it
-   * starts (Notification/Index.ts), for the same reason as the logos'
-   * reader. Unset, or answering null, an email says what it always did.
+   * account email to name it: set by the notification service, or a
+   * worker, when it starts (Notification/ProcessHooks.ts), for the same
+   * reason as the logos' reader. Unset, or answering null, an email says
+   * what it always did.
    */
   private static serverSupportEmailReader: ServerSupportEmailReader | null =
     null;

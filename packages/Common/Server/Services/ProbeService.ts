@@ -51,6 +51,7 @@ import PresentedKey from "../Utils/PresentedKey/PresentedKey";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import ComponentKeyWrite from "../Utils/ComponentKeyWrite";
 import GlobalCache from "../Infrastructure/GlobalCache";
+import SnmpTrapReceiverUsersGeneration from "../Utils/Monitor/SnmpTrapReceiverUsersGeneration";
 import { createWhatsAppMessageFromTemplate } from "../Utils/WhatsAppTemplateUtil";
 import { WhatsAppMessagePayload } from "../../Types/WhatsApp/WhatsAppMessage";
 
@@ -1081,6 +1082,20 @@ export class Service extends ProjectReferencesService<Model> {
         service: this,
         recordIds: updatedItemIds,
       });
+    }
+
+    /*
+     * Whether a probe is global, and whose it is, says whose devices and
+     * sites hand it their SNMPv3 users: its trap receiver is handed them
+     * anew at its next ask (SnmpTrapReceiverUsersGeneration, #12308). Never
+     * throws.
+     */
+    if (
+      SnmpTrapReceiverUsersGeneration.isProbeWrite(
+        Object.keys(onUpdate.updateBy.data || {}),
+      )
+    ) {
+      await SnmpTrapReceiverUsersGeneration.bumpProbes(updatedItemIds);
     }
 
     if (

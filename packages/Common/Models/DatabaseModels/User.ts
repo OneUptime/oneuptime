@@ -142,7 +142,6 @@ class User extends UserModel {
   })
   public newUnverifiedTemporaryEmailExpires?: Date = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [],

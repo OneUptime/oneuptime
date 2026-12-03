@@ -59,6 +59,7 @@ import SlackOrganization, {
 } from "../Utils/Workspace/Slack/SlackOrganization";
 import MattermostTeams from "../Utils/Workspace/Mattermost/MattermostTeams";
 import logger, { LogAttributes } from "../Utils/Logger";
+import SharedReads from "../Utils/SharedReads";
 import NotificationRuleWorkspaceChannel, {
   NotificationRuleWorkspaceChannelUtil,
 } from "../../Types/Workspace/NotificationRules/NotificationRuleWorkspaceChannel";
@@ -4294,12 +4295,17 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
    * The rules whose channels the person an on-call policy pages for the
    * record joins: the rules that created one of the record's channels and
    * add on-call responders ("On-call responders, as they are paged").
+   *
+   * `recordChannels`: the record's channels, every workspace's, when the
+   * caller has just read them - they are not read again for each workspace
+   * (#12333).
    */
   @CaptureSpan()
   public async getNotificationRulesWhereOnCallIsTrue(data: {
     projectId: ObjectID;
     notificationFor: NotificationFor;
     notificationRuleEventType: NotificationRuleEventType;
+    recordChannels?: Array<NotificationRuleWorkspaceChannel> | undefined;
   }): Promise<Array<WorkspaceNotificationRule>> {
     return await this.getRulesOfRecordChannelsInviting({
       ...data,
@@ -4360,27 +4366,45 @@ export class Service extends DatabaseService<WorkspaceNotificationRule> {
     notificationFor: NotificationFor;
     notificationRuleEventType: NotificationRuleEventType;
     invitee: NotificationRuleInvitee;
+    // The record's channels, every workspace's, when the caller has them.
+    recordChannels?: Array<NotificationRuleWorkspaceChannel> | undefined;
   }): Promise<Array<WorkspaceNotificationRule>> {
     const result: Array<WorkspaceNotificationRule> = [];
 
     for (const workspaceType of Service.getAllWorkspaceTypes()) {
-      const recordChannels: Array<WorkspaceChannel> =
-        await this.getWorkspaceChannelsByNotificationFor({
-          projectId: data.projectId,
-          notificationFor: data.notificationFor,
-          workspaceType: workspaceType,
-        });
+      const recordChannels: Array<WorkspaceChannel> = data.recordChannels
+        ? data.recordChannels.filter(
+            (channel: NotificationRuleWorkspaceChannel): boolean => {
+              return channel.workspaceType === workspaceType;
+            },
+          )
+        : await this.getWorkspaceChannelsByNotificationFor({
+            projectId: data.projectId,
+            notificationFor: data.notificationFor,
+            workspaceType: workspaceType,
+          });
 
       if (recordChannels.length === 0) {
         continue;
       }
 
+      /*
+       * The project's rules of the workspace, for the record's kind: the
+       * same for everybody a pass invites (SharedReads) - all the people an
+       * on-call level pages about the record, where each read them
+       * (#12333).
+       */
       const notificationRules: Array<WorkspaceNotificationRule> =
-        await this.getNotificationRules({
-          projectId: data.projectId,
-          workspaceType: workspaceType,
-          notificationRuleEventType: data.notificationRuleEventType,
-        });
+        await SharedReads.once(
+          `WorkspaceNotificationRuleService:notificationRules:${data.projectId.toString()}:${workspaceType}:${data.notificationRuleEventType}`,
+          (): Promise<Array<WorkspaceNotificationRule>> => {
+            return this.getNotificationRules({
+              projectId: data.projectId,
+              workspaceType: workspaceType,
+              notificationRuleEventType: data.notificationRuleEventType,
+            });
+          },
+        );
 
       for (const rule of notificationRules) {
         const ownsAChannel: boolean = recordChannels.some(

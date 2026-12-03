@@ -24,15 +24,22 @@ import CarriedRecords, {
   CarriedRecordIds,
 } from "../../Types/AI/CarriedRecords";
 import SortOrder from "../../Types/BaseDatabase/SortOrder";
+import Query from "../Types/Database/Query";
 import QueryHelper from "../Types/Database/QueryHelper";
 import CountBy from "../Types/Database/CountBy";
 import CreateBy from "../Types/Database/CreateBy";
 import CreateLimit from "../Types/Database/CreateLimit";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnFind } from "../Types/Database/Hooks";
-import DatabaseService from "./DatabaseService";
+import DatabaseService, { ServerLogRetentionOfTable } from "./DatabaseService";
 import ProjectService from "./ProjectService";
 import Model from "../../Models/DatabaseModels/AIRun";
+import { IsBillingEnabled } from "../EnvironmentConfig";
+import {
+  CLOUD_AI_HISTORY_RETENTION_IN_DAYS,
+  LogRetentionKind,
+} from "../../Types/Retention/LogRetention";
+import { getAIRunsPurgedByAge } from "../Utils/Retention/AIHistoryRetention";
 import { applyAIRunPrivacyFilter } from "../Utils/AI/AIRunPrivacyFilter";
 import {
   AI_RUN_ABOUT_KEYS,
@@ -112,6 +119,35 @@ export class Service extends DatabaseService<Model> {
 
   public constructor() {
     super(Model);
+
+    // OneUptime Cloud keeps AI history for a window of its own (#12205).
+    if (IsBillingEnabled) {
+      this.hardDeleteItemsOlderThanInDays(
+        "createdAt",
+        CLOUD_AI_HISTORY_RETENTION_IN_DAYS,
+      );
+    }
+  }
+
+  /*
+   * A self-hosted server keeps OneUptime AI's runs - with their steps and
+   * recordings - as long as its admin sets for AI history (#12205).
+   */
+  public override get serverLogRetention(): ServerLogRetentionOfTable {
+    return {
+      kind: LogRetentionKind.AIHistory,
+      columnName: "createdAt",
+    };
+  }
+
+  /*
+   * Of the runs older than the cutoff, the purge takes only those that are
+   * over, with every turn of their Code task due - none written since, none
+   * with its pull request open or its fix still checked in production - and
+   * not in a chat someone wrote in since (AIHistoryRetention).
+   */
+  public override getRowsPurgedByAge(cutoff?: Date): Query<Model> {
+    return getAIRunsPurgedByAge(cutoff || OneUptimeDate.getCurrentDate());
   }
 
   /*

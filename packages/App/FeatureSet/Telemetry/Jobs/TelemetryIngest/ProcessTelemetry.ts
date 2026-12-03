@@ -63,6 +63,10 @@ import OtelPayloadDecoder, {
   TelemetryBodyLargerThanDeclaredError,
   isTelemetryBodyMissing,
 } from "../../Utils/OtelPayloadDecoder";
+import {
+  ScrubRulesUnreadableError,
+  isScrubRulesUnreadable,
+} from "../../Utils/ScrubRulesUnreadable";
 import defaultDecodeByteBudget, {
   DEFAULT_COMPRESSED_DECODE_ESTIMATE_BYTES,
   DecodeByteLease,
@@ -422,13 +426,16 @@ export function getAttributedBatchBytes(data: {
  * An OTel job's body, and its attribution to the teams, labels and usage of
  * the resources it is filed under (null when its project needs none). A
  * retry drops what a used-up budget drops, but counts nothing: the first
- * attempt counted the batch.
+ * attempt counted the batch - or the attempt after one that failed before
+ * it counted anything (countsAttribution, #12550).
  *
  * Exported for tests.
  */
 export async function resolveAttributedOtelRequest(data: {
   jobData: TelemetryIngestJobData;
   isFirstAttempt: boolean;
+  // Whether this run counts the batch (countsAttributionOn): isFirstAttempt unless given.
+  countsAttribution?: boolean | undefined;
   onDecodedBytes?: ((decodedBytes: number) => void) | undefined;
   maxDecodedBytes?: number | undefined;
 }): Promise<{
@@ -468,7 +475,7 @@ export async function resolveAttributedOtelRequest(data: {
             : undefined,
           gateCharge: data.jobData.ingestionBudgetCharge ?? null,
           // A retry drops what is used up, but counts nothing again.
-          isRetry: !data.isFirstAttempt,
+          isRetry: !(data.countsAttribution ?? data.isFirstAttempt),
         })
       : null;
 
@@ -529,13 +536,17 @@ export function getAttributedRequestBodyBytes(
  * the services its lines are filed under (#10102), as an OTel job's is
  * (resolveAttributedOtelRequest): null when its project needs none - two
  * in-process set lookups. A retry drops what a used-up budget drops, but
- * counts nothing: the first attempt counted the batch.
+ * counts nothing: the first attempt counted the batch - or the attempt
+ * after one that failed before it counted anything (countsAttribution,
+ * #12550).
  *
  * Exported for tests.
  */
 export async function resolveAttributedRequestBody(data: {
   jobData: TelemetryIngestJobData;
   isFirstAttempt: boolean;
+  // Whether this run counts the batch (countsAttributionOn): isFirstAttempt unless given.
+  countsAttribution?: boolean | undefined;
   // The batch: a staged job's body as read back, else its job's own.
   body?: unknown;
 }): Promise<TelemetryIngestAttribution | null> {
@@ -564,7 +575,7 @@ export async function resolveAttributedRequestBody(data: {
       : undefined,
     gateCharge: data.jobData.ingestionBudgetCharge ?? null,
     // A retry drops what is used up, but counts nothing again.
-    isRetry: !data.isFirstAttempt,
+    isRetry: !(data.countsAttribution ?? data.isFirstAttempt),
   });
 }
 
@@ -618,6 +629,7 @@ async function processSyslogBatch(data: {
   jobData: TelemetryIngestJobData;
   body: unknown;
   isFirstAttempt: boolean;
+  countsAttribution: boolean;
 }): Promise<void> {
   const mockRequest: TelemetryRequest = {
     projectId: new ObjectID(data.jobData.projectId!.toString()),
@@ -626,6 +638,7 @@ async function processSyslogBatch(data: {
     telemetryIngestAttribution: await resolveAttributedRequestBody({
       jobData: data.jobData,
       isFirstAttempt: data.isFirstAttempt,
+      countsAttribution: data.countsAttribution,
       body: data.body,
     }),
   } as TelemetryRequest;
@@ -637,6 +650,7 @@ async function processFluentLogsBatch(data: {
   jobData: TelemetryIngestJobData;
   body: unknown;
   isFirstAttempt: boolean;
+  countsAttribution: boolean;
 }): Promise<void> {
   const mockRequest: TelemetryRequest = {
     projectId: new ObjectID(data.jobData.projectId!.toString()),
@@ -645,6 +659,7 @@ async function processFluentLogsBatch(data: {
     telemetryIngestAttribution: await resolveAttributedRequestBody({
       jobData: data.jobData,
       isFirstAttempt: data.isFirstAttempt,
+      countsAttribution: data.countsAttribution,
       body: data.body,
     }),
   } as TelemetryRequest;
@@ -749,6 +764,27 @@ export function isFinalAttemptOf(job: QueueJob): boolean {
   const failedBefore: number = Number(job.attemptsMade) || 0;
 
   return failedBefore + 1 >= attempts;
+}
+
+/*
+ * Whether this run of the job counts its batch against its resources'
+ * teams, labels and usage (TelemetryIngestAttribution): its first run - or,
+ * when an attempt failed before it counted anything, the one after it
+ * (attributionCountsOnAttempt, #12550). Never a run after a hand-back: the
+ * run handed back counted it.
+ */
+export function countsAttributionOn(
+  job: QueueJob,
+  jobData: TelemetryIngestJobData | undefined,
+): boolean {
+  if (jobData?.wasHandedBack) {
+    return false;
+  }
+
+  const countingAttempt: number =
+    Number(jobData?.attributionCountsOnAttempt) || 0;
+
+  return (Number(job.attemptsMade) || 0) === countingAttempt;
 }
 
 /*
@@ -877,8 +913,12 @@ function keepBodyWhileJobRuns(jobData: TelemetryIngestJobData): () => void {
  *     cannot bring the body back.
  *   - It fails for good (its last attempt, or an unrecoverable error): its
  *     body is deleted rather than left in Valkey for the TTL, and when it
- *     failed because ClickHouse kept refusing its rows, the loss is recorded.
- *   - Anything else fails this attempt, to be tried again.
+ *     failed because ClickHouse kept refusing its rows, or because its
+ *     project's scrub rules could not be read on any try (#12550), the
+ *     loss is recorded.
+ *   - Anything else fails this attempt, to be tried again. One that failed
+ *     because its project's scrub rules could not be read failed before it
+ *     counted the batch against its resources: the next attempt counts it.
  */
 export async function settleFailedTelemetryJob(data: {
   job: QueueJob;
@@ -928,10 +968,101 @@ export async function settleFailedTelemetryJob(data: {
       });
     }
 
+    // Not stored without the scrub rules its project has (#12550).
+    if (isScrubRulesUnreadable(error)) {
+      TelemetryIngestLoss.record({
+        receivedAt: receivedAt,
+        reason: TelemetryIngestLossReason.ScrubRulesUnreadable,
+      });
+      reportScrubRulesUnreadableLoss(job, jobData, error);
+    }
+
     await reclaimBody(jobData);
+
+    return error;
+  }
+
+  /*
+   * Failed before it counted the batch against its resources: the next
+   * attempt counts it - unless this run was not the one to count it.
+   */
+  if (isScrubRulesUnreadable(error) && countsAttributionOn(job, jobData)) {
+    try {
+      await job.updateData({
+        ...jobData,
+        attributionCountsOnAttempt: (Number(job.attemptsMade) || 0) + 1,
+      });
+    } catch (updateError) {
+      logger.warn(
+        `ProcessTelemetry: could not mark job ${job.id ?? "unknown"} to count its batch on its next attempt; that attempt counts nothing against the batch's teams, labels and usage.`,
+      );
+      logger.warn(updateError);
+    }
   }
 
   return error;
+}
+
+/*
+ * A batch not stored for scrub rules no try could read (#12550): counted,
+ * and logged once a minute at most, with how many more since - in an
+ * outage, every batch of such a project runs out of tries.
+ */
+export const SCRUB_RULES_LOSS_LOG_INTERVAL_MS: number = 60 * 1000;
+
+const scrubRulesLossLog: { loggedAt: number; notLogged: number } = {
+  loggedAt: Number.NEGATIVE_INFINITY,
+  notLogged: 0,
+};
+
+// Forget when the last loss was logged: for tests.
+export function forgetLoggedScrubRulesLosses(): void {
+  scrubRulesLossLog.loggedAt = Number.NEGATIVE_INFINITY;
+  scrubRulesLossLog.notLogged = 0;
+}
+
+function reportScrubRulesUnreadableLoss(
+  job: QueueJob,
+  jobData: TelemetryIngestJobData,
+  error: ScrubRulesUnreadableError,
+): void {
+  try {
+    AppMetrics.getIngestRejectedCounter().add(1, {
+      "telemetry.signal":
+        jobData?.type === TelemetryType.Traces
+          ? "traces"
+          : jobData?.type === TelemetryType.SessionReplay
+            ? "session-replay"
+            : "logs",
+      "telemetry.surface": "queue",
+      reason: "scrub_rules_unreadable",
+    });
+
+    const now: number = Date.now();
+
+    if (
+      now >= scrubRulesLossLog.loggedAt &&
+      now - scrubRulesLossLog.loggedAt < SCRUB_RULES_LOSS_LOG_INTERVAL_MS
+    ) {
+      scrubRulesLossLog.notLogged++;
+      return;
+    }
+
+    const notLogged: number = scrubRulesLossLog.notLogged;
+
+    scrubRulesLossLog.loggedAt = now;
+    scrubRulesLossLog.notLogged = 0;
+
+    logger.error(
+      `ProcessTelemetry: a batch of project ${error.projectId} was not stored: its ${error.what} could not be read on any of its ${Number(job.opts?.attempts) || 1} tries, and it is never stored without them. Its body is deleted, and the loss recorded${
+        notLogged > 0
+          ? ` (${notLogged} more batches were not stored for their scrub rules since the last report)`
+          : ""
+      }.`,
+    );
+  } catch {
+    // Reporting must never change how the job settles.
+  }
 }
 
 /*
@@ -989,6 +1120,9 @@ export function createTelemetryJobHandler(
     const isFirstAttempt: boolean =
       !job.attemptsMade && !jobData?.wasHandedBack;
 
+    // Whether this run counts the batch against its resources (#12550).
+    const countsAttribution: boolean = countsAttributionOn(job, jobData);
+
     /*
      * The job itself. Every type's fan-in submissions are merged with
      * other jobs' into one INSERT a batch (see INSERTS MERGE ACROSS JOBS
@@ -1012,6 +1146,7 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
                   maxDecodedBytes: maxDecodedBytes,
                 });
@@ -1044,6 +1179,7 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
                   maxDecodedBytes: maxDecodedBytes,
                 });
@@ -1078,6 +1214,7 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
                   maxDecodedBytes: maxDecodedBytes,
                 });
@@ -1114,6 +1251,7 @@ export function createTelemetryJobHandler(
                 } = await resolveAttributedOtelRequest({
                   jobData: jobData,
                   isFirstAttempt: isFirstAttempt,
+                  countsAttribution: countsAttribution,
                   onDecodedBytes: adjustDecodedBytes,
                   maxDecodedBytes: maxDecodedBytes,
                 });
@@ -1149,6 +1287,7 @@ export function createTelemetryJobHandler(
                     jobData: jobData,
                     body: body,
                     isFirstAttempt: isFirstAttempt,
+                    countsAttribution: countsAttribution,
                   });
                 },
               );
@@ -1157,6 +1296,7 @@ export function createTelemetryJobHandler(
                 jobData: jobData,
                 body: jobData.requestBody!,
                 isFirstAttempt: isFirstAttempt,
+                countsAttribution: countsAttribution,
               });
             }
             logger.debug(
@@ -1199,6 +1339,7 @@ export function createTelemetryJobHandler(
                     jobData: jobData,
                     body: body,
                     isFirstAttempt: isFirstAttempt,
+                    countsAttribution: countsAttribution,
                   });
                 },
               );
@@ -1207,6 +1348,7 @@ export function createTelemetryJobHandler(
                 jobData: jobData,
                 body: jobData.requestBody!,
                 isFirstAttempt: isFirstAttempt,
+                countsAttribution: countsAttribution,
               });
             }
             logger.debug(
@@ -1363,10 +1505,15 @@ export function createTelemetryJobHandler(
 
         /*
          * Said where it is settled (settleFailedTelemetryJob): a hand-back
-         * on shutdown is no error, and a lost body is logged where it is
-         * read.
+         * on shutdown is no error, a lost body is logged where it is read,
+         * and scrub rules that could not be read where they failed to load
+         * (#12550).
          */
-        if (isFanInHoldInterrupted(error) || isTelemetryBodyMissing(error)) {
+        if (
+          isFanInHoldInterrupted(error) ||
+          isTelemetryBodyMissing(error) ||
+          isScrubRulesUnreadable(error)
+        ) {
           throw error;
         }
 

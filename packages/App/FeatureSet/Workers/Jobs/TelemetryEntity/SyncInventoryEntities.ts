@@ -17,20 +17,21 @@ import {
  * OTLP. See InventoryEntityRegistry for why this is a periodic reconcile
  * instead of create/delete hooks on each of the seven tables.
  *
- * Fifteen minutes is chosen against what the sweep costs rather than how
- * fresh the data needs to be: it reads every row of seven tables. Inventory
- * changes when a human registers or decommissions something, so nothing here
- * is latency-sensitive, and a shorter period would buy responsiveness nobody
- * is waiting on at a cost that scales with estate size.
+ * Fifteen minutes is chosen against what the pass costs rather than how
+ * fresh the data needs to be: it reads every row of seven tables, and a
+ * table's registry rows only when the table has lost rows since its last
+ * sweep (or a day has passed). Inventory changes when a human registers or
+ * decommissions something, so nothing here is latency-sensitive, and a
+ * shorter period would buy responsiveness nobody is waiting on at a cost
+ * that scales with estate size.
  *
  * Not run on startup, so a fleet-wide restart does not have every worker
  * begin a full estate scan at once.
  *
  * Its time limit is just under its period, rather than the five minutes a job
  * gets by default: the pass checks its deadline before every page and stops
- * there, and a pass cut short at five minutes on a large estate would read
- * the same first pages every time. A pass that does stop keeps what it
- * wrote, and the next one reads past it without writing.
+ * there. A pass that does stop keeps what it wrote and where it was, and the
+ * next one carries on from there to the last table (#12160).
  */
 export const SYNC_INVENTORY_ENTITIES_TIME_LIMIT_MS: number = 14 * 60 * 1000;
 

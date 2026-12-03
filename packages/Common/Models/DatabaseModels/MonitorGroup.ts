@@ -276,7 +276,6 @@ export default class MonitorGroup extends BaseModel {
   })
   public description?: string = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [],
     read: [

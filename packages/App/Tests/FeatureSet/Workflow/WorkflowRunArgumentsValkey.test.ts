@@ -173,6 +173,7 @@ async function markKeptOutSince(msAgo: number): Promise<void> {
     RUN_ARGUMENTS_NAMESPACE,
     RUN_ARGUMENTS_KEPT_OUT_SINCE_KEY,
     String(Date.now() - msAgo),
+    { expiresInSeconds: 60 * 60 },
   );
   WorkflowRunArguments.resetKeptOutCheck();
 }

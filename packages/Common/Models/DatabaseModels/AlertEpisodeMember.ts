@@ -277,7 +277,6 @@ export default class AlertEpisodeMember extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -1290,6 +1290,14 @@ import { AddRunbookExecutionStuckAfter1809188701570 } from "./1809188701570-AddR
 import { AddRunbookExecutionStuckAfterIndex1809188701571 } from "./1809188701571-AddRunbookExecutionStuckAfterIndex";
 import { AddKubernetesInventoryResourceVersions1809188710000 } from "./1809188710000-AddKubernetesInventoryResourceVersions";
 import { AddSecurityEventConnectionRunInFlightIndex1809188720000 } from "./1809188720000-AddSecurityEventConnectionRunInFlightIndex";
+import { AddDataSecurityScanRequestsMade1809188730000 } from "./1809188730000-AddDataSecurityScanRequestsMade";
+import { AddCloudResourceLowerIdentifierAndNameIndexes1809188740000 } from "./1809188740000-AddCloudResourceLowerIdentifierAndNameIndexes";
+import { DropIndexesRepeatingAUniqueKey1809188760000 } from "./1809188760000-DropIndexesRepeatingAUniqueKey";
+import { DropRedundantTimelineAndFeedIndexes1809188770000 } from "./1809188770000-DropRedundantTimelineAndFeedIndexes";
+import { DropIndexesLeadingAnotherIndex1809188780000 } from "./1809188780000-DropIndexesLeadingAnotherIndex";
+import { AddNetworkDeviceRoleTopologyIcon1809188792555 } from "./1809188792555-AddNetworkDeviceRoleTopologyIcon";
+import { AddAIHistoryRetention1809188800000 } from "./1809188800000-AddAIHistoryRetention";
+import { AddAIHistoryBrinIndexes1809188810000 } from "./1809188810000-AddAIHistoryBrinIndexes";
 
 export default [
   InitialMigration,
@@ -2584,4 +2592,12 @@ export default [
   AddRunbookExecutionStuckAfterIndex1809188701571,
   AddKubernetesInventoryResourceVersions1809188710000,
   AddSecurityEventConnectionRunInFlightIndex1809188720000,
+  AddDataSecurityScanRequestsMade1809188730000,
+  AddCloudResourceLowerIdentifierAndNameIndexes1809188740000,
+  DropIndexesRepeatingAUniqueKey1809188760000,
+  DropRedundantTimelineAndFeedIndexes1809188770000,
+  DropIndexesLeadingAnotherIndex1809188780000,
+  AddNetworkDeviceRoleTopologyIcon1809188792555,
+  AddAIHistoryRetention1809188800000,
+  AddAIHistoryBrinIndexes1809188810000,
 ];

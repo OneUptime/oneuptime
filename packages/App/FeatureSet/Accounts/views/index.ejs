@@ -84,7 +84,17 @@
   <meta name="msapplication-TileImage" content="/accounts/assets/img/favicons/mstile-144x144.png">
   <% } %>
   
+  <%#
+    The app's environment, written here by the server that renders the page
+    so that the page waits on no request for it (#12396), on the sign-in
+    pages and on a form's own domain alike. Where the server writes none - a
+    standalone sign-in server - the page loads env.js, as it always did.
+  -%>
+  <% if (typeof frontendEnvironmentScript !== 'undefined' && frontendEnvironmentScript) { %>
+  <script><%- frontendEnvironmentScript %></script>
+  <% } else { %>
   <script src="/accounts/env.js"></script>
+  <% } %>
 
   <link rel="preload" href="/accounts/assets/fonts/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
     <style>

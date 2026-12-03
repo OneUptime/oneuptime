@@ -639,6 +639,14 @@ export interface TelemetryIngestJobData {
    * uses none of the job's attempts, so attemptsMade cannot say so.
    */
   wasHandedBack?: boolean;
+  /*
+   * Set when an attempt failed before it counted the batch against its
+   * resources' teams, labels and usage (TelemetryIngestAttribution): its
+   * project's scrub rules could not be read (#12550). The attempt that
+   * counts it - by its attemptsMade - is then this one, not the first, so a
+   * retry that stores the batch counts it once.
+   */
+  attributionCountsOnAttempt?: number;
   // ProbeIngest-specific
   probeIngest?: ProbeIngestJobData;
   // ServerMonitorIngest-specific

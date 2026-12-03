@@ -11,15 +11,22 @@ import React, { ReactElement, useMemo, useState } from "react";
 import { translatableTerm, Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
-import {
-  DragDropContext,
-  Draggable,
+/*
+ * Type-only: the library is loaded by the picker as it opens
+ * (DragAndDropLoader, #12416). Every page with a table imports this modal,
+ * and few ever open it.
+ */
+import type {
   DraggableProvided,
+  DraggableProvidedDragHandleProps,
   DraggableStateSnapshot,
-  Droppable,
   DroppableProvided,
   DropResult,
 } from "react-beautiful-dnd";
+import {
+  DragAndDropLibrary,
+  useDragAndDrop,
+} from "../DragAndDrop/DragAndDropLoader";
 
 /*
  * A pool of columns the viewer can bring INTO the picker, rather than one
@@ -177,6 +184,12 @@ const ColumnCustomizationModal: ColumnCustomizationModalFunction = <
   props: ComponentProps<TBaseModel>,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  /*
+   * The drag-and-drop library, loaded as the picker opens: null until it is
+   * there, while the columns are drawn as they will look, grips included,
+   * and move with their arrows.
+   */
+  const dragAndDrop: DragAndDropLibrary | null = useDragAndDrop(true);
   const [entries, setEntries] = useState<Array<CustomizableColumn<TBaseModel>>>(
     [...props.columns],
   );
@@ -634,6 +647,60 @@ const ColumnCustomizationModal: ColumnCustomizationModalFunction = <
       );
     }
 
+    // A column's grip: it drags the column once the library is there.
+    const getDragHandle: (
+      entry: CustomizableColumn<TBaseModel>,
+      dragHandleProps?: DraggableProvidedDragHandleProps | null | undefined,
+    ) => ReactElement = (
+      entry: CustomizableColumn<TBaseModel>,
+      dragHandleProps?: DraggableProvidedDragHandleProps | null | undefined,
+    ): ReactElement => {
+      return (
+        <div
+          {...(dragHandleProps || {})}
+          className="flex w-5 flex-none cursor-grab justify-center text-gray-300 transition-colors group-hover:text-gray-500 active:cursor-grabbing"
+          aria-label={translator.translateTemplate(
+            "Drag to reorder {{column}}",
+            {
+              column: translatableTerm(entry.column.title),
+            },
+          )}
+          title={translator.translateText("Drag to reorder")}
+        >
+          <Icon icon={IconProp.GripVertical} className="h-4 w-4" />
+        </div>
+      );
+    };
+
+    // Until the library is there: the same rows, which move with their arrows.
+    if (!dragAndDrop) {
+      return (
+        <div
+          className="divide-y divide-gray-100"
+          aria-label={translator.translateText("Columns")}
+        >
+          {shownEntries.map(
+            (entry: CustomizableColumn<TBaseModel>, index: number) => {
+              return (
+                <div key={entry.id} className="bg-white">
+                  {getRowContents({
+                    entry,
+                    index,
+                    dragHandle: getDragHandle(entry),
+                  })}
+                </div>
+              );
+            },
+          )}
+        </div>
+      );
+    }
+
+    const DragDropContext: DragAndDropLibrary["DragDropContext"] =
+      dragAndDrop.DragDropContext;
+    const Droppable: DragAndDropLibrary["Droppable"] = dragAndDrop.Droppable;
+    const Draggable: DragAndDropLibrary["Draggable"] = dragAndDrop.Draggable;
+
     return (
       <DragDropContext onDragEnd={onDragEnd}>
         <Droppable droppableId="model-table-columns">
@@ -670,27 +737,9 @@ const ColumnCustomizationModal: ColumnCustomizationModalFunction = <
                               {getRowContents({
                                 entry,
                                 index,
-                                dragHandle: (
-                                  <div
-                                    {...draggableProvided.dragHandleProps}
-                                    className="flex w-5 flex-none cursor-grab justify-center text-gray-300 transition-colors group-hover:text-gray-500 active:cursor-grabbing"
-                                    aria-label={translator.translateTemplate(
-                                      "Drag to reorder {{column}}",
-                                      {
-                                        column: translatableTerm(
-                                          entry.column.title,
-                                        ),
-                                      },
-                                    )}
-                                    title={translator.translateText(
-                                      "Drag to reorder",
-                                    )}
-                                  >
-                                    <Icon
-                                      icon={IconProp.GripVertical}
-                                      className="h-4 w-4"
-                                    />
-                                  </div>
+                                dragHandle: getDragHandle(
+                                  entry,
+                                  draggableProvided.dragHandleProps,
                                 ),
                               })}
                             </div>

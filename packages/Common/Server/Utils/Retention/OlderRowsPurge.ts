@@ -33,8 +33,9 @@ import TablePurgeWalk, {
  * is notified. The windows are the services' own; nothing here changes one.
  *
  * A self-hosted server's own lengths (issue #12202, Types/Retention/
- * LogRetention): its master admin sets how long it keeps notification logs
- * and run logs, and the job hands them to a run where billing is off. A log
+ * LogRetention): its master admin sets how long it keeps notification logs,
+ * run logs and AI history (#12205), and the job hands them to a run where
+ * billing is off. A log
  * table that says which kind it holds (DatabaseService.serverLogRetention)
  * and has no window of its own is purged by its kind's length; one with a
  * window of its own - OneUptime Cloud's - keeps it. A length of 0, or none,
@@ -43,7 +44,9 @@ import TablePurgeWalk, {
  * A table that holds rows still in flight - a workflow run waiting on a
  * Sleep, an on-call run still paging - says which rows the purge may take
  * (DatabaseService.getRowsPurgedByAge), and every batch takes only those: a
- * run in flight stays however old it is, on every installation.
+ * run in flight stays however old it is, on every installation. It is told
+ * the batch's cutoff, so a row that goes with others - a Code task's turns,
+ * a chat's runs (#12205) - stays while one of them is not due.
  *
  * WHICH TABLES
  *
@@ -199,12 +202,14 @@ export default class OlderRowsPurge {
       return 0;
     }
 
+    const cutoff: Date = this.getCutoffOf(window);
     const query: Record<string, unknown> = {
-      [window.columnName]: QueryHelper.lessThan(this.getCutoffOf(window)),
+      [window.columnName]: QueryHelper.lessThan(cutoff),
     };
 
     // Rows still in flight stay; the age is never narrowed away.
-    const purgedRows: Query<BaseModel> | null = service.getRowsPurgedByAge();
+    const purgedRows: Query<BaseModel> | null =
+      service.getRowsPurgedByAge(cutoff);
 
     for (const [column, condition] of Object.entries(purgedRows || {})) {
       if (column !== window.columnName && condition !== undefined) {

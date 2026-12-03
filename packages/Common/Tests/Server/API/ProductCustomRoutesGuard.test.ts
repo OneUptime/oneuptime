@@ -223,6 +223,9 @@ const PRODUCT_ROUTE_FILES: Record<string, ProductRouteFile> = {
       // The Logs monitors that alert on a cluster's warning events (#12433).
       "`${new this.entityType().getCrudApiPath()?.toString()}${KUBERNETES_WARNING_EVENTS_MONITORS_PATH}`":
         READ,
+      // The monitors that watch a service on a host (#12433).
+      "`${new this.entityType().getCrudApiPath()?.toString()}${HOST_SERVICE_MONITORS_PATH}`":
+        READ,
     },
   },
   "packages/Common/Server/API/MonitorGroupAPI.ts": {

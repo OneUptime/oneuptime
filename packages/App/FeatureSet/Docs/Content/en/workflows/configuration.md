@@ -242,7 +242,7 @@ On OneUptime Cloud, workflows need the Growth plan or above, and each plan allow
 | Scale      | 2,000                    |
 | Enterprise | No practical limit       |
 
-The window rolls: every run the project records, by hand or from a trigger, counts for 30 days. On the Growth and Scale plans, the **Workflows** page shows a **Workflow Runs** card with how many the project has used. Once the limit is reached, new runs are recorded with the status **Execution Exceeded Current Plan** and don't execute, and the same happens while the subscription is unpaid. Self-hosted installations without billing have no limit. On a plan that runs no workflows, the **Builder** and the **Workflows** page say so, with a link to upgrade.
+The window rolls: every run the project records, by hand or from a trigger, counts for 30 days. On the Growth and Scale plans, the **Workflows** page shows a **Workflow Runs** card with how many the project has used. Once the limit is reached, new runs are recorded with the status **Execution Exceeded Current Plan** and don't execute, and the same happens while the subscription is unpaid. A scheduled workflow keeps its schedule: each run that comes due is recorded the same way, and it runs again once the project is back under its limit or its subscription is paid. Self-hosted installations without billing have no limit. On a plan that runs no workflows, the **Builder** and the **Workflows** page say so, with a link to upgrade.
 
 ## How long a run can take
 

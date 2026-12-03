@@ -311,7 +311,6 @@ export default class OnCallDutyPolicyScheduleOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

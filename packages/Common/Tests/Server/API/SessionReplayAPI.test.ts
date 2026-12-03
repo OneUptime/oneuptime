@@ -34,6 +34,7 @@ import {
   NextFunction,
 } from "../../../Server/Utils/Express";
 import Response from "../../../Server/Utils/Response";
+import Redis from "../../../Server/Infrastructure/Redis";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
@@ -5689,6 +5690,98 @@ describe("Session replay playback API", () => {
       expect(header["identifiedUserTraits"]).toEqual({ plan: "pro" });
     });
 
+    /*
+     * #12252. The identity read used to probe the session-id bloom index of
+     * every granule the application keeps, on every manifest call and every
+     * live poll. It now reads where the header says the session starts,
+     * which is where the row its answer comes from is.
+     */
+    test("the identity read reads where the header starts, a second either side", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = buildPrincipal({
+        projectId: projectId,
+        userId: userId,
+        permissions: [Permission.ProjectOwner],
+      });
+
+      mockProps(principal.databaseProps);
+      headerQuerySpy.mockImplementation(async (statement: Statement) => {
+        if (statement.query.includes("identifiedUserTraits")) {
+          return fakeResultSet([
+            {
+              aggIdentifiedUserLabel: "jane@example.com",
+              aggIdentifiedUserTraits: { plan: "pro" },
+            },
+          ]);
+        }
+
+        return fakeResultSet([
+          {
+            ...buildHeaderRow({
+              sessionId: "session-1",
+              projectId: projectId,
+              rumApplicationId: applicationAId,
+            }),
+            // 2023-11-14T22:15:23.456Z
+            aggStartTime: 1700000123456,
+          },
+        ]);
+      });
+      mockApplication({ id: applicationAId, labelIds: [] });
+      mockRecordedView();
+
+      const result: CallResult = await callRoute({
+        uri: MANIFEST_ROUTE,
+        request: principal.request,
+        body: {
+          sessionId: "session-1",
+          rumApplicationId: applicationAId.toString(),
+        },
+      });
+
+      const identityStatement: Statement | undefined = headerQuerySpy.mock.calls
+        .map((call: Array<unknown>): Statement => {
+          return call[0] as Statement;
+        })
+        .find((statement: Statement): boolean => {
+          return statement.query.includes("identifiedUserLabel");
+        });
+
+      expect(identityStatement).toBeDefined();
+
+      const startBound: (operator: string) => Array<unknown> = (
+        operator: string,
+      ): Array<unknown> => {
+        return [
+          ...identityStatement!.query.matchAll(
+            new RegExp(
+              `startTime ${operator} \\{(p\\d+):DateTime64\\(9\\)\\}`,
+              "g",
+            ),
+          ),
+        ].map((match: RegExpMatchArray): unknown => {
+          return identityStatement!.query_params[match[1]!];
+        });
+      };
+
+      expect(startBound(">=")).toEqual(["2023-11-14 22:15:22.456000000"]);
+      expect(startBound("<=")).toEqual(["2023-11-14 22:15:24.456000000"]);
+
+      // The header read finds the session wherever it starts, as before.
+      const headerStatement: Statement = headerQuerySpy.mock
+        .calls[0]![0] as Statement;
+      expect(headerStatement.query).not.toContain("startTime >=");
+      expect(headerStatement.query).not.toContain("startTime <=");
+
+      const header: JSONObject = (result.jsonBody as JSONObject)[
+        "header"
+      ] as JSONObject;
+      expect(header["identifiedUserLabel"]).toBe("jane@example.com");
+      expect(header["startTimeUnixMs"]).toBe(1700000123456);
+    });
+
     test("omits the identity columns when the identity grant is scoped to a different application", async () => {
       const principal: {
         request: JSONObject;
@@ -5895,6 +5988,393 @@ describe("Session replay playback API", () => {
       expect((kept["linkedIncidentId"] as ObjectID).toString()).toBe(
         incidentId.toString(),
       );
+    });
+  });
+
+  /*
+   * #12252. A miss used to be read again on every request: the header read
+   * and the retention-free expired-header read, each a bloom-index probe
+   * of every granule the project keeps. The player polls an unfinalized
+   * session's manifest every 30 s through every failure, so a session
+   * erased while it was open was asked about twice a minute until the tab
+   * closed. A miss is now kept for 30 s, and only its data: the caller's
+   * scope and the erasure tombstone are checked on every request.
+   */
+  describe("a session id the header read cannot find", () => {
+    const BASE_NOW: number = Date.UTC(2026, 11, 3, 12, 0, 0);
+    const GONE: string = "session-gone";
+
+    let clock: jest.SpyInstance;
+
+    beforeEach(() => {
+      clock = jest.spyOn(Date, "now").mockReturnValue(BASE_NOW);
+    });
+
+    function ownerPrincipal(): {
+      request: JSONObject;
+      databaseProps: DatabaseCommonInteractionProps;
+    } {
+      return buildPrincipal({
+        projectId: projectId,
+        userId: userId,
+        permissions: [Permission.ProjectOwner],
+      });
+    }
+
+    // What the expired-header read answers for a recording of application A.
+    function expiredRow(): JSONObject {
+      return {
+        applicationId: applicationAId.toString(),
+        expiresAtUnixMs: Date.UTC(2026, 7, 8),
+        startTimeUnixMs: Date.UTC(2026, 7, 1),
+      };
+    }
+
+    // The manifest request a player polling GONE under application A makes.
+    async function poll(
+      principal: { request: JSONObject },
+      body: JSONObject = {
+        sessionId: GONE,
+        rumApplicationId: applicationAId.toString(),
+        isRefresh: true,
+        viewId: ObjectID.generate().toString(),
+      },
+    ): Promise<CallResult> {
+      return callRoute({
+        uri: MANIFEST_ROUTE,
+        request: principal.request,
+        body: body,
+      });
+    }
+
+    function messageOf(result: CallResult): string {
+      expect(result.thrownToNext).toBeInstanceOf(NotFoundException);
+
+      return (result.thrownToNext as Exception).message;
+    }
+
+    // Tombstones as Redis holds them, for the ids in `erased`.
+    function fakeTombstones(erased: Set<string>): void {
+      jest.spyOn(Redis, "isConnected").mockReturnValue(true);
+      jest.spyOn(Redis, "getClient").mockReturnValue({
+        sismember: async (_key: string, member: string): Promise<number> => {
+          return erased.has(member) ? 1 : 0;
+        },
+      } as never);
+    }
+
+    test("a repeated unknown id within 30 s reaches ClickHouse once, and is refused the same way", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+
+      const first: CallResult = await poll(principal);
+
+      // The header read, then the expired-header read.
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+      expect(messageOf(first)).toMatch(/^not-found:/);
+
+      for (const offsetMs of [1000, 15000, 29999]) {
+        clock.mockReturnValue(BASE_NOW + offsetMs);
+
+        const again: CallResult = await poll(principal);
+
+        expect(messageOf(again)).toBe(messageOf(first));
+      }
+
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+      expect(chunkQuerySpy).not.toHaveBeenCalled();
+      expect(recordViewSpy).not.toHaveBeenCalled();
+    });
+
+    test("30 s after the miss it is read again, and a header that has landed since is played", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+      mockApplication({ id: applicationAId, labelIds: [] });
+      mockRecordedView();
+
+      expect(messageOf(await poll(principal))).toMatch(/^not-found:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+
+      headerQuerySpy.mockResolvedValue(
+        fakeResultSet([
+          buildHeaderRow({
+            sessionId: GONE,
+            projectId: projectId,
+            rumApplicationId: applicationAId,
+          }),
+        ]) as never,
+      );
+      clock.mockReturnValue(BASE_NOW + 30000);
+
+      const landed: CallResult = await poll(principal, {
+        sessionId: GONE,
+        rumApplicationId: applicationAId.toString(),
+      });
+
+      expect(landed.thrownToNext).toBeUndefined();
+
+      // The header read ran again (the owner's identity read is beside it).
+      const headerReads: number = headerQuerySpy.mock.calls.filter(
+        (call: Array<unknown>): boolean => {
+          return (call[0] as Statement).query.includes("AS headerProjectId");
+        },
+      ).length;
+      expect(headerReads).toBe(2);
+
+      const header: JSONObject = (landed.jsonBody as JSONObject)[
+        "header"
+      ] as JSONObject;
+      expect(header["sessionId"]).toBe(GONE);
+    });
+
+    test("an expiry kept from one caller is still withheld from a caller outside the application's scope", async () => {
+      const owner: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      const outsider: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = buildPrincipal({
+        projectId: projectId,
+        userId: userId,
+        permissions: [Permission.ReadRumSessionReplayPayload],
+        // Application B's label; the expired recording is A's.
+        labelIds: [labelBId],
+      });
+
+      mockApplication({ id: applicationAId, labelIds: [labelAId] });
+      headerQuerySpy
+        .mockResolvedValueOnce(fakeResultSet([]) as never)
+        .mockResolvedValueOnce(fakeResultSet([expiredRow()]) as never);
+
+      mockProps(owner.databaseProps);
+      const ownersAnswer: string = messageOf(await poll(owner));
+
+      mockProps(outsider.databaseProps);
+      const outsidersAnswer: string = messageOf(await poll(outsider));
+
+      mockProps(owner.databaseProps);
+      const ownersSecondAnswer: string = messageOf(await poll(owner));
+
+      expect(ownersAnswer).toMatch(/^expired:/);
+      expect(ownersAnswer).toContain("2026-08-08");
+      // The generic answer: no date, no retention, no admission it existed.
+      expect(outsidersAnswer).toMatch(/^not-found:/);
+      expect(outsidersAnswer).not.toContain("2026-08-08");
+      expect(outsidersAnswer).not.toContain("retention");
+      // What was kept is the expiry, not anybody's answer.
+      expect(ownersSecondAnswer).toBe(ownersAnswer);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+    });
+
+    test("an outsider's miss keeps nothing an owner is then refused by", async () => {
+      const owner: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      const outsider: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = buildPrincipal({
+        projectId: projectId,
+        userId: userId,
+        permissions: [Permission.ReadRumSessionReplayPayload],
+        labelIds: [labelBId],
+      });
+
+      mockApplication({ id: applicationAId, labelIds: [labelAId] });
+      headerQuerySpy
+        .mockResolvedValueOnce(fakeResultSet([]) as never)
+        .mockResolvedValueOnce(fakeResultSet([expiredRow()]) as never);
+
+      mockProps(outsider.databaseProps);
+      expect(messageOf(await poll(outsider))).toMatch(/^not-found:/);
+
+      mockProps(owner.databaseProps);
+      expect(messageOf(await poll(owner))).toMatch(/^expired:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+    });
+
+    test("an erasure since the miss is reported at once, without reading ClickHouse", async () => {
+      const erased: Set<string> = new Set<string>();
+      fakeTombstones(erased);
+
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+      mockApplication({ id: applicationAId, labelIds: [] });
+      headerQuerySpy
+        .mockResolvedValueOnce(fakeResultSet([]) as never)
+        .mockResolvedValueOnce(fakeResultSet([expiredRow()]) as never);
+
+      expect(messageOf(await poll(principal))).toMatch(/^expired:/);
+
+      erased.add(GONE);
+      clock.mockReturnValue(BASE_NOW + 5000);
+
+      expect(messageOf(await poll(principal))).toMatch(/^erased:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+    });
+
+    test("a failed read keeps nothing: the next request reads again", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+
+      const outage: Error = new Error("ClickHouse is unavailable");
+      headerQuerySpy.mockRejectedValueOnce(outage as never);
+
+      expect((await poll(principal)).thrownToNext).toBe(outage);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(1);
+
+      // The header read answers, and the expired-header read fails.
+      headerQuerySpy
+        .mockResolvedValueOnce(fakeResultSet([]) as never)
+        .mockRejectedValueOnce(outage as never);
+
+      expect((await poll(principal)).thrownToNext).toBe(outage);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(3);
+
+      expect(messageOf(await poll(principal))).toMatch(/^not-found:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(5);
+    });
+
+    test("an id refused as ambiguous is not kept", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+      headerQuerySpy.mockResolvedValue(
+        fakeResultSet([
+          buildHeaderRow({
+            sessionId: GONE,
+            projectId: projectId,
+            rumApplicationId: applicationAId,
+          }),
+          buildHeaderRow({
+            sessionId: GONE,
+            projectId: projectId,
+            rumApplicationId: applicationBId,
+          }),
+        ]) as never,
+      );
+
+      const body: JSONObject = { sessionId: GONE };
+
+      expect((await poll(principal, body)).thrownToNext).toBeInstanceOf(
+        BadDataException,
+      );
+      expect((await poll(principal, body)).thrownToNext).toBeInstanceOf(
+        BadDataException,
+      );
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+    });
+
+    test("a miss under one application answers neither for another nor for none", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+
+      expect(messageOf(await poll(principal))).toMatch(/^not-found:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+
+      expect(
+        messageOf(
+          await poll(principal, {
+            sessionId: GONE,
+            rumApplicationId: applicationBId.toString(),
+          }),
+        ),
+      ).toMatch(/^not-found:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(4);
+
+      expect(messageOf(await poll(principal, { sessionId: GONE }))).toMatch(
+        /^not-found:/,
+      );
+      expect(headerQuerySpy).toHaveBeenCalledTimes(6);
+    });
+
+    test("a miss in one project answers nothing in another", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+
+      expect(messageOf(await poll(principal))).toMatch(/^not-found:/);
+
+      const otherProjectId: ObjectID = ObjectID.generate();
+      const otherOwner: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = buildPrincipal({
+        projectId: otherProjectId,
+        userId: userId,
+        permissions: [Permission.ProjectOwner],
+      });
+      mockProps(otherOwner.databaseProps);
+
+      expect(messageOf(await poll(otherOwner))).toMatch(/^not-found:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(4);
+
+      const projectsRead: Array<unknown> = headerQuerySpy.mock.calls.map(
+        (call: Array<unknown>): unknown => {
+          return Object.values((call[0] as Statement).query_params);
+        },
+      );
+      expect(JSON.stringify(projectsRead[2])).toContain(
+        otherProjectId.toString(),
+      );
+    });
+
+    test("the chunk and viewer reads of a stale tab are answered from the miss too", async () => {
+      const principal: {
+        request: JSONObject;
+        databaseProps: DatabaseCommonInteractionProps;
+      } = ownerPrincipal();
+      mockProps(principal.databaseProps);
+
+      expect(messageOf(await poll(principal))).toMatch(/^not-found:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+
+      const chunks: CallResult = await callRoute({
+        uri: CHUNKS_ROUTE,
+        request: principal.request,
+        body: {
+          sessionId: GONE,
+          tabId: "tab-1",
+          chunkIndexes: [0],
+          rumApplicationId: applicationAId.toString(),
+        },
+      });
+
+      const views: CallResult = await callRoute({
+        uri: VIEWS_ROUTE,
+        request: principal.request,
+        body: {
+          sessionId: GONE,
+          rumApplicationId: applicationAId.toString(),
+        },
+      });
+
+      expect(messageOf(chunks)).toMatch(/^not-found:/);
+      expect(messageOf(views)).toMatch(/^not-found:/);
+      expect(headerQuerySpy).toHaveBeenCalledTimes(2);
+      expect(chunkQuerySpy).not.toHaveBeenCalled();
     });
   });
 

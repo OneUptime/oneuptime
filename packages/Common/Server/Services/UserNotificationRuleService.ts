@@ -63,6 +63,7 @@ import OnCallReadinessService, {
 } from "./OnCallReadinessService";
 import UserOnCallLogService from "./UserOnCallLogService";
 import OnCallPolicyIncidentRole from "../Utils/OnCall/OnCallPolicyIncidentRole";
+import OnCallRunOfAPage from "../Utils/OnCall/OnCallRunOfAPage";
 import UserOnCallLogTimelineService from "./UserOnCallLogTimelineService";
 import {
   whenNotificationRequestAnswers,
@@ -214,7 +215,6 @@ import OnCallDutyPolicyExecutionLog from "../../Models/DatabaseModels/OnCallDuty
 import OnCallDutyPolicyEscalationRule from "../../Models/DatabaseModels/OnCallDutyPolicyEscalationRule";
 import OnCallDutyPolicySchedule from "../../Models/DatabaseModels/OnCallDutyPolicySchedule";
 import Team from "../../Models/DatabaseModels/Team";
-import OnCallDutyPolicyExecutionLogService from "./OnCallDutyPolicyExecutionLogService";
 import OnCallDutyPolicyScheduleService from "./OnCallDutyPolicyScheduleService";
 import Alert from "../../Models/DatabaseModels/Alert";
 import AlertService from "./AlertService";
@@ -854,30 +854,6 @@ export const ON_CALL_INVITE_RECORD_MISSING_MESSAGE: string =
   "An incident, an alert or an episode is required.";
 export const ON_CALL_INVITE_RECORDS_MIXED_MESSAGE: string =
   "A page is for one record: an incident, an alert or an episode.";
-
-/*
- * What a page's messages read of its run (readRunOfAPage): what tells a
- * page again apart and its policy's timeout, what tells a person's page or
- * a policy started by hand apart (OnCallPersonPage, OnCallPolicyStartedByHand)
- * and who paged, and whether it pages observers (OnCallObserverPage).
- */
-const RUN_OF_A_PAGE_SELECT: Select<OnCallDutyPolicyExecutionLog> = {
-  onCallDutyPolicyId: true,
-  onCallDutyPolicy: {
-    name: true,
-    acknowledgementTimeoutInMinutes: true,
-  },
-  triggeredByUserId: true,
-  triggeredByWorkflowId: true,
-  triggeredByUser: {
-    name: true,
-    email: true,
-  },
-  pageMessage: true,
-  pageAgainNumber: true,
-  isObserverPage: true,
-  userNotificationEventType: true,
-};
 
 /*
  * What a page's messages read of the incident it is about
@@ -6025,24 +6001,15 @@ export class Service extends ProjectReferencesService<Model> {
    * why (readPersonPageNotice); whether it pages observers (isObserverRun).
    * One read for the three, where each read it for itself, and once for a
    * pass that shares its reads (SharedReads): a delivery, and everybody one
-   * level pages, each of their rules (#12333). A read that fails is not
-   * kept: each reader's own fallback stands, and the next reads again.
+   * level pages, each of their rules (#12333) - the same read the level
+   * merges its pages by as it starts (OnCallRunOfAPage). A read that fails
+   * is not kept: each reader's own fallback stands, and the next reads
+   * again.
    */
   private async readRunOfAPage(
     executionLogId: ObjectID,
   ): Promise<OnCallDutyPolicyExecutionLog | null> {
-    return await SharedReads.once(
-      `UserNotificationRuleService:runOfAPage:${executionLogId.toString()}`,
-      (): Promise<OnCallDutyPolicyExecutionLog | null> => {
-        return OnCallDutyPolicyExecutionLogService.findOneById({
-          id: executionLogId,
-          select: RUN_OF_A_PAGE_SELECT,
-          props: {
-            isRoot: true,
-          },
-        });
-      },
-    );
+    return await OnCallRunOfAPage.read(executionLogId);
   }
 
   /*
@@ -8570,11 +8537,27 @@ export class Service extends ProjectReferencesService<Model> {
 
     for (const record of records) {
       /*
+       * The record's channels, every workspace's: read once for the person
+       * paged, where the rules read them again for each workspace (#12333).
+       * Read for each person, never kept for the level: a channel opened
+       * while a level pages its people adds whoever was paged before it,
+       * and everybody paged after joins it here. No channel, nothing to
+       * join, and no rule to read.
+       */
+      const workspaceChannels: Array<NotificationRuleWorkspaceChannel> =
+        await record.getChannels();
+
+      if (workspaceChannels.length === 0) {
+        continue;
+      }
+
+      /*
        * The rules that created one of the record's channels and add
        * on-call responders. This used to read the rules that invite owners:
        * a rule that invited on-call users but not owners never added the
        * person it paged, and a rule that invited owners but not on-call
-       * users added everybody paged.
+       * users added everybody paged. The project's rules are read once for
+       * everybody a level pages (SharedReads).
        */
       const notificationRules: Array<WorkspaceNotificationRule> =
         await WorkspaceNotificationRuleService.getNotificationRulesWhereOnCallIsTrue(
@@ -8582,14 +8565,20 @@ export class Service extends ProjectReferencesService<Model> {
             projectId: data.projectId!,
             notificationFor: record.notificationFor,
             notificationRuleEventType: record.eventType,
+            recordChannels: workspaceChannels,
           },
         );
 
+      /*
+       * Each person is invited on their own, as soon as they are paged: a
+       * workspace invites people one at a time, and one it refuses stops
+       * the invitations after it in the same call.
+       */
       WorkspaceNotificationRuleService.inviteUsersBasedOnRulesAndWorkspaceChannels(
         {
           notificationRules: notificationRules,
           projectId: data.projectId!,
-          workspaceChannels: await record.getChannels(),
+          workspaceChannels: workspaceChannels,
           userIds: [data.userId],
           notificationFor: record.notificationFor,
         },

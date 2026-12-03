@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 71388,
+    "keys": 71390,
     "untranslated": 2330
   },
   "sameAsEnglish": [
@@ -451,6 +451,7 @@
     "Seccomp (Restricted)",
     "Selector",
     "Senegal",
+    "Sensor",
     "Serbia",
     "Series",
     "Serverless",

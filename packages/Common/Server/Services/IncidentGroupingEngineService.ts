@@ -27,6 +27,8 @@ import IncidentGroupingRuleService from "./IncidentGroupingRuleService";
 import IncidentService from "./IncidentService";
 import IncidentEpisodeService from "./IncidentEpisodeService";
 import IncidentEpisodeMemberService from "./IncidentEpisodeMemberService";
+import EpisodeMembersBatch from "../Utils/Episode/EpisodeMembersBatch";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import IncidentEpisodeOwnerUserService from "./IncidentEpisodeOwnerUserService";
 import IncidentEpisodeOwnerTeamService from "./IncidentEpisodeOwnerTeamService";
 import IncidentEpisodeRoleMemberService from "./IncidentEpisodeRoleMemberService";
@@ -89,6 +91,14 @@ export interface GroupingResult {
  * on with none saved.
  */
 const FALLBACK_TIME_WINDOW_MINUTES: number = 60;
+
+/*
+ * How often an incident waiting for its group's lock asks Valkey for it
+ * again (#12325). redis-semaphore asks every 10 ms by default: a storm's
+ * thousand incidents of one group, waiting together, sent Valkey about
+ * 100,000 commands a second.
+ */
+const GROUPING_LOCK_RETRY_INTERVAL_MS: number = 100;
 
 /*
  * What an episode's {{incidentTitle}} and {{incidentDescription}} read when
@@ -668,6 +678,18 @@ class IncidentGroupingEngineServiceClass {
 
     let mutex: SemaphoreMutex | null = null;
 
+    /*
+     * The Slack and Microsoft Teams posts of the "incident added" entries
+     * written while the lock is held, sent once it is given back
+     * (FeedPostLater).
+     */
+    const postsAfterRelease: Array<() => Promise<void>> = [];
+    const postAfterRelease: FeedPostLater = (
+      post: () => Promise<void>,
+    ): void => {
+      postsAfterRelease.push(post);
+    };
+
     try {
       /*
        * Acquire mutex to prevent concurrent episode creation for the same grouping key
@@ -682,6 +704,7 @@ class IncidentGroupingEngineServiceClass {
         namespace: "IncidentGroupingEngine.groupIncidentWithRule",
         lockTimeout: 30000, // 30 seconds - enough time to complete episode creation
         acquireTimeout: 60000, // Wait up to 60 seconds to acquire the lock
+        retryInterval: GROUPING_LOCK_RETRY_INTERVAL_MS,
       });
       logger.debug(
         `Acquired mutex for grouping key: ${mutexKey} for incident ${incident.id}`,
@@ -737,6 +760,7 @@ class IncidentGroupingEngineServiceClass {
           existingEpisode.id,
           IncidentEpisodeMemberAddedBy.Rule,
           rule.id!,
+          postAfterRelease,
         );
 
         // Update episode severity if incident has higher severity
@@ -817,6 +841,7 @@ class IncidentGroupingEngineServiceClass {
               recentlyResolvedEpisode.id,
               IncidentEpisodeMemberAddedBy.Rule,
               rule.id!,
+              postAfterRelease,
             );
 
             // Update episode severity if incident has higher severity
@@ -883,6 +908,7 @@ class IncidentGroupingEngineServiceClass {
             incidentsWaiting: incidentsWaiting,
             episodeId: newEpisode.id,
             rule: rule,
+            postWorkspaceNotificationLater: postAfterRelease,
           });
         } else {
           // Add incident to new episode
@@ -891,6 +917,7 @@ class IncidentGroupingEngineServiceClass {
             newEpisode.id,
             IncidentEpisodeMemberAddedBy.Rule,
             rule.id!,
+            postAfterRelease,
           );
         }
 
@@ -927,6 +954,11 @@ class IncidentGroupingEngineServiceClass {
             { projectId: incident.projectId?.toString() } as LogAttributes,
           );
         }
+      }
+
+      // Each logs its own failure, and never throws.
+      for (const post of postsAfterRelease) {
+        await post();
       }
     }
   }
@@ -1434,6 +1466,8 @@ class IncidentGroupingEngineServiceClass {
     incidentsWaiting: Array<Incident>;
     episodeId: ObjectID;
     rule: IncidentGroupingRule;
+    // The feed entry's post, sent once the group's lock is given back.
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     const incidentsWaitingOldestFirst: Array<Incident> = [
       ...data.incidentsWaiting,
@@ -1450,6 +1484,7 @@ class IncidentGroupingEngineServiceClass {
           data.incident.id!,
         ],
         matchedRuleId: data.rule.id!,
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
 
     const added: Set<string> = new Set<string>(
@@ -2121,6 +2156,7 @@ class IncidentGroupingEngineServiceClass {
     episodeId: ObjectID,
     addedBy: IncidentEpisodeMemberAddedBy,
     ruleId?: ObjectID,
+    postWorkspaceNotificationLater?: FeedPostLater | undefined,
   ): Promise<void> {
     const member: IncidentEpisodeMember = new IncidentEpisodeMember();
     member.projectId = incident.projectId!;
@@ -2133,14 +2169,18 @@ class IncidentGroupingEngineServiceClass {
     }
 
     try {
+      /*
+       * The member's hook writes the incident's side - its episode, its
+       * "added to episode" entry - and leaves the episode's side to this
+       * add, as it does for incidents added together (EpisodeMembersBatch).
+       */
       await IncidentEpisodeMemberService.create({
         data: member,
         props: {
           isRoot: true,
         },
+        miscDataProps: EpisodeMembersBatch.getMiscDataProps(),
       });
-
-      // Feed entries are created by IncidentEpisodeMemberService.onCreateSuccess
     } catch (error) {
       // Check if it's a duplicate error (incident already in episode)
       if (
@@ -2168,6 +2208,23 @@ class IncidentGroupingEngineServiceClass {
 
       throw error;
     }
+
+    /*
+     * The episode's side, as the member's hook wrote it for one incident
+     * added alone: its count, its last-added time and its "incident added"
+     * entry, in that order - the entry's Slack and Microsoft Teams post
+     * handed to the caller, which sends it once the group's lock is given
+     * back (FeedPostLater, #12325). Never throws.
+     */
+    await IncidentEpisodeMemberService.updateEpisodeAfterAddingTogether({
+      projectId: incident.projectId!,
+      incidentEpisodeId: episodeId,
+      addedIncidentIds: [incident.id!],
+      addedByUserId: undefined,
+      raiseSeverity: false,
+      writeFeedItem: true,
+      postWorkspaceNotificationLater: postWorkspaceNotificationLater,
+    });
   }
 
   @CaptureSpan()

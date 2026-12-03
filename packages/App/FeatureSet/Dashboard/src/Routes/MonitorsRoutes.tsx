@@ -3,80 +3,262 @@ import ComponentProps from "../Pages/PageComponentProps";
 import PageMap from "../Utils/PageMap";
 import RouteMap, { MonitorsRoutePath, RouteUtil } from "../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, { FunctionComponent, lazy, ReactElement } from "react";
 import { Route as PageRoute, Routes } from "react-router-dom";
 
-// Pages
+// The list, which the section opens on, comes with the section's code.
 import MonitorPage from "../Pages/Monitor/Monitors";
 
-import WorkspaceConnectionSlack from "../Pages/Monitor/WorkspaceConnectionSlack";
-
-import WorkspaceConnectionTeams from "../Pages/Monitor/WorkspaceConnectionMicrosoftTeams";
-import WorkspaceConnectionMattermost from "../Pages/Monitor/WorkspaceConnectionMattermost";
 import WorkspaceConnectionsOverview from "../Components/Workspace/WorkspaceConnectionsOverview";
-
-import MonitorViewMetrics from "../Pages/Monitor/View/Metrics";
-
-import MonitorprobeDisconnected from "../Pages/Monitor/ProbeDisconnected";
-
-import MonitorProbeDisabled from "../Pages/Monitor/ProbeDisabled";
-
-import MonitorView from "../Pages/Monitor/View/Index";
-import MonitorViewDelete from "../Pages/Monitor/View/Delete";
-
-import MonitorViewLogs from "../Pages/Monitor/View/Logs";
-
-import MonitorViewCriteria from "../Pages/Monitor/View/Criteria";
-import MonitorViewDependencies from "../Pages/Monitor/View/Dependencies";
-import MonitorViewStatusTimeline from "../Pages/Monitor/View/StatusTimeline";
-import MonitorViewSlos from "../Pages/Monitor/View/Slos";
-import MonitorIncidents from "../Pages/Monitor/View/Incidents";
-
-import MonitorAlerts from "../Pages/Monitor/View/Alerts";
-import MonitorNotOperational from "../Pages/Monitor/NotOperationalMonitors";
-import MonitorDisabled from "../Pages/Monitor/DisabledMonitors";
-import MonitorArchived from "../Pages/Monitor/ArchivedMonitors";
-import MonitorViewCustomFields from "../Pages/Monitor/View/CustomFields";
-
-import MonitorViewDocumentation from "../Pages/Monitor/View/Documentation";
-
-import MonitorViewProbes from "../Pages/Monitor/View/Probes";
-import MonitorViewOwner from "../Pages/Monitor/View/Owners";
-import MonitorViewSettings from "../Pages/Monitor/View/Settings";
-
-import MonitorViewNotificationLogs from "../Pages/Monitor/View/NotificationLogs";
-import MonitorViewAuditLogs from "../Pages/Monitor/View/AuditLogs";
-
-import MonitorCreate from "../Pages/Monitor/Create";
-import MonitorGuidedSetup from "../Pages/Monitor/GuidedSetup";
-
-// Settings Pages
-import MonitorSettingsStatus from "../Pages/Monitor/Settings/MonitorStatus";
-
-import MonitorSettingsCustomFields from "../Pages/Monitor/Settings/MonitorCustomFields";
-
-import MonitorSettingsSecrets from "../Pages/Monitor/Settings/MonitorSecrets";
-
-import MonitorSettingsIncomingRequestSecrets from "../Pages/Monitor/Settings/IncomingRequestSecrets";
-
-import MonitorSettingsTemplates from "../Pages/Monitor/Settings/MonitorTemplates";
-
-import MonitorSettingsTemplatesView from "../Pages/Monitor/Settings/MonitorTemplatesView";
-
-import MonitorSettingsOwnerRules from "../Pages/Monitor/Settings/MonitorOwnerRules";
-
-import MonitorSettingsLabelRules from "../Pages/Monitor/Settings/MonitorLabelRules";
-
-import MonitorSettingsProbes from "../Pages/Monitor/Settings/MonitorProbes";
-
-import MonitorSettingsProbeView from "../Pages/Monitor/Settings/MonitorProbeView";
-import MonitorRulesAuditLogs from "../Pages/Monitor/Settings/MonitorRulesAuditLogs";
 import MonitorLabelRule from "Common/Models/DatabaseModels/MonitorLabelRule";
 import MonitorOwnerRule from "Common/Models/DatabaseModels/MonitorOwnerRule";
 import MonitorModel from "Common/Models/DatabaseModels/Monitor";
 import { getDeveloperDocsRoutes } from "../Components/DeveloperDocs/DeveloperDocsRoutes";
 import { DeveloperDocsScope } from "../Components/DeveloperDocs/DeveloperDocsPages";
 import MovedPageRedirect from "../Components/Routing/MovedPageRedirect";
+
+/*
+ * Every other page downloads when it is first opened (#12616). Imported
+ * here, they all came with the list: a monitor's tabs, its step forms for
+ * every monitor type and their setup guides, the settings, the workspace
+ * connections - 1.9 MB of brotli more than a project's home, before the
+ * list could draw.
+ *
+ * Their words still come with the section's (Utils/LocaleAreas.ts):
+ * the build counts what this module loads lazily as part of its area. A
+ * page waits for its code under the section's side menu
+ * (Pages/Monitor/Layout.tsx) or a monitor's header and side menu
+ * (Pages/Monitor/View/Layout.tsx), and a page whose code is gone after a
+ * deploy moves the tab onto the new version, as a section does
+ * (Common/UI/Components/ErrorBoundary.tsx).
+ */
+const WorkspaceConnectionSlack: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/WorkspaceConnectionSlack").default
+> = lazy(() => {
+  return import("../Pages/Monitor/WorkspaceConnectionSlack");
+});
+
+const WorkspaceConnectionTeams: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/WorkspaceConnectionMicrosoftTeams").default
+> = lazy(() => {
+  return import("../Pages/Monitor/WorkspaceConnectionMicrosoftTeams");
+});
+
+const WorkspaceConnectionMattermost: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/WorkspaceConnectionMattermost").default
+> = lazy(() => {
+  return import("../Pages/Monitor/WorkspaceConnectionMattermost");
+});
+
+const MonitorViewMetrics: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Metrics").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Metrics");
+});
+
+const MonitorprobeDisconnected: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/ProbeDisconnected").default
+> = lazy(() => {
+  return import("../Pages/Monitor/ProbeDisconnected");
+});
+
+const MonitorProbeDisabled: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/ProbeDisabled").default
+> = lazy(() => {
+  return import("../Pages/Monitor/ProbeDisabled");
+});
+
+const MonitorView: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Index").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Index");
+});
+
+const MonitorViewDelete: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Delete").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Delete");
+});
+
+const MonitorViewLogs: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Logs").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Logs");
+});
+
+const MonitorViewCriteria: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Criteria").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Criteria");
+});
+
+const MonitorViewDependencies: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Dependencies").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Dependencies");
+});
+
+const MonitorViewStatusTimeline: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/StatusTimeline").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/StatusTimeline");
+});
+
+const MonitorViewSlos: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Slos").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Slos");
+});
+
+const MonitorIncidents: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Incidents").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Incidents");
+});
+
+const MonitorAlerts: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Alerts").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Alerts");
+});
+
+const MonitorNotOperational: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/NotOperationalMonitors").default
+> = lazy(() => {
+  return import("../Pages/Monitor/NotOperationalMonitors");
+});
+
+const MonitorDisabled: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/DisabledMonitors").default
+> = lazy(() => {
+  return import("../Pages/Monitor/DisabledMonitors");
+});
+
+const MonitorArchived: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/ArchivedMonitors").default
+> = lazy(() => {
+  return import("../Pages/Monitor/ArchivedMonitors");
+});
+
+const MonitorViewCustomFields: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/CustomFields").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/CustomFields");
+});
+
+const MonitorViewDocumentation: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Documentation").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Documentation");
+});
+
+const MonitorViewProbes: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Probes").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Probes");
+});
+
+const MonitorViewOwner: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Owners").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Owners");
+});
+
+const MonitorViewSettings: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/Settings").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/Settings");
+});
+
+const MonitorViewNotificationLogs: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/NotificationLogs").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/NotificationLogs");
+});
+
+const MonitorViewAuditLogs: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/View/AuditLogs").default
+> = lazy(() => {
+  return import("../Pages/Monitor/View/AuditLogs");
+});
+
+const MonitorCreate: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Create").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Create");
+});
+
+const MonitorGuidedSetup: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/GuidedSetup").default
+> = lazy(() => {
+  return import("../Pages/Monitor/GuidedSetup");
+});
+
+const MonitorSettingsStatus: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorStatus").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorStatus");
+});
+
+const MonitorSettingsCustomFields: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorCustomFields").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorCustomFields");
+});
+
+const MonitorSettingsSecrets: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorSecrets").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorSecrets");
+});
+
+const MonitorSettingsIncomingRequestSecrets: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/IncomingRequestSecrets").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/IncomingRequestSecrets");
+});
+
+const MonitorSettingsTemplates: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorTemplates").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorTemplates");
+});
+
+const MonitorSettingsTemplatesView: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorTemplatesView").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorTemplatesView");
+});
+
+const MonitorSettingsOwnerRules: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorOwnerRules").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorOwnerRules");
+});
+
+const MonitorSettingsLabelRules: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorLabelRules").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorLabelRules");
+});
+
+const MonitorSettingsProbes: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorProbes").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorProbes");
+});
+
+const MonitorSettingsProbeView: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorProbeView").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorProbeView");
+});
+
+const MonitorRulesAuditLogs: React.LazyExoticComponent<
+  typeof import("../Pages/Monitor/Settings/MonitorRulesAuditLogs").default
+> = lazy(() => {
+  return import("../Pages/Monitor/Settings/MonitorRulesAuditLogs");
+});
 
 /*
  * Where a monitor's Interval page used to be, relative to the monitor's own

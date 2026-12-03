@@ -85,6 +85,8 @@ volumes:
   postgres:
   clickhouse:
   clamav:
+  # Valkey's append-only file, when VALKEY_APPEND_ONLY=yes (config.example.env).
+  valkey:
 
 networks:
   oneuptime:

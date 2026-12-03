@@ -379,9 +379,10 @@ export default class CloudConnectionPullRunner {
         dependencies.transport ||
         DataSourceHttpFetch.fetch.bind(DataSourceHttpFetch);
 
+      // What the connection holds, as the read knows it: not the tags an inventory compares (#12360).
       const linked: Awaited<
-        ReturnType<typeof CloudConnectionResourceSync.loadLinked>
-      > = await CloudConnectionResourceSync.loadLinked({
+        ReturnType<typeof CloudConnectionResourceSync.loadHeld>
+      > = await CloudConnectionResourceSync.loadHeld({
         projectId: connection.projectId,
         connectionId: connection.id!,
       });

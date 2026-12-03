@@ -188,7 +188,6 @@ export default class FormSubmissionFollower extends BaseModel {
     read: [],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

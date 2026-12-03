@@ -107,7 +107,7 @@ Les détails d'un équipement — son nom, sa description, son rôle, son site, 
 | Champ | Description | Obligatoire |
 | --- | --- | --- |
 | Description | Texte libre. | Non |
-| Rôle de l'équipement | Commutateur de cœur, commutateur d'accès, pare-feu, etc. Il fixe le niveau de l'équipement sur la carte et délimite les politiques d'alerte. | Non |
+| Rôle de l'équipement | Commutateur de cœur, commutateur d'accès, pare-feu, etc. Il fixe le niveau de l'équipement sur la carte, la forme et l'icône avec lesquelles la carte le dessine, et délimite les politiques d'alerte. | Non |
 | Adresse MAC | La MAC propre à l'équipement. La carte s'en sert pour placer un équipement qui ne parle ni LLDP ni CDP sur le port du commutateur qui l'a appris ; voir [Les équipements seulement pingués et leur port de commutateur](#les-équipements-seulement-pingués-et-leur-port-de-commutateur). Généralement apprise pour vous depuis la table ARP d'un routeur. | Non |
 | Créer aussi un moniteur Ping pour les incidents | La sonde pingue déjà l'équipement et lui donne un statut ; c'est un moniteur Ping qui transforme les pings échoués en incident. Cochez la case et un moniteur est créé sur le nom d'hôte et lié à l'équipement à l'enregistrement. Il compte dans votre forfait, et ses incidents restent désactivés jusqu'à ce que vous les activiez depuis la page du moniteur. | Non |
 
@@ -303,7 +303,7 @@ Une sonde interroge jusqu'à `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` équipement
 
 ### Parcours des interfaces
 
-Avec **Walk Interfaces** activé et des identifiants trouvés, chaque interrogation suit pour chaque interface son statut opérationnel et administratif, les bits entrants et sortants, l'utilisation et les erreurs. Le même parcours collecte les voisins LLDP et CDP pour la carte.
+Avec **Walk Interfaces** activé et des identifiants trouvés, chaque interrogation suit pour chaque interface son statut opérationnel et administratif, les bits entrants et sortants, l'utilisation et les erreurs. Le même parcours collecte les voisins LLDP et CDP pour la carte. Les voisins, ainsi que le modèle, le numéro de série et le firmware lus dans ENTITY-MIB, ne changent que lorsque quelqu'un déplace un câble ou remplace du matériel : la sonde les lit donc à la première interrogation d'un équipement, puis une fois par heure, et de nouveau à la première interrogation après que l'équipement a redémarré ou répond avec un autre nom système, une autre description ou un autre `sysObjectID` ; les interrogations intermédiaires conservent ce qu'elle a lu en dernier. Un équipement avec **Collecter les points de terminaison connectés** activé lit ses voisins à chaque interrogation.
 
 Mettez une interface en sourdine sur la page **Interfaces** de l'équipement, pour un port de labo ou un lien débranché exprès, et elle reste dans l'inventaire mais sort des alertes et des métriques. Un parcours échoué n'efface jamais à moitié ce qui a été collecté : le dernier instantané des interfaces reste, et l'équipement est marqué **SNMP failing** pour que personne ne le prenne pour un instantané à jour.
 
@@ -1128,6 +1128,16 @@ Pour que la carte se remplisse :
 
 Cliquez sur un pair non géré et **Ajouter à la surveillance** l'enregistre comme équipement interrogé par sonde. Il prend la sonde sur laquelle ses voisins s'accordent, il est donc pingué dès sa première interrogation, et vous pouvez ajouter des identifiants plus tard s'il s'avère avoir SNMP.
 
+### Formes et icônes des rôles d'équipement
+
+Chaque rôle d'équipement a une forme et peut avoir une icône dessinée à l'intérieur, toutes deux définies sous **Réseau → Paramètres → Rôles d'équipement**. La forme dit où un équipement se trouve dans le réseau et l'icône dit ce qu'il est : des rôles qui partagent une forme, comme une imprimante, une borne et une caisse, se distinguent d'un coup d'œil.
+
+Choisissez une icône parmi les 29 que dessine OneUptime : **Sur la carte** montre le rôle tel que la carte le dessinera, et **Retirer l'icône** ne laisse au rôle que sa forme. Un nouveau rôle commence avec l'icône que suggère son nom : « Lobby Kiosk » commence avec la borne. Les rôles intégrés ont leurs icônes, et les rôles créés avant les icônes ont reçu celle que suggère leur nom, quand il en suggère une.
+
+La carte dessine l'icône dès que le zoom permet de lire les noms, à la place du nombre d'interfaces, qui reste dans l'infobulle et le panneau. L'icône figure aussi dans la légende, l'export PDF, la liste des équipements et les pages de chaque équipement. Les icônes sont dessinées par OneUptime, pas importées : elles prennent la couleur du statut de l'équipement, restent nettes à tout zoom et s'impriment comme elles s'affichent.
+
+Par l'API, le champ `topologyIcon` d'un rôle prend l'une de ces clés : `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` et `door-access`. La casse n'a pas d'importance, une valeur vide retire l'icône et toute autre valeur est refusée.
+
 ### Équipements découverts
 
 **Réseau → Topologie → Équipements découverts** liste chaque équipement que vos commutateurs, routeurs et contrôleurs réseau ont vu, surveillé ou non. Elle s'ouvre sur **Non surveillé**, les équipements sur lesquels il reste à décider ; **Surveillé**, **Masqué de la carte** et **Tous** montrent les autres. Le bouton **Équipements découverts** de la carte l'ouvre et indique combien d'équipements ne sont pas surveillés ; sur la carte d'un site, il ouvre la liste de ce site. Le **Nom** d'un équipement est la classification que vous lui avez donnée avec **Modifier la classification**, sinon son nom d'hôte, son adresse IP ou son adresse MAC, jamais son fabricant. À côté figurent **Adresse IP**, **Adresse MAC**, **Fournisseur**, **Vu sur** (le commutateur, son port et le VLAN), **Dernière fois vu** et **État** : **Surveillé**, avec un lien vers l'équipement, **Découvert uniquement**, **Masqué de la carte** ou **Pas vu récemment**. La recherche trouve un équipement par son nom, son adresse IP, son fournisseur ou son adresse MAC, avec ou sans séparateurs. **Dernière fois vu** indique quand un équipement était là pour la dernière fois.
@@ -1165,7 +1175,7 @@ Dès que vous avez déplacé des équipements, un sélecteur en haut de la carte
 
 Le PDF contient :
 
-- La carte entière, pas seulement la partie à l'écran, dessinée en vectoriel pour rester nette à tout zoom. Chaque équipement a son nom, la forme de son type et la couleur de son statut (Up, Down ou Unknown). Chaque lien est dessiné dans son état, et les équipements sans lien sont regroupés sous **Lié à rien**.
+- La carte entière, pas seulement la partie à l'écran, dessinée en vectoriel pour rester nette à tout zoom. Chaque équipement a son nom, la forme de son type avec l'icône de son rôle à l'intérieur, et la couleur de son statut (Up, Down ou Unknown). Chaque lien est dessiné dans son état, et les équipements sans lien sont regroupés sous **Lié à rien**.
 - Votre vue de la carte : la disposition choisie, les équipements que vous avez déplacés, et vos filtres — types de nœuds masqués, le VLAN des points de terminaison, un filtre de santé ou une recherche, qui estompe les équipements qui ne correspondent pas. L'en-tête indique quels filtres étaient actifs.
 - La légende, et un en-tête avec le projet, le site et l'heure de l'export.
 - Deux tableaux : chaque équipement (type, genre, statut, constructeur et modèle, adresse, interfaces et nombre de liens), et chaque connexion (le port à chaque extrémité, son état, son utilisation et la façon dont elle a été trouvée).

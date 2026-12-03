@@ -215,7 +215,6 @@ export default class SecurityCaseEvidence extends BaseModel {
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

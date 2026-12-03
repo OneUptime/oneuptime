@@ -11,6 +11,7 @@ import {
 } from "../Types/Database/Hooks";
 import DeleteBy from "../Types/Database/DeleteBy";
 import ProjectReferencesService from "./ProjectReferencesService";
+import { WorkflowEventOfRow } from "./DatabaseService";
 import OneUptimeDate from "../../Types/Date";
 import Model from "../../Models/DatabaseModels/IncidentPublicNote";
 import IncidentFeedService from "./IncidentFeedService";
@@ -201,6 +202,7 @@ export class Service extends ProjectReferencesService<Model> {
     projectId: ObjectID,
     triggerType: DatabaseTriggerType,
     miscData?: JSONObject | undefined,
+    options?: Partial<WorkflowEventOfRow> | undefined,
   ): Promise<void> {
     if (
       triggerType !== "on-delete" &&
@@ -209,7 +211,13 @@ export class Service extends ProjectReferencesService<Model> {
       return;
     }
 
-    return await super.onTriggerWorkflow(id, projectId, triggerType, miscData);
+    return await super.onTriggerWorkflow(
+      id,
+      projectId,
+      triggerType,
+      miscData,
+      options,
+    );
   }
 
   /*

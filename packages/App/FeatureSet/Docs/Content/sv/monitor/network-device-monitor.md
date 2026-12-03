@@ -107,7 +107,7 @@ En enhets uppgifter — namn, beskrivning, roll, plats, etiketter och adresser �
 | Fält | Beskrivning | Obligatoriskt |
 | --- | --- | --- |
 | Beskrivning | Fritext. | Nej |
-| Device Role | Kärnswitch, accessswitch, brandvägg och så vidare. Bestämmer enhetens nivå på kartan och avgränsar larmpolicyer. | Nej |
+| Device Role | Kärnswitch, accessswitch, brandvägg och så vidare. Bestämmer enhetens nivå på kartan, formen och ikonen kartan ritar den med, och avgränsar larmpolicyer. | Nej |
 | MAC-adress | Enhetens egen MAC. Kartan använder den för att placera en enhet som varken talar LLDP eller CDP på den switchport som lärde sig den; se [Enheter med bara ping och deras switchport](#enheter-med-bara-ping-och-deras-switchport). Lärs oftast in åt dig från en routers ARP-tabell. | Nej |
 | Skapa även en Ping-monitor för incidenter | Sonden pingar redan enheten och ger den en status; en Ping-monitor är det som gör misslyckade pingar till en incident. Markera rutan så skapas en på värdnamnet, bunden till enheten, när du sparar. Den räknas mot din plan, och dess incidenter är avstängda tills du slår på dem från monitorns sida. | Nej |
 
@@ -303,7 +303,7 @@ En sond avfrågar upp till `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samti
 
 ### Walk av gränssnitt
 
-Med **Walk Interfaces** påslaget och autentiseringsuppgifter hittade följer varje avsökning varje gränssnitts drifts- och administrativa status, bitar in och ut, utnyttjande och fel. Samma walk samlar in LLDP- och CDP-grannarna för kartan.
+Med **Walk Interfaces** påslaget och autentiseringsuppgifter hittade följer varje avsökning varje gränssnitts drifts- och administrativa status, bitar in och ut, utnyttjande och fel. Samma walk samlar in LLDP- och CDP-grannarna för kartan. Grannarna, och den modell, det serienummer och den firmware som läses från ENTITY-MIB, ändras bara när någon flyttar en kabel eller byter hårdvara, så sonden läser dem vid en enhets första avsökning, sedan en gång i timmen, och igen vid den första avsökningen efter att enheten har startats om eller svarar med ett annat systemnamn, en annan beskrivning eller ett annat `sysObjectID`; avsökningarna däremellan behåller det den senast läste. En enhet med **Collect Connected Endpoints** påslaget läser sina grannar vid varje avsökning.
 
 Tysta ett gränssnitt på enhetens sida **Gränssnitt**, för en labbport eller en länk som är urkopplad med flit, så stannar det i inventariet men lämnar larm och mätvärden. En misslyckad walk rensar aldrig halva det insamlade: den senaste ögonblicksbilden av gränssnitten ligger kvar, och enheten markeras med **SNMP failing** så att ingen tar den för en aktuell.
 
@@ -1128,6 +1128,16 @@ För att kartan ska fyllas i:
 
 Klicka på en ohanterad peer så registrerar **Lägg till i övervakning** den som en sondavsökt enhet. Den tar den sond som dess grannar är överens om, så den pingas från sin första avsökning, och du kan lägga till autentiseringsuppgifter senare om den visar sig ha SNMP.
 
+### Former och ikoner för enhetsroller
+
+Varje enhetsroll har en form och kan ha en ikon ritad inuti, båda inställda under **Nätverk → Inställningar → Enhetsroller**. Formen säger var en enhet sitter i nätverket och ikonen vad den är, så roller som delar form, som en skrivare, en kiosk och en kassa, kan skiljas åt med en blick.
+
+Välj en ikon bland de 29 som OneUptime ritar: **På kartan** visar rollen som kartan kommer att rita den, och **Ta bort ikon** ger rollen bara sin form. En ny roll börjar på ikonen som dess namn föreslår, så "Lobby Kiosk" börjar på kiosken. De inbyggda rollerna har ikoner, och roller som skapades före ikonerna fick den ikon som deras namn föreslår, när det föreslår någon.
+
+Kartan ritar ikonen så snart du zoomar in tillräckligt för att läsa namn, i stället för antalet gränssnitt, som finns kvar i knappbeskrivningen och i panelen. Ikonen finns också i teckenförklaringen, i PDF-exporten, i enhetslistan och på varje enhets sidor. Ikonerna ritas av OneUptime och laddas inte upp, så de får enhetens statusfärg, förblir skarpa vid varje zoomnivå och skrivs ut som de visas.
+
+Via API:t tar en rolls `topologyIcon` en av dessa nycklar: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` och `door-access`. Versaler och gemener spelar ingen roll, ett tomt värde tar bort ikonen och alla andra värden avvisas.
+
 ### Upptäckta enheter
 
 **Nätverk → Topologi → Upptäckta enheter** visar varje enhet som dina switchar, routrar och nätverkskontroller har sett, övervakad eller inte. Listan öppnas på **Inte övervakad**, de enheter som ännu inte är bestämda; **Övervakad**, **Dold på kartan** och **Alla** visar resten. Kartans knapp **Upptäckta enheter** öppnar den och säger hur många enheter som inte övervakas; på en plats karta öppnar den platsens lista. En enhets **Namn** är klassificeringen du gav den med **Redigera klassificering**, annars dess värdnamn, IP-adress eller MAC-adress, aldrig dess tillverkare. Bredvid står **IP-adress**, **MAC-adress**, **Leverantör**, **Sedd på** (switchen, dess port och VLAN:et), **Senast sedd** och **Tillstånd**: **Övervakad**, med en länk till enheten, **Endast upptäckt**, **Dold på kartan** eller **Inte sedd nyligen**. Sökningen hittar en enhet på dess namn, IP-adress, leverantör eller MAC-adress, med eller utan avgränsare. **Senast sedd** säger när en enhet senast fanns där.
@@ -1165,7 +1175,7 @@ När du har dragit enheter växlar en knapp överst på kartan mellan **Anpassad
 
 PDF:en innehåller:
 
-- Hela kartan, inte bara delen på skärmen, ritad som vektorer så att den förblir skarp vid varje zoomnivå. Varje enhet har sitt namn, formen för sin typ och färgen för sin status (Up, Down eller Unknown). Varje länk ritas i sitt tillstånd, och enheter utan länkar grupperas under **Not linked to anything**.
+- Hela kartan, inte bara delen på skärmen, ritad som vektorer så att den förblir skarp vid varje zoomnivå. Varje enhet har sitt namn, formen för sin typ med sin rolls ikon inuti och färgen för sin status (Up, Down eller Unknown). Varje länk ritas i sitt tillstånd, och enheter utan länkar grupperas under **Not linked to anything**.
 - Din vy av den: den layout du valde, de enheter du drog och dina filter — dolda nodtyper, slutpunkternas VLAN, ett hälsofilter eller en sökning, som tonar ner de enheter som inte matchar. Sidhuvudet säger vilka filter som var påslagna.
 - Teckenförklaringen och ett sidhuvud med projektet, platsen och tidpunkten för exporten.
 - Två tabeller: varje enhet (typ, sort, status, tillverkare och modell, adress, gränssnitt och antal länkar), och varje anslutning (porten i varje ände, dess tillstånd, dess utnyttjande och hur den hittades).

@@ -242,7 +242,7 @@ I OneUptime Cloud kräver arbetsflöden planen Growth eller högre, och varje pl
 | Scale      | 2 000                           |
 | Enterprise | Ingen praktisk gräns            |
 
-Fönstret är rullande: varje körning som projektet registrerar, manuellt eller från en utlösare, räknas i 30 dagar. På planerna Growth och Scale visar sidan **Arbetsflöden** ett kort, **Arbetsflödeskörningar**, med hur många projektet har använt. När gränsen är nådd registreras nya körningar med statusen **Exekvering överskred aktuell plan** och utförs inte, och detsamma händer medan abonnemanget är obetalt. Självhostade installationer utan fakturering har ingen gräns. På en plan som inte kör arbetsflöden säger **Byggare** och sidan **Arbetsflöden** det, med en länk för att uppgradera.
+Fönstret är rullande: varje körning som projektet registrerar, manuellt eller från en utlösare, räknas i 30 dagar. På planerna Growth och Scale visar sidan **Arbetsflöden** ett kort, **Arbetsflödeskörningar**, med hur många projektet har använt. När gränsen är nådd registreras nya körningar med statusen **Exekvering överskred aktuell plan** och utförs inte, och detsamma händer medan abonnemanget är obetalt. Ett schemalagt arbetsflöde behåller sitt schema: varje körning som infaller registreras på samma sätt, och det körs igen så snart projektet är under sin gräns igen eller abonnemanget är betalt. Självhostade installationer utan fakturering har ingen gräns. På en plan som inte kör arbetsflöden säger **Byggare** och sidan **Arbetsflöden** det, med en länk för att uppgradera.
 
 ## Hur länge en körning får ta
 

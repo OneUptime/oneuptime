@@ -100,6 +100,7 @@ Tjenester, verter, Kubernetes-klynger, Docker- og Podman-verter, Docker Swarm-, 
 | Varslingslogger: e-poster, SMS, anrop, push-varslinger, webhooker og WhatsApp-, Telegram- og arbeidsområdemeldinger | 30 dager, med mindre det endres; 3 dager på OneUptime Cloud | På en selvhostet installasjon, **Varslingslogger** i Admin Dashboard |
 | Kjøringslogger: arbeidsflytkjøringer, kjøringer av vaktpolicyer og varslingene de sendte, datapipelinekjøringer og AI-logger | 90 dager, med mindre det endres; på OneUptime Cloud 30 dager, og 90 for datapipelinekjøringer | På en selvhostet installasjon, **Kjøringslogger** i Admin Dashboard |
 | Kontrollen bak hver hendelse, hvert varsel og hver statusendring for en monitor, slik **Vis logger** viser den | I sin helhet i 90 dager, med mindre det endres, 90 dager på OneUptime Cloud; deretter bare sammendraget: statuskode, responstid og kriteriene den oppfylte | På en selvhostet installasjon, **Fullstendige kontroller** i Admin Dashboard |
+| OneUptime AIs kodeoppgaver, undersøkelser av hendelser og varsler og chatter, med hvert steg KI tok | 90 dager, med mindre det endres, 90 dager på OneUptime Cloud, regnet fra den siste meldingen i en oppgave eller chat; det som fortsatt pågår, beholdes, og det samme gjør en oppgave med en åpen pull-forespørsel eller en sammenslått rettelse som fortsatt kontrolleres i produksjon | På en selvhostet installasjon, **Oppgaver, undersøkelser og chatter** i Admin Dashboard |
 
 ## Hva oppbevaring koster
 

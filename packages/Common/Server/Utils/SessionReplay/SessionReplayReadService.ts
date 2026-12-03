@@ -984,6 +984,14 @@ const IDENTITY_AGGREGATES: Array<AggregatedColumn> = [
   },
 ];
 
+/*
+ * How far either side of the header's start getSessionIdentity reads. The
+ * header carries its start in whole milliseconds, and the column holds
+ * nanoseconds; a second covers the rounding with room to spare, and is
+ * still a granule or two of the application's sessions.
+ */
+export const SESSION_IDENTITY_START_TOLERANCE_MS: number = 1000;
+
 function toSelectList(columns: Array<AggregatedColumn>): string {
   return columns
     .map((column: AggregatedColumn): string => {
@@ -2954,12 +2962,28 @@ export default class SessionReplayReadService {
    * is a separate, tiny read rather than two more columns on
    * getSessionHeader because the header is resolved BEFORE the
    * application (and therefore the identity decision) is known.
+   *
+   * It reads the header's start, and a second either side of it (#12252).
+   * Without a start, it probed the session-id bloom index of every granule
+   * the application has in retention, on every manifest call, the player's
+   * 30 s live polls included. The start is in the sort key, so this reads
+   * a granule or two of one day.
+   *
+   * Bounding it cannot change the answer. The identity columns are argMax
+   * over version, so they come from the newest version's row alone, and
+   * the header's start is that same row's start: aggStartTime is
+   * argMax(startTime, version) too. Older versions at other starts, which
+   * a session whose start moved has, are left out, and they never decided
+   * the answer. The second either side absorbs the start's rounding to the
+   * millisecond.
    */
   @CaptureSpan()
   public static async getSessionIdentity(data: {
     projectId: ObjectID;
     rumApplicationId: ObjectID;
     sessionId: string;
+    // The header's start (SessionReplaySessionHeader.startTime).
+    startTime: Date;
   }): Promise<SessionReplaySessionIdentity> {
     const statement: Statement = SQL`
       SELECT
@@ -2976,6 +3000,18 @@ export default class SessionReplayReadService {
         AND rumApplicationId = ${{
           type: TableColumnType.ObjectID,
           value: data.rumApplicationId,
+        }}
+        AND startTime >= ${{
+          type: TableColumnType.DateTime64,
+          value: new Date(
+            data.startTime.getTime() - SESSION_IDENTITY_START_TOLERANCE_MS,
+          ),
+        }}
+        AND startTime <= ${{
+          type: TableColumnType.DateTime64,
+          value: new Date(
+            data.startTime.getTime() + SESSION_IDENTITY_START_TOLERANCE_MS,
+          ),
         }}
         AND sessionId = ${{
           type: TableColumnType.Text,

@@ -579,11 +579,12 @@ export class LogAggregationService {
     /*
      * Two-stage aggregation mirroring TraceAggregationService.getHistogram.
      * The inner query groups by toStartOfInterval(time, INTERVAL 1 MINUTE) —
-     * the exact key expression of the proj_severity_histogram projection
-     * (projectId, severityText, minute) — and filters the window on that same
-     * expression rather than raw `time`. A raw `time` predicate references a
-     * column the aggregate projection does not store, so ClickHouse rejects
-     * the projection and full-scans (verified: 2.1M rows / ~46ms vs 978 rows /
+     * the exact key expression of the proj_severity_histogram_v2 projection
+     * (projectId, minute, primaryEntityId, severityText) — and filters the
+     * window on that same expression rather than raw `time`. A raw `time`
+     * predicate references a column the aggregate projection does not store,
+     * so ClickHouse rejects the projection and full-scans (verified, on the
+     * projection before it kept the service: 2.1M rows / ~46ms vs 978 rows /
      * ~7ms with this form). The outer query re-buckets the tiny minute-level
      * result to the requested size - a day bar from the reader's midnight
      * when the request names their zone, exact because every zone's offset is

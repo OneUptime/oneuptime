@@ -24,8 +24,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @EnableDocumentation()
 @CanAccessIfCanReadOn("site")
 @TenantColumn("projectId")
-@Index(["siteId", "projectId", "startsAt"]) // Composite index for efficient timeline queries
-@Index(["siteId", "startsAt"]) // Alternative index for site-specific timeline queries
+/*
+ * A site's timeline, by its range and newest first, and the delete of a
+ * site. A site is in one project, so this serves the reads that also name
+ * the project, and ("siteId") and ("siteId", "projectId", "startsAt") went
+ * (#12209).
+ */
+@Index(["siteId", "startsAt"])
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -218,7 +223,6 @@ export default class NetworkSiteStatusTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

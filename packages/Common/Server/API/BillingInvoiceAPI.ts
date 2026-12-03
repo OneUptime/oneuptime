@@ -257,6 +257,14 @@ export default class UserAPI extends BaseAPI<
             });
           }
 
+          /*
+           * The next read of the invoices asks the payment provider again
+           * (#12385), so it shows what this payment did - and, after a
+           * card's authentication in the browser or a bank's confirmation,
+           * what that did.
+           */
+          await BillingInvoiceService.forgetInvoiceListRead(project.id!);
+
           if (outcome.kind === "processing") {
             /*
              * The bank already has a payment for this invoice. Charging again

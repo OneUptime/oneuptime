@@ -83,7 +83,7 @@ A store's **Timeline** says what happened to it, and who did it: when it was fou
 | What | When |
 | --- | --- |
 | Find new stores | Every 15 minutes |
-| Read a cloud connection's configuration | Once a day, and within the hour after CloudTrail records a change to an AWS store's access, encryption, backups or sharing |
+| Read a cloud connection's configuration | Once a day, and within the hour after CloudTrail records a change to the access, encryption, backups or sharing of a store in one of its AWS accounts, but at least 3 hours after its last read |
 | Sample a store's content | Every 24 hours, or as often as **Scan Every (Hours)** says |
 | Sample each service's telemetry | Every hour, the last hour of it |
 | Ask a search cluster you run whether it answers without credentials | With each of its content scans |

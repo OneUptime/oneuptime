@@ -213,12 +213,14 @@ async function collect(
     cacheKey?: string | undefined;
     nowMs?: number | undefined;
     entityRows?: SnmpTableRows | undefined;
+    inventoryKept?: boolean | undefined;
   } = {},
 ): Promise<TransceiverWalkResult> {
   return TransceiverWalker.collect({
     sysObjectId: "sysObjectId" in options ? options.sysObjectId : CISCO,
     interfaces: INTERFACES,
     entityRows: options.entityRows,
+    inventoryKept: options.inventoryKept,
     access: agent.access(),
     cacheKey: "cacheKey" in options ? options.cacheKey : "device-1@10.0.0.1",
     nowMs: options.nowMs ?? 1_000_000,
@@ -415,6 +417,147 @@ describe("TransceiverWalker - ENTITY-SENSOR flavors", () => {
       source: TransceiverMibSource.EntitySensor,
     });
     expect(agent.requests).toHaveLength(1);
+  });
+});
+
+/*
+ * A device whose poll keeps its inventory between polls (#12307) walks
+ * entPhysicalTable once an hour, not every poll. Its optics must still be
+ * told apart when one is swapped, and still carry their identity.
+ */
+describe("TransceiverWalker - a poll that keeps its inventory", () => {
+  function entityWalks(agent: FakeAgent): Array<Array<number>> {
+    return agent
+      .walksOf(ENT_PHYSICAL_TABLE_OID)
+      .map((request: Request): Array<number> => {
+        return request.columns;
+      });
+  }
+
+  test("a poll that walked entPhysicalTable keeps the rest of each row's identity for the polls that walk none", async () => {
+    const agent: FakeAgent = ciscoAgent();
+
+    await collect(agent, {
+      entityRows: identityRows(agent),
+      inventoryKept: true,
+    });
+
+    // The poll's own rows: the walker reads only the tree, as before.
+    expect(entityWalks(agent)).toEqual([[2, 4, 7]]);
+    agent.clearRequests();
+
+    const walk: TransceiverWalkResult = await collect(agent, {
+      entityRows: undefined,
+      inventoryKept: true,
+      nowMs: 1_000_000 + 5 * 60 * 1000,
+    });
+
+    expect(walk.results).toHaveLength(1);
+    expect(walk.results[0]).toMatchObject({
+      interfaceIndex: 10152,
+      partNumber: "GLC-SX-MMD",
+      serialNumber: "FNS192717K1",
+    });
+    // Class and serial, which tell a swapped optic, and nothing else of the table.
+    expect(agent.requests).toEqual([
+      {
+        kind: "walk",
+        tableOid: CISCO_ENT_SENSOR_VALUE_TABLE_OID,
+        columns: [1],
+      },
+      { kind: "walk", tableOid: ENT_PHYSICAL_TABLE_OID, columns: [5, 11] },
+      {
+        kind: "get",
+        tableOid: CISCO_ENT_SENSOR_VALUE_TABLE_OID,
+        columns: [4, 5],
+      },
+    ]);
+  });
+
+  test("an optic swapped between two such polls is read in full by the next one", async () => {
+    const agent: FakeAgent = ciscoAgent();
+
+    await collect(agent, {
+      entityRows: identityRows(agent),
+      inventoryKept: true,
+    });
+    agent.clearRequests();
+
+    agent.tables.get(ENT_PHYSICAL_TABLE_OID)!["1062"]!["11"] =
+      text("FNS000NEW01");
+    agent.tables.get(ENT_PHYSICAL_TABLE_OID)!["1062"]!["13"] =
+      text("GLC-LH-SMD");
+
+    const walk: TransceiverWalkResult = await collect(agent, {
+      entityRows: undefined,
+      inventoryKept: true,
+      nowMs: 1_000_000 + 60 * 1000,
+    });
+
+    expect(walk.results[0]).toMatchObject({
+      serialNumber: "FNS000NEW01",
+      partNumber: "GLC-LH-SMD",
+    });
+    // Class and serial, the tree, then the rest of the identity - not class and serial again.
+    expect(entityWalks(agent)).toEqual([
+      [5, 11],
+      [2, 4, 7],
+      [8, 12, 13],
+    ]);
+  });
+
+  test("the first poll of a device whose poll walked no table reads class and serial, then the rest of the identity", async () => {
+    const agent: FakeAgent = ciscoAgent();
+
+    const walk: TransceiverWalkResult = await collect(agent, {
+      entityRows: undefined,
+      inventoryKept: true,
+    });
+
+    expect(walk.results[0]).toMatchObject({
+      serialNumber: "FNS192717K1",
+      partNumber: "GLC-SX-MMD",
+    });
+    expect(entityWalks(agent)).toEqual([
+      [5, 11],
+      [2, 4, 7],
+      [8, 12, 13],
+    ]);
+  });
+
+  test("what the poll itself read wins over what was kept", async () => {
+    const agent: FakeAgent = ciscoAgent();
+
+    await collect(agent, {
+      entityRows: identityRows(agent),
+      inventoryKept: true,
+    });
+
+    // The same optic (class and serial), its model read anew by the poll's own walk.
+    const rows: SnmpTableRows = identityRows(agent);
+    rows["1062"]!["13"] = text("GLC-SX-MMD-V02");
+
+    const walk: TransceiverWalkResult = await collect(agent, {
+      entityRows: rows,
+      inventoryKept: true,
+      nowMs: 1_000_000 + 60 * 1000,
+    });
+
+    expect(walk.results[0]!.partNumber).toBe("GLC-SX-MMD-V02");
+    // The static part was kept: it was not read again.
+    expect(agent.walksOf(CISCO_ENT_SENSOR_THRESHOLD_TABLE_OID)).toHaveLength(1);
+  });
+
+  test("a device with no transceiver MIB reads no entity column at all", async () => {
+    const agent: FakeAgent = new FakeAgent();
+
+    const walk: TransceiverWalkResult = await collect(agent, {
+      entityRows: undefined,
+      inventoryKept: true,
+    });
+
+    expect(walk.results).toEqual([]);
+    expect(entityWalks(agent)).toEqual([]);
   });
 });
 

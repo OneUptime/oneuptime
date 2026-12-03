@@ -1,6 +1,6 @@
 # Hosts
 
-Voeg met één opdracht een Linux-, Windows- of macOS-machine toe aan OneUptime. De opdracht installeert de OpenTelemetry Collector op de host, en OneUptime stuurt de collector zijn configuratie en houdt die actueel: er is geen `config.yaml` om te schrijven, naar elke host te kopiëren of gelijk te houden. Om te wijzigen wat je hosts verzamelen, bewerk je één keer een collectorconfiguratie, en elke host waarvoor die geldt krijgt de wijziging binnen een minuut.
+Voeg met één opdracht een Linux-, Windows- of macOS-machine toe aan OneUptime. De opdracht installeert de OpenTelemetry Collector op de host, en OneUptime stuurt de collector zijn configuratie en houdt die actueel: er is geen `config.yaml` om te schrijven, naar elke host te kopiëren of gelijk te houden. Om te wijzigen wat je hosts verzamelen, bewerk je één keer een collectorconfiguratie, en elke host waarvoor die geldt krijgt de wijziging binnen twee minuten.
 
 :::cards
 - [Een host toevoegen](#een-host-toevoegen): Eén opdracht op Linux, Windows of macOS.
@@ -17,13 +17,13 @@ De opdracht installeert twee programma's uit de releases van de OpenTelemetry Co
 ```mermaid title="Eén opdracht, daarna houdt OneUptime de host geconfigureerd"
 flowchart TB
     command["De installatieopdracht<br/>op de host"] --> supervisor["opampsupervisor"]
-    supervisor -->|"vraagt om zijn configuratie<br/>elke 30 seconden"| oneuptime["OneUptime"]
+    supervisor -->|"vraagt om zijn configuratie<br/>elke 2 minuten"| oneuptime["OneUptime"]
     oneuptime -->|"de configuratie die<br/>de host uitvoert"| supervisor
     supervisor --> collector["otelcol-contrib"]
     collector -->|"OTLP via HTTPS"| oneuptime
 ```
 
-De supervisor vraagt OneUptime ongeveer elke 30 seconden om de configuratie van de host, met je ingestiesleutel, en meldt welke configuratie de host uitvoert en of die is gestart. De host wordt onder **Hosts** geregistreerd zodra de supervisor voor het eerst verbinding maakt, met de naam van de machine, en zijn pagina's vullen zich naarmate zijn metrics en logs binnenkomen.
+De supervisor vraagt OneUptime ongeveer elke 2 minuten om de configuratie van de host, met je ingestiesleutel, en meldt welke configuratie de host uitvoert en of die is gestart. De host wordt onder **Hosts** geregistreerd zodra de supervisor voor het eerst verbinding maakt, met de naam van de machine, en zijn pagina's vullen zich naarmate zijn metrics en logs binnenkomen.
 
 Elke host voert één configuratie uit, gekozen in deze volgorde:
 
@@ -144,7 +144,7 @@ Kies op de pagina van de configuratie **Configuratie bewerken**, wijzig de YAML 
 
 ### Zie haar de hosts bereiken
 
-Elke opgeslagen wijziging is een nieuwe versie, en de hosts waarvoor ze geldt krijgen haar binnen een minuut. Het tabblad **Hosts** van de configuratie toont elke host, de status van zijn collector en de versie die hij uitvoert.
+Elke opgeslagen wijziging is een nieuwe versie, en de hosts waarvoor ze geldt krijgen haar binnen twee minuten. Het tabblad **Hosts** van de configuratie toont elke host, de status van zijn collector en de versie die hij uitvoert.
 :::
 
 Een host voert de eerste configuratie in de lijst uit die voor hem geldt: sleep de rijen in **Collectorconfiguraties** om de volgorde te wijzigen. Zet de nauwste configuraties bovenaan, zoals een voor webservers met `env:production`, en brede, zoals een voor elke Linux-host, daaronder. Elke rij toont hoeveel hosts de configuratie uitvoeren, en op hoeveel ze mislukte. De kaart **Standaarden van OneUptime** onder de lijst toont wat een host uitvoert als er geen configuratie geldt, en hoeveel hosts dat doen. Om dat voor een systeem te wijzigen, kiest u bij de standaard ervan **Configuratie bekijken** en daarna **Een configuratie hiervan maken**.

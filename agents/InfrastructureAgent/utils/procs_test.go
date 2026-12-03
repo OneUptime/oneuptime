@@ -246,19 +246,24 @@ type fakeProcess struct {
 	cmdline    string
 	cmdlineErr error
 	rssBytes   uint64
+	// The CPU seconds it has used, half in user and half in kernel mode: 2
+	// when not given.
+	cpuSeconds float64
 }
 
-func (p fakeProcess) PID() int32                      { return p.pid }
-func (p fakeProcess) Name() (string, error)           { return p.name, p.nameErr }
-func (p fakeProcess) Cmdline() (string, error)        { return p.cmdline, p.cmdlineErr }
-func (p fakeProcess) CreateTime() (int64, error)      { return 1700000000000, nil }
-func (p fakeProcess) MemoryPercent() (float32, error) { return 0.5, nil }
-func (p fakeProcess) Status() ([]string, error)       { return []string{"running"}, nil }
-func (p fakeProcess) NumThreads() (int32, error)      { return 4, nil }
-func (p fakeProcess) Username() (string, error)       { return "SYSTEM", nil }
+func (p fakeProcess) PID() int32                 { return p.pid }
+func (p fakeProcess) Name() (string, error)      { return p.name, p.nameErr }
+func (p fakeProcess) Cmdline() (string, error)   { return p.cmdline, p.cmdlineErr }
+func (p fakeProcess) CreateTime() (int64, error) { return 1700000000000, nil }
+func (p fakeProcess) Status() ([]string, error)  { return []string{"running"}, nil }
+func (p fakeProcess) NumThreads() (int32, error) { return 4, nil }
+func (p fakeProcess) Username() (string, error)  { return "SYSTEM", nil }
 
 func (p fakeProcess) Times() (*cpu.TimesStat, error) {
-	return &cpu.TimesStat{User: 1, System: 1}, nil
+	if p.cpuSeconds == 0 {
+		return &cpu.TimesStat{User: 1, System: 1}, nil
+	}
+	return &cpu.TimesStat{User: p.cpuSeconds / 2, System: p.cpuSeconds / 2}, nil
 }
 
 func (p fakeProcess) MemoryInfo() (*process.MemoryInfoStat, error) {
@@ -383,5 +388,252 @@ func TestGetServerProcessesTruncatesCmdlineAndCapsTopN(t *testing.T) {
 	}
 	if len(procs[1].Command) != MaxProcessCmdlineBytes-1 {
 		t.Errorf("utf8 cmdline len = %d, want %d (trimmed before split rune)", len(procs[1].Command), MaxProcessCmdlineBytes-1)
+	}
+}
+
+// cappingAt reports at most n processes until the test ends.
+func cappingAt(t *testing.T, n int) {
+	t.Helper()
+	previous := maxReportedProcesses
+	maxReportedProcesses = n
+	t.Cleanup(func() {
+		maxReportedProcesses = previous
+	})
+}
+
+// withTotalMemory makes the host's memory total, or err, until the test ends,
+// and returns how many times it was read.
+func withTotalMemory(t *testing.T, total uint64, err error) *int {
+	t.Helper()
+	reads := 0
+	previous := totalMemoryBytes
+	totalMemoryBytes = func() (uint64, error) {
+		reads++
+		return total, err
+	}
+	t.Cleanup(func() {
+		totalMemoryBytes = previous
+	})
+	return &reads
+}
+
+// readCounts counts what a collection read of each process, by PID and
+// reading.
+type readCounts map[int32]map[string]int
+
+func (c readCounts) of(pid int32, reading string) int {
+	return c[pid][reading]
+}
+
+// countedProcess is a fakeProcess that counts what is read of it.
+type countedProcess struct {
+	fakeProcess
+	reads readCounts
+}
+
+func (p countedProcess) count(reading string) {
+	if p.reads[p.pid] == nil {
+		p.reads[p.pid] = map[string]int{}
+	}
+	p.reads[p.pid][reading]++
+}
+
+func (p countedProcess) CreateTime() (int64, error) {
+	p.count("CreateTime")
+	return p.fakeProcess.CreateTime()
+}
+
+func (p countedProcess) Times() (*cpu.TimesStat, error) {
+	p.count("Times")
+	return p.fakeProcess.Times()
+}
+
+func (p countedProcess) MemoryInfo() (*process.MemoryInfoStat, error) {
+	p.count("MemoryInfo")
+	return p.fakeProcess.MemoryInfo()
+}
+
+func (p countedProcess) Name() (string, error) {
+	p.count("Name")
+	return p.fakeProcess.Name()
+}
+
+func (p countedProcess) Cmdline() (string, error) {
+	p.count("Cmdline")
+	return p.fakeProcess.Cmdline()
+}
+
+func (p countedProcess) Status() ([]string, error) {
+	p.count("Status")
+	return p.fakeProcess.Status()
+}
+
+func (p countedProcess) NumThreads() (int32, error) {
+	p.count("NumThreads")
+	return p.fakeProcess.NumThreads()
+}
+
+func (p countedProcess) Username() (string, error) {
+	p.count("Username")
+	return p.fakeProcess.Username()
+}
+
+func pidsOf(processes []*model.ServerProcess) []int32 {
+	pids := make([]int32, 0, len(processes))
+	for _, p := range processes {
+		pids = append(pids, p.Pid)
+	}
+	return pids
+}
+
+// countedProcesses lists one countedProcess for each resident memory, PIDs
+// 1, 2, 3 ..., each named process-<pid> unless nameErr says otherwise.
+func countedProcesses(reads readCounts, nameErr map[int32]error, rssBytes ...uint64) []runningProcess {
+	listed := make([]runningProcess, 0, len(rssBytes))
+	for i, rss := range rssBytes {
+		pid := int32(i + 1)
+		listed = append(listed, countedProcess{
+			fakeProcess: fakeProcess{
+				pid:      pid,
+				name:     fmt.Sprintf("process-%d", pid),
+				nameErr:  nameErr[pid],
+				rssBytes: rss,
+			},
+			reads: reads,
+		})
+	}
+	return listed
+}
+
+// What ranks a process - its CPU time, start and resident memory - is read of
+// every one; the rest only of the processes reported (#12457). Reading all of
+// it of every process, to report the top 100, cost about 13 file reads a
+// process every 30 seconds.
+func TestGetServerProcessesReadsTheRestOfTheReportedProcessesAlone(t *testing.T) {
+	cases := []struct {
+		name     string
+		nameErr  map[int32]error
+		reported []int32
+		named    []int32
+	}{
+		{
+			name:     "every process can be named",
+			reported: []int32{2, 5},
+			named:    []int32{2, 5},
+		},
+		{
+			// It is passed over for the next, which is read in its place.
+			name:     "the top process cannot be named",
+			nameErr:  map[int32]error{2: accessDenied},
+			reported: []int32{5, 3},
+			named:    []int32{2, 5, 3},
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			resetProcessCPUReadings()
+			cappingAt(t, 2)
+			withTotalMemory(t, 1<<30, nil)
+			reads := readCounts{}
+			listingProcesses(t, countedProcesses(reads, c.nameErr, 100, 900, 500, 300, 700), nil)
+
+			reported := pidsOf(GetServerProcesses())
+
+			if fmt.Sprint(reported) != fmt.Sprint(c.reported) {
+				t.Fatalf("reported %v, want %v: the top 2 by resident memory", reported, c.reported)
+			}
+			wanted := func(pids []int32, pid int32) int {
+				for _, p := range pids {
+					if p == pid {
+						return 1
+					}
+				}
+				return 0
+			}
+			for pid := int32(1); pid <= 5; pid++ {
+				for _, reading := range []string{"CreateTime", "Times", "MemoryInfo"} {
+					if got := reads.of(pid, reading); got != 1 {
+						t.Errorf("process %d: %s read %d times, want once, as of every process", pid, reading, got)
+					}
+				}
+				if got, want := reads.of(pid, "Name"), wanted(c.named, pid); got != want {
+					t.Errorf("process %d: Name read %d times, want %d", pid, got, want)
+				}
+				for _, reading := range []string{"Cmdline", "Status", "NumThreads", "Username"} {
+					if got, want := reads.of(pid, reading), wanted(c.reported, pid); got != want {
+						t.Errorf("process %d: %s read %d times, want %d", pid, reading, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The top processes are the ones that used the most CPU since the previous
+// collection, before the ones with the most memory.
+func TestGetServerProcessesReportsTheProcessesThatUsedTheMostCPUFirst(t *testing.T) {
+	resetProcessCPUReadings()
+	cappingAt(t, 2)
+	withTotalMemory(t, 1<<30, nil)
+	collect := func(cpuSeconds ...float64) []int32 {
+		listed := make([]runningProcess, 0, len(cpuSeconds))
+		for i, seconds := range cpuSeconds {
+			listed = append(listed, fakeProcess{
+				pid:        int32(i + 1),
+				name:       fmt.Sprintf("process-%d", i+1),
+				rssBytes:   uint64(1000 - i),
+				cpuSeconds: seconds,
+			})
+		}
+		listingProcesses(t, listed, nil)
+		return pidsOf(GetServerProcesses())
+	}
+
+	// Nothing to compare with yet: the most memory.
+	if first := collect(10, 10, 10, 10); fmt.Sprint(first) != "[1 2]" {
+		t.Fatalf("first collection reported %v, want [1 2]: by resident memory", first)
+	}
+	time.Sleep(10 * time.Millisecond)
+	if second := collect(10, 10.5, 40, 10); fmt.Sprint(second) != "[3 2]" {
+		t.Fatalf("second collection reported %v, want [3 2]: the two that used CPU since the first, the busier first", second)
+	}
+}
+
+// A process's memory percent is its resident memory over the host's memory,
+// which is read once a collection: gopsutil's Process.MemoryPercent read it
+// again for every process.
+func TestGetServerProcessesReadsTheHostsMemoryOncePerCollection(t *testing.T) {
+	resetProcessCPUReadings()
+	reads := withTotalMemory(t, 4096, nil)
+	listingProcesses(t, []runningProcess{
+		fakeProcess{pid: 1, name: "a", rssBytes: 1024},
+		fakeProcess{pid: 2, name: "b", rssBytes: 2048},
+		fakeProcess{pid: 3, name: "c", rssBytes: 3072},
+	}, nil)
+
+	processes := GetServerProcesses()
+
+	if *reads != 1 {
+		t.Errorf("the host's memory was read %d times, want once", *reads)
+	}
+	for pid, percent := range map[int32]float32{1: 25, 2: 50, 3: 75} {
+		if got := listedProcess(t, processes, pid).MemoryPercent; got != percent {
+			t.Errorf("process %d: memory %v%%, want %v%%", pid, got, percent)
+		}
+	}
+}
+
+func TestGetServerProcessesReportsTheRestWhenTheHostsMemoryCannotBeRead(t *testing.T) {
+	resetProcessCPUReadings()
+	withTotalMemory(t, 0, errors.New("could not read /proc/meminfo"))
+	listingProcesses(t, []runningProcess{
+		fakeProcess{pid: 1, name: "nginx", rssBytes: 1024},
+	}, nil)
+
+	nginx := listedProcess(t, GetServerProcesses(), 1)
+
+	if nginx.MemoryPercent != 0 || nginx.MemoryBytes != 1024 || nginx.Threads != 4 {
+		t.Errorf("got %+v, want its resident memory and threads, and no memory percent", *nginx)
 	}
 }

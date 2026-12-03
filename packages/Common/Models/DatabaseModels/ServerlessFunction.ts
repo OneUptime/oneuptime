@@ -156,7 +156,6 @@ export default class ServerlessFunction extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -34,6 +34,11 @@ import { PostgresQueryRunner } from "typeorm/driver/postgres/PostgresQueryRunner
  * day with every run answered gives none; and Postgres plans the sweep's
  * query, as TypeORM sends it, through that index.
  *
+ * A run GitHub could not take the answer of is held back until its next try
+ * (#12613, GitHubRunReply.deferReport), and the read leaves it out until
+ * then: 100 runs GitHub keeps failing no longer fill the batch ahead of one
+ * that just finished, and the index still serves the read.
+ *
  * Opt in with RUN_POSTGRES_AI_INVESTIGATION_TESTS=true against a migrated
  * database (AI_INVESTIGATION_TEST_DATABASE_HOST, _PORT, _NAME). The suite
  * writes to a schema of its own, an AIRun table cloned from public's
@@ -62,7 +67,10 @@ describePostgres("the GitHub runs still owed an answer, on Postgres", () => {
     deleted?: boolean | undefined;
   }
 
-  function githubContext(reportedAt?: string): Record<string, unknown> {
+  function githubContext(
+    reportedAt?: string,
+    more: Record<string, unknown> = {},
+  ): Record<string, unknown> {
     return {
       github: {
         codeRepositoryId: ObjectID.generate().toString(),
@@ -73,8 +81,17 @@ describePostgres("the GitHub runs still owed an answer, on Postgres", () => {
         instruction: "fix the flaky retry",
         issueNumber: 7,
         ...(reportedAt ? { reportedToGitHubAt: reportedAt } : {}),
+        ...more,
       },
     };
+  }
+
+  // A run GitHub could not take the answer of, held back until `until`.
+  function heldBackContext(until: unknown): Record<string, unknown> {
+    return githubContext(undefined, {
+      outcomeReportAttempts: 1,
+      nextOutcomeReportAt: until,
+    });
   }
 
   async function seedRuns(runs: Array<SeededRun>): Promise<Array<string>> {
@@ -125,12 +142,16 @@ describePostgres("the GitHub runs still owed an answer, on Postgres", () => {
     return ids;
   }
 
-  async function awaiting(limit: number = 100): Promise<Array<string>> {
-    return (await GitHubRunReply.findRunsAwaitingReport({ since, limit })).map(
-      (run: AIRun): string => {
-        return run.id!.toString();
-      },
-    );
+  // The runs a read at `at` (by default, the time of the read) gives.
+  async function awaiting(
+    limit: number = 100,
+    at?: Date | undefined,
+  ): Promise<Array<string>> {
+    return (
+      await GitHubRunReply.findRunsAwaitingReport({ since, limit, now: at })
+    ).map((run: AIRun): string => {
+      return run.id!.toString();
+    });
   }
 
   beforeAll(async () => {
@@ -272,6 +293,82 @@ describePostgres("the GitHub runs still owed an answer, on Postgres", () => {
     expect(await awaiting()).toEqual([]);
   });
 
+  describe("a run GitHub could not take the answer of (#12613)", () => {
+    const inTwoMinutes: Date = OneUptimeDate.addRemoveMinutes(now, 2);
+
+    test("is left out until its next try is due, and read again from then", async () => {
+      const [heldBack, waiting] = await seedRuns([
+        {
+          finishedMinutesAgo: 10,
+          taskContext: heldBackContext(inTwoMinutes.toISOString()),
+        },
+        { finishedMinutesAgo: 5 },
+      ]);
+
+      expect(await awaiting(100, now)).toEqual([waiting]);
+      expect(
+        await awaiting(100, OneUptimeDate.addRemoveSeconds(inTwoMinutes, -1)),
+      ).toEqual([waiting]);
+      expect(await awaiting(100, inTwoMinutes)).toEqual([heldBack, waiting]);
+    });
+
+    test("100 runs held back do not hold back a run that finished after them", async () => {
+      await seedRuns(
+        Array.from({ length: 100 }, (_: unknown, index: number): SeededRun => {
+          return {
+            finishedMinutesAgo: 120 - index,
+            taskContext: heldBackContext(inTwoMinutes.toISOString()),
+          };
+        }),
+      );
+      const [newRun] = await seedRuns([{ finishedMinutesAgo: 1 }]);
+
+      expect(await awaiting(100, now)).toEqual([newRun]);
+
+      // Due again: the 100 that waited longest are the batch once more.
+      const due: Array<string> = await awaiting(100, inTwoMinutes);
+
+      expect(due).toHaveLength(100);
+      expect(due).not.toContain(newRun);
+    });
+
+    test("the time deferReport writes is the time the read waits for", async () => {
+      const [run] = await seedRuns([{ finishedMinutesAgo: 5 }]);
+      const taskContext: Record<string, unknown> = githubContext();
+
+      const nextAt: Date = await GitHubRunReply.deferReport({
+        aiRunId: new ObjectID(run!),
+        taskContext: taskContext as never,
+        github: taskContext["github"] as never,
+        now: now,
+      });
+
+      expect(nextAt.toISOString()).toBe(inTwoMinutes.toISOString());
+      expect(await awaiting(100, now)).toEqual([]);
+      expect(await awaiting(100, nextAt)).toEqual([run]);
+
+      // Answered on that try: never read again.
+      await GitHubRunReply.markReported({
+        aiRunId: new ObjectID(run!),
+        taskContext: taskContext as never,
+        github: taskContext["github"] as never,
+      });
+
+      expect(await awaiting(100, nextAt)).toEqual([]);
+    });
+
+    test("a next try that is no time does not fail the read", async () => {
+      const [waiting] = await seedRuns([{ finishedMinutesAgo: 5 }]);
+
+      await seedRuns([
+        { finishedMinutesAgo: 6, taskContext: heldBackContext("soon") },
+        { finishedMinutesAgo: 7, taskContext: heldBackContext(42) },
+      ]);
+
+      expect(await awaiting(100, now)).toContain(waiting);
+    });
+  });
+
   describe("the index the migration built", () => {
     test("is there, valid, partial over the GitHub runs not yet answered, on when they finished", async () => {
       const rows: Array<{ indexdef: string; indisvalid: boolean }> =
@@ -330,6 +427,15 @@ describePostgres("the GitHub runs still owed an answer, on Postgres", () => {
       expect(sent).toHaveLength(1);
       expect(sent[0]!.sql).toContain(`ORDER BY`);
       expect(sent[0]!.sql).toContain(`reportedToGitHubAt`);
+      // The next try's time (#12613), sent as a parameter.
+      const isoTime: RegExp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+      expect(sent[0]!.sql).toContain(`nextOutcomeReportAt`);
+      expect(
+        sent[0]!.parameters.some((parameter: unknown) => {
+          return typeof parameter === "string" && isoTime.test(parameter);
+        }),
+      ).toBe(true);
 
       // Not a read of every code run: the partial index.
       const plan: string = await database.transaction(

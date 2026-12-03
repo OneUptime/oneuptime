@@ -79,7 +79,7 @@ import { DataSource } from "typeorm";
  * job has applied every registered migration to an empty database. Each
  * test's rows are made under a project of their own, deleted afterwards.
  */
-const describePostgres: typeof describe =
+const describePostgres: typeof describe.skip =
   process.env["RUN_POSTGRES_GROUPING_EPISODE_LONG_VALUES_TESTS"] === "true"
     ? describe
     : describe.skip;
@@ -214,8 +214,12 @@ const KINDS: Array<Kind> = [
       rule.id = data.id;
       rule.projectId = data.projectId;
       rule.name = "Checkout";
-      rule.episodeTitleTemplate = data.shape.titleTemplate;
-      rule.episodeDescriptionTemplate = data.shape.descriptionTemplate;
+      if (data.shape.titleTemplate !== undefined) {
+        rule.episodeTitleTemplate = data.shape.titleTemplate;
+      }
+      if (data.shape.descriptionTemplate !== undefined) {
+        rule.episodeDescriptionTemplate = data.shape.descriptionTemplate;
+      }
       rule.groupByIncidentTitle = Boolean(data.shape.groupByTitle);
       rule.groupBySeverity = Boolean(data.shape.groupBySeverity);
       rule.enableTimeWindow = data.shape.time.enableTimeWindow;
@@ -277,8 +281,12 @@ const KINDS: Array<Kind> = [
       rule.id = data.id;
       rule.projectId = data.projectId;
       rule.name = "Checkout";
-      rule.episodeTitleTemplate = data.shape.titleTemplate;
-      rule.episodeDescriptionTemplate = data.shape.descriptionTemplate;
+      if (data.shape.titleTemplate !== undefined) {
+        rule.episodeTitleTemplate = data.shape.titleTemplate;
+      }
+      if (data.shape.descriptionTemplate !== undefined) {
+        rule.episodeDescriptionTemplate = data.shape.descriptionTemplate;
+      }
       rule.groupByAlertTitle = Boolean(data.shape.groupByTitle);
       rule.groupBySeverity = Boolean(data.shape.groupBySeverity);
       rule.enableTimeWindow = data.shape.time.enableTimeWindow;

@@ -159,7 +159,6 @@ export default class DataSecurityScan extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(createOnlyColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,
@@ -197,7 +196,6 @@ export default class DataSecurityScan extends BaseModel {
   public dataStore?: DataStore = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: false,
@@ -396,6 +394,29 @@ export default class DataSecurityScan extends BaseModel {
     default: 0,
   })
   public storesRead?: number = undefined;
+
+  /*
+   * How many requests a configuration read sent the cloud's APIs, whether
+   * it finished or not: what a connection's reads cost its account a day,
+   * summed over its scans (#12357). Null on a scan of any other kind, and
+   * on reads from before it was counted.
+   */
+  @ColumnAccessControl(serverWrittenColumnAccess)
+  @TableColumn({
+    type: TableColumnType.Number,
+    required: false,
+    computed: true,
+    canReadOnRelationQuery: true,
+    relationReaders: RelationReaders.ColumnReaders,
+    title: "Requests Made",
+    description:
+      "How many requests a configuration read sent to the cloud's APIs, whether it finished or not.",
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+  })
+  public requestsMade?: number = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
   @TableColumn({

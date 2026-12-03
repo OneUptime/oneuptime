@@ -311,7 +311,6 @@ export default class IncomingCallPolicyOwnerUser extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

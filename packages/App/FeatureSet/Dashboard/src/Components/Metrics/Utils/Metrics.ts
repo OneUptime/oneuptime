@@ -780,7 +780,9 @@ export default class MetricUtil {
    *
    * A list pinned to an entity (a host's, a cluster's, a database's Metrics
    * tab) passes the entity's scope, which goes on every request (#12432).
-   * Its page used to be read one aggregate request a row.
+   * Its page used to be read one aggregate request a row. The reader's
+   * attribute filters go on every request as they are, on every list
+   * (#12599).
    */
   public static async fetchSparklineAggregates(data: {
     metricNames: Array<string>;
@@ -803,22 +805,20 @@ export default class MetricUtil {
     const endTimestamp: Date = data.startAndEndDate.endValue as Date;
 
     const entityKeys: Array<string> = data.entityKeys || [];
-    const isEntityScoped: boolean =
-      entityKeys.length > 0 || Boolean(data.entityScope);
 
     /*
-     * A list pinned to an entity reads the reader's filters as they are, as
-     * its name match does (MetricsViewer) and as its rows' own reads did
-     * before they were batched. sanitizeAttributeFilters would drop two
+     * Every list, pinned to an entity or project-wide, reads the reader's
+     * filters as they are, as its name match does (MetricsViewer): a row's
+     * sparkline is of the series its name was matched on. Run through
+     * sanitizeAttributeFilters, which tidies the chart's filter form, two
      * operators on one key (`@k:a* @k:*b`, an array) and a value typed as
-     * `""`. The project-wide list's filters are tidied, as before.
+     * `""` were dropped, and the project-wide list drew each row across
+     * series the reader had filtered out (#12599).
      */
     const attributes: Dictionary<DictionaryEntryValue> | undefined =
-      isEntityScoped
-        ? data.attributes && Object.keys(data.attributes).length > 0
-          ? data.attributes
-          : undefined
-        : sanitizeAttributeFilters(data.attributes);
+      data.attributes && Object.keys(data.attributes).length > 0
+        ? data.attributes
+        : undefined;
 
     // What every request filters by besides the metric's name and the time.
     const scope: Record<string, unknown> = {

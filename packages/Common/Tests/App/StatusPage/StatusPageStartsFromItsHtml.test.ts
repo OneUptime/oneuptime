@@ -92,8 +92,15 @@ const render: (template: string, variables: JSONObject) => string = (
   );
 };
 
-// What the combined App server hands the status page's template on its domain.
-const statusPageVariables: () => JSONObject = (): JSONObject => {
+/*
+ * What the combined App server hands the status page's template on its
+ * domain: for a page anyone may read, unless told otherwise.
+ */
+const statusPageVariables: (options?: {
+  isOpenToEveryone?: boolean | undefined;
+}) => JSONObject = (options?: {
+  isOpenToEveryone?: boolean | undefined;
+}): JSONObject => {
   return {
     [FRONTEND_ENVIRONMENT_VIEW_VARIABLE]: getInlineFrontendEnvironmentScript({
       frontend: "/status-page",
@@ -101,6 +108,7 @@ const statusPageVariables: () => JSONObject = (): JSONObject => {
     [STATUS_PAGE_BOOTSTRAP_VIEW_VARIABLE]: getStatusPageBootstrapScriptJson({
       statusPageId: PAGE_ID,
       host: DOMAIN,
+      isOpenToEveryone: options?.isOpenToEveryone ?? true,
     }),
   };
 };
@@ -161,6 +169,22 @@ describe("the status page, as the combined App server renders it", () => {
     expect(pageGlobal(page, STATUS_PAGE_BOOTSTRAP_GLOBAL)).toEqual({
       statusPageId: PAGE_ID,
       host: DOMAIN,
+      isOpenToEveryone: true,
+    });
+  });
+
+  it("says whether anyone may read the page, as the server found it", () => {
+    const page: JSDOM = open(
+      render(
+        STATUS_PAGE_TEMPLATE,
+        statusPageVariables({ isOpenToEveryone: false }),
+      ),
+    );
+
+    expect(pageGlobal(page, STATUS_PAGE_BOOTSTRAP_GLOBAL)).toEqual({
+      statusPageId: PAGE_ID,
+      host: DOMAIN,
+      isOpenToEveryone: false,
     });
   });
 

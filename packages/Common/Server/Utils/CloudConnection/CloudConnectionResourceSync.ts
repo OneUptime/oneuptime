@@ -9,7 +9,7 @@ import {
 import {
   CloudConnectionRegionCount,
   CloudConnectionTypeCount,
-  countCloudConnectionValues,
+  sumCloudConnectionValues,
 } from "../../../Types/CloudConnection/CloudConnectionTest";
 import LIMIT_MAX from "../../../Types/Database/LimitMax";
 import ObjectID from "../../../Types/ObjectID";
@@ -65,6 +65,12 @@ import {
  * connection past 10,000 rows (only the newest 10,000 were read) left more
  * than 500 "to add" for good, and the connection was read - and its whole
  * inventory listed - back to back, every minute, for ever.
+ *
+ * What a read costs the database (#12360): the connection's live rows are
+ * read once, without the tags and the listing's hash only an inventory
+ * compares (loadHeld), and what the connection holds after it is counted
+ * by the database - a row per type and Region, however many resources
+ * (countHeld). An inventory reads the rows it compares in full, once.
  */
 
 // New rows created in one read at most; the rest are created by the next.
@@ -111,7 +117,8 @@ export interface CloudConnectionSyncResult {
   budgetReached?: boolean | undefined;
 }
 
-interface LinkedRow {
+// A row as a read knows it: what and where the resource is (loadHeld).
+interface HeldRow {
   id: ObjectID;
   resourceIdentifier: string;
   providerResourceId: string;
@@ -121,16 +128,21 @@ interface LinkedRow {
   cloudAccountId: string;
   cloudResourceGroup: string;
   isArchived: boolean;
+}
+
+// And as an inventory or a cost compares it, with what it was listed with (loadLinked).
+interface LinkedRow extends HeldRow {
   // The tags the row holds, for telling whether a listing changed them.
   cloudTags: Record<string, string>;
   // What the last listing said of it, hashed (getInventoryFingerprint).
   cloudInventoryFingerprint: string;
 }
 
-// A live row, as what the connection holds is counted (countHeld).
-interface CountedRow {
+// The connection's live rows of one type in one Region, counted by the database (countHeld).
+interface HeldCount {
   cloudResourceType: string;
   cloudRegion: string;
+  count: number;
 }
 
 // A row of the project that has an identifier a read found, and who holds it.
@@ -148,8 +160,8 @@ interface ToAdd<T> {
   existing?: ExistingRow | undefined;
 }
 
-// The columns a linked row is read with.
-const LINKED_ROW_SELECT: Select<CloudResource> = {
+// The columns a held row is read with.
+const HELD_ROW_SELECT: Select<CloudResource> = {
   _id: true,
   resourceIdentifier: true,
   providerResourceId: true,
@@ -159,6 +171,11 @@ const LINKED_ROW_SELECT: Select<CloudResource> = {
   cloudAccountId: true,
   cloudResourceGroup: true,
   isArchived: true,
+};
+
+// The columns a linked row is read with: a held row's, and the tags and the listing's hash.
+const LINKED_ROW_SELECT: Select<CloudResource> = {
+  ...HELD_ROW_SELECT,
   cloudTags: true,
   cloudInventoryFingerprint: true,
 };
@@ -330,14 +347,17 @@ export default class CloudConnectionResourceSync {
   }
 
   /*
-   * What the connection holds after a read, counted from its live rows -
-   * by type and Region only, a page of LINKED_ROWS_PER_PAGE at a time.
+   * Every live resource row linked to the connection, as a read uses them
+   * - what and where each resource is - a page of LINKED_ROWS_PER_PAGE at
+   * a time by id. Not their tags nor the hash of what the inventory last
+   * listed: the inventory compares those, with rows of its own
+   * (loadLinked), and a read has no use for them (#12360).
    */
-  private static async countHeld(data: {
+  public static async loadHeld(data: {
     projectId: ObjectID;
     connectionId: ObjectID;
-  }): Promise<Array<CountedRow>> {
-    const counted: Array<CountedRow> = [];
+  }): Promise<Array<HeldRow>> {
+    const held: Array<HeldRow> = [];
 
     await CloudResourceService.forEachBatchByKeyset({
       query: {
@@ -346,28 +366,64 @@ export default class CloudConnectionResourceSync {
         cloudResourceKind: CloudResourceKind.Resource,
         isArchived: false,
       },
-      select: { _id: true, cloudResourceType: true, cloudRegion: true },
+      select: HELD_ROW_SELECT,
       batchSize: LINKED_ROWS_PER_PAGE,
       props: { isRoot: true },
       onBatch: (rows: Array<CloudResource>): void => {
-        for (const row of rows) {
-          counted.push({
-            cloudResourceType: row.cloudResourceType || "",
-            cloudRegion: row.cloudRegion || "",
-          });
-        }
+        held.push(...CloudConnectionResourceSync.toHeldRows(rows));
       },
     });
 
-    return counted;
+    return held;
   }
 
-  private static toLinkedRows(rows: Array<CloudResource>): Array<LinkedRow> {
+  /*
+   * What the connection holds after a read or a listing, by type and
+   * Region, counted by the database in one statement: a row per type and
+   * Region, however many resources it holds (#12360). Until then every
+   * live row was read back, a page at a time, to be counted here.
+   */
+  private static async countHeld(data: {
+    projectId: ObjectID;
+    connectionId: ObjectID;
+  }): Promise<Array<HeldCount>> {
+    const rows: unknown =
+      await CloudResourceService.getRepository().manager.query(
+        `SELECT COALESCE("cloudResourceType", '') AS "cloudResourceType",
+            COALESCE("cloudRegion", '') AS "cloudRegion",
+            COUNT(*)::int AS "count"
+          FROM "CloudResource"
+          WHERE "projectId" = $1
+            AND "cloudConnectionId" = $2
+            AND "cloudResourceKind" = $3
+            AND "isArchived" = false
+            AND "deletedAt" IS NULL
+          GROUP BY 1, 2`,
+        [
+          data.projectId.toString(),
+          data.connectionId.toString(),
+          CloudResourceKind.Resource,
+        ],
+      );
+
+    return (Array.isArray(rows) ? rows : []).map((row: unknown): HeldCount => {
+      const record: Record<string, unknown> =
+        row && typeof row === "object" ? (row as Record<string, unknown>) : {};
+
+      return {
+        cloudResourceType: String(record["cloudResourceType"] || ""),
+        cloudRegion: String(record["cloudRegion"] || ""),
+        count: Number(record["count"]) || 0,
+      };
+    });
+  }
+
+  private static toHeldRows(rows: Array<CloudResource>): Array<HeldRow> {
     return rows
       .filter((row: CloudResource): boolean => {
         return Boolean(row.id);
       })
-      .map((row: CloudResource): LinkedRow => {
+      .map((row: CloudResource): HeldRow => {
         return {
           id: row.id!,
           resourceIdentifier: row.resourceIdentifier || "",
@@ -378,6 +434,18 @@ export default class CloudConnectionResourceSync {
           cloudAccountId: row.cloudAccountId || "",
           cloudResourceGroup: row.cloudResourceGroup || "",
           isArchived: Boolean(row.isArchived),
+        };
+      });
+  }
+
+  private static toLinkedRows(rows: Array<CloudResource>): Array<LinkedRow> {
+    return rows
+      .filter((row: CloudResource): boolean => {
+        return Boolean(row.id);
+      })
+      .map((row: CloudResource): LinkedRow => {
+        return {
+          ...CloudConnectionResourceSync.toHeldRows([row])[0]!,
           cloudTags: readCloudTags(row.cloudTags),
           cloudInventoryFingerprint: row.cloudInventoryFingerprint || "",
         };
@@ -457,7 +525,8 @@ export default class CloudConnectionResourceSync {
       resource: CloudMonitoredResource;
       value: T;
     }>;
-    held: Map<string, LinkedRow>;
+    // A read's rows or an inventory's: a row it finds is a linked row, for either.
+    held: Map<string, HeldRow> | Map<string, LinkedRow>;
   }): Promise<Array<ToAdd<T>>> {
     if (data.unknown.length === 0) {
       return [];
@@ -494,13 +563,13 @@ export default class CloudConnectionResourceSync {
 
   // The live rows as the connector reads them between two listings.
   public static toKnownResources(
-    rows: Array<LinkedRow>,
+    rows: Array<HeldRow>,
   ): Array<CloudKnownResource> {
     return rows
-      .filter((row: LinkedRow): boolean => {
+      .filter((row: HeldRow): boolean => {
         return !row.isArchived && Boolean(row.providerResourceId);
       })
-      .map((row: LinkedRow): CloudKnownResource => {
+      .map((row: HeldRow): CloudKnownResource => {
         return {
           providerResourceId: row.providerResourceId,
           resourceType: row.cloudResourceType,
@@ -515,11 +584,12 @@ export default class CloudConnectionResourceSync {
   public static async sync(data: {
     projectId: ObjectID;
     connectionId: ObjectID;
-    linked: Array<LinkedRow>;
+    // The connection's live rows as the read began (loadHeld).
+    linked: Array<HeldRow>;
     discovered: Array<CloudDiscoveredResource>;
     completelyListedAccounts: Array<string>;
   }): Promise<CloudConnectionSyncResult> {
-    const linkedByIdentifier: Map<string, LinkedRow> = new Map();
+    const linkedByIdentifier: Map<string, HeldRow> = new Map();
 
     for (const row of data.linked) {
       linkedByIdentifier.set(row.resourceIdentifier.toLowerCase(), row);
@@ -613,7 +683,7 @@ export default class CloudConnectionResourceSync {
       );
 
       for (const entry of data.discovered) {
-        const row: LinkedRow | undefined = linkedByIdentifier.get(
+        const row: HeldRow | undefined = linkedByIdentifier.get(
           buildCloudMonitoredResourceIdentifier(entry.resource).toLowerCase(),
         );
 
@@ -633,29 +703,27 @@ export default class CloudConnectionResourceSync {
     }
 
     // 3. A resource gone from an account listed in full is archived.
-    const gone: Array<LinkedRow> = data.linked.filter(
-      (row: LinkedRow): boolean => {
-        return (
-          !row.isArchived &&
-          data.completelyListedAccounts.some((account: string): boolean => {
-            return account.toLowerCase() === row.cloudAccountId.toLowerCase();
-          }) &&
-          !discoveredIdentifiers.has(row.resourceIdentifier.toLowerCase())
-        );
-      },
-    );
+    const gone: Array<HeldRow> = data.linked.filter((row: HeldRow): boolean => {
+      return (
+        !row.isArchived &&
+        data.completelyListedAccounts.some((account: string): boolean => {
+          return account.toLowerCase() === row.cloudAccountId.toLowerCase();
+        }) &&
+        !discoveredIdentifiers.has(row.resourceIdentifier.toLowerCase())
+      );
+    });
 
     const archivedResources: number = await CloudConnectionResourceSync.archive(
       {
         projectId: data.projectId,
-        ids: gone.map((row: LinkedRow): ObjectID => {
+        ids: gone.map((row: HeldRow): ObjectID => {
           return row.id;
         }),
       },
     );
 
-    // 4. What the connection holds now, read back: exact, whoever linked what.
-    const counted: Array<CountedRow> =
+    // 4. What the connection holds now, counted: exact, whoever linked what.
+    const counted: Array<HeldCount> =
       await CloudConnectionResourceSync.countHeld({
         projectId: data.projectId,
         connectionId: data.connectionId,
@@ -919,7 +987,7 @@ export default class CloudConnectionResourceSync {
       },
     );
 
-    const counted: Array<CountedRow> =
+    const counted: Array<HeldCount> =
       await CloudConnectionResourceSync.countHeld({
         projectId: data.projectId,
         connectionId: data.connectionId,
@@ -1051,26 +1119,28 @@ export default class CloudConnectionResourceSync {
   }
 
   private static summarize(data: {
-    counted: Array<CountedRow>;
+    counted: Array<HeldCount>;
     newResources: number;
     archivedResources: number;
     hasMore: boolean;
     budgetReached: boolean;
   }): CloudConnectionSyncResult {
-    const counted: Array<CountedRow> = data.counted;
+    const counted: Array<HeldCount> = data.counted;
 
     return {
-      resourceCount: counted.length,
-      resourceTypes: countCloudConnectionValues(
-        counted.map((row: CountedRow): string => {
-          return row.cloudResourceType;
+      resourceCount: counted.reduce((total: number, entry: HeldCount) => {
+        return total + entry.count;
+      }, 0),
+      resourceTypes: sumCloudConnectionValues(
+        counted.map((entry: HeldCount): { value: string; count: number } => {
+          return { value: entry.cloudResourceType, count: entry.count };
         }),
       ).map((entry: { value: string; count: number }) => {
         return { type: entry.value, count: entry.count };
       }),
-      regions: countCloudConnectionValues(
-        counted.map((row: CountedRow): string => {
-          return row.cloudRegion;
+      regions: sumCloudConnectionValues(
+        counted.map((entry: HeldCount): { value: string; count: number } => {
+          return { value: entry.cloudRegion, count: entry.count };
         }),
       ).map((entry: { value: string; count: number }) => {
         return { region: entry.value, count: entry.count };

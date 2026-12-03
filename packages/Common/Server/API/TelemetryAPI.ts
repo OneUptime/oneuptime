@@ -7311,17 +7311,54 @@ const isApplicationInSessionReplayScopeById: IsApplicationInSessionReplayScopeBy
     }
   };
 
+/*
+ * A session id the header read did not find, and what the expired-header
+ * read said about it, kept for the same 30 s as a found header (#12252).
+ *
+ * A miss used to be read again on every request. The header read probes
+ * the session-id bloom index of every granule the project or application
+ * has in retention. The expired-header read then does the same without
+ * the retention filter, over everything the TTL has not yet dropped. The
+ * player polls an unfinalized session's manifest every 30 s and keeps
+ * polling through every failure. So a session erased while someone
+ * watches it was read twice a minute, both reads, for as long as the tab
+ * stayed open. A bad link that is reloaded or shared, or the manifest,
+ * chunk and viewer reads one page makes, repeated them too.
+ *
+ * What is kept is the DATA, never the answer. explainMissingSession still
+ * checks the caller's scope and the erasure tombstone on every request, so
+ * a caller outside the application's scope is told nothing more, and an
+ * erasure since is reported at once. The cost is that a header landing
+ * after a miss is found up to 30 s late. Players open sessions that a
+ * list or a link has just found, so in practice that means a recording
+ * uploaded days late from a device's offline queue. A failed read is
+ * never kept, nor an id refused as ambiguous. Misses have a map of their
+ * own, so ids nobody recorded cannot push found headers out.
+ *
+ * The miss is kept for the manifest too, though the manifest reads found
+ * headers fresh. The manifest poll is the read a stale tab repeats, and
+ * a miss has no live header to be stale about.
+ */
+interface CachedMissingSession {
+  expired: SessionReplayExpiredSessionInfo | null;
+  expiresAt: number;
+}
+
+const missingSessionCache: OldestKeyMap<string, CachedMissingSession> =
+  new OldestKeyMap<string, CachedMissingSession>();
+
 type ExplainMissingSessionFunction = (data: {
   projectId: ObjectID;
   sessionId: string;
-  rumApplicationId: ObjectID | undefined;
+  // What getExpiredSessionInfo answered for this id, read or kept.
+  expired: SessionReplayExpiredSessionInfo | null;
   databaseProps: DatabaseCommonInteractionProps;
 }) => Promise<NotFoundException>;
 
 const explainMissingSession: ExplainMissingSessionFunction = async (data: {
   projectId: ObjectID;
   sessionId: string;
-  rumApplicationId: ObjectID | undefined;
+  expired: SessionReplayExpiredSessionInfo | null;
   databaseProps: DatabaseCommonInteractionProps;
 }): Promise<NotFoundException> => {
   /*
@@ -7341,14 +7378,11 @@ const explainMissingSession: ExplainMissingSessionFunction = async (data: {
    *
    * This read is deliberately retention-free (an expired row is the whole
    * point), so it is the one place a scope check has to be written out by
-   * hand rather than inherited from resolveAuthorizedSession.
+   * hand rather than inherited from resolveAuthorizedSession. The caller
+   * reads it (or finds it kept, see missingSessionCache), and the check
+   * below runs either way.
    */
-  const expired: SessionReplayExpiredSessionInfo | null =
-    await SessionReplayReadService.getExpiredSessionInfo({
-      projectId: data.projectId,
-      sessionId: data.sessionId,
-      rumApplicationId: data.rumApplicationId,
-    });
+  const expired: SessionReplayExpiredSessionInfo | null = data.expired;
 
   if (expired && expired.rumApplicationId) {
     if (
@@ -7453,26 +7487,49 @@ const resolveAuthorizedSession: ResolveAuthorizedSessionFunction =
     }
 
     if (!header) {
+      // A miss is kept for every caller (see missingSessionCache).
+      const missing: CachedMissingSession | undefined =
+        missingSessionCache.get(headerCacheKey);
+
+      if (missing && missing.expiresAt > Date.now()) {
+        throw await explainMissingSession({
+          projectId: data.projectId,
+          sessionId: data.sessionId,
+          expired: missing.expired,
+          databaseProps: data.databaseProps,
+        });
+      }
+
       header = await SessionReplayReadService.getSessionHeader({
         projectId: data.projectId,
         sessionId: data.sessionId,
         rumApplicationId: data.rumApplicationId,
       });
 
-      if (header) {
-        boundedCacheSet(sessionHeaderCache, headerCacheKey, {
-          header: header,
+      if (!header) {
+        const expired: SessionReplayExpiredSessionInfo | null =
+          await SessionReplayReadService.getExpiredSessionInfo({
+            projectId: data.projectId,
+            sessionId: data.sessionId,
+            rumApplicationId: data.rumApplicationId,
+          });
+
+        boundedCacheSet(missingSessionCache, headerCacheKey, {
+          expired: expired,
           expiresAt: Date.now() + SESSION_REPLAY_AUTHORIZATION_CACHE_TTL_MS,
         });
-      }
-    }
 
-    if (!header) {
-      throw await explainMissingSession({
-        projectId: data.projectId,
-        sessionId: data.sessionId,
-        rumApplicationId: data.rumApplicationId,
-        databaseProps: data.databaseProps,
+        throw await explainMissingSession({
+          projectId: data.projectId,
+          sessionId: data.sessionId,
+          expired: expired,
+          databaseProps: data.databaseProps,
+        });
+      }
+
+      boundedCacheSet(sessionHeaderCache, headerCacheKey, {
+        header: header,
+        expiresAt: Date.now() + SESSION_REPLAY_AUTHORIZATION_CACHE_TTL_MS,
       });
     }
 
@@ -9961,6 +10018,9 @@ router.post(
        * the caller was just authorized against. Nothing above named them,
        * so a caller without the permission never causes a statement that
        * touches identifiedUserLabel or identifiedUserTraits to exist.
+       *
+       * It reads at the header's start, the newest version's, which is
+       * the row its answer comes from (see getSessionIdentity).
        */
       let identity: SessionReplaySessionIdentity | null = null;
 
@@ -9974,6 +10034,7 @@ router.post(
           projectId: projectId,
           rumApplicationId: authorizedApplicationId,
           sessionId: sessionId,
+          startTime: header.startTime,
         });
       }
 

@@ -29,8 +29,13 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @EnableMCP()
 @CanAccessIfCanReadOn("incident")
 @TenantColumn("projectId")
-@Index(["incidentId", "startsAt"]) // Composite index for efficient incident timeline queries
-@Index(["incidentId", "projectId", "startsAt"]) // Alternative composite index including project
+/*
+ * An incident's timeline, by its range and newest first, and the delete of
+ * an incident. An incident is in one project, so this serves the reads that
+ * also name the project, and ("incidentId") and
+ * ("incidentId", "projectId", "startsAt") went (#12209).
+ */
+@Index(["incidentId", "startsAt"])
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,
@@ -78,7 +83,6 @@ import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 @Entity({
   name: "IncidentStateTimeline",
 })
-@Index(["incidentId", "startsAt"])
 @TableMetadata({
   tableName: "IncidentStateTimeline",
   singularName: "Incident State Timeline",
@@ -232,7 +236,6 @@ export default class IncidentStateTimeline extends BaseModel {
     ],
     update: [],
   })
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

@@ -111,6 +111,8 @@ export const ADMIN_DASHBOARD_LABELS: Readonly<
      * keep the check behind them whole (#12203).
      */
     "Full Checks",
+    // How long the server keeps OneUptime AI's tasks, investigations and chats (#12205).
+    "Tasks, Investigations and Chats",
   ],
 };
 

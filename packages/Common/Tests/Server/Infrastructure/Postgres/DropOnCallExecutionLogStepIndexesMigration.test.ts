@@ -149,15 +149,24 @@ describe("DropOnCallExecutionLogStepIndexes1809182000000", () => {
        * never written by a step update, so step updates stay HOT.
        */
       ["createdAt"],
+      /*
+       * The team that acknowledged a run (#12206,
+       * AddTwoFactorAndForeignKeyIndexes1809188550000): deleting a team
+       * clears it from its runs (ON DELETE SET NULL) through it. Partial -
+       * only an acknowledged run names a team - and on no column a step
+       * writes.
+       */
+      ["acknowledgedByTeamId"],
     ]) {
       expect(indexes).toContain(JSON.stringify(columns));
     }
 
     /*
-     * Eleven indexes besides the primary key: thirteen, less the four a step
-     * wrote, plus the fire drills index and the BRIN createdAt retention index.
+     * Twelve indexes besides the primary key: thirteen, less the four a step
+     * wrote, plus the fire drills index, the BRIN createdAt retention index
+     * and the acknowledging team's.
      */
-    expect(indexes).toHaveLength(11);
+    expect(indexes).toHaveLength(12);
   });
 
   test("drops the four indexes online, outside a transaction, and nothing else", async () => {

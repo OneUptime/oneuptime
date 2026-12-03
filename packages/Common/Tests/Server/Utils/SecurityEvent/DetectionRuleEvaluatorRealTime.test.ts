@@ -23,6 +23,15 @@ import DetectionRuleEvaluator, {
 import CorrelationRuleMatcher, {
   CorrelationRuleMatchInput,
 } from "../../../../Server/Utils/SecurityEvent/Correlation/CorrelationRuleMatcher";
+import RealTimeDetectionJob, {
+  readRealTimeJobData,
+} from "../../../../Server/Utils/SecurityEvent/RealTime/RealTimeDetectionJob";
+import RealTimeDetections from "../../../../Server/Utils/SecurityEvent/RealTime/RealTimeDetections";
+import { buildSecurityEventDbRow } from "../../../../Server/Utils/SecurityEvent/SecurityEventRow";
+import Queue, {
+  QueueBulkJobInput,
+} from "../../../../Server/Infrastructure/Queue";
+import OcsfSeverity from "../../../../Types/SecurityEvent/OcsfSeverity";
 import OneUptimeDate from "../../../../Types/Date";
 import DetectionRule from "../../../../Models/DatabaseModels/DetectionRule";
 import Alert from "../../../../Models/DatabaseModels/Alert";
@@ -62,6 +71,20 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import timers from "timers";
+
+/*
+ * The screen may give the event loop a turn (EventLoop, setImmediate), and
+ * Common's jest environment is jsdom, which has no setImmediate: lend it
+ * Node's, as RealTimeDetections.test.ts does.
+ */
+if (
+  typeof (globalThis as unknown as { setImmediate?: unknown }).setImmediate !==
+  "function"
+) {
+  (globalThis as unknown as { setImmediate: unknown }).setImmediate =
+    timers.setImmediate;
+}
 
 type Spy = ReturnType<typeof getJestSpyOn>;
 
@@ -731,6 +754,225 @@ detection:
     ).data;
 
     expect(data["lastError"]).toBeNull();
+  });
+});
+
+/*
+ * A CONFIRMATION'S READS, BY WHEN ITS WRITE ARRIVED (#12268): a write's
+ * events screened for the project's real-time rules, and every job that
+ * follows run as the Worker runs it. The one count, and the read of a rule
+ * that fires on one event - both of just the write's events, by id - keep
+ * to the seconds the write arrived in (createdAt), so the table's index of
+ * arrival seconds skips every granule the write is not in, however far
+ * apart its events happened. A window of a rule that counts reads every
+ * event of the window, whenever it arrived: no seconds of the write's.
+ */
+describe("a confirmation's reads, by when its write arrived", () => {
+  const COUNTING_RULE_ID: string = "55555555-5555-4555-8555-555555555555";
+
+  function counting(): DetectionRule {
+    const model: DetectionRule = rule();
+    model._id = COUNTING_RULE_ID;
+    model.matchCountThreshold = 5;
+    return model;
+  }
+
+  // A sign-in of root's, as ingest writes one: both rules may match it.
+  function rootSignIn(time: Date): JSONObject {
+    return buildSecurityEventDbRow({
+      normalized: {
+        time,
+        eventUid: "fixture",
+        categoryUid: 3,
+        categoryName: "Identity & Access Management",
+        classUid: 3002,
+        className: "Authentication",
+        activityName: "Logon",
+        severityId: 1,
+        severityName: OcsfSeverity.Informational,
+        statusName: "Success",
+        message: "",
+        vendorName: "Fixture",
+        productName: "Fixture",
+        ruleId: "",
+        ruleName: "",
+        mitreTactics: [],
+        mitreTechniques: [],
+        principalUser: "root",
+        principalHost: "",
+        principalIp: "",
+        principalProcess: "",
+        processName: "",
+        processPath: "",
+        processCommandLine: "",
+        parentProcessName: "",
+        parentProcessPath: "",
+        parentProcessCommandLine: "",
+        targetUser: "",
+        targetHost: "",
+        targetIp: "",
+        targetPort: 0,
+        targetResource: "",
+        observables: [],
+        attributes: {},
+      },
+      projectId: PROJECT_ID,
+      serviceMetadata: SERVICE_METADATA,
+      retentionDays: 15,
+    });
+  }
+
+  function statement(value: unknown): {
+    query: string;
+    query_params: JSONObject;
+  } {
+    return value as { query: string; query_params: JSONObject };
+  }
+
+  // The seconds a row arrived in, as a read binds them.
+  function arrivedIn(row: JSONObject): string {
+    return String(row["createdAt"]);
+  }
+
+  let executeQuery: Spy;
+  let queued: Array<JSONObject>;
+
+  beforeEach(() => {
+    RealTimeDetections.clearCache();
+    queued = [];
+    findDetectionMatches.mockResolvedValue([] as never);
+    executeQuery = getJestSpyOn(
+      SecurityEventService,
+      "executeQuery",
+    ).mockImplementation((async (count: Statement) => {
+      const ids: unknown = Object.values(count.query_params).find(
+        (value: unknown): boolean => {
+          return Array.isArray(value);
+        },
+      );
+
+      return {
+        json: async (): Promise<JSONObject> => {
+          return {
+            data: [{ readable: Array.isArray(ids) ? ids.length : 0 }],
+          } as JSONObject;
+        },
+      };
+    }) as never);
+
+    const rules: Array<DetectionRule> = [rule(), counting()];
+
+    getJestSpyOn(DetectionRuleService, "findBy").mockResolvedValue(
+      rules as never,
+    );
+    getJestSpyOn(DetectionRuleService, "findOneBy").mockImplementation(((data: {
+      query: { _id: string };
+    }) => {
+      return Promise.resolve(
+        rules.find((candidate: DetectionRule): boolean => {
+          return candidate.id!.toString() === String(data.query._id);
+        }) || null,
+      );
+    }) as never);
+    getJestSpyOn(Queue, "addJobs").mockImplementation(((
+      _queue: unknown,
+      jobs: Array<QueueBulkJobInput>,
+    ) => {
+      for (const job of jobs) {
+        queued.push(job.data);
+      }
+      return Promise.resolve([]);
+    }) as never);
+  });
+
+  afterEach(() => {
+    RealTimeDetections.clearCache();
+  });
+
+  // Every job the write queues, and every job they queue, run as the Worker runs them.
+  async function runQueued(): Promise<void> {
+    while (queued.length > 0) {
+      await RealTimeDetectionJob.evaluate(readRealTimeJobData(queued.shift())!);
+    }
+  }
+
+  test("the count and the read of a rule that fires on one event keep to the write's seconds; a window of a rule that counts does not", async () => {
+    const row: JSONObject = rootSignIn(new Date(START.getTime() + 1000));
+
+    await RealTimeDetections.screen({ projectId: PROJECT_ID, rows: [row] });
+    await runQueued();
+
+    // One count for both rules: the event, by id, in the write's seconds.
+    expect(executeQuery).toHaveBeenCalledTimes(1);
+
+    const count: { query: string; query_params: JSONObject } = statement(
+      executeQuery.mock.calls[0]![0],
+    );
+
+    expect(count.query).toContain("SELECT count() AS readable FROM ");
+    expect(count.query).toMatch(
+      / AND _id IN \{p\d+:Array\(String\)\} AND createdAt >= \{p\d+:DateTime\} AND createdAt <= \{p\d+:DateTime\}/,
+    );
+    expect(Object.values(count.query_params)).toEqual(
+      expect.arrayContaining([[row["_id"]], arrivedIn(row)]),
+    );
+
+    expect(findDetectionMatches).toHaveBeenCalledTimes(2);
+
+    const reads: Array<FindDetectionMatchesData> =
+      findDetectionMatches.mock.calls.map(
+        (call: Array<unknown>): FindDetectionMatchesData => {
+          return call[0] as FindDetectionMatchesData;
+        },
+      );
+    const confirm: FindDetectionMatchesData = reads.find(
+      (read: FindDetectionMatchesData): boolean => {
+        return !read.arrival;
+      },
+    )!;
+    const window: FindDetectionMatchesData = reads.find(
+      (read: FindDetectionMatchesData): boolean => {
+        return Boolean(read.arrival);
+      },
+    )!;
+
+    // The rule that fires on one event: its event, by id, in the write's seconds.
+    expect(statement(confirm.whereFragment).query).toMatch(
+      /_id IN \{p\d+:Array\(String\)\} AND createdAt >= \{p\d+:DateTime\} AND createdAt <= \{p\d+:DateTime\}/,
+    );
+    expect(
+      Object.values(statement(confirm.whereFragment).query_params),
+    ).toEqual(expect.arrayContaining([[row["_id"]], arrivedIn(row)]));
+
+    // The window of the rule that counts: every event of it, whenever it arrived.
+    expect(statement(window.whereFragment).query).not.toContain("createdAt");
+    expect(statement(window.whereFragment).query).not.toContain("_id IN");
+    expect(writeArrival(window.arrival)?.candidateIds).toEqual([row["_id"]]);
+  });
+
+  test("a write that does not say when it arrived is read by its events' ids and times alone", async () => {
+    const row: JSONObject = rootSignIn(new Date(START.getTime() + 1000));
+    delete row["createdAt"];
+
+    await RealTimeDetections.screen({ projectId: PROJECT_ID, rows: [row] });
+    await runQueued();
+
+    expect(statement(executeQuery.mock.calls[0]![0]).query).not.toContain(
+      "createdAt",
+    );
+
+    const confirm: FindDetectionMatchesData = (
+      findDetectionMatches.mock.calls as Array<Array<unknown>>
+    )
+      .map((call: Array<unknown>): FindDetectionMatchesData => {
+        return call[0] as FindDetectionMatchesData;
+      })
+      .find((read: FindDetectionMatchesData): boolean => {
+        return !read.arrival;
+      })!;
+
+    expect(statement(confirm.whereFragment).query).toContain("_id IN {");
+    expect(statement(confirm.whereFragment).query).not.toContain("createdAt");
   });
 });
 

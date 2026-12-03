@@ -16,15 +16,18 @@ import {
   hostCollectorConfigHashFromBytes,
   hostCollectorConfigHashToBytes,
 } from "../HostCollectorConfigHash";
-import {
+import OpAmpCodec, {
   ONEUPTIME_OPAMP_SERVER_CAPABILITIES,
+  OpAmpAgentCapability,
   OpAmpAgentToServer,
+  OpAmpConnectionSettingsOffers,
   OpAmpKeyValue,
   OpAmpRemoteConfigStatus,
   OpAmpServerErrorResponseType,
   OpAmpServerToAgent,
   OpAmpServerToAgentFlag,
 } from "./OpAmpCodec";
+import crypto from "crypto";
 
 /*
  * What OneUptime makes of one AgentToServer, without a database: the host's
@@ -383,8 +386,69 @@ export function getOpAmpRemoteConfig(
 }
 
 /*
+ * How often a supervisor asks for its config, in seconds, once OneUptime
+ * tells it: every 2 minutes, not the 30 seconds it asks at by default. A
+ * poll almost always finds nothing new, and a supervisor does not wait for
+ * one to report: it sends a config's status and the collector's health the
+ * moment they change. What waits for a poll is a changed config, which a
+ * host now gets within 2 minutes of its save. A host reads as not reporting
+ * only after 15 minutes without a word (HOST_COLLECTOR_SILENT_AFTER_MS in
+ * the Dashboard).
+ */
+export const HOST_COLLECTOR_POLL_INTERVAL_SECONDS: number = 120;
+
+/*
+ * The connection settings OneUptime offers a supervisor: only the interval
+ * it asks at. opamp-go, the client inside opampsupervisor, takes it as its
+ * polling interval when the supervisor reports heartbeats, as the
+ * installers' supervisor config says it does (reports_heartbeat), and
+ * refuses 0. The hash is of the interval: a supervisor acts on an offer
+ * once, and again when the interval changes.
+ */
+export function getOpAmpConnectionSettings(
+  pollIntervalSeconds: number = HOST_COLLECTOR_POLL_INTERVAL_SECONDS,
+): OpAmpConnectionSettingsOffers {
+  return {
+    hash: new Uint8Array(
+      crypto
+        .createHash("sha256")
+        .update(
+          `opamp.heartbeat_interval_seconds=${pollIntervalSeconds}`,
+          "utf8",
+        )
+        .digest(),
+    ),
+    opamp: {
+      heartbeatIntervalSeconds: pollIntervalSeconds,
+    },
+  };
+}
+
+/*
+ * Whether a supervisor is told how often to ask: it reports heartbeats, and
+ * does not accept OpAMP connection settings. One that accepts them would
+ * take the offer as a new connection, with no endpoint and without the
+ * x-oneuptime-token header it authenticates with. The installers never
+ * turn that on.
+ */
+export function shouldOfferHostCollectorPollInterval(
+  message: OpAmpAgentToServer,
+): boolean {
+  return (
+    OpAmpCodec.hasAgentCapability(
+      message,
+      OpAmpAgentCapability.ReportsHeartbeat,
+    ) &&
+    !OpAmpCodec.hasAgentCapability(
+      message,
+      OpAmpAgentCapability.AcceptsOpAMPConnectionSettings,
+    )
+  );
+}
+
+/*
  * One exchange: the host's new state and the answer, with the desired
- * config sent when the host needs it.
+ * config sent when the host needs it, and how often to ask.
  */
 export function exchangeWithHostCollector(data: {
   state: HostCollectorAgentState;
@@ -410,6 +474,14 @@ export function exchangeWithHostCollector(data: {
   // A supervisor that is stopping is not sent anything new.
   if (data.message.agentDisconnect) {
     return { state, response, sentConfigHash: null };
+  }
+
+  /*
+   * In every answer: a supervisor that restarts forgets the interval, and
+   * asks every 30 seconds until it is told again.
+   */
+  if (shouldOfferHostCollectorPollInterval(data.message)) {
+    response.connectionSettings = getOpAmpConnectionSettings();
   }
 
   if (shouldSendHostCollectorConfig({ state, desired: data.desired })) {

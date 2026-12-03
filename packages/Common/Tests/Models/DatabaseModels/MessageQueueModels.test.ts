@@ -772,13 +772,27 @@ describe("Queues (MessageQueue) models", () => {
       expect(system?.unique).not.toBe(true);
     });
 
-    test("indexes projectId, name and queueIdentifier on their own", () => {
-      for (const column of ["projectId", "name", "queueIdentifier"]) {
+    test("indexes name and queueIdentifier on their own, and projectId first of the list's indexes", () => {
+      for (const column of ["name", "queueIdentifier"]) {
         expect({
           column,
           indexed: Boolean(propertyIndex(MessageQueue, column)),
         }).toEqual({ column, indexed: true });
       }
+
+      /*
+       * A project's queues, and the delete of a project, are read by
+       * ("projectId", "isArchived"), which leads with the project:
+       * ("projectId") alone repeated it and went (#12209).
+       */
+      const list: IndexMetadataArgs | undefined = indexOnColumns(MessageQueue, [
+        "projectId",
+        "isArchived",
+      ]);
+
+      expect(list?.columns).toEqual(["projectId", "isArchived"]);
+      expect(list?.where).toBeUndefined();
+      expect(propertyIndex(MessageQueue, "projectId")).toBeUndefined();
     });
 
     test("carries every column of the SPEC schema", () => {

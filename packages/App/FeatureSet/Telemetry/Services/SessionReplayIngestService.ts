@@ -67,7 +67,9 @@ import SessionReplayFormFields, {
 } from "../Utils/SessionReplayFormFields";
 import SessionReplaySignalMetrics from "../Utils/SessionReplaySignalMetrics";
 import SessionReplayEnvelopeParser, {
+  MAX_SESSION_REPLAY_ENVELOPE_COUNT,
   ParsedSessionReplayFrame,
+  RefusedSessionReplayFrame,
   SessionReplayEnvelopeError,
   SessionReplayParseResult,
 } from "../Utils/SessionReplayEnvelopeParser";
@@ -1013,6 +1015,14 @@ export default class SessionReplayIngestService {
       );
       return;
     }
+
+    /*
+     * The route stages only the frames it kept, so these come from a body a
+     * route staged before the parser refused such frames. They are left out
+     * all the same, since no row can say what one claims (see
+     * MAX_SESSION_REPLAY_CHUNK_OFFSET_MS), and counted.
+     */
+    this.recordRefusedFrames(parsed.refusedFrames, dropScope);
 
     /*
      * FAIL CLOSED. Re-resolve the policy in the worker rather than trusting
@@ -2181,8 +2191,17 @@ export default class SessionReplayIngestService {
     };
   }
 
+  /*
+   * Held to the envelope's own bound (MAX_SESSION_REPLAY_ENVELOPE_COUNT): a
+   * memo written before the parser bounded the envelope can carry a count,
+   * or a chunk end, no column holds, and every header the session wrote
+   * would carry it until the memo expired.
+   */
   private static readCarryCount(value: JSONValue | undefined): number {
-    return typeof value === "number" && Number.isFinite(value) && value > 0
+    return typeof value === "number" &&
+      Number.isFinite(value) &&
+      value > 0 &&
+      value <= MAX_SESSION_REPLAY_ENVELOPE_COUNT
       ? Math.trunc(value)
       : 0;
   }
@@ -2494,10 +2513,19 @@ export default class SessionReplayIngestService {
     const envelope: SessionReplayChunkEnvelope = data.envelope;
     const carry: SessionHeaderCarry = data.carry;
 
+    /*
+     * The device's own reading, unclamped but for what the column holds: a
+     * clock past 2262 or before 1900 is stored at that end of the range,
+     * still plainly wrong, rather than failing the header's insert.
+     */
     const clientReportedStart: Date = Number.isFinite(
       envelope.sessionStartUnixMs,
     )
-      ? new Date(envelope.sessionStartUnixMs)
+      ? new Date(
+          SessionReplayIngestBounds.clampToStorableUnixMs(
+            envelope.sessionStartUnixMs,
+          ),
+        )
       : data.sessionStartDate;
 
     /*
@@ -2946,6 +2974,25 @@ export default class SessionReplayIngestService {
   public static isUnprocessableParseError(
     error: SessionReplayEnvelopeError,
   ): boolean {
-    return error === SessionReplayEnvelopeError.SnapshotTooLarge;
+    return (
+      error === SessionReplayEnvelopeError.SnapshotTooLarge ||
+      error === SessionReplayEnvelopeError.ChunkOffsetOutOfBounds
+    );
+  }
+
+  /*
+   * Frames the envelope parser left out of a body that otherwise parsed
+   * (SessionReplayParseResult.refusedFrames), each counted as a drop with
+   * its reason: the route's for a request it answered 202, so the recorder
+   * never hears of them, and the worker's for a body staged before the
+   * parser refused such frames.
+   */
+  public static recordRefusedFrames(
+    refusedFrames: Array<RefusedSessionReplayFrame>,
+    scope: { projectId: ObjectID; appIdentifier: string },
+  ): void {
+    for (const refused of refusedFrames) {
+      this.recordDrop(refused.reason, scope);
+    }
   }
 }

@@ -368,6 +368,11 @@ export const ACCESS_LOG_FORMAT_UNCLEAR_FIELD: string = translationKey(
   "OneUptime can't tell where {{field}} ends in your log format. Put it in quotes, as {{quoted}}.",
 );
 
+// HAProxy's log-format pasted where nginx's goes (#11387): its own lines need none.
+export const ACCESS_LOG_FORMAT_HAPROXY: string = translationKey(
+  "This is an HAProxy log format. OneUptime reads HAProxy's httplog and httpslog lines as they are, so leave this empty.",
+);
+
 // The fold's chip, while a format is given.
 export const ACCESS_LOG_FORMAT_GIVEN: string =
   translationKey("Your log format");
@@ -416,6 +421,11 @@ export function getAccessLogFormatProblemText(
         field: variable(problem.variable),
         quoted: `"${variable(problem.variable)}"`,
       });
+    case AccessLogFormatProblemKind.HaproxyFormat:
+      return (
+        translator.translateText(ACCESS_LOG_FORMAT_HAPROXY) ||
+        ACCESS_LOG_FORMAT_HAPROXY
+      );
   }
 }
 

@@ -242,7 +242,7 @@ I OneUptime Cloud krever arbeidsflyter planen Growth eller høyere, og hver plan
 | Scale      | 2000                         |
 | Enterprise | Ingen praktisk grense        |
 
-Vinduet glir: hver kjøring prosjektet registrerer, manuelt eller fra en trigger, teller i 30 dager. På planene Growth og Scale viser siden **Arbeidsflyter** et kort **Arbeidsflytkjøringer** med hvor mange prosjektet har brukt. Når grensen er nådd, registreres nye kjøringer med statusen **Utførelse overskred gjeldende abonnement** og utføres ikke, og det samme skjer mens abonnementet er ubetalt. Selvhostede installasjoner uten fakturering har ingen grense. På en plan som ikke kjører arbeidsflyter, sier **Bygger** og siden **Arbeidsflyter** det, med en lenke for å oppgradere.
+Vinduet glir: hver kjøring prosjektet registrerer, manuelt eller fra en trigger, teller i 30 dager. På planene Growth og Scale viser siden **Arbeidsflyter** et kort **Arbeidsflytkjøringer** med hvor mange prosjektet har brukt. Når grensen er nådd, registreres nye kjøringer med statusen **Utførelse overskred gjeldende abonnement** og utføres ikke, og det samme skjer mens abonnementet er ubetalt. En planlagt arbeidsflyt beholder tidsplanen sin: hver kjøring som forfaller, registreres på samme måte, og den kjører igjen så snart prosjektet er under grensen sin igjen eller abonnementet er betalt. Selvhostede installasjoner uten fakturering har ingen grense. På en plan som ikke kjører arbeidsflyter, sier **Bygger** og siden **Arbeidsflyter** det, med en lenke for å oppgradere.
 
 ## Hvor lenge en kjøring kan vare
 

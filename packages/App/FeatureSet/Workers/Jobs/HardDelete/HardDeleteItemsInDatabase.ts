@@ -21,9 +21,9 @@ import SoftDeletedRowsPurge, {
 import { TablePurgedTable } from "Common/Server/Utils/Retention/TablePurgeWalk";
 
 /*
- * How long this server keeps its notification and run logs (#12202), as its
- * master admin set it, where billing is off: OneUptime Cloud's log tables
- * keep their own windows. A read that fails leaves the run to the
+ * How long this server keeps its notification and run logs (#12202) and
+ * OneUptime AI's history (#12205), as its master admin set it, where
+ * billing is off: OneUptime Cloud's tables keep their own windows. A read that fails leaves the run to the
  * services' own windows - no log is deleted by a length that could not be
  * read - and the next run reads it again.
  */
@@ -38,7 +38,7 @@ async function readServerLogRetention(): Promise<
     return await ServerLogRetention.read();
   } catch (error) {
     logger.error(
-      "Retention: reading how long this server keeps its notification and run logs failed. They are kept this run.",
+      "Retention: reading how long this server keeps its notification and run logs and AI history failed. They are kept this run.",
     );
     logger.error(error);
     return undefined;
@@ -106,7 +106,8 @@ RunCron(
  * service names the column and the number of days
  * (DatabaseService.hardDeleteItemsOlderThanInDays), most only where billing
  * is on, some on every install; where billing is off, the notification and
- * run logs as long as the server's master admin set (#12202). See
+ * run logs (#12202) and OneUptime AI's history (#12205) as long as the
+ * server's master admin set. See
  * OlderRowsPurge for which rows, how, and why (issue #8894).
  *
  * Daily, a bounded amount of work a run: 1,000 rows a statement, within a

@@ -1,0 +1,782 @@
+import InstanceHealthLog, {
+  InstanceHealthLogEventType,
+  InstanceHealthLogStatus,
+} from "Common/Models/DatabaseModels/InstanceHealthLog";
+import User from "Common/Models/DatabaseModels/User";
+import InstanceHealthLogService from "Common/Server/Services/InstanceHealthLogService";
+import MailService from "Common/Server/Services/MailService";
+import UserService from "Common/Server/Services/UserService";
+import CreateBy from "Common/Server/Types/Database/CreateBy";
+import FindOneBy from "Common/Server/Types/Database/FindOneBy";
+import { readInstanceCapacityFacts } from "Common/Server/Utils/InstanceHealth/InstanceCapacity";
+import logger from "Common/Server/Utils/Logger";
+import OneUptimeDate from "Common/Types/Date";
+import Email from "Common/Types/Email";
+import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
+import InstanceCapacityUtil, {
+  INSTANCE_CAPACITY_QUEUES,
+  InstanceCapacityAnswer,
+  InstanceCapacityCheck,
+  InstanceCapacityFacts,
+  InstanceCapacityResult,
+  InstanceCapacityState,
+  InstanceCapacityValkey,
+} from "Common/Types/InstanceCapacity/InstanceCapacity";
+import ObjectID from "Common/Types/ObjectID";
+import { EVERY_FIVE_MINUTE } from "Common/Utils/CronTime";
+import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import fs from "fs";
+import nodePath from "path";
+
+jest.mock("../../../../FeatureSet/Workers/Utils/Cron", () => {
+  return {
+    __esModule: true,
+    default: jest.fn(),
+  };
+});
+
+jest.mock("Common/Server/Utils/InstanceHealth/InstanceCapacity", () => {
+  return {
+    __esModule: true,
+    readInstanceCapacityFacts: jest.fn(),
+  };
+});
+
+import RunCron from "../../../../FeatureSet/Workers/Utils/Cron";
+import {
+  evaluateInstanceCapacity,
+  INSTANCE_CAPACITY_JOB_NAME,
+  runEvaluateInstanceCapacityWithLock,
+} from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/EvaluateInstanceCapacity";
+import {
+  getInstanceCapacityAnswer,
+  getNearLimitBefore,
+  INSTANCE_CAPACITY_EVENT_TYPES,
+  InstanceCapacityLatestLogs,
+  isCapacityNotificationOpen,
+  toInstanceHealthCheckResult,
+} from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceCapacityNotification";
+import { InstanceHealthCheckResult } from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthNotification";
+import * as InstanceHealthLock from "../../../../FeatureSet/Workers/Jobs/InstanceHealth/InstanceHealthLock";
+import { ENTERPRISE_OWNED_JOB_NAMES } from "../../../../Utils/EnterpriseLoader";
+
+/*
+ * TELLING THE MASTER ADMINS BEFORE THIS SERVER RUNS OUT OF ROOM
+ * (Workers' InstanceHealth:EvaluateInstanceCapacity).
+ *
+ * Every five minutes, on every edition, each capacity check moves its own
+ * InstanceHealthLog stream through the shared state machine: one email when
+ * it gets near its limit - what is running out, how close it is, and the
+ * setting that gives it more room - nothing more while it stays there,
+ * and a Resolved row once it is healthy again below its lower line. A
+ * check that could not read its datastore holds where it is.
+ */
+
+const now: Date = new Date("2026-12-03T12:00:00.000Z");
+const later: Date = new Date("2026-12-03T13:00:00.000Z");
+const MINUTE: number = 60 * 1000;
+const GB: number = 1000 * 1000 * 1000;
+
+const readFactsMock: jest.MockedFunction<typeof readInstanceCapacityFacts> =
+  readInstanceCapacityFacts as jest.MockedFunction<
+    typeof readInstanceCapacityFacts
+  >;
+
+const healthyFacts: (
+  overrides?: Partial<InstanceCapacityFacts>,
+) => InstanceCapacityFacts = (
+  overrides: Partial<InstanceCapacityFacts> = {},
+): InstanceCapacityFacts => {
+  return {
+    valkey: [
+      {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: GB,
+        maxBytes: 4 * GB,
+      },
+    ],
+    queues: INSTANCE_CAPACITY_QUEUES.map((queue: string) => {
+      return { queue, oldestWaitingMs: 0 };
+    }),
+    postgres: { inUse: 20, max: 100 },
+    probes: [
+      { probeId: "probe-eu", probeName: "Probe EU", monitors: 100, late: 0 },
+    ],
+    hasGlobalProbes: true,
+    isTelemetryWriterShedding: false,
+    valkeyRefusePercent: 85,
+    ...overrides,
+  };
+};
+
+const valkeyUsing: (used: number, max: number) => InstanceCapacityFacts = (
+  used: number,
+  max: number,
+): InstanceCapacityFacts => {
+  return healthyFacts({
+    valkey: [
+      {
+        instance: InstanceCapacityValkey.Valkey,
+        usedBytes: used,
+        maxBytes: max,
+      },
+    ],
+  });
+};
+
+function makeLog(
+  eventType: InstanceHealthLogEventType,
+  status: InstanceHealthLogStatus,
+): InstanceHealthLog {
+  const log: InstanceHealthLog = new InstanceHealthLog();
+  log.id = new ObjectID(`log-${eventType}`);
+  log.eventType = eventType;
+  log.status = status;
+  return log;
+}
+
+function makeAdmin(id: string, email: string): User {
+  const admin: User = new User();
+  admin.id = new ObjectID(id);
+  admin.email = new Email(email);
+  return admin;
+}
+
+// The latest log row of each stream: open where `open` names it.
+const useLatestLogs: (
+  open?: Partial<Record<InstanceHealthLogEventType, InstanceHealthLogStatus>>,
+) => jest.SpyInstance = (
+  open: Partial<
+    Record<InstanceHealthLogEventType, InstanceHealthLogStatus>
+  > = {},
+): jest.SpyInstance => {
+  return jest
+    .spyOn(InstanceHealthLogService, "findOneBy")
+    .mockImplementation((async (
+      findBy: FindOneBy<InstanceHealthLog>,
+    ): Promise<InstanceHealthLog | null> => {
+      const eventType: InstanceHealthLogEventType = (
+        findBy.query as { eventType: InstanceHealthLogEventType }
+      ).eventType;
+      const status: InstanceHealthLogStatus | undefined = open[eventType];
+
+      return status ? makeLog(eventType, status) : null;
+    }) as never);
+};
+
+const statusesCreated: (spy: jest.SpyInstance) => Array<[string, string]> = (
+  spy: jest.SpyInstance,
+): Array<[string, string]> => {
+  return spy.mock.calls.map((call: Array<unknown>): [string, string] => {
+    const log: InstanceHealthLog = (call[0] as CreateBy<InstanceHealthLog>)
+      .data;
+
+    return [String(log.eventType), String(log.status)];
+  });
+};
+
+describe("a capacity check as the state machine takes it", () => {
+  const evaluateWith: (
+    facts: InstanceCapacityFacts,
+    check: InstanceCapacityCheck,
+    wasNearLimit?: boolean,
+  ) => InstanceHealthCheckResult | null = (
+    facts: InstanceCapacityFacts,
+    check: InstanceCapacityCheck,
+    wasNearLimit: boolean = false,
+  ): InstanceHealthCheckResult | null => {
+    const result: InstanceCapacityResult | undefined =
+      InstanceCapacityUtil.evaluate({
+        facts,
+        nearLimitBefore: { [check]: wasNearLimit },
+      }).find((candidate: InstanceCapacityResult) => {
+        return candidate.check === check;
+      });
+
+    return toInstanceHealthCheckResult(result!);
+  };
+
+  test("Valkey near its limit: what is running out, how close it is, and the setting to change", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      valkeyUsing(2.9 * GB, 4 * GB),
+      InstanceCapacityCheck.ValkeyMemory,
+    );
+
+    expect(check).not.toBeNull();
+    expect(check!.isBreaching).toBe(true);
+    expect(check!.isCritical).toBe(false);
+    expect(check!.badgeText).toBe("Capacity Warning");
+    expect(check!.subject).toContain(
+      "ACTION REQUIRED: Valkey is near its memory limit (72.5% used)",
+    );
+    expect(check!.details).toEqual([
+      { title: "What is running out: ", text: "Valkey memory" },
+      {
+        title: "How close it is: ",
+        text: "Valkey uses 72.5% of its 4\u00A0GB memory limit.",
+      },
+      {
+        title: "Its limit: ",
+        text: "Near the limit from 70%, healthy again below 60%. Bulk telemetry is refused from 85%.",
+      },
+      {
+        title: "The setting to change: ",
+        text: "Give Valkey more memory: raise valkey.master.resources.limits.memory, of which Valkey uses 75% (60% with persistence), or set valkey.maxmemory. On Docker Compose, raise VALKEY_MAX_MEMORY. On an external Valkey, raise its maxmemory.",
+      },
+    ]);
+    expect(check!.remediation).toBe(check!.details[3]!.text);
+    expect(check!.observedPercent).toBe(72.5);
+    expect(check!.thresholdPercent).toBe(70);
+    // A size is held to its unit wherever it is written (the doctor's formatBytes).
+    expect(check!.breachMessage).toBe(
+      "Valkey memory: near the limit. Valkey uses 72.5% of its 4\u00A0GB memory limit.",
+    );
+    expect(check!.metadata?.["capacityCheck"]).toMatchObject({
+      check: InstanceCapacityCheck.ValkeyMemory,
+      state: InstanceCapacityState.NearLimit,
+    });
+  });
+
+  test("Valkey already refusing telemetry is critical", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      valkeyUsing(3.6 * GB, 4 * GB),
+      InstanceCapacityCheck.ValkeyMemory,
+    );
+
+    expect(check!.isCritical).toBe(true);
+    expect(check!.badgeText).toBe("Capacity Critical");
+  });
+
+  test("a Valkey with no limit is its own finding", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      valkeyUsing(2.5 * GB, 0),
+      InstanceCapacityCheck.ValkeyMemory,
+    );
+
+    expect(check!.isBreaching).toBe(true);
+    expect(check!.subject).toContain(
+      "ACTION REQUIRED: Valkey has no memory limit",
+    );
+    expect(check!.details[1]!.text).toBe(
+      "Valkey has no memory limit: it uses 2.5\u00A0GB, and can grow until the server it runs on runs out of memory.",
+    );
+    expect(check!.observedPercent).toBeUndefined();
+  });
+
+  test("background jobs behind: the queue, its wait held to its word, and the workers' setting", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        queues: [{ queue: "Telemetry", oldestWaitingMs: 14 * MINUTE }],
+      }),
+      InstanceCapacityCheck.QueueBacklog,
+    );
+
+    expect(check!.isBreaching).toBe(true);
+    expect(check!.subject).toContain(
+      "ACTION REQUIRED: Background jobs are falling behind (the Telemetry queue's oldest job has waited 14\u00A0minutes)",
+    );
+    // An email's English holds a figure to its duration's word; a record's does not.
+    expect(check!.details[1]!.text).toBe(
+      "The oldest job in the Telemetry queue has waited 14\u00A0minutes.",
+    );
+    expect(check!.breachMessage).toBe(
+      "Background jobs: near the limit. The oldest job in the Telemetry queue has waited 14 minutes.",
+    );
+    expect(check!.remediation).toBe(
+      "Let more workers run: raise worker.keda.maxReplicas with KEDA, or worker.replicaCount.",
+    );
+    expect(check!.observedPercent).toBeUndefined();
+    expect(check!.thresholdPercent).toBeUndefined();
+  });
+
+  test("the Telemetry queue behind while the writers shed asks for more writers", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        queues: [{ queue: "Telemetry", oldestWaitingMs: 14 * MINUTE }],
+        isTelemetryWriterShedding: true,
+      }),
+      InstanceCapacityCheck.QueueBacklog,
+    );
+
+    expect(check!.remediation).toBe(
+      "The telemetry writers are turning inserts away: raise telemetryWriter.replicaCount.",
+    );
+  });
+
+  test("PostgreSQL near max_connections, critical from 90%", () => {
+    const near: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({ postgres: { inUse: 82, max: 100 } }),
+      InstanceCapacityCheck.PostgresConnections,
+    );
+    const critical: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({ postgres: { inUse: 95, max: 100 } }),
+      InstanceCapacityCheck.PostgresConnections,
+    );
+
+    expect(near!.subject).toContain(
+      "ACTION REQUIRED: PostgreSQL is near its connection limit (82% in use)",
+    );
+    expect(near!.remediation).toBe(
+      "Turn on PgBouncer (pgbouncer.enabled: true), lower deployment.databaseMaxOpenConnections, or raise PostgreSQL's max_connections.",
+    );
+    expect(near!.isCritical).toBe(false);
+    expect(critical!.isCritical).toBe(true);
+  });
+
+  test("a global probe falling behind, by its name", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({
+        probes: [
+          {
+            probeId: "probe-eu",
+            probeName: "Probe EU",
+            monitors: 100,
+            late: 12,
+          },
+        ],
+      }),
+      InstanceCapacityCheck.ProbeBacklog,
+    );
+
+    expect(check!.subject).toContain(
+      "ACTION REQUIRED: Global probe Probe EU is falling behind its monitors (12% late)",
+    );
+    expect(check!.details[1]!.text).toBe(
+      "Probe EU is more than 5\u00A0minutes late on 12% of its monitors: 12 of 100.",
+    );
+    expect(check!.remediation).toBe(
+      "Run more replicas of the probe, or let it check more monitors at once: raise its replicaCount, monitoringWorkers or monitorFetchLimit in the Helm values. On Docker Compose, raise GLOBAL_PROBE_1_MONITORING_WORKERS.",
+    );
+  });
+
+  test("a healthy check is clear, with the words its Resolved row keeps", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts(),
+      InstanceCapacityCheck.PostgresConnections,
+      true,
+    );
+
+    expect(check!.isBreaching).toBe(false);
+    expect(check!.resolvedMessage).toBe(
+      "PostgreSQL connections: healthy again. PostgreSQL has 20% of its connections in use: 20 of 100.",
+    );
+  });
+
+  test("a check that could not read its datastore is null: the stream holds", () => {
+    expect(
+      evaluateWith(
+        healthyFacts({ postgres: null }),
+        InstanceCapacityCheck.PostgresConnections,
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      evaluateWith(
+        healthyFacts({ probes: [], hasGlobalProbes: true }),
+        InstanceCapacityCheck.ProbeBacklog,
+        true,
+      ),
+    ).toBeNull();
+  });
+
+  test("a server with no global probe at all has nothing left to measure: an open notification resolves", () => {
+    const check: InstanceHealthCheckResult | null = evaluateWith(
+      healthyFacts({ probes: [], hasGlobalProbes: false }),
+      InstanceCapacityCheck.ProbeBacklog,
+      true,
+    );
+
+    expect(check!.isBreaching).toBe(false);
+    expect(check!.badgeText).toBe("Not Applicable");
+    expect(check!.resolvedMessage).toBe(
+      "The Global probes capacity notification was resolved: No global probe is connected.",
+    );
+  });
+});
+
+describe("whether a check was near its limit before", () => {
+  test("is whether its stream's notification is open, told or being told", () => {
+    const status: (value: InstanceHealthLogStatus | null) => boolean = (
+      value: InstanceHealthLogStatus | null,
+    ): boolean => {
+      return isCapacityNotificationOpen(
+        value
+          ? makeLog(
+              InstanceHealthLogEventType.ValkeyCapacityNotification,
+              value,
+            )
+          : null,
+      );
+    };
+
+    expect(status(InstanceHealthLogStatus.NotificationActive)).toBe(true);
+    expect(status(InstanceHealthLogStatus.Running)).toBe(true);
+    expect(status(InstanceHealthLogStatus.Failed)).toBe(true);
+    expect(status(InstanceHealthLogStatus.Resolved)).toBe(false);
+    expect(status(null)).toBe(false);
+  });
+
+  test("each check by its own stream", () => {
+    const logs: InstanceCapacityLatestLogs = {
+      [InstanceCapacityCheck.ValkeyMemory]: makeLog(
+        InstanceHealthLogEventType.ValkeyCapacityNotification,
+        InstanceHealthLogStatus.NotificationActive,
+      ),
+      [InstanceCapacityCheck.QueueBacklog]: null,
+      [InstanceCapacityCheck.PostgresConnections]: makeLog(
+        InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+        InstanceHealthLogStatus.Resolved,
+      ),
+      [InstanceCapacityCheck.ProbeBacklog]: null,
+    };
+
+    expect(getNearLimitBefore(logs)).toEqual({
+      [InstanceCapacityCheck.ValkeyMemory]: true,
+      [InstanceCapacityCheck.QueueBacklog]: false,
+      [InstanceCapacityCheck.PostgresConnections]: false,
+      [InstanceCapacityCheck.ProbeBacklog]: false,
+    });
+  });
+
+  test("each check has a stream of its own", () => {
+    expect(new Set(Object.values(INSTANCE_CAPACITY_EVENT_TYPES)).size).toBe(4);
+  });
+});
+
+describe("InstanceHealth:EvaluateInstanceCapacity", () => {
+  let createSpy: jest.SpyInstance;
+  let updateSpy: jest.SpyInstance;
+  let userSpy: jest.SpyInstance;
+  let mailSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
+    jest.spyOn(OneUptimeDate, "getSomeMinutesAfter").mockReturnValue(later);
+    jest.spyOn(logger, "error").mockImplementation((): void => {});
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+
+    createSpy = jest
+      .spyOn(InstanceHealthLogService, "create")
+      .mockImplementation(
+        async (
+          createBy: CreateBy<InstanceHealthLog>,
+        ): Promise<InstanceHealthLog> => {
+          createBy.data.id = new ObjectID("created-log");
+          return createBy.data;
+        },
+      );
+    updateSpy = jest
+      .spyOn(InstanceHealthLogService, "updateOneById")
+      .mockResolvedValue(undefined as never);
+    userSpy = jest
+      .spyOn(UserService, "findBy")
+      .mockResolvedValue([makeAdmin("admin-1", "admin@example.com")] as never);
+    mailSpy = jest.spyOn(MailService, "sendMail").mockResolvedValue({
+      isSuccess: (): boolean => {
+        return true;
+      },
+    } as never);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    readFactsMock.mockReset();
+  });
+
+  test("a healthy server records nothing and emails nobody", async () => {
+    readFactsMock.mockResolvedValue(healthyFacts());
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("a limit getting near is told once: a pending row, the email, then active", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(2.9 * GB, 4 * GB));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ValkeyCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+    ]);
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+
+    const mail: {
+      toEmail: Email;
+      templateType: EmailTemplateType;
+      subject: string;
+      vars: Record<string, string>;
+    } = mailSpy.mock.calls[0][0];
+
+    expect(mail.templateType).toBe(EmailTemplateType.InstanceCapacityWarning);
+    expect(mail.toEmail.toString()).toBe("admin@example.com");
+    expect(mail.subject).toContain("Valkey is near its memory limit");
+    expect(mail.vars["detail1Title"]).toBe("What is running out: ");
+    expect(mail.vars["detail1Text"]).toBe("Valkey memory");
+    expect(mail.vars["detail2Text"]).toContain("72.5%");
+    expect(mail.vars["remediation"]).toContain(
+      "valkey.master.resources.limits.memory",
+    );
+    expect(mail.vars["healthPageButtonText"]).toBe("View Capacity");
+    expect(mail.vars["badgeType"]).toBe("warning");
+
+    expect(updateSpy).toHaveBeenCalledTimes(1);
+    expect(updateSpy.mock.calls[0][0].data.status).toBe(
+      InstanceHealthLogStatus.NotificationActive,
+    );
+  });
+
+  test("a limit still near is not told again", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(3 * GB, 4 * GB));
+    useLatestLogs({
+      [InstanceHealthLogEventType.ValkeyCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("hysteresis: once near, a value between the lines holds; below the lower line, it resolves", async () => {
+    useLatestLogs({
+      [InstanceHealthLogEventType.ValkeyCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+    });
+
+    // 65%: below where it got near (70%), above where it is healthy (60%).
+    readFactsMock.mockResolvedValue(valkeyUsing(65, 100));
+    await evaluateInstanceCapacity();
+    expect(createSpy).not.toHaveBeenCalled();
+
+    readFactsMock.mockResolvedValue(valkeyUsing(55, 100));
+    await evaluateInstanceCapacity();
+
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ValkeyCapacityNotification,
+        InstanceHealthLogStatus.Resolved,
+      ],
+    ]);
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("and a value between the lines never raises one that was not open", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(65, 100));
+    useLatestLogs();
+
+    await evaluateInstanceCapacity();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("a datastore that cannot be read holds an open notification: no false clear, no false alarm", async () => {
+    readFactsMock.mockResolvedValue(
+      healthyFacts({
+        valkey: [],
+        queues: INSTANCE_CAPACITY_QUEUES.map((queue: string) => {
+          return { queue, oldestWaitingMs: null };
+        }),
+        postgres: null,
+        probes: null,
+        hasGlobalProbes: null,
+      }),
+    );
+    useLatestLogs({
+      [InstanceHealthLogEventType.ValkeyCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+      [InstanceHealthLogEventType.QueueBacklogNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+      [InstanceHealthLogEventType.PostgresConnectionCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+      [InstanceHealthLogEventType.ProbeBacklogNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+    });
+
+    await evaluateInstanceCapacity();
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(mailSpy).not.toHaveBeenCalled();
+  });
+
+  test("one check whose email cannot be sent does not keep the others from being told", async () => {
+    readFactsMock.mockResolvedValue(
+      healthyFacts({
+        valkey: [
+          {
+            instance: InstanceCapacityValkey.Valkey,
+            usedBytes: 80,
+            maxBytes: 100,
+          },
+        ],
+        postgres: { inUse: 85, max: 100 },
+      }),
+    );
+    useLatestLogs();
+    userSpy
+      .mockRejectedValueOnce(new Error("connection terminated"))
+      .mockResolvedValue([makeAdmin("admin-1", "admin@example.com")] as never);
+
+    await evaluateInstanceCapacity();
+
+    // Both streams got their pending row; the second one was emailed.
+    expect(statusesCreated(createSpy)).toEqual([
+      [
+        InstanceHealthLogEventType.ValkeyCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+      [
+        InstanceHealthLogEventType.PostgresConnectionCapacityNotification,
+        InstanceHealthLogStatus.Running,
+      ],
+    ]);
+    expect(mailSpy).toHaveBeenCalledTimes(1);
+    expect(
+      updateSpy.mock.calls.map((call: Array<any>) => {
+        return call[0].data.status;
+      }),
+    ).toEqual([
+      InstanceHealthLogStatus.Failed,
+      InstanceHealthLogStatus.NotificationActive,
+    ]);
+  });
+
+  test("a log it cannot read stops the job before it emails anyone", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(90, 100));
+    jest
+      .spyOn(InstanceHealthLogService, "findOneBy")
+      .mockRejectedValue(new Error("connection terminated"));
+
+    await expect(evaluateInstanceCapacity()).rejects.toThrow(
+      "connection terminated",
+    );
+    expect(mailSpy).not.toHaveBeenCalled();
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("the page's answer", () => {
+  beforeEach(() => {
+    jest.spyOn(OneUptimeDate, "getCurrentDate").mockReturnValue(now);
+    jest.spyOn(logger, "warn").mockImplementation((): void => {});
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    readFactsMock.mockReset();
+  });
+
+  test("is every check now, judged with the log's history", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(65, 100));
+    useLatestLogs({
+      [InstanceHealthLogEventType.ValkeyCapacityNotification]:
+        InstanceHealthLogStatus.NotificationActive,
+    });
+
+    const answer: InstanceCapacityAnswer = await getInstanceCapacityAnswer();
+
+    expect(answer.checkedAt).toBe(now.toISOString());
+    expect(
+      answer.results.map((result: InstanceCapacityResult) => {
+        return [result.check, result.state];
+      }),
+    ).toEqual([
+      [InstanceCapacityCheck.ValkeyMemory, InstanceCapacityState.NearLimit],
+      [InstanceCapacityCheck.QueueBacklog, InstanceCapacityState.Healthy],
+      [
+        InstanceCapacityCheck.PostgresConnections,
+        InstanceCapacityState.Healthy,
+      ],
+      [InstanceCapacityCheck.ProbeBacklog, InstanceCapacityState.Healthy],
+    ]);
+  });
+
+  test("still answers when the log cannot be read, judged without it", async () => {
+    readFactsMock.mockResolvedValue(valkeyUsing(65, 100));
+    jest
+      .spyOn(InstanceHealthLogService, "findOneBy")
+      .mockRejectedValue(new Error("connection terminated"));
+
+    const answer: InstanceCapacityAnswer = await getInstanceCapacityAnswer();
+
+    expect(answer.results[0]!.state).toBe(InstanceCapacityState.Healthy);
+  });
+});
+
+describe("the job's schedule", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("runs every five minutes, under the instance-health lease", async () => {
+    expect(RunCron).toHaveBeenCalledWith(
+      "InstanceHealth:EvaluateInstanceCapacity",
+      {
+        schedule: EVERY_FIVE_MINUTE,
+        runOnStartup: false,
+        timeoutInMS: OneUptimeDate.convertMinutesToMilliseconds(
+          InstanceHealthLock.INSTANCE_HEALTH_JOB_TIMEOUT_IN_MINUTES,
+        ),
+      },
+      expect.any(Function),
+    );
+
+    const leaseSpy: jest.SpyInstance = jest
+      .spyOn(InstanceHealthLock, "runWithInstanceHealthLease")
+      .mockResolvedValue(undefined as never);
+
+    await runEvaluateInstanceCapacityWithLock();
+
+    expect(leaseSpy).toHaveBeenCalledWith({
+      jobName: INSTANCE_CAPACITY_JOB_NAME,
+      lockLabel: "oneuptime:instance-health:instance-capacity",
+      leaseTtlInSeconds:
+        InstanceHealthLock.INSTANCE_HEALTH_LEASE_TTL_IN_SECONDS,
+      run: evaluateInstanceCapacity,
+    });
+  });
+
+  test("is a core job on every edition, with nothing to turn on", () => {
+    expect(ENTERPRISE_OWNED_JOB_NAMES).not.toContain(
+      INSTANCE_CAPACITY_JOB_NAME,
+    );
+
+    for (const file of [
+      "EvaluateInstanceCapacity.ts",
+      "InstanceCapacityNotification.ts",
+    ]) {
+      const source: string = fs
+        .readFileSync(
+          nodePath.join(
+            __dirname,
+            "../../../../FeatureSet/Workers/Jobs/InstanceHealth",
+            file,
+          ),
+          "utf8",
+        )
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+
+      expect(source).not.toContain("EnterpriseEdition");
+      expect(source).not.toContain("IsBillingEnabled");
+      expect(source).not.toContain("GlobalConfig");
+    }
+  });
+
+  test("is registered with the other worker jobs", () => {
+    expect(
+      fs.readFileSync(
+        nodePath.join(__dirname, "../../../../FeatureSet/Workers/Index.ts"),
+        "utf8",
+      ),
+    ).toContain('import "./Jobs/InstanceHealth/EvaluateInstanceCapacity";');
+  });
+});

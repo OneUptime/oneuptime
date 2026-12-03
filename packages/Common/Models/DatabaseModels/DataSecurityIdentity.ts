@@ -114,7 +114,6 @@ export default class DataSecurityIdentity extends BaseModel {
   public project?: Project = undefined;
 
   @ColumnAccessControl(serverWrittenColumnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

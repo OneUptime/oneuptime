@@ -57,6 +57,7 @@ import EpisodeMembersAdd, {
 import EpisodeMembersBatch, {
   EpisodeMemberFeedMention,
 } from "../Utils/Episode/EpisodeMembersBatch";
+import FeedPostLater from "../Utils/Feed/FeedPostLater";
 import EpisodeSingleMembership, {
   ALERT_IN_ANOTHER_EPISODE_REASON,
   ALERT_SINGLE_MEMBERSHIP,
@@ -1490,6 +1491,8 @@ export class Service extends ProjectReferencesService<Model> {
     alertEpisodeId: ObjectID;
     alertIds: Array<ObjectID>;
     matchedRuleId: ObjectID;
+    // The feed entry's post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<Array<ObjectID>> {
     const addedAlertIds: Array<ObjectID> = [];
 
@@ -1547,6 +1550,7 @@ export class Service extends ProjectReferencesService<Model> {
       addedByUserId: undefined,
       raiseSeverity: true,
       writeFeedItem: true,
+      postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
     });
 
     return addedAlertIds;
@@ -1565,6 +1569,8 @@ export class Service extends ProjectReferencesService<Model> {
     alertEpisodeId: ObjectID;
     alertIds: Array<ObjectID>;
     addedByUserId: ObjectID | undefined;
+    // Its post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     if (data.alertIds.length === 0) {
       return;
@@ -1627,6 +1633,7 @@ export class Service extends ProjectReferencesService<Model> {
           sendWorkspaceNotification: true,
           leadWithAuthor: true,
         },
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
     } catch (error) {
       logger.error(
@@ -1862,13 +1869,16 @@ export class Service extends ProjectReferencesService<Model> {
    * added when asked - as a grouping rule raises it. Nothing when none was
    * added. Never throws: each step is logged if it fails.
    */
-  private async updateEpisodeAfterAddingTogether(data: {
+  @CaptureSpan()
+  public async updateEpisodeAfterAddingTogether(data: {
     projectId: ObjectID;
     alertEpisodeId: ObjectID;
     addedAlertIds: Array<ObjectID>;
     addedByUserId: ObjectID | undefined;
     raiseSeverity: boolean;
     writeFeedItem: boolean;
+    // The feed entry's post sent by the caller, later (FeedPostLater).
+    postWorkspaceNotificationLater?: FeedPostLater | undefined;
   }): Promise<void> {
     if (data.addedAlertIds.length === 0) {
       return;
@@ -1899,6 +1909,7 @@ export class Service extends ProjectReferencesService<Model> {
         alertEpisodeId: data.alertEpisodeId,
         alertIds: data.addedAlertIds,
         addedByUserId: data.addedByUserId,
+        postWorkspaceNotificationLater: data.postWorkspaceNotificationLater,
       });
     }
 

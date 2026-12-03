@@ -160,7 +160,6 @@ export default class SecurityCaseStepCheck extends BaseModel {
   public securityCase?: SecurityCase = undefined;
 
   @ColumnAccessControl(columnAccess)
-  @Index()
   @TableColumn({
     type: TableColumnType.ObjectID,
     required: true,

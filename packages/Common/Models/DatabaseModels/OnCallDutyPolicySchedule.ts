@@ -379,7 +379,6 @@ export default class OnCallDutyPolicySchedule extends BaseModel {
   })
   public timezone?: Timezone = undefined;
 
-  @Index()
   @ColumnAccessControl({
     create: [
       Permission.ProjectOwner,

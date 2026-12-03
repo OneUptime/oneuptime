@@ -32,11 +32,15 @@ function source(...parts: Array<string>): string {
     .replace(/\s+/g, " ");
 }
 
-// Each kind's page, and the record it is about.
+/*
+ * Each kind's page, and the record it is about. A page that loads the card's
+ * code only when the card draws says so (#12616).
+ */
 const RECORD_PAGES: ReadonlyArray<{
   kind: SecurityConnectionKind;
   page: Array<string>;
   modelId: string;
+  loadedWhenDrawn?: boolean;
 }> = [
   {
     kind: SecurityConnectionKind.Host,
@@ -97,8 +101,12 @@ const RECORD_PAGES: ReadonlyArray<{
     kind: SecurityConnectionKind.Monitor,
     page: ["Pages", "Monitor", "View", "Index.tsx"],
     modelId: "modelId",
+    loadedWhenDrawn: true,
   },
 ];
+
+const CARD_MODULE: string =
+  '"../../../Components/SecurityConnections/ResourceSecurityCard"';
 
 describe("the way back: a Security card on each record's page", () => {
   test("every kind of record has a page that carries one", () => {
@@ -115,11 +123,19 @@ describe("the way back: a Security card on each record's page", () => {
       kind: SecurityConnectionKind;
       page: Array<string>;
       modelId: string;
+      loadedWhenDrawn?: boolean;
     }) => {
       const page: string = source(...entry.page);
 
       expect(page).toContain(
-        'import ResourceSecurityCard from "../../../Components/SecurityConnections/ResourceSecurityCard";',
+        entry.loadedWhenDrawn
+          ? `const ResourceSecurityCard: React.LazyExoticComponent< typeof import(${CARD_MODULE}).default > = lazy(() => { return import(${CARD_MODULE}); });`
+          : `import ResourceSecurityCard from ${CARD_MODULE};`,
+      );
+      expect(page).not.toContain(
+        entry.loadedWhenDrawn
+          ? `import ResourceSecurityCard from ${CARD_MODULE};`
+          : `lazy(() => { return import(${CARD_MODULE}); })`,
       );
       expect(page).toMatch(
         new RegExp(
@@ -141,8 +157,13 @@ describe("the way back: a Security card on each record's page", () => {
      * Stacked: beside Open in Security Events, the one-third column would
      * squeeze its title and description into a column a word wide.
      */
+    /*
+     * Its code downloads when it draws (#12616), under a boundary of its own
+     * that shows nothing meanwhile, as the card shows nothing while it reads:
+     * the rest of the page stays as it is.
+     */
     expect(page).toContain(
-      '{getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? ( <ResourceSecurityCard kind={SecurityConnectionKind.Monitor} modelId={modelId} refreshToken={data.manualRefreshCount} headerLayout="stacked" />',
+      '{getMonitorTargetHosts(monitor.monitorSteps).length > 0 ? ( <Suspense fallback={<></>}> <ResourceSecurityCard kind={SecurityConnectionKind.Monitor} modelId={modelId} refreshToken={data.manualRefreshCount} headerLayout="stacked" /> </Suspense> ) : ( <></> )}',
     );
     // In the side column's Details & Connections card, after Used by and before Linked Resources.
     expect(

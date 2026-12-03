@@ -106,6 +106,8 @@ I samma ögonblick som ett larm skapas går OneUptime igenom de här stegen, i d
 
 Ett bakgrundsjobb meddelar larmets ägare ungefär en minut efter att det skapats, alla ägare det har då, och arbetsflödesutlösaren **Vid skapande: Larm** startar alla arbetsflöden som bygger på den.
 
+Reglerna, larmningarna och grupperingen körs direkt, på servern som tog emot skapandet. Flödesposten och chattmeddelandena, påminnelser och OneUptime AI körs i ett bakgrundsjobb, och varje arbetare kör ett fast antal sådana jobb åt gången (`RECORD_CREATED_FOLLOW_UP_CONCURRENCY`, 20 som standard). I en storm av larm väntar de på sin tur i kön, och ett projekt med färre nya larm går först. Ett larm som är löst innan dess jobb körs får ingen egen kanal; dess meddelande **Larm skapat** går ändå till kanalerna som dina regler anger. Stoppar den servern innan larmningarna är klara tar jobbet över ungefär en minut senare. Det kör varje steg som inte blev klart, och ingenting körs två gånger: en policy som redan har larmat larmar inte igen.
+
 För att göra personer och team till larmets ägare redan när det skapas, så att den här aviseringen når dem och inte Projektägare, lämnar du dem med när det skapas: via API:t skickar du deras id:n i `miscDataProps`, som `{ "ownerUsers": ["<user id>"], "ownerTeams": ["<team id>"] }`, med `POST /api/alert`; i ett arbetsflöde väljer du dem under **Ägaranvändare** och **Ägarteam** i **Skapa Larm (en post)**; via MCP skickar du `ownerUsers` och `ownerTeams` till `create_alert`. En begäran vars avsändare inte får lägga till de ägarna avvisas innan något sparas. Ägare som en separat begäran lägger till efter att larmet skapats får bara veta om det om de läggs till inom den minuten.
 
 ### Skapat redan bekräftat eller löst

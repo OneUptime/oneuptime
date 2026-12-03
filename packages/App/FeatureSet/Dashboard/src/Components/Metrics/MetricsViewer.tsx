@@ -1801,7 +1801,8 @@ const MetricsViewer: FunctionComponent<Props> = (
         /*
          * Backend-aggregated fetch: the page's names read together
          * (`name IN (...)`, grouped by name), one request per aggregation
-         * for a page, under the list's scope. A list pinned to an entity
+         * for a page, under the list's scope and the filters its names were
+         * matched on, exactly as matched (#12599). A list pinned to an entity
          * read one request a row until #12432. The previous getList path
          * with `limit: 5000` truncated by time when a host emitted many
          * per-attribute-combo rows (e.g. process.* metrics: ~700

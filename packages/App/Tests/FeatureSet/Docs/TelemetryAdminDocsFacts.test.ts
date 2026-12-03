@@ -121,6 +121,8 @@ import TelemetryIngestionKeyPolicy, {
 import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { TELEMETRY_USAGE_DEFAULT_RETENTION_IN_DAYS } from "Common/Types/Telemetry/TelemetryUsage";
 import {
+  AI_HISTORY_RETENTION,
+  CLOUD_AI_HISTORY_RETENTION_IN_DAYS,
   NOTIFICATION_LOG_RETENTION,
   RUN_LOG_RETENTION,
 } from "Common/Types/Retention/LogRetention";
@@ -1684,6 +1686,10 @@ describe("Data Retention (telemetry/data-retention)", () => {
     const fullChecks: string = readPackageFile(
       "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/FullCheckRetentionCopy.ts",
     );
+    // How long the server keeps OneUptime AI's history (#12205).
+    const aiHistory: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/AIHistoryRetentionCopy.ts",
+    );
 
     for (const label of ADMIN_DASHBOARD_LABELS[DATA_RETENTION] || []) {
       expect({
@@ -1692,7 +1698,8 @@ describe("Data Retention (telemetry/data-retention)", () => {
           admin.includes(`title: "${label}",`) ||
           limits.includes(`translationKey("${label}")`) ||
           logs.includes(`translationKey("${label}")`) ||
-          fullChecks.includes(`translationKey("${label}")`),
+          fullChecks.includes(`translationKey("${label}")`) ||
+          aiHistory.includes(`translationKey("${label}")`),
       }).toEqual({ label, isDrawn: true });
       expect(adminDashboardLabel("en", label)).toBe(label);
     }
@@ -1743,7 +1750,72 @@ describe("Data Retention (telemetry/data-retention)", () => {
       `${NOTIFICATION_LOG_RETENTION.defaultInDays} days unless changed; 3 days on OneUptime Cloud`,
       `${RUN_LOG_RETENTION.defaultInDays} days unless changed; on OneUptime Cloud, ${LLM_LOG_CLOUD_RETENTION_IN_DAYS} days, and 90 for data pipeline runs`,
       `In full for ${FULL_CHECK_RETENTION.defaultInDays} days unless changed, ${CLOUD_FULL_CHECK_RETENTION_IN_DAYS} days on OneUptime Cloud; then only its summary: status code, response time and the criteria it matched`,
+      `${AI_HISTORY_RETENTION.defaultInDays} days unless changed, ${CLOUD_AI_HISTORY_RETENTION_IN_DAYS} days on OneUptime Cloud, counted from the last message of a task or chat; what is still going is kept, and so is a task whose pull request is open or whose merged fix is still being checked in production`,
     ]);
+  });
+
+  /*
+   * OneUptime AI's Code tasks, investigations and chats (#12205): deleted
+   * by the daily purge by age once older than the server keeps them, with
+   * every step AI took. The row says what the server does and what it
+   * keeps.
+   */
+  it("says how long OneUptime AI's history is kept, what stays, and where a self-hosted server changes it", () => {
+    const row: Array<string> | undefined = tableRows(page, "Data").find(
+      (cells: Array<string>): boolean => {
+        return (cells[0] || "").startsWith("OneUptime AI's Code tasks");
+      },
+    );
+    const copy: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/AIHistoryRetentionCopy.ts",
+    );
+    const card: string = readPackageFile(
+      "App/FeatureSet/AdminDashboard/src/Pages/Settings/DataRetention/AIHistoryRetentionCard.tsx",
+    );
+    const keeps: string = readCommonSource(
+      "Server/Utils/Retention/AIHistoryRetention.ts",
+    );
+
+    expect(row).toEqual([
+      "OneUptime AI's Code tasks, incident and alert investigations and chats, with every step AI took",
+      `${AI_HISTORY_RETENTION.defaultInDays} days unless changed, ${CLOUD_AI_HISTORY_RETENTION_IN_DAYS} days on OneUptime Cloud, counted from the last message of a task or chat; what is still going is kept, and so is a task whose pull request is open or whose merged fix is still being checked in production`,
+      "On a self-hosted installation, **Tasks, Investigations and Chats** in the Admin Dashboard",
+    ]);
+
+    // 90 days unless changed, on a server and on OneUptime Cloud alike.
+    expect(AI_HISTORY_RETENTION.defaultInDays).toBe(90);
+    expect(CLOUD_AI_HISTORY_RETENTION_IN_DAYS).toBe(90);
+
+    // OneUptime Cloud's window, on the runs and on the chats.
+    const cloudWindow: RegExp =
+      /this\.hardDeleteItemsOlderThanInDays\(\s*"createdAt",\s*CLOUD_AI_HISTORY_RETENTION_IN_DAYS,?\s*\);/;
+
+    for (const service of ["AIRunService", "AIConversationService"]) {
+      expect({
+        service,
+        window: cloudWindow.test(
+          readCommonSource(`Server/Services/${service}.ts`),
+        ),
+      }).toEqual({ service, window: true });
+    }
+
+    // What stays: a run still going, an open pull request, a fix checked in production.
+    expect(keeps).toContain("AIRunStatusHelper.terminalStatuses()");
+    expect(keeps).toContain(
+      `"pullRequest"."pullRequestState" = '\${PullRequestState.Open}'`,
+    );
+    expect(keeps).toContain('"pullRequest"."productionStatus" IN');
+    // Counted from a chat's last message, which moves its updatedAt.
+    expect(keeps).toContain('"chat"."updatedAt" < :');
+    // And from a task's last turn, by when each was last written.
+    expect(keeps).toContain('"turn"."updatedAt" >= :');
+
+    // The field the row names, on a card OneUptime Cloud does not draw.
+    expect(copy).toContain(
+      'aiHistoryTitle: translationKey("Tasks, Investigations and Chats"),',
+    );
+    expect(card).toContain("if (BILLING_ENABLED) {");
+    expect(card).toContain("AIHistoryRetentionCopy.aiHistoryTitle");
   });
 
   /*

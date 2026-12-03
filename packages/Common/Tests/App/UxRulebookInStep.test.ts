@@ -61,6 +61,8 @@ export const NOT_UX_GUARDS: Record<string, string> = {
     "Styling mechanics: no box takes back a margin the shared Button does not have.",
   "packages/Common/Tests/UI/Components/CountModelSideMenuItemGuard.test.tsx":
     "Performance: a side menu's count badge does not fetch again on every render.",
+  "packages/Common/Tests/UI/Components/DragAndDrop/DragAndDropValueImportsGuard.test.ts":
+    "Performance: react-beautiful-dnd stays out of the first load of every page whose lists do not drag.",
   "packages/Common/Tests/UI/Components/EditionLabelLicenseWritesGuard.test.tsx":
     "Licensing: the Apache-2.0 edition dialog only reads the license.",
   "packages/Common/Tests/UI/Components/Forms/BasicFormTypeArgumentGuard.test.ts":
@@ -83,6 +85,8 @@ export const NOT_UX_GUARDS: Record<string, string> = {
     "The build: libraries loaded with import() are ES modules.",
   "packages/Common/Tests/UI/SearchBoxesNeverUnsavedGuard.test.ts":
     "New-version mechanics: what a search box holds never delays a reload.",
+  "packages/Common/Tests/UI/TailwindRuntimeClassesGuard.test.ts":
+    "The build: every class code puts together while it runs is spelled out where the compiled stylesheet sees it.",
   "packages/Common/Tests/UI/Utils/BrowserStorageKeptPerProjectGuard.test.ts":
     "Browser storage: what each tab keeps, and under which project.",
   "packages/Common/Tests/UI/Utils/ForeignDomMutationGuard.test.tsx":

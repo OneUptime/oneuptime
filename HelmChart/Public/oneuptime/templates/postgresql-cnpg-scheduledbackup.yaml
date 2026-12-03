@@ -1,3 +1,4 @@
+{{- define "oneuptime.cnpg.scheduledBackup" }}
 {{- $cnpg := .Values.postgresOperator.cnpg }}
 {{- $backup := $cnpg.backup | default dict }}
 {{- if and $cnpg.enabled $backup.enabled }}
@@ -12,6 +13,9 @@ metadata:
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: postgresql
     appname: oneuptime
+  annotations:
+    meta.helm.sh/release-name: {{ .Release.Name }}
+    meta.helm.sh/release-namespace: {{ .Release.Namespace }}
 spec:
   # 6-field cron WITH a leading seconds field (CloudNativePG / robfig format,
   # NOT the 5-field Kubernetes CronJob format).
@@ -23,4 +27,10 @@ spec:
   backupOwnerReference: self
   cluster:
     name: {{ .Release.Name }}-postgresql-cnpg
+{{- end }}
+{{- end }}
+{{- /* Applied from the Cluster's hook instead, on the install that brings
+       CloudNativePG (postgresql-cnpg-cluster.yaml). */}}
+{{- if ne (include "oneuptime.cnpg.applyAfterInstall" .) "true" }}
+{{- include "oneuptime.cnpg.scheduledBackup" . }}
 {{- end }}

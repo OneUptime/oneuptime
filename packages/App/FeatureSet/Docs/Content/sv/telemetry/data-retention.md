@@ -100,6 +100,7 @@ Tjänster, värdar, Kubernetes-kluster, Docker- och Podman-värdar, Docker Swarm
 | Aviseringsloggar: e-post, SMS, samtal, push-aviseringar, webhooks samt WhatsApp-, Telegram- och arbetsytemeddelanden | 30 dagar om det inte ändras; 3 dagar på OneUptime Cloud | På en installation i egen drift, **Aviseringsloggar** i Admin Dashboard |
 | Körningsloggar: arbetsflödeskörningar, körningar av jourpolicyer och de larm de skickade, datapipelinekörningar och AI-loggar | 90 dagar om det inte ändras; på OneUptime Cloud 30 dagar, och 90 för datapipelinekörningar | På en installation i egen drift, **Körningsloggar** i Admin Dashboard |
 | Kontrollen bakom varje incident, larm och statusändring för en monitor, som **Visa loggar** visar den | I sin helhet i 90 dagar om det inte ändras, 90 dagar på OneUptime Cloud; därefter bara dess sammanfattning: statuskod, svarstid och de kriterier den uppfyllde | På en installation i egen drift, **Fullständiga kontroller** i Admin Dashboard |
+| OneUptime AI:s koduppgifter, utredningar av incidenter och larm och chattar, med varje steg AI tog | 90 dagar om det inte ändras, 90 dagar på OneUptime Cloud, räknat från det senaste meddelandet i en uppgift eller chatt; det som fortfarande pågår behålls, och det gör även en uppgift vars pull-förfrågan är öppen eller vars sammanfogade korrigering fortfarande kontrolleras i produktion | På en installation i egen drift, **Uppgifter, utredningar och chattar** i Admin Dashboard |
 
 ## Vad lagring kostar
 

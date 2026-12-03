@@ -7,7 +7,7 @@
 {{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $workerExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.worker.extraEnv) }}
 {{- $workerHpaActive := and (not $.Values.worker.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.worker.autoscaling)) "true") }}
-{{- $workerKedaActive := and (not $.Values.worker.disableAutoscaler) $.Values.keda.enabled $.Values.worker.keda.enabled }}
+{{- $workerKedaActive := and (not $.Values.worker.disableAutoscaler) $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "worker")) }}
 # OneUptime worker Deployment
 #
 # Runs the SAME image as `app` (App/Index.ts) but as the "worker" role: it
@@ -149,6 +149,17 @@ spec:
             {{- end }}
             - name: PORT
               value: {{ $.Values.worker.ports.http | quote }}
+            # The queues' consumers alone (APP_ROLE=worker, #12135): no API,
+            # UI, docs or MCP routes, and no gRPC or MQTT listener, which
+            # nothing reaches here. worker.role "all" starts every feature
+            # set, as worker pods did up to 18.3.0; worker.enabledFeatures
+            # names them instead.
+            - name: APP_ROLE
+              value: {{ $.Values.worker.role | default "worker" | quote }}
+            {{- if $.Values.worker.enabledFeatures }}
+            - name: ENABLED_FEATURES
+              value: {{ include "oneuptime.envValue" $.Values.worker.enabledFeatures }}
+            {{- end }}
             # This pod IS the worker role — it must consume the queues.
             - name: DISABLE_QUEUE_WORKERS
               value: "false"
@@ -228,7 +239,7 @@ spec:
 ---
 
 # OneUptime worker autoscaler (skip HPA when KEDA is managing scaling)
-{{- if and (not $.Values.worker.disableAutoscaler) (not (and $.Values.keda.enabled $.Values.worker.keda.enabled)) }}
+{{- if and (not $.Values.worker.disableAutoscaler) (not (and $.Values.keda.enabled (include "oneuptime.keda.tierEnabled" (dict "Values" $.Values "Tier" "worker")))) }}
 {{- $workerAutoScalerArgs := dict "ServiceName" "worker" "Release" $.Release "Values" $.Values "Override" $.Values.worker.autoscaling -}}
 {{- include "oneuptime.autoscaler" $workerAutoScalerArgs }}
 {{- end }}

@@ -1,4 +1,5 @@
-import Redis, { ClientType } from "Common/Server/Infrastructure/Redis";
+import { ClientType } from "Common/Server/Infrastructure/Redis";
+import JobDataRedis from "Common/Server/Infrastructure/JobDataRedis";
 import logger from "Common/Server/Utils/Logger";
 import OneUptimeDate from "Common/Types/Date";
 import { createHash } from "crypto";
@@ -47,6 +48,10 @@ import { IncomingRequestIngestJobData } from "../Services/Queue/TelemetryQueueSe
  * as sent, hashed), not by the case-insensitive monitor identity: one
  * coalescing group, one slot. That keeps the slot evaluated by one job at a
  * time, which is what makes "clear only if unchanged" sufficient.
+ *
+ * The slot is read where the job is: on the queue Valkey when that is
+ * separate (JobDataRedis). The queue hand-over (QueueHandover) moves the
+ * slots an earlier release wrote to the cache Valkey along with their jobs.
  */
 
 export interface LatestIncomingRequestPayload {
@@ -89,6 +94,9 @@ const CLEAR_IF_UNCHANGED_SCRIPT: string =
 
 export default class IncomingRequestLatestPayloadStore {
   public static readonly TTL_SECONDS: number = TTL_SECONDS;
+
+  // What the queue hand-over (QueueHandover) moves to the queue Valkey.
+  public static readonly KEY_PREFIXES: ReadonlyArray<string> = [KEY_PREFIX];
 
   /*
    * The secret key travels in the URL, so it is hashed rather than spelled
@@ -194,9 +202,9 @@ export default class IncomingRequestLatestPayloadStore {
   }
 
   private static getConnectedClient(): ClientType {
-    const client: ClientType | null = Redis.getClient();
+    const client: ClientType | null = JobDataRedis.getClient();
 
-    if (!client || !Redis.isConnected()) {
+    if (!client || !JobDataRedis.isConnected()) {
       throw new Error(
         "Redis not connected; cannot reach the incoming request store",
       );

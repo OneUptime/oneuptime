@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 71388,
+    "keys": 71390,
     "untranslated": 8311
   },
   "sameAsEnglish": [
@@ -192,6 +192,7 @@
     "KeyDB",
     "Keystone",
     "Kilohertz",
+    "Kiosk",
     "Kolla-Ansible",
     "Kubelet",
     "LUN",
@@ -229,6 +230,7 @@
     "Mirantis MOSK",
     "Mississippi",
     "Missouri",
+    "Modem",
     "MongoDB",
     "Monitor",
     "Mons",
@@ -352,6 +354,7 @@
     "Schema",
     "Seccomp",
     "Seccomp (Restricted)",
+    "Sensor",
     "Server",
     "Server / VM",
     "Server: {{server}}",
@@ -402,6 +405,7 @@
     "Trend",
     "Tunnel",
     "UID",
+    "UPS",
     "USD",
     "UTC",
     "Unisphere",

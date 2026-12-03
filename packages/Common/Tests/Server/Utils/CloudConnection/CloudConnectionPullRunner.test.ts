@@ -183,7 +183,7 @@ beforeEach(() => {
   jest
     .spyOn(LlmConnectionPullRunner, "isTelemetryAllowed")
     .mockResolvedValue(true);
-  jest.spyOn(CloudConnectionResourceSync, "loadLinked").mockResolvedValue([
+  jest.spyOn(CloudConnectionResourceSync, "loadHeld").mockResolvedValue([
     {
       id: new ObjectID("44444444-4444-4444-8444-444444444444"),
       resourceIdentifier: "aws:abc",
@@ -194,8 +194,6 @@ beforeEach(() => {
       cloudAccountId: "123456789012",
       cloudResourceGroup: "",
       isArchived: false,
-      cloudTags: {},
-      cloudInventoryFingerprint: "",
     },
   ]);
   jest.spyOn(CloudConnectionResourceSync, "sync").mockImplementation((async (

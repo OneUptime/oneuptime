@@ -107,7 +107,7 @@ En enhets detaljer — navn, beskrivelse, rolle, lokasjon, etiketter og adresser
 | Felt | Beskrivelse | Påkrevd |
 | --- | --- | --- |
 | Beskrivelse | Fritekst. | Nei |
-| Device Role | Kjernesvitsj, aksessvitsj, brannmur og så videre. Bestemmer enhetens nivå på kartet og avgrenser varslingspolicyer. | Nei |
+| Device Role | Kjernesvitsj, aksessvitsj, brannmur og så videre. Bestemmer enhetens nivå på kartet, formen og ikonet kartet tegner den med, og avgrenser varslingspolicyer. | Nei |
 | MAC-adresse | Enhetens egen MAC. Kartet bruker den til å plassere en enhet som verken snakker LLDP eller CDP, på svitsjporten som lærte den; se [Enheter med bare ping og svitsjporten deres](#enheter-med-bare-ping-og-svitsjporten-deres). Læres som regel inn for deg fra en ruters ARP-tabell. | Nei |
 | Opprett også en Ping-monitor for hendelser | Sonden pinger allerede enheten og gir den en status; en Ping-monitor er det som gjør mislykkede ping til en hendelse. Kryss av, så opprettes en på vertsnavnet, bundet til enheten, når du lagrer. Den teller mot abonnementet ditt, og hendelsene dens er slått av til du slår dem på fra monitorens side. | Nei |
 
@@ -303,7 +303,7 @@ En sonde poller opptil `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` enheter samtidig,
 
 ### Walk av grensesnitt
 
-Med **Walk Interfaces** slått på og påloggingsinformasjon funnet følger hver polling hvert grensesnitts drifts- og administrative status, bits inn og ut, utnyttelse og feil. Det samme walket samler inn LLDP- og CDP-naboene for kartet.
+Med **Walk Interfaces** slått på og påloggingsinformasjon funnet følger hver polling hvert grensesnitts drifts- og administrative status, bits inn og ut, utnyttelse og feil. Det samme walket samler inn LLDP- og CDP-naboene for kartet. Naboene, og modellen, serienummeret og fastvaren som leses fra ENTITY-MIB, endres bare når noen flytter en kabel eller bytter maskinvare, så sonden leser dem ved en enhets første polling, deretter én gang i timen, og på nytt ved den første pollingen etter at enheten har startet på nytt eller svarer med et annet systemnavn, en annen beskrivelse eller en annen `sysObjectID`; pollingene imellom beholder det den sist leste. En enhet med **Collect Connected Endpoints** slått på leser naboene sine ved hver polling.
 
 Demp et grensesnitt på enhetens side **Grensesnitt**, for en labport eller en lenke som er koblet fra med vilje, så blir det i inventaret, men forlater varsler og målinger. Et mislykket walk tømmer aldri halvparten av det innsamlede: det siste øyeblikksbildet av grensesnittene blir stående, og enheten merkes med **SNMP failing** så ingen tar det for et aktuelt.
 
@@ -1128,6 +1128,16 @@ For at kartet skal fylles ut:
 
 Klikk på en ikke-administrert peer, så registrerer **Legg til i overvåking** den som en sondepollet enhet. Den tar sonden naboene er enige om, så den pinges fra første polling, og du kan legge til påloggingsinformasjon senere hvis den viser seg å ha SNMP.
 
+### Former og ikoner for enhetsroller
+
+Hver enhetsrolle har en form og kan ha et ikon tegnet inni, begge satt under **Nettverk → Innstillinger → Enhetsroller**. Formen sier hvor en enhet sitter i nettverket, og ikonet sier hva den er, så roller med samme form, som en skriver, en kiosk og en kasse, kan skilles med et blikk.
+
+Velg et ikon blant de 29 OneUptime tegner: **På kartet** viser rollen slik kartet vil tegne den, og **Fjern ikon** gir rollen bare formen sin. En ny rolle starter på ikonet navnet foreslår, så "Lobby Kiosk" starter på kiosken. De innebygde rollene har ikoner, og roller laget før ikonene fikk ikonet navnet deres foreslår, når det foreslår et.
+
+Kartet tegner ikonet så snart du zoomer nok inn til å lese navn, i stedet for antallet grensesnitt, som blir i verktøytipset og i panelet. Ikonet er også i forklaringen, i PDF-eksporten, i enhetslisten og på hver enhets sider. Ikonene tegnes av OneUptime og lastes ikke opp, så de får enhetens statusfarge, forblir skarpe ved enhver zoom og skrives ut slik de vises.
+
+Gjennom API-et tar en rolles `topologyIcon` en av disse nøklene: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` og `door-access`. Store og små bokstaver spiller ingen rolle, en tom verdi fjerner ikonet, og alle andre verdier avvises.
+
 ### Oppdagede enheter
 
 **Nettverk → Topologi → Oppdagede enheter** viser hver enhet svitsjene, ruterne og nettverkskontrollerne dine har sett, overvåket eller ikke. Listen åpner på **Ikke overvåket**, enhetene det ennå gjenstår å ta stilling til; **Overvåket**, **Skjult på kartet** og **Alle** viser resten. Kartets knapp **Oppdagede enheter** åpner den og sier hvor mange enheter som ikke overvåkes; på kartet til en lokasjon åpner den listen til den lokasjonen. En enhets **Navn** er klassifiseringen du ga den med **Rediger klassifisering**, ellers vertsnavnet, IP-adressen eller MAC-adressen, aldri produsenten. Ved siden av står **IP-adresse**, **MAC-adresse**, **Leverandør**, **Sett på** (svitsjen, porten og VLAN-et), **Sist sett** og **Tilstand**: **Overvåket**, med en lenke til enheten, **Bare oppdaget**, **Skjult på kartet** eller **Ikke sett nylig**. Søket finner en enhet på navn, IP-adresse, leverandør eller MAC-adresse, med eller uten skilletegn. **Sist sett** sier når en enhet sist var der.
@@ -1165,7 +1175,7 @@ Når du har dratt enheter, bytter en bryter øverst på kartet mellom **Tilpasse
 
 PDF-en inneholder:
 
-- Hele kartet, ikke bare delen på skjermen, tegnet som vektorer så det forblir skarpt ved enhver zoom. Hver enhet har navnet sitt, formen for typen og fargen for statusen (Up, Down eller Unknown). Hver lenke tegnes i sin tilstand, og enheter uten lenker grupperes under **Not linked to anything**.
+- Hele kartet, ikke bare delen på skjermen, tegnet som vektorer så det forblir skarpt ved enhver zoom. Hver enhet har navnet sitt, formen for typen med rollens ikon inni og fargen for statusen (Up, Down eller Unknown). Hver lenke tegnes i sin tilstand, og enheter uten lenker grupperes under **Not linked to anything**.
 - Din visning av det: oppsettet du valgte, enhetene du dro, og filtrene dine — skjulte nodetyper, endepunktenes VLAN, et helsefilter eller et søk, som toner ned enhetene som ikke passer. Toppteksten sier hvilke filtre som var på.
 - Tegnforklaringen, og en topptekst med prosjektet, lokasjonen og tidspunktet for eksporten.
 - To tabeller: hver enhet (type, sort, status, produsent og modell, adresse, grensesnitt og antall lenker), og hver forbindelse (porten i hver ende, tilstanden, utnyttelsen og hvordan den ble funnet).

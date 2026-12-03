@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 71388,
+    "keys": 71390,
     "untranslated": 8256
   },
   "sameAsEnglish": [
@@ -264,6 +264,7 @@
     "Mississippi",
     "Missouri",
     "Mobile",
+    "Modem",
     "MongoDB",
     "Monitor",
     "Mons",
@@ -451,6 +452,7 @@
     "Trigger: {{name}}",
     "Tunnel",
     "UID",
+    "UPS",
     "USD",
     "UTC",
     "Unisphere",

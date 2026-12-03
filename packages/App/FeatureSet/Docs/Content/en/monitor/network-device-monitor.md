@@ -107,7 +107,7 @@ A device's details — its name, description, role, site, labels and addresses �
 | Field | Description | Required |
 | --- | --- | --- |
 | Description | Free text. | No |
-| Device Role | Core switch, access switch, firewall and so on. It sets the device's tier on the map and scopes alert policies. | No |
+| Device Role | Core switch, access switch, firewall and so on. It sets the device's tier on the map, the shape and icon the map draws it with, and scopes alert policies. | No |
 | MAC Address | The device's own MAC. The map uses it to put a device that speaks neither LLDP nor CDP on the switch port that learned it; see [Ping-only devices and their switch port](#ping-only-devices-and-their-switch-port). Usually learned for you from a router's ARP table. | No |
 | Also create a Ping monitor for incidents | The probe already pings the device and gives it a status; a Ping monitor is what turns failed pings into an incident. Tick it and one is created on the hostname and bound to the device when you save. It counts towards your plan, and its incidents stay off until you turn them on from the monitor's page. | No |
 
@@ -303,7 +303,7 @@ A probe polls up to `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` devices at once, 25 
 
 ### Interface Walking
 
-With **Walk Interfaces** on and credentials found, every poll tracks each interface's operational and administrative status, bits in and out, utilization and errors. The same walk collects the LLDP and CDP neighbours for the map.
+With **Walk Interfaces** on and credentials found, every poll tracks each interface's operational and administrative status, bits in and out, utilization and errors. The same walk collects the LLDP and CDP neighbours for the map. Neighbours, and the model, serial number and firmware read from ENTITY-MIB, change only when someone moves a cable or swaps hardware, so the probe reads them at a device's first poll, then once an hour, and again at the first poll after the device restarts or answers with another system name, description or `sysObjectID`; the polls in between keep what it last read. A device with **Collect Connected Endpoints** on reads its neighbours on every poll.
 
 Mute an interface on the device's **Interfaces** page, for a lab port or a link unplugged on purpose, and it stays in the inventory but leaves alerting and metrics. A failed walk never half-clears what was collected: the last interface snapshot stays, and the device is tagged **SNMP failing** so nobody mistakes it for a current one.
 
@@ -1128,6 +1128,16 @@ For the map to fill in:
 
 Click an unmanaged peer and **Add to Monitoring** registers it as a probe-polled device. It takes the probe its neighbours agree on, so it is pinged from its first poll, and you can add credentials later if it turns out to have SNMP.
 
+### Shapes and icons for device roles
+
+Every device role has a shape, and can have an icon drawn inside it, set under **Network → Settings → Device Roles**. The shape says where a device sits in the network and the icon says what it is, so roles that share a shape, such as a printer, a kiosk and a till, can be told apart at a glance.
+
+Pick an icon from the 29 that OneUptime draws: **On the Map** previews the role as the map will draw it, and **Remove Icon** leaves the role its shape alone. A new role starts on the icon its name suggests, so "Lobby Kiosk" starts on the kiosk. The built-in roles come with icons, and the roles made before icons existed were given the icon their name suggests, when it suggests one.
+
+The map draws the icon once you zoom in far enough to read names, in place of the interface counts, which stay in the tooltip and the drawer. The icon is also in the legend, the PDF export, the device list and each device's pages. Icons are drawn by OneUptime, not uploaded, so they take the device's status colour, stay sharp at any zoom and print as they are shown.
+
+Through the API, a role's `topologyIcon` takes one of these keys: `router`, `switch`, `firewall`, `wireless-access-point`, `load-balancer`, `modem`, `cellular`, `internet`, `cloud`, `server`, `virtual-machine`, `storage`, `desktop`, `laptop`, `mobile-phone`, `tablet`, `ip-phone`, `printer`, `camera`, `display`, `speaker`, `barcode-scanner`, `pos-terminal`, `kiosk`, `ups`, `power`, `sensor`, `iot-device` and `door-access`. Case does not matter, an empty value removes the icon, and any other value is refused.
+
 ### Discovered devices
 
 **Network → Topology → Discovered Devices** lists every device your switches, routers and network controllers have seen, monitored or not. It opens on **Not monitored**, the devices still to decide on; **Monitored**, **Hidden from map** and **All** show the others. The map's **Discovered Devices** button opens it and says how many devices are not monitored; on a site's map, it opens that site's list. A device's **Name** is the classification you gave it with **Edit classification**, else its hostname, IP address or MAC address, never its maker. Beside it are its **IP Address**, **MAC Address**, **Vendor**, **Seen On** (the switch, its port and the VLAN), **Last Seen** and **State**: **Monitored**, with a link to the device, **Discovered only**, **Hidden from map** or **Not seen recently**. The search finds a device by its name, IP address, vendor or MAC address, with or without separators. **Last Seen** says when a device was last there.
@@ -1165,7 +1175,7 @@ Once you have dragged devices, a switch at the top of the map moves between **Cu
 
 The PDF holds:
 
-- The whole map, not only the part on screen, drawn as vectors so it stays sharp at any zoom. Every device has its name, the shape for its type and the colour for its status (Up, Down or Unknown). Every link is drawn in its state, and devices with no links are grouped under **Not linked to anything**.
+- The whole map, not only the part on screen, drawn as vectors so it stays sharp at any zoom. Every device has its name, the shape for its type with its role's icon inside, and the colour for its status (Up, Down or Unknown). Every link is drawn in its state, and devices with no links are grouped under **Not linked to anything**.
 - Your view of it: the layout you chose, the devices you dragged, and your filters — hidden node types, the endpoint VLAN, a health filter, or a search, which fades the devices that do not match. The header says which filters were on.
 - The legend, and a header with the project, the site and the time of the export.
 - Two tables: every device (type, kind, status, vendor and model, address, interfaces and number of links), and every connection (the port at each end, its state, its utilization and how it was found).
