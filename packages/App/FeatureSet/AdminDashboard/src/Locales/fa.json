@@ -5037,5 +5037,8 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "مدتی که این سرور آنچه OneUptime AI برای پروژه‌هایش انجام داده را نگه می‌دارد. تاریخچه قدیمی‌تر هر روز حذف می‌شود و قابل بازگرداندن نیست.",
   "Edit AI History Retention": "ویرایش نگهداری تاریخچه هوش مصنوعی",
   "Tasks, Investigations and Chats": "وظایف، بررسی‌ها و گفت‌وگوها",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "وظایف کد، بررسی‌های حوادث و هشدارها و گفت‌وگوها با هوش مصنوعی، همراه با هر گامی که هوش مصنوعی برداشت. آنچه هنوز در جریان است می‌ماند، و وظیفه‌ای هم که درخواست کشش آن باز است می‌ماند."
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "وظایف کد، بررسی‌های حوادث و هشدارها و گفت‌وگوها با هوش مصنوعی، همراه با هر گامی که هوش مصنوعی برداشت. آنچه هنوز در جریان است می‌ماند، و وظیفه‌ای هم که درخواست کشش آن باز است می‌ماند.",
+  "A call message is text. Write it as text, or leave it empty.": "پیام تماس‌ها متن است. آن را به‌صورت متن بنویسید، یا خالی بگذارید.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "پیام تماس‌ها حداکثر {{count}} نویسه دارد. آن را کوتاه‌تر کنید.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} چیزی نیست که تماس بتواند بگوید. متغیری از متغیرهای قالب انتخاب کنید، یا آن را حذف کنید."
 }

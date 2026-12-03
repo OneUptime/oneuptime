@@ -5037,5 +5037,8 @@
   "How long this server keeps what OneUptime AI did for its projects. Older history is deleted every day and can't be brought back.": "Как долго этот сервер хранит то, что OneUptime AI сделал для его проектов. Более старая история удаляется каждый день, и восстановить её нельзя.",
   "Edit AI History Retention": "Изменить хранение истории ИИ",
   "Tasks, Investigations and Chats": "Задачи, расследования и чаты",
-  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Задачи по коду, расследования инцидентов и оповещений и чаты с ИИ, с каждым шагом, который сделал ИИ. То, что ещё идёт, остаётся, как и задача, пул-реквест которой открыт."
+  "Code tasks, incident and alert investigations and chats with AI, with every step AI took. What is still going stays, and so does a task whose pull request is open.": "Задачи по коду, расследования инцидентов и оповещений и чаты с ИИ, с каждым шагом, который сделал ИИ. То, что ещё идёт, остаётся, как и задача, пул-реквест которой открыт.",
+  "A call message is text. Write it as text, or leave it empty.": "Сообщение звонков — это текст. Напишите его текстом или оставьте пустым.",
+  "A call message holds up to {{count}} characters. Make it shorter.": "Сообщение звонков вмещает не более {{count}} символов. Сократите его.",
+  "{{variable}} is not something a call can say. Pick a variable from Template variables, or take it out.": "{{variable}} — не то, что может сказать звонок. Выберите переменную в разделе «Переменные шаблона» или удалите её."
 }
