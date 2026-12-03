@@ -233,6 +233,17 @@ COPY --chown=1000:1000 ./packages/App/FeatureSet/BrowserRecorder /usr/src/app/Fe
 # Bundle frontend source. There is no ee/ in this stage, so the Dashboard and
 # Admin Dashboard bundle their Community stubs (Common/UI/esbuild-enterprise.js).
 RUN npm run build-frontends:prod
+# Each production build writes, beside every script and stylesheet, the brotli
+# and the gzip the App sends in its place, so the ingress does not compress the
+# same bytes for every visitor (Common/UI/esbuild-precompress.js, #12392).
+# Refuse an image whose build left one out. The browser recorder has a build
+# of its own.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
+    FeatureSet/Accounts/public/dist \
+    FeatureSet/Dashboard/public/dist \
+    FeatureSet/AdminDashboard/public/dist \
+    FeatureSet/StatusPage/public/dist \
+    FeatureSet/PublicDashboard/public/dist
 # The docs' and the API reference's Tailwind stylesheets, so their pages link
 # one file instead of generating their CSS in the browser (Utils/DocsTailwind.ts).
 # Written into FeatureSet/Docs/build and FeatureSet/APIReference/build, which
@@ -317,6 +328,10 @@ RUN grep -rqF ONEUPTIME_EE_DASHBOARD_PLUGIN_v1 FeatureSet/Dashboard/public/dist 
     || { echo "The Dashboard bundle does not contain the Enterprise UI: ONEUPTIME_EE_DASHBOARD_PLUGIN_v1 is not in FeatureSet/Dashboard/public/dist." >&2; exit 1; }
 RUN grep -rqF ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1 FeatureSet/AdminDashboard/public/dist \
     || { echo "The Admin Dashboard bundle does not contain the Enterprise UI: ONEUPTIME_EE_ADMIN_DASHBOARD_PLUGIN_v1 is not in FeatureSet/AdminDashboard/public/dist." >&2; exit 1; }
+# The two rebuilt bundles, compressed as the Community build's are.
+RUN node /usr/src/Common/UI/esbuild-precompress.js --check \
+    FeatureSet/Dashboard/public/dist \
+    FeatureSet/AdminDashboard/public/dist
 # ee's devDependencies (typescript, jest, ts-jest, @types) were only needed for
 # the type-check above. The Common and App links are dependencies and stay.
 RUN npm --prefix /usr/src/ee prune --omit=dev --ignore-scripts
