@@ -1856,10 +1856,13 @@ function describePagedForPerson(
 
 /*
  * What is missing for the person to be reached the way they asked, from
- * their verified methods (On-Call Readiness): Ask AI never adds a number
- * or the app - the person verifies them - so the card says what is missing,
- * and where it is added. Nothing when they asked for nothing in particular,
- * unless nothing reaches them at all.
+ * the methods a page reaches (On-Call Readiness): the verified ones, and a
+ * number an administrator added that this server pages before it is
+ * verified (#11265) - which reaches them, so it is not called missing
+ * (#12627). Ask AI never adds a number or the app - the person verifies
+ * them - so the card says what is missing, and where it is added. Nothing
+ * when they asked for nothing in particular, unless nothing reaches them
+ * at all.
  */
 export function describeReachForPerson(data: {
   asked: ReadonlyArray<SetupReachMethod>;
@@ -1875,9 +1878,12 @@ export function describeReachForPerson(data: {
     return [];
   }
 
-  const isVerified: (type: string) => boolean = (type: string): boolean => {
+  const isReached: (type: string) => boolean = (type: string): boolean => {
     return data.readiness!.methods.some((method: ReadinessMethod): boolean => {
-      return method.methodType === type && method.isVerified;
+      return (
+        method.methodType === type &&
+        (method.isVerified || Boolean(method.isUsableUnverified))
+      );
     });
   };
 
@@ -1885,21 +1891,21 @@ export function describeReachForPerson(data: {
 
   if (
     data.asked.includes(SetupReachMethod.SMS) &&
-    !isVerified(ReadinessMethodType.SMS)
+    !isReached(ReadinessMethodType.SMS)
   ) {
     sentences.push(aiActionSentence(AI_ACTION_LINES.noVerifiedPhoneForSms));
   }
 
   if (
     data.asked.includes(SetupReachMethod.Call) &&
-    !isVerified(ReadinessMethodType.Call)
+    !isReached(ReadinessMethodType.Call)
   ) {
     sentences.push(aiActionSentence(AI_ACTION_LINES.noVerifiedPhoneForCalls));
   }
 
   if (
     data.asked.includes(SetupReachMethod.Push) &&
-    !isVerified(ReadinessMethodType.Push)
+    !isReached(ReadinessMethodType.Push)
   ) {
     sentences.push(
       aiActionSentence(
@@ -2828,7 +2834,7 @@ export const SetUpPagingTool: ObservabilityTool = {
     return {
       dataForLlm: `Created the on-call policy "${policyName}". Its first escalation rule pages ${pagedNames.join(", ")}, and two on-call rules run it for every new incident and alert, so every monitor that opens one pages them.${describeLevelsDoneInEnglish(
         { escalation: escalation, done: done },
-      )} How a page reaches each person is their own notification rules and verified methods (Notification Methods). ${getMissingMethodAdviceForModel(ctx)} ${getTestPageOfferForModel(ctx, SetupTestPageTarget.Policy)}\n${serialized.text}`,
+      )} How a page reaches each person is their own notification rules and verified methods (Notification Methods) - and, only on a self-hosted server set to page them before they are verified, an SMS or call number an admin added that is not verified yet. ${getMissingMethodAdviceForModel(ctx)} ${getTestPageOfferForModel(ctx, SetupTestPageTarget.Policy)}\n${serialized.text}`,
       rowCount: 1,
       ...citationSentence(AI_TOOL_CITATIONS.createdOnCallPolicy, {
         name: policyName,

@@ -1,5 +1,5 @@
 import { ON_CALL_SECTION_LABEL_ON_WHITE_CLASS_NAME } from "../OnCallLabelClasses";
-import Pill from "Common/UI/Components/Pill/Pill";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
@@ -40,8 +40,13 @@ import {
   getSelfAddressedConsequence,
   getStatusConsequence,
   getStatusShortLabel,
-  getVerifiedMethods,
+  getPagedMethods,
+  isPagedUnverifiedMethod,
 } from "./ReadinessTypes";
+import {
+  UNVERIFIED,
+  UNVERIFIED_BUT_PAGED_REASON,
+} from "../../NotificationRule/PagingLadder/PagingLadderParts";
 import useOnCallReadiness, { OnCallReadinessState } from "./useOnCallReadiness";
 import {
   translateTemplate,
@@ -339,6 +344,30 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
                     dataTestId="readiness-method-identifier"
                   />
                 )}
+                {/*
+                 * A number an administrator added that this server pages
+                 * before it is verified (#11265) reaches them too, so it
+                 * is listed, marked Unverified as How to Reach Me marks it
+                 * (#12627).
+                 */}
+                {isPagedUnverifiedMethod(method) ? (
+                  <span
+                    className="inline-flex"
+                    data-testid="readiness-method-paged-unverified"
+                  >
+                    <Pill
+                      text={UNVERIFIED}
+                      tone={PillTone.Info}
+                      size={PillSize.Small}
+                      tooltip={UNVERIFIED_BUT_PAGED_REASON}
+                    />
+                    <span className="sr-only">
+                      {translator.translateText(UNVERIFIED_BUT_PAGED_REASON)}
+                    </span>
+                  </span>
+                ) : (
+                  <></>
+                )}
               </span>
             );
           },
@@ -357,8 +386,8 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
     const isNotReachable: boolean =
       user.status === READINESS_STATUS_NOT_REACHABLE;
     const gaps: Array<ReadinessCoverageCellWire> = getCoverageGaps(user);
-    const verifiedMethods: Array<ReadinessMethodWire> =
-      getVerifiedMethods(user);
+    // What a page reaches: verified, or paged before it is verified (#12627).
+    const reachedMethods: Array<ReadinessMethodWire> = getPagedMethods(user);
     const fix: ReadinessFix = getFix(user, gaps);
     const isCurrentUser: boolean =
       Boolean(currentUserId) && currentUserId === user.userId;
@@ -416,7 +445,7 @@ const ResponderReadinessCard: FunctionComponent<ComponentProps> = (
         )}
 
         {gaps.length > 0 ? getGapChips(gaps) : <></>}
-        {getMethodChips(verifiedMethods)}
+        {getMethodChips(reachedMethods)}
 
         {user.reachedVia.length > 0 ? (
           <p className="mt-2 text-xs text-gray-500">

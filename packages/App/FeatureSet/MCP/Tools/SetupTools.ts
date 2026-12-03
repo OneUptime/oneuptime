@@ -449,7 +449,7 @@ export const SETUP_TOOL_DEFINITIONS: ReadonlyArray<SetupToolDefinition> = [
     name: SET_HOW_TO_REACH_ME_TOOL_NAME,
     title: "Set How To Reach Me",
     description:
-      "Set how pages reach the person signed in, as their How to Reach Me ladder: a step for each way and wait, for every incident and alert at every severity. It replaces how pages reach them now; steps on their custom channels are kept. Each way reaches their own verified methods of it: a way with none is left out, and details say where to verify one. It never adds a phone number or the app. A ladder that reaches them this way already is left as it is. Only the person signed in (OAuth) sets their own; an API key has nobody to set it for.",
+      "Set how pages reach the person signed in, as their How to Reach Me ladder: a step for each way and wait, for every incident and alert at every severity. It replaces how pages reach them now; steps on their custom channels are kept. Each way reaches their own methods of it that a page reaches: the verified ones and, only on a self-hosted server set to page them before they are verified (never on OneUptime Cloud), an SMS or call number an admin added that they have not verified yet, which the result names. A way with none is left out, and details say where to verify one. It never adds a phone number or the app. A ladder that reaches them this way already is left as it is. Only the person signed in (OAuth) sets their own; an API key has nobody to set it for.",
     inputSchema: {
       type: "object",
       properties: {
