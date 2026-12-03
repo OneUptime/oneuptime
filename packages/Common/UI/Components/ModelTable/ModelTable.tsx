@@ -55,6 +55,7 @@ import BaseModelTable, {
   BaseTableProps,
   BulkActionProps,
   ModalType,
+  ModelTableRead,
   translateCreateAction,
 } from "./BaseModelTable";
 import {
@@ -637,7 +638,12 @@ const ModelTable: <TBaseModel extends BaseModel>(
   const onFetchSuccess: (
     data: Array<TBaseModel>,
     totalCount: number,
-  ) => void = (data: Array<TBaseModel>, totalCount: number): void => {
+    read?: ModelTableRead | undefined,
+  ) => void = (
+    data: Array<TBaseModel>,
+    totalCount: number,
+    read?: ModelTableRead | undefined,
+  ): void => {
     if (isRowOwnershipWanted) {
       setRowIds(
         data
@@ -653,7 +659,7 @@ const ModelTable: <TBaseModel extends BaseModel>(
       setPartRows(data);
     }
 
-    props.onFetchSuccess?.(data, totalCount);
+    props.onFetchSuccess?.(data, totalCount, read);
   };
 
   if (props.enableJsonImportExport) {
