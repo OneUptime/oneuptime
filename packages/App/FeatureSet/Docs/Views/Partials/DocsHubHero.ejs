@@ -95,9 +95,10 @@ oneuptime login &amp;&amp; oneuptime monitor list</code></pre>
                 <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
             </div>
             <div role="tabpanel" id="ql-panel-terraform" aria-labelledby="ql-tab-terraform" class="docs-quicklaunch__panel" data-ql-panel="terraform" hidden>
+                <%# The page leaves out its views' indentation (#12600): a code line's own is written as spaces it keeps. -%>
                 <pre><code>provider "oneuptime" {
-  api_key    = var.oneuptime_api_key
-  project_id = var.oneuptime_project_id
+&#32;&#32;api_key    = var.oneuptime_api_key
+&#32;&#32;project_id = var.oneuptime_project_id
 }</code></pre>
                 <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
             </div>

@@ -11,7 +11,7 @@ import { JSONObject, JSONValue } from "Common/Types/JSON";
  * A DOCS SEARCH THAT FOUND NOTHING (issue #7207): the best sign of what the
  * docs fail at, and the one nobody could see.
  *
- * The docs' search box (Views/Partials/Scripts.ejs) reports a search once
+ * The docs' search box (Static/js/docs.js) reports a search once
  * it has settled with nothing found - 2 characters or more, a second after
  * the server answered with no page, or when the box closes on it - as the
  * Dashboard's Search does (search/no_results). It reports only where this

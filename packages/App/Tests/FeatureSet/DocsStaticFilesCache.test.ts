@@ -61,12 +61,16 @@ const DOCS_STATIC: string = path.resolve(
 const PAGE: string = "/docs/en/introduction/getting-started";
 
 /*
- * The files every docs page loads, as they sit under Static/. Inter is not
- * one of them: every page of the product draws it from the same files,
- * Common's /oneuptime-assets/fonts/inter (#12399).
+ * The files every docs page loads, as they sit under Static/: its scripts
+ * among them, since they left the page (#12600). Inter is not one of them:
+ * every page of the product draws it from the same files, Common's
+ * /oneuptime-assets/fonts/inter (#12399).
  */
 const PAGE_FILES: Array<string> = [
   "/css/style.css",
+  "/js/code-highlight.js",
+  "/js/diagrams.js",
+  "/js/docs.js",
   "/fonts/JetBrainsMono-Regular.woff2",
   "/fonts/JetBrainsMono-Medium.woff2",
   "/images/logo-light.svg",
@@ -156,7 +160,7 @@ const readPage: (address: string) => Promise<string> = async (
 };
 
 describe("a docs page", () => {
-  it("links its stylesheet, fonts and logos by their content", async () => {
+  it("links its stylesheet, scripts, fonts and logos by their content", async () => {
     const addresses: Array<string> = staticAddresses(await readPage(PAGE));
 
     for (const file of PAGE_FILES) {
@@ -164,7 +168,8 @@ describe("a docs page", () => {
     }
 
     // Nothing of these is linked by its plain address any more.
-    const linkedByContent: RegExp = /^\/docs\/static\/(css|fonts|images\/logo)/;
+    const linkedByContent: RegExp =
+      /^\/docs\/static\/(css|fonts|js|images\/logo)/;
 
     for (const address of addresses) {
       if (linkedByContent.test(address)) {

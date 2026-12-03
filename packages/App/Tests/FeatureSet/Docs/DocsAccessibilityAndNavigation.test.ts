@@ -14,6 +14,19 @@ import vm from "vm";
 
 const DOCS_ROOT: string = path.resolve(__dirname, "../../../FeatureSet/Docs");
 const VIEWS_ROOT: string = path.join(DOCS_ROOT, "Views");
+// The page's scripts, which every page links as files (#12600).
+const PAGE_SCRIPT_PATH: string = path.join(
+  DOCS_ROOT,
+  "Static",
+  "js",
+  "docs.js",
+);
+const CODE_HIGHLIGHT_PATH: string = path.join(
+  DOCS_ROOT,
+  "Static",
+  "js",
+  "code-highlight.js",
+);
 const VENDOR_HLJS: string = path.resolve(
   __dirname,
   "../../../../Common/Server/Static/Vendor/highlight/highlight.min.js",
@@ -99,22 +112,16 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
   });
 
   it("closes search before same-page navigation and traps focus inside the mobile drawer", () => {
-    const scripts: string = fs.readFileSync(
-      path.join(VIEWS_ROOT, "Partials", "Scripts.ejs"),
-      "utf8",
-    );
+    const scripts: string = fs.readFileSync(PAGE_SCRIPT_PATH, "utf8");
 
     expect(scripts).toContain("closeSearch({ restoreFocus: false })");
     expect(scripts).toContain("isDrawerOpen() && event.key === 'Tab'");
   });
 
-  it("registers an HCL/Terraform grammar in Head.ejs that highlights Terraform blocks cleanly", () => {
-    const head: string = fs.readFileSync(
-      path.join(VIEWS_ROOT, "Partials", "Head.ejs"),
-      "utf8",
-    );
+  it("registers an HCL/Terraform grammar in the code highlighting that highlights Terraform blocks cleanly", () => {
+    const head: string = fs.readFileSync(CODE_HIGHLIGHT_PATH, "utf8");
     const fnMatch: RegExpMatchArray | null = head.match(
-      /function registerHclLanguage\(\)\s*\{[\s\S]*?\n {8}\}/,
+      /function registerHclLanguage\(\)\s*\{[\s\S]*?\n {4}\}/,
     );
 
     expect(fnMatch).not.toBeNull();
@@ -213,7 +220,7 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
     expect((html.match(/<main[\s>]/g) || []).length).toBe(1);
   });
 
-  it("renders mobile TOC, unique desktop/mobile sidebar filters, and cross-category pagination (#11969)", async () => {
+  it("renders mobile TOC, one sidebar filter the drawer borrows, and cross-category pagination (#11969, #12600)", async () => {
     const nav: Array<LocalizedNavGroup> = getLocalizedNav("en");
     const intro: LocalizedNavGroup = nav.find((group: LocalizedNavGroup) => {
       return group.key === "Introduction";
@@ -251,7 +258,9 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
     expect(html).not.toContain('class="docs-hub-hero');
     expect(html).toContain('<details id="mobile-toc"');
     expect(html).toContain('id="sidebar-nav-filter"');
-    expect(html).toContain('id="drawer-nav-filter"');
+    // The drawer shows the sidebar's nav, filter and all, rather than a copy (#12600).
+    expect(html).not.toContain('id="drawer-nav-filter"');
+    expect(html).toContain("<div data-mobile-menu-nav></div>");
     expect(html).toContain(`Next &middot; ${guides.title}`);
     expect(html).not.toContain(`Previous &middot; ${intro.title}`);
     expect(html).toContain(
@@ -299,11 +308,8 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
     expect(new Set(iconMatches).size).toBe(8);
   });
 
-  it("wires sidebar persistence, code wrap toggle, anchor copy, and image lightbox in Scripts.ejs (#11969)", () => {
-    const scripts: string = fs.readFileSync(
-      path.join(VIEWS_ROOT, "Partials", "Scripts.ejs"),
-      "utf8",
-    );
+  it("wires sidebar persistence, code wrap toggle, anchor copy, and image lightbox in the page script (#11969)", () => {
+    const scripts: string = fs.readFileSync(PAGE_SCRIPT_PATH, "utf8");
 
     expect(scripts).toContain("oneuptime-docs-nav-state");
     expect(scripts).toContain("data-nav-filter");
@@ -320,7 +326,12 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
     expect(html).toContain('data-search-scope="all"');
     expect(html).toContain('data-search-scope="docs"');
     expect(html).toContain('data-search-scope="api"');
-    expect(html).toContain("oneuptime-docs-recent-searches");
-    expect(html).toContain("/reference/search-index/");
+
+    // The page script the page links does the rest (#12600).
+    const scripts: string = fs.readFileSync(PAGE_SCRIPT_PATH, "utf8");
+
+    expect(html).toContain('<script src="/docs/static/js/docs.js"></script>');
+    expect(scripts).toContain("oneuptime-docs-recent-searches");
+    expect(scripts).toContain("/reference/search-index/");
   });
 });

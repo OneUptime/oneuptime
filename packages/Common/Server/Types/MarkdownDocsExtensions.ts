@@ -575,7 +575,8 @@ const renderTabs: (
   /*
    * Every panel is in the page, each under its own label, so the page reads
    * in order without scripting and search engines see all of it. The page's
-   * script turns the set into tabs (see Scripts.ejs) and hides the labels.
+   * script turns the set into tabs (see App/FeatureSet/Docs/Static/js/
+   * docs.js) and hides the labels.
    */
   const panels: string = token.tabs
     .map(
