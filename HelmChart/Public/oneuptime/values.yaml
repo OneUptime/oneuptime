@@ -2431,7 +2431,9 @@ probes:
     # How many network devices this probe polls at once. Unset uses the
     # probe's own default (25). The probe asks for more as soon as it has
     # room, so this sets how fast a fleet can be polled: raise it when the
-    # probe's page says it is Behind on its network device polls.
+    # probe's page says it is Behind on its network device polls - the page
+    # says what to set it to - and give the probe the CPU and memory to match.
+    # Its replicas share its devices, and each polls this many at once.
     networkDevicePollConcurrency:
     # How many SNMP OIDs this probe asks for in one GET. Unset uses the probe's
     # own default (20). Every configured OID used to go into a single UDP
@@ -3214,13 +3216,12 @@ app:
   # worker.enabled is false; otherwise worker.aiInvestigationConcurrency
   # applies.
   aiInvestigationConcurrency: 10
-  # How many NetworkDevice SNMP walks one probe is handed per fetch. A probe
-  # fetches once a minute, so this is the ceiling on how fast that probe's
-  # fleet can be polled, whatever the devices' configured intervals say.
-  # Unset uses the server default (250). Raise it together with the probe's
-  # probes.<name>.networkDevicePollConcurrency for fleets of many hundreds of
-  # devices; handing a probe more than it can walk in a cycle skips devices
-  # rather than polling them sooner.
+  # The most network devices one probe is handed in one ask. Unset uses the
+  # server default (250). A probe asks for only the room it has, and asks
+  # again while its batch comes back full, so how fast a probe gets through
+  # its fleet is set by its own probes.<name>.networkDevicePollConcurrency,
+  # not by this. Only an older probe, which asks once a minute, polls at
+  # most this many devices a minute: update it rather than raise this.
   networkDevicePollFetchLimit:
   # Fan-in telemetry writer (per pod). Batches all telemetry ClickHouse inserts
   # into a handful of large INSERTs so pods can scale horizontally without
