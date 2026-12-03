@@ -574,6 +574,19 @@ function withImpliedDeviceUp(
  * snapshot scan and the metric row builder read.
  */
 export function buildOtlpMetricsBody(payload: MqttIngestPayload): JSONObject {
+  return {
+    resourceMetrics: [buildOtlpResourceMetrics(payload)],
+  };
+}
+
+/*
+ * One publish's entry of that envelope's resourceMetrics. The broker
+ * queues a project's publishes a batch at a time (MqttMetricsBatcher,
+ * #12280): each one's entry, side by side in one envelope.
+ */
+export function buildOtlpResourceMetrics(
+  payload: MqttIngestPayload,
+): JSONObject {
   const timeUnixNano: string = `${payload.timestampMs}000000`;
 
   const dataPointsByMetricName: Map<string, JSONArray> = new Map();
@@ -615,32 +628,28 @@ export function buildOtlpMetricsBody(payload: MqttIngestPayload): JSONObject {
   }
 
   return {
-    resourceMetrics: [
-      {
-        resource: {
-          attributes: [
-            {
-              key: "iot.fleet.name",
-              value: { stringValue: payload.fleetName },
-            },
-            /*
-             * Same convention the OTLP ingestion guide documents:
-             * without a service.name the metrics would be attributed
-             * to "Unknown Service" instead of the fleet's iot/<fleet>
-             * telemetry service.
-             */
-            {
-              key: "service.name",
-              value: { stringValue: `iot/${payload.fleetName}` },
-            },
-          ],
+    resource: {
+      attributes: [
+        {
+          key: "iot.fleet.name",
+          value: { stringValue: payload.fleetName },
         },
-        scopeMetrics: [
-          {
-            scope: { name: "oneuptime-mqtt-ingest" },
-            metrics,
-          },
-        ],
+        /*
+         * Same convention the OTLP ingestion guide documents:
+         * without a service.name the metrics would be attributed
+         * to "Unknown Service" instead of the fleet's iot/<fleet>
+         * telemetry service.
+         */
+        {
+          key: "service.name",
+          value: { stringValue: `iot/${payload.fleetName}` },
+        },
+      ],
+    },
+    scopeMetrics: [
+      {
+        scope: { name: "oneuptime-mqtt-ingest" },
+        metrics,
       },
     ],
   };

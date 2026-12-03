@@ -462,3 +462,43 @@ export const MQTT_MAX_CONNECTIONS: number = parseBatchSize(
  * the same way the socket.io /realtime path does.
  */
 export const MQTT_WEBSOCKET_PATH: string = "/mqtt";
+
+/*
+ * HOW LONG AN MQTT PUBLISH WAITS FOR OTHERS TO SHARE ITS JOB (#12280).
+ *
+ * The broker queues a project's publishes a batch at a time
+ * (MqttMetricsBatcher), not one metrics job each. A batch is queued once
+ * no publish has joined it for 2 ms, once it holds 500 publishes or 4 MiB,
+ * or once its first publish has waited this long. A publish is acknowledged
+ * only once the job that holds it is queued, so a device that waits for
+ * each PUBACK before it publishes again waits at most this much longer
+ * than it did. 0 queues each batch at the next turn of the event loop.
+ */
+export const MQTT_BATCH_MAX_WAIT_MS_SETTING: BoundedIntegerSetting = {
+  envKey: "MQTT_BATCH_MAX_WAIT_MS",
+  defaultValue: 20,
+  min: 0,
+  max: 1000,
+};
+
+export const MQTT_BATCH_MAX_WAIT_MS: number = readBoundedIntegerFromEnvironment(
+  MQTT_BATCH_MAX_WAIT_MS_SETTING,
+);
+
+/*
+ * HOW MUCH OF ITS DEVICES' PUBLISHES ONE SERVER HOLDS WHILE THEY ARE QUEUED
+ * (#12280), in MiB, over every project. A publish that comes while this
+ * much waits - the queue is slower than the devices - is refused: the
+ * broker closes its connection without acknowledging it, and the device
+ * connects again and sends it again, as it does when the queue cannot take
+ * a publish. What waits never grows past this.
+ */
+export const MQTT_BATCH_MAX_PENDING_MIB_SETTING: BoundedIntegerSetting = {
+  envKey: "MQTT_BATCH_MAX_PENDING_MIB",
+  defaultValue: 64,
+  min: 1,
+  max: 4096,
+};
+
+export const MQTT_BATCH_MAX_PENDING_MIB: number =
+  readBoundedIntegerFromEnvironment(MQTT_BATCH_MAX_PENDING_MIB_SETTING);
