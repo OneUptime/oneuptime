@@ -655,10 +655,15 @@ export default class CloudConnectionLanes {
    * DEFAULT reads it - or comes from AWS, whose Cost Explorer gives
    * dollars, or in China yuan it converts to nothing. Such a connection
    * moves to reading 4 with no read. Any other reads its costs again as far
-   * back as a first read, once - an Azure one its subscriptions' actual
-   * cost too (azureActualCostsReadAt forgotten), each over the first read's
-   * days until it is read, so their billed dollars go back as far as the
-   * rest even when Cost Management's limits put some off.
+   * back as a first read, once. An Azure one reads each subscription's
+   * actual cost then too (azureActualCostsReadAt forgotten), and each
+   * subscription from the start: a read of it in parts that was under way
+   * (azureCostReads) read its days without dollars, and over its own days,
+   * not a first read's. Each subscription is then read over the first
+   * read's days until it is read in full, so its dollars go back as far as
+   * the rest's even when Cost Management's limits put it off. Asked at a
+   * whole read (runCosts), so a read of the accounts the last one put off
+   * carries on as it was.
    */
   public static async prepareCostsInUsd(data: {
     projectId: ObjectID;
@@ -705,6 +710,7 @@ export default class CloudConnectionLanes {
     }
 
     delete data.state.azureActualCostsReadAt;
+    delete data.state.azureCostReads;
   }
 
   /*
@@ -1033,18 +1039,20 @@ export default class CloudConnectionLanes {
       return { ran: false, warnings: [], rowsWritten: 0, accountsRead: 0 };
     }
 
-    // A connection read before costs were kept in US dollars: read again?
-    await CloudConnectionLanes.prepareCostsInUsd({
-      projectId: data.projectId,
-      provider: data.provider,
-      state: data.state,
-    });
-
     // Every account's, or only the ones the last read put off.
     const isWholeRead: boolean = CloudConnectionLanes.isWholeCostsReadDue(
       data.state,
       data.now,
     );
+
+    // A connection read before costs were kept in US dollars: read again?
+    if (isWholeRead) {
+      await CloudConnectionLanes.prepareCostsInUsd({
+        projectId: data.projectId,
+        provider: data.provider,
+        state: data.state,
+      });
+    }
     const pendingAccounts: Array<string> | undefined = isWholeRead
       ? undefined
       : data.state.costsPending?.accounts;
