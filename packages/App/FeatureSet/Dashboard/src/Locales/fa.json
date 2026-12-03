@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} از {{count}} مکان پاسخ نداد: {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} اجازه نداد توکن دسترسی روی این Merge Request دیدگاه بنویسد، پس این بازبینی فقط اینجاست.",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} اجازه نداد توکن دسترسی روی این Pull Request دیدگاه بنویسد، پس این بازبینی فقط اینجاست.",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} متصل شد. معیارها و لاگ‌هایش ظرف یک دقیقه می‌رسند.",
   "{{host}} is isolated in {{provider}}.": "{{host}} در {{provider}} ایزوله شده است.",
   "{{host}} is network-contained in {{provider}}.": "{{host}} در {{provider}} در سطح شبکه مهار شده است.",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} دیگر در {{provider}} مهار نشده است: مهار پابرجا نیست.",

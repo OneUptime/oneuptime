@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} 從 {{count}} 個位置沒有回應：{{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} 不允許存取權杖在此合併請求中留言，因此此審查只在這裡。",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} 不允許存取權杖在此拉取請求中留言，因此此審查只在這裡。",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} 已連線。它的指標與記錄會在一分鐘內送達。",
   "{{host}} is isolated in {{provider}}.": "{{host}} 已在 {{provider}} 中隔離。",
   "{{host}} is network-contained in {{provider}}.": "{{host}} 已在 {{provider}} 中進行網路遏制。",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} 在 {{provider}} 中已不再處於遏制狀態：遏制沒有生效。",

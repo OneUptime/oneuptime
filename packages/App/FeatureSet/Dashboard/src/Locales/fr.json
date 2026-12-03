@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} n'a pas répondu depuis {{count}} emplacement : {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} n'a pas laissé le jeton d'accès commenter cette demande de fusion : cette revue n'est donc qu'ici.",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} n'a pas laissé le jeton d'accès commenter cette demande de tirage : cette revue n'est donc qu'ici.",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} est connecté. Ses métriques et ses logs arrivent dans la minute.",
   "{{host}} is isolated in {{provider}}.": "{{host}} est isolé dans {{provider}}.",
   "{{host}} is network-contained in {{provider}}.": "{{host}} est confiné au niveau réseau dans {{provider}}.",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} n'est plus confiné dans {{provider}} : le confinement ne tient pas.",

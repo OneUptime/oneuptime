@@ -480,7 +480,9 @@ const HostConnectionWatch: FunctionComponent<ComponentProps> = (
         <div className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <span className="min-w-0 flex-1 basis-56 break-words">
             <TranslatedSentence
-              template={HOST_CONNECTION_STAGE_SENTENCES[stage]}
+              template={
+                HOST_CONNECTION_STAGE_SENTENCES[HostConnectionStage.Connected]
+              }
               slots={{ host: hostName }}
             />
           </span>

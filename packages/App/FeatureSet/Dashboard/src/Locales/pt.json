@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} não respondeu de {{count}} local: {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "O {{host}} não deixou o token de acesso comentar neste merge request, então esta revisão está só aqui.",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "O {{host}} não deixou o token de acesso comentar neste pull request, então esta revisão está só aqui.",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} está conectado. As métricas e os logs dele chegam em até um minuto.",
   "{{host}} is isolated in {{provider}}.": "{{host}} está isolado no {{provider}}.",
   "{{host}} is network-contained in {{provider}}.": "{{host}} está contido em nível de rede no {{provider}}.",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} não está mais contido no {{provider}}: a contenção não se sustenta.",

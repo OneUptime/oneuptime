@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} 从 {{count}} 个位置没有响应：{{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} 不允许访问令牌在此合并请求中评论，因此此审查只在这里。",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} 不允许访问令牌在此拉取请求中评论，因此此审查只在这里。",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} 已连接。它的指标和日志会在一分钟内到达。",
   "{{host}} is isolated in {{provider}}.": "{{host}} 已在 {{provider}} 中隔离。",
   "{{host}} is network-contained in {{provider}}.": "{{host}} 已在 {{provider}} 中进行网络遏制。",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} 在 {{provider}} 中已不再处于遏制状态：遏制没有生效。",

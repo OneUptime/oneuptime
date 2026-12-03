@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} svarede ikke fra {{count}} placering: {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} lod ikke adgangstokenet kommentere på denne merge request, så denne gennemgang findes kun her.",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} lod ikke adgangstokenet kommentere på denne pull request, så denne gennemgang findes kun her.",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} er forbundet. Dens metrikker og logs ankommer inden for et minut.",
   "{{host}} is isolated in {{provider}}.": "{{host}} er isoleret i {{provider}}.",
   "{{host}} is network-contained in {{provider}}.": "{{host}} er netværksinddæmmet i {{provider}}.",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} er ikke længere inddæmmet i {{provider}}: Inddæmningen holder ikke.",

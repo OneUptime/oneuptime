@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "لم يُجب {{host}} من {{count}} موقع: {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "لم يسمح {{host}} لرمز الوصول بالتعليق على طلب الدمج هذا، لذا فهذه المراجعة موجودة هنا فقط.",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "لم يسمح {{host}} لرمز الوصول بالتعليق على طلب السحب هذا، لذا فهذه المراجعة موجودة هنا فقط.",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} متصل. تصل مقاييسه وسجلاته خلال دقيقة.",
   "{{host}} is isolated in {{provider}}.": "{{host}} معزول في {{provider}}.",
   "{{host}} is network-contained in {{provider}}.": "{{host}} محتوى على مستوى الشبكة في {{provider}}.",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "لم يعد {{host}} محتوى في {{provider}}: الاحتواء ليس ساريًا.",

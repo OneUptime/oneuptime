@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} ने {{count}} स्थान से जवाब नहीं दिया: {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} ने एक्सेस टोकन को इस मर्ज रिक्वेस्ट पर टिप्पणी नहीं करने दी, इसलिए यह समीक्षा केवल यहाँ है।",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} ने एक्सेस टोकन को इस पुल रिक्वेस्ट पर टिप्पणी नहीं करने दी, इसलिए यह समीक्षा केवल यहाँ है।",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} कनेक्ट हो गया है। इसके मेट्रिक्स और लॉग एक मिनट में पहुँचते हैं।",
   "{{host}} is isolated in {{provider}}.": "{{host}} {{provider}} में आइसोलेट है।",
   "{{host}} is network-contained in {{provider}}.": "{{host}} {{provider}} में नेटवर्क स्तर पर नियंत्रित है।",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} अब {{provider}} में नियंत्रित नहीं है: नियंत्रण कारगर नहीं है।",

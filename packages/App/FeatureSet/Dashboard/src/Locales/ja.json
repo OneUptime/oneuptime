@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "{{host}} は {{count}} 拠点から応答しませんでした: {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} がアクセストークンによるこのマージリクエストへのコメントを許可しなかったため、このレビューはここにだけあります。",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} がアクセストークンによるこのプルリクエストへのコメントを許可しなかったため、このレビューはここにだけあります。",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} が接続されました。メトリクスとログは 1 分以内に届きます。",
   "{{host}} is isolated in {{provider}}.": "{{host}} は {{provider}} で隔離されています。",
   "{{host}} is network-contained in {{provider}}.": "{{host}} は {{provider}} でネットワークから封じ込められています。",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} は {{provider}} で封じ込められなくなりました。封じ込めは維持されていません。",

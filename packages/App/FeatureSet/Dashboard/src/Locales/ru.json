@@ -69012,7 +69012,6 @@
   "{{host}} did not answer from {{count}} locations: {{reason}}_one": "От {{host}} не получен ответ из {{count}} места: {{reason}}",
   "{{host}} did not let the access token comment on this merge request, so this review is only here.": "{{host}} не разрешил токену доступа комментировать этот запрос на слияние, поэтому эта проверка есть только здесь.",
   "{{host}} did not let the access token comment on this pull request, so this review is only here.": "{{host}} не разрешил токену доступа комментировать этот запрос на слияние, поэтому эта проверка есть только здесь.",
-  "{{host}} is connected. Its metrics and logs arrive within a minute.": "{{host}} подключён. Его метрики и логи поступят в течение минуты.",
   "{{host}} is isolated in {{provider}}.": "{{host}} изолирован в {{provider}}.",
   "{{host}} is network-contained in {{provider}}.": "{{host}} локализован на уровне сети в {{provider}}.",
   "{{host}} is no longer contained in {{provider}}: the containment is not holding.": "{{host}} больше не локализован в {{provider}}: локализация не действует.",
