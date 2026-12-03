@@ -831,7 +831,7 @@ describe("a frontend's languages", () => {
         frontend: "Dashboard",
         locales: "src/Locales",
         fallbackLanguage: "en",
-        ceiling: 800 * 1024,
+        ceiling: 601 * 1024,
       },
     ]);
 
@@ -848,11 +848,21 @@ describe("a frontend's languages", () => {
     );
 
     /*
-     * Lowered as the guided setups' words left the core (#12412): to about
-     * 2% above the heaviest it measured, in whole KiB.
+     * Lowered as the guided setups' words left the core (#12412), and as
+     * the sentences no code spells any more left every locale (#12562):
+     * each time to about 2% above the heaviest it measured, in whole KiB.
      */
+    const guidedSetups: RegExpMatchArray | null = source.match(
+      /\/\/ 2026-12-03: ([\d,]+) \(Simplified Chinese\) to ([\d,]+) bytes \(Persian\), the guided setups' words loading with their pages[^\n]*\(#12412\)[^\n]*The ceiling lowered to about 2% above the heaviest\.\n/,
+    );
+
+    expect(guidedSetups).not.toBeNull();
+    expect(
+      Math.ceil((Number(guidedSetups![2]!.replace(/,/g, "")) * 1.02) / 1024),
+    ).toBe(800);
+
     const lowered: RegExpMatchArray | null = source.match(
-      /\/\/ 2026-12-03: ([\d,]+) \(Simplified Chinese\) to ([\d,]+) bytes \(Persian\), the guided setups' words loading with their pages[^\n]*\(#12412\)[^\n]*The ceiling lowered to about 2% above the heaviest\.\n\s*ceiling: (\d+) \* KIB,/,
+      /\/\/ 2026-12-03: ([\d,]+) \(Simplified Chinese\) to ([\d,]+) bytes \(Arabic\), the 2,547 sentences no code spells any more taken out of every locale \(#12562[^\n]*The ceiling lowered to about 2% above the heaviest\.\n\s*ceiling: (\d+) \* KIB,/,
     );
 
     expect(lowered).not.toBeNull();

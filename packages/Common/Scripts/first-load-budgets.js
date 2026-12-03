@@ -270,7 +270,8 @@ const LANGUAGE_CORES = [
     // 2026-12-03: 827,760 (Norwegian) to 1,113,777 bytes (Persian), the ceiling about 2% above the heaviest; German 978,784 bytes and Japanese 1,071,991, which loaded 2,363 KiB and 2,558 KiB whole before.
     // 2026-12-03: counted as a browser is sent it (#12520): 588,174 (Simplified Chinese) to 808,436 bytes (Persian), the brotli the build writes, which every browser takes over https (#12392), where gzip level 5, which the ingress no longer sends a browser, counted 829,124 (Norwegian) to 1,114,985 (Persian), and plain http's gzip level 9 counts up to 1,099,703 (Persian). The ceiling about 2% above the heaviest.
     // 2026-12-03: 583,800 (Simplified Chinese) to 803,053 bytes (Persian), the guided setups' words loading with their pages, not before every page's first render with Ask AI's panel, which read the setups' ids from the setups (#12412): 5,463 (Japanese) to 6,885 bytes (Hindi) less a language; plain http's gzip counts up to 1,092,733 (Persian), 9,432 less. The ceiling lowered to about 2% above the heaviest.
-    ceiling: 800 * KIB,
+    // 2026-12-03: 520,239 (Simplified Chinese) to 603,291 bytes (Arabic), the 2,547 sentences no code spells any more taken out of every locale (#12562, npm run i18n:unspelled): about 64 KB (Korean) to 201 KB (Persian) less a language, German about 96 KB, whose core's JSON went from 3,426,983 to 2,917,724 bytes; plain http's gzip counts up to 905,396 (Persian), about 187 KB less. The ceiling lowered to about 2% above the heaviest.
+    ceiling: 601 * KIB,
   },
 ];
 

@@ -1,7 +1,7 @@
 {
   "baseline": {
-    "keys": 71427,
-    "untranslated": 2786
+    "keys": 68850,
+    "untranslated": 2433
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -511,7 +511,6 @@
     "OpenTofu",
     "Operator",
     "Optional",
-    "Optional. ",
     "Oracle",
     "Orders",
     "Oregon",
@@ -575,7 +574,6 @@
     "Puerto Rico",
     "Pull Requests",
     "Push",
-    "Push: ",
     "Qtree",
     "Quorum",
     "RTT",
@@ -624,7 +622,6 @@
     "SLO {{name}}",
     "SLOs",
     "SLOs ({{count}})",
-    "SMS: ",
     "SNMP:",
     "SQL Server",
     "SSH",
@@ -713,7 +710,6 @@
     "Team: {{name}}",
     "Teams",
     "Teams ({{count}})",
-    "Telegram: ",
     "Tenant",
     "Tenant: {{tenant}}",
     "Tennessee",
@@ -814,7 +810,6 @@
     "Webhooks",
     "Website",
     "West Virginia",
-    "WhatsApp: ",
     "Widgets",
     "Wisconsin",
     "Workflow {{id}}",
@@ -826,7 +821,6 @@
     "[\".customer-name\", \"#invoice-total\"]",
     "[\"ResizeObserver loop\", \"third-party-tag\\\\.js\"]",
     "[\"iframe.payment\", \".id-document\"]",
-    "[\"systemctl restart *\", \"kubectl rollout restart *\"]",
     "^PostgreSQL",
     "`new PubSub({ enableOpenTelemetryTracing: true })`.",
     "`pubsub.ClientConfig{EnableOpenTelemetryTracing: true}`.",

@@ -38,15 +38,28 @@ export function isRestoreClearedCacheKey(key: string): boolean {
 
 const SCAN_BATCH_SIZE: number = 500;
 
-// Deletes the cached permissions; answers how many keys went.
+/*
+ * What the restore says, in its log and in its step's note, when Valkey is
+ * not connected and the sets stay: what clears them however Valkey runs. A
+ * restart is no such thing. Valkey that keeps its data on disk (an
+ * append-only file: VALKEY_APPEND_ONLY=yes, the chart's
+ * valkey.master.persistence.enabled) loads them again, with the rest of
+ * their day to run, and restarting OneUptime's own servers leaves Valkey as
+ * it was.
+ */
+export const CACHES_NOT_CLEARED_MESSAGE: string =
+  "Valkey was not connected, so the cached permissions were not cleared. They expire on their own within a day. To clear them sooner, delete them from Valkey: each key that starts with project-permissions-, and each user-<user id> key. Restarting Valkey clears them only when it keeps nothing on disk: with VALKEY_APPEND_ONLY=yes, or the chart's valkey.master.persistence.enabled, it loads them again.";
+
+/*
+ * Deletes the cached permissions; answers how many keys went, or null when
+ * Valkey is not connected and none could go.
+ */
 export async function clearCachesAfterRestore(
   client: ClientType | null = Redis.getClient(),
-): Promise<number> {
+): Promise<number | null> {
   if (!client) {
-    logger.warn(
-      "Backups: Valkey is not connected, so cached permissions were not cleared after the restore. They expire on their own within a day; restart OneUptime to clear them now.",
-    );
-    return 0;
+    logger.warn(`Backups: ${CACHES_NOT_CLEARED_MESSAGE}`);
+    return null;
   }
 
   let deleted: number = 0;

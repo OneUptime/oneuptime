@@ -1,5 +1,8 @@
 import DsymIngestAPI from "../../FeatureSet/Telemetry/API/DsymIngest";
 import PyroscopeAPI from "../../FeatureSet/Telemetry/API/Pyroscope";
+import CompatibleTranslator, {
+  CompatibleTranslationPool,
+} from "../../FeatureSet/Telemetry/Utils/Compatible/CompatibleTranslationPool";
 import SourceMapIngestAPI from "../../FeatureSet/Telemetry/API/SourceMapIngest";
 import TelemetryBodyStore from "../../FeatureSet/Telemetry/Utils/TelemetryBodyStore";
 import DsymUploadThread from "../../FeatureSet/Telemetry/Utils/Dsym/DsymUploadThread";
@@ -384,6 +387,7 @@ function longestJsonParsed(): number {
 }
 
 let server: BodyServer;
+let previousPool: CompatibleTranslationPool;
 
 beforeAll(async () => {
   for (const level of ["error", "warn", "info", "debug"] as const) {
@@ -506,11 +510,22 @@ beforeAll(async () => {
   app.use(["/telemetry", "/"], DsymIngestAPI);
   app.use(expressErrorHandler);
 
+  /*
+   * Pyroscope's profiles are translated on the request thread here, as a
+   * pool of no threads does (#12286): the translation a thread runs
+   * (PyroscopeTranslationThreads.test.ts holds the two to the same answers
+   * and jobs).
+   */
+  previousPool = CompatibleTranslator.usePool(
+    new CompatibleTranslationPool({ threads: 0 }),
+  );
+
   server = await startBodyServer(app);
 });
 
 afterAll(async () => {
   await server.close();
+  CompatibleTranslator.usePool(previousPool);
   jest.restoreAllMocks();
 });
 
