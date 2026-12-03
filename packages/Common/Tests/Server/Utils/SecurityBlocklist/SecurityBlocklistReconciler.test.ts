@@ -93,7 +93,7 @@ import {
 } from "../../../../Types/SecurityBlocklist/SecurityBlockEnforcement";
 import InMemoryLocks from "../../TestingUtils/InMemoryLocks";
 import {
-  SecurityBlockConfirmationWrite,
+  SecurityBlockConfirmationsInMemory,
   confirmSecurityBlockRowsInMemory,
 } from "../../TestingUtils/SecurityBlockConfirmationsInMemory";
 import CrowdSecBlockDestination, {
@@ -143,8 +143,9 @@ jest.mock("../../../../Server/Utils/Logger");
  * What is pinned: a block is Applied only once a read-back shows it, every
  * block a destination cannot hold says why on its row, a refused or failed
  * write is tried again later and later, nothing of the customer's is ever
- * touched, a pass that changes nothing writes nothing, and a case's
- * timeline hears each thing once.
+ * touched, a pass that changes nothing writes no block's row - only its
+ * destination's confirmation (#12499) - and a case's timeline hears each
+ * thing once.
  */
 
 const PROJECT_ID: ObjectID = new ObjectID(
@@ -182,8 +183,8 @@ let blocks: Map<string, SecurityBlock>;
 let rows: Map<string, SecurityBlockEnforcement>;
 let rowsCreated: number;
 let rowWrites: Array<{ id: string; data: JSONObject }>;
-// The confirmations written many rows at a time (#12366): one entry a statement.
-let confirmWrites: Array<SecurityBlockConfirmationWrite>;
+// The confirmations a pass writes (#12366, #12499), and a row's as a reader is given it.
+let confirmations: SecurityBlockConfirmationsInMemory;
 let feedItems: Array<JSONObject>;
 let checkRequests: Array<JSONObject>;
 let locks: InMemoryLocks;
@@ -356,7 +357,6 @@ beforeEach(() => {
   rows = new Map();
   rowsCreated = 0;
   rowWrites = [];
-  confirmWrites = [];
   feedItems = [];
   queuedJobs = [];
   wholePassRequests = new Set();
@@ -389,8 +389,8 @@ beforeEach(() => {
     return wholePassRequests.delete(key) ? "1" : null;
   }) as never);
 
-  // A confirmation written many rows at once (#12366): only a row still Applied, never back in time.
-  confirmWrites = confirmSecurityBlockRowsInMemory(rows);
+  // What a pass confirms: a destination's confirmation (#12499), and the rows with none of their own (#12366).
+  confirmations = confirmSecurityBlockRowsInMemory(rows);
 
   jest.spyOn(SecurityBlockService, "findBy").mockImplementation((async (
     args: unknown,
@@ -1209,7 +1209,7 @@ describe("a destination that is down", () => {
 
     const row: SecurityBlockEnforcement = rowOf(1, destination)!;
     expect(row.state).toBe(SecurityBlockEnforcementState.Applied);
-    expect(row.lastConfirmedAt).toEqual(at(10));
+    expect(confirmations.confirmedAtOf(row)).toEqual(at(10));
     expect(errorOf(1, destination)).toBe(
       "Could not read Test destination: Test destination is down.",
     );
@@ -1512,7 +1512,7 @@ describe("what a read-back says", () => {
     expect(destination.countCalls("apply")).toBe(0);
     expect(stateOf(1, destination)).toBe(SecurityBlockEnforcementState.Applied);
     expect(rowOf(1, destination)!.appliedAt).toEqual(at(3));
-    expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(3));
+    expect(confirmations.confirmedAtOf(rowOf(1, destination))).toEqual(at(3));
   });
 
   test("a value written another way by the provider is the same block", async () => {
@@ -1533,8 +1533,15 @@ describe("what a read-back says", () => {
   });
 });
 
+/*
+ * #12499: a read-back that found every block where it should be gave each
+ * Applied row a new version - in one statement a destination since
+ * #12366, but some 4.3M row versions a day for 5,000 blocks at three
+ * destinations. Now it writes its destination's confirmation, one row,
+ * which every Applied row of the destination is read with.
+ */
 describe("a pass that changes nothing", () => {
-  test("writes nothing of a row but its confirmation, renewed with the destination's other rows in one statement once it moved", async () => {
+  test("writes no block's row: only its destination's confirmation, once that moved, which both rows are read with", async () => {
     const destination: TestSecurityBlockDestination =
       new TestSecurityBlockDestination();
     enforceAt(destination);
@@ -1543,35 +1550,61 @@ describe("a pass that changes nothing", () => {
 
     await pass(10);
     const writesAfterFirst: number = rowWrites.length;
+    const ids: Array<string> = [1, 2].map((index: number): string => {
+      return rowOf(index, destination)!.id!.toString();
+    });
 
-    // The same minute again: the confirmation has not moved far enough to be written.
+    expect(confirmations.destinationWrites).toEqual([
+      {
+        projectId: PROJECT_ID.toString(),
+        destinationKey: destination.key,
+        confirmedIds: ids,
+        confirmedAt: at(10),
+        clearedIds: [],
+        moved: true,
+      },
+    ]);
+
+    // The same minute again: the destination's confirmation has not moved far enough to be written.
     await pass(10.5);
 
     expect(rowWrites).toHaveLength(writesAfterFirst);
-    expect(confirmWrites).toEqual([]);
-    expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(10));
+    expect(confirmations.rowWrites).toEqual([]);
+    expect(confirmations.destinationWrites[1]).toEqual(
+      expect.objectContaining({
+        confirmedAt: at(10.5),
+        clearedIds: [],
+        moved: false,
+      }),
+    );
+    expect(confirmations.confirmedAtOf(rowOf(1, destination))).toEqual(at(10));
 
     const refreshAt: number =
       10 + SECURITY_BLOCKLIST_CONFIRMATION_REFRESH_IN_MS / MINUTE;
     await pass(refreshAt);
 
-    // Not a write per row (#12366): one statement for both, and no row written on its own.
+    // No row written, not even together (#12366): the destination's confirmation moved.
     expect(rowWrites).toHaveLength(writesAfterFirst);
-    expect(confirmWrites).toEqual([
-      {
-        ids: [rowOf(1, destination)!.id!, rowOf(2, destination)!.id!].map(
-          (id: ObjectID): string => {
-            return id.toString();
-          },
-        ),
-        confirmedAt: at(refreshAt),
-      },
-    ]);
-    expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(refreshAt));
-    expect(rowOf(2, destination)!.lastConfirmedAt).toEqual(at(refreshAt));
+    expect(confirmations.rowWrites).toEqual([]);
+    expect(confirmations.destinationWrites[2]).toEqual({
+      projectId: PROJECT_ID.toString(),
+      destinationKey: destination.key,
+      confirmedIds: ids,
+      confirmedAt: at(refreshAt),
+      clearedIds: [],
+      moved: true,
+    });
+
+    // Each row keeps its own, from when it was Applied, and is read as confirmed when its destination was.
+    for (const index of [1, 2]) {
+      expect(rowOf(index, destination)!.lastConfirmedAt).toEqual(at(10));
+      expect(confirmations.confirmedAtOf(rowOf(index, destination))).toEqual(
+        at(refreshAt),
+      );
+    }
   });
 
-  test("a row that changed besides its confirmation is written on its own, with it", async () => {
+  test("a row that changed is written on its own, with its confirmation; the others are confirmed by their destination's", async () => {
     const destination: TestSecurityBlockDestination =
       new TestSecurityBlockDestination();
     enforceAt(destination);
@@ -1595,12 +1628,106 @@ describe("a pass that changes nothing", () => {
         }) as unknown as JSONObject,
       },
     ]);
-    expect(confirmWrites).toEqual([
+    expect(confirmations.rowWrites).toEqual([]);
+    expect(confirmations.lastDestinationWrite()).toEqual(
+      expect.objectContaining({
+        confirmedIds: [
+          rowOf(1, destination)!.id!.toString(),
+          rowOf(2, destination)!.id!.toString(),
+        ],
+        confirmedAt: at(15),
+        clearedIds: [],
+        moved: true,
+      }),
+    );
+    expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(10));
+    expect(confirmations.confirmedAtOf(rowOf(1, destination))).toEqual(at(15));
+  });
+
+  test("a row with no confirmation of its own is confirmed with the destination's other such rows in one statement", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    addBlock({ index: 2, value: "35.205.11.132" });
+    addBlock({ index: 3, value: "35.205.11.133" });
+    await pass(10);
+
+    // Two rows whose own confirmations a read-back that did not find them cleared.
+    rowOf(1, destination)!.lastConfirmedAt = null as unknown as Date;
+    rowOf(2, destination)!.lastConfirmedAt = null as unknown as Date;
+    expect(confirmations.confirmedAtOf(rowOf(1, destination))).toBeNull();
+
+    rowWrites = [];
+    await pass(15);
+
+    expect(rowWrites).toEqual([]);
+    expect(confirmations.rowWrites).toEqual([
       {
-        ids: [rowOf(1, destination)!.id!.toString()],
+        ids: [
+          rowOf(1, destination)!.id!.toString(),
+          rowOf(2, destination)!.id!.toString(),
+        ],
         confirmedAt: at(15),
       },
     ]);
+
+    for (const index of [1, 2, 3]) {
+      expect(confirmations.confirmedAtOf(rowOf(index, destination))).toEqual(
+        at(15),
+      );
+    }
+  });
+
+  test("an Applied row the read-back did not reach - its block gone - has its own confirmation cleared, so its destination's does not hold it", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    addBlock({ index: 2, value: "35.205.11.132" });
+    await pass(10);
+
+    const goneId: string = rowOf(2, destination)!.id!.toString();
+    blocks.delete(blockId(2).toString());
+    await pass(15);
+
+    expect(stateOf(2, destination)).toBe(SecurityBlockEnforcementState.Applied);
+    expect(confirmations.lastDestinationWrite()).toEqual(
+      expect.objectContaining({
+        confirmedIds: [rowOf(1, destination)!.id!.toString()],
+        confirmedAt: at(15),
+        clearedIds: [goneId],
+        moved: true,
+      }),
+    );
+    expect(confirmations.confirmedAtOf(rowOf(1, destination))).toEqual(at(15));
+    expect(confirmations.confirmedAtOf(rowOf(2, destination))).toBeNull();
+    expect(
+      isSecurityBlockEnforcementHolding(
+        confirmations.asRead(rowOf(2, destination)!),
+        at(15),
+      ),
+    ).toBe(false);
+
+    // Cleared once: the next read-back finds nothing more to clear.
+    await pass(20);
+    expect(confirmations.lastDestinationWrite()?.clearedIds).toEqual([]);
+  });
+
+  test("a read that fails writes no confirmation: its rows keep the one they had", async () => {
+    const destination: TestSecurityBlockDestination =
+      new TestSecurityBlockDestination();
+    enforceAt(destination);
+    addBlock({ index: 1, value: "35.205.11.131" });
+    await pass(10);
+    const destinationWrites: number = confirmations.destinationWrites.length;
+
+    destination.failNextCalls("readBack", 1, "Test destination is down.");
+    await pass(15);
+
+    expect(confirmations.destinationWrites).toHaveLength(destinationWrites);
+    expect(confirmations.rowWrites).toEqual([]);
+    expect(confirmations.confirmedAtOf(rowOf(1, destination))).toEqual(at(10));
   });
 
   test("with no destination at all, reads blocks and writes nothing", async () => {
@@ -2240,8 +2367,9 @@ describe("a pass of what is due", () => {
     destination: SecurityBlockDestination,
     minutes: number,
   ): boolean {
+    // As a reader is given it: confirmed when its destination last was (#12499).
     return isSecurityBlockEnforcementHolding(
-      rowOf(index, destination)!,
+      confirmations.asRead(rowOf(index, destination)!),
       at(minutes),
     );
   }
@@ -2272,7 +2400,7 @@ describe("a pass of what is due", () => {
     });
     expect(destination.countCalls("readBack")).toBeGreaterThan(0);
     expect(providerCalls(destination)).toBeGreaterThan(callsAfterApply);
-    expect(rowOf(1, destination)!.lastConfirmedAt).toEqual(at(7));
+    expect(confirmations.confirmedAtOf(rowOf(1, destination))).toEqual(at(7));
   });
 
   /*
@@ -2407,9 +2535,11 @@ describe("a pass of what is due", () => {
   /*
    * #12366: a pass that confirms blocks it did not change wrote each row on
    * its own - 15,000 statements for 5,000 blocks at three destinations,
-   * every few minutes. Now one statement a destination.
+   * every few minutes - then one statement a destination, which still gave
+   * each of the 15,000 rows a new version (#12499). Now it writes one row a
+   * destination, and no block's.
    */
-  test("5,000 blocks at three destinations are confirmed again in one statement a destination, not one a row (#12366)", async () => {
+  test("5,000 blocks at three destinations are confirmed again by one row a destination, and no block's row is written (#12366, #12499)", async () => {
     const destinations: Array<TestSecurityBlockDestination> = [1, 2, 3].map(
       (number: number): TestSecurityBlockDestination => {
         return new TestSecurityBlockDestination({
@@ -2432,22 +2562,33 @@ describe("a pass of what is due", () => {
     expect(rows.size).toBe(15000);
 
     rowWrites = [];
-    // Emptied in place: the in-memory confirmations write to this array.
-    confirmWrites.splice(0);
+    // Emptied in place: the in-memory confirmations write to these arrays.
+    confirmations.rowWrites.splice(0);
+    confirmations.destinationWrites.splice(0);
     await duePass(7);
 
     expect(rowWrites).toEqual([]);
-    expect(confirmWrites).toHaveLength(3);
+    expect(rowsCreated).toBe(15000);
+    expect(confirmations.rowWrites).toEqual([]);
+    expect(confirmations.destinationWrites).toHaveLength(3);
 
-    for (const write of confirmWrites) {
-      expect(write.ids).toHaveLength(5000);
+    for (const write of confirmations.destinationWrites) {
+      expect(write.confirmedIds).toHaveLength(5000);
       expect(write.confirmedAt).toEqual(at(7));
+      expect(write.clearedIds).toEqual([]);
+      expect(write.moved).toBe(true);
     }
 
     expect(
       Array.from(rows.values()).every(
         (row: SecurityBlockEnforcement): boolean => {
-          return isSecurityBlockEnforcementHolding(row, at(7));
+          return (
+            new Date(row.lastConfirmedAt!).getTime() === at(2).getTime() &&
+            isSecurityBlockEnforcementHolding(
+              confirmations.asRead(row),
+              at(16.9),
+            )
+          );
         },
       ),
     ).toBe(true);
